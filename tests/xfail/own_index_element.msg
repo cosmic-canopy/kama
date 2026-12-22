@@ -1,0 +1,1 @@
+`this.items[…]` is frozen by the enclosing `borrow` (opened at line 20 as `w`)

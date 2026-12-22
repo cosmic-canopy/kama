@@ -10677,6 +10677,8 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             // view pointed at — a write through it landed in freed memory, in safe code (up to 0.9.671).
             std::vector<std::vector<std::string>> hostRoots;
             elemPlaces(recvExpr, hostRoots);   // `arr[0].view()` reads storage an element owns: `arr[…]`
+            const bool ownExact = ownPlacesExact(recvExpr, hostRoots);   // a contract local's object never (KR-672)
+            const size_t ownRoots = hostRoots.size();
             // A window through a contract local views the object the local borrows, so a write of that object is a write
             // of what it views (KR-632): through 0.9.1304 `Holder k = h; borrow k.arr().view() as w { h.junk(); }` built.
             for (size_t i = 0, own = hostRoots.size(); i < own; ++i)
@@ -10801,9 +10803,11 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             _localTypeNodes[alias] = vmi->returnType;
             _scopes.back().declaredNames.push_back(alias);
             _viewAliasRecv[alias] = recvExpr;
-            for (const std::vector<std::string>& hp : hostRoots) {
+            for (size_t hi = 0; hi < hostRoots.size(); ++hi) {
+                const std::vector<std::string>& hp = hostRoots[hi];
                 frozenNow.push_back({ hp, alias, bn->line });
                 frozenNow.back().reads = isConstViewCType(viewCType);
+                frozenNow.back().exact = ownExact && hi < ownRoots;
                 for (AliasSubject& s : payloadSubjects(hp)) {   // a payload binding's subject is viewed too (KR-645)
                     frozenNow.push_back({ s.place, alias, bn->line });
                     frozenNow.back().reads = isConstViewCType(viewCType);
@@ -14022,13 +14026,14 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             std::vector<std::vector<std::string>> ops;
             viewRootPlaces(fe->expression, ops);
             const size_t own = ops.size();
+            const bool ownExact = ownPlacesExact(fe->expression, ops);   // KR-672
             std::vector<AliasSubject> via;
             holdAliasSubjects(ops, &via);
             const bool reads = !(fe->isRef && !fe->isConstRef);
             for (size_t i = 0; i < ops.size(); ++i) {
                 sc.frozen.push_back({ ops[i], nm, fe->line, /*fromBorrow=*/false });
                 sc.frozen.back().reads = reads;
-                if (i >= own) sc.frozen.back().exact = via[i - own].exact;
+                sc.frozen.back().exact = i >= own ? via[i - own].exact : ownExact;
             }
         }
         _scopes.push_back(sc);
@@ -25404,6 +25409,28 @@ bool CEmitter::indexesProgramOp(ElementAccessNode* ea)
     return op && op->cName.compare(0, 5, "std__") != 0;
 }
 
+bool CEmitter::fieldsNameable(const std::string& cls)
+{
+    auto ci = _classes.find(cls);
+    if (ci == _classes.end()) return false;
+    for (ClassInfo* c = &ci->second; c; c = c->base)
+        for (const FieldInfo& f : c->fields)
+            if (accessAllowed(c, f.visibility, f.name)) return true;
+    return false;
+}
+
+// An element a type's `operator[]` hands back, read where this code can name that type's fields: the operator returns
+// whatever it chooses, which the code also reaches through a field, so the element is somewhere in the receiver, not at
+// `g[…]` apart from `g.items[0]`. Outside the type `g[…]` is every way to one. Through 0.9.1316 `match (this[0])` in
+// `G`'s own method, whose `operator[]` returns `this.items[i]`, stood apart from `this.items[0]`, and a window over its
+// payload read what `this.items[0] = Optional::None` freed (KR-671). elementStore asks the same of a `foreach (ref …)`.
+bool CEmitter::elementAnywhere(ElementAccessNode* ea)
+{
+    if (!indexesUserOp(ea)) return false;
+    SharedExpression recv = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+    return recv && fieldsNameable(receiverClass(recv));
+}
+
 bool CEmitter::indexesUserOp(ElementAccessNode* ea)
 {
     if (!ea) return false;
@@ -25951,13 +25978,14 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         std::vector<std::vector<std::string>> ops;
         viewRootPlaces(fe->expression, ops);   // roots `m.values()` at `m`, not at nothing
         const size_t own = ops.size();
+        const bool ownExact = inPlace || ownPlacesExact(fe->expression, ops);   // KR-672; a named iterator as before
         std::vector<AliasSubject> via;
         holdAliasSubjects(ops, &via);
         const bool reads = !((fe->isRef && !fe->isConstRef) || inPlace || (mintMi && !mintMi->isConst));
         for (size_t i = 0; i < ops.size(); ++i) {
             sc.frozen.push_back({ ops[i], nm, fe->line, /*fromBorrow=*/false });
             sc.frozen.back().reads = reads;
-            if (i >= own) sc.frozen.back().exact = via[i - own].exact;
+            sc.frozen.back().exact = i >= own ? via[i - own].exact : ownExact;
         }
     }
     _scopes.push_back(sc);
@@ -28074,9 +28102,31 @@ void CEmitter::noteSubjectWrite(SharedExpression target, int line)
 void CEmitter::notePlaceWritten(const std::vector<std::string>& p, int line)
 {
     if (p.empty()) return;
+    // What a binding written through stands at is written too: `c = E::B(…)` under `foreach (ref E c in xs)` writes an
+    // element of `xs`, and `v = …` the payload `v` binds, which a second binding of the same subject may be matched on.
+    // Through 0.9.1316 only the written place's own path was judged, and a payload of `match (xs[0])` or of that second
+    // binding read the variant the write put there (KR-670). Each is judged in payloads (payloadSubjects' `deep`): a
+    // write inside the payload of what a binding's subject stands at (`u.add(…)` with `u` a second binding of `o`, under
+    // a binding of `match (o)`) retags nothing, and nor does one reached through the binding itself.
+    std::vector<AliasSubject> at = payloadSubjects(p);
+    at.push_back({ p, "", true, {}, p[0], {}, p });
+    auto inside = [](const std::vector<std::string>& w, const std::vector<std::string>& s) {   // `w` in `s`'s payload
+        return w.size() > s.size() && std::equal(s.begin(), s.end(), w.begin()) && w[s.size()] == "#p";
+    };
+    auto hits = [&](const Scope::PayloadAlias& pa) {
+        if (pa.subject.empty()) return false;
+        std::vector<AliasSubject> subj = payloadSubjects(pa.subject);
+        subj.push_back({ pa.subject, "", true, {}, pa.subject[0], {}, pa.subject });
+        for (const AliasSubject& a : at) {
+            if (a.via.count(pa.alias)) continue;
+            for (const AliasSubject& s : subj)
+                if (placesConflict(s.deep, a.deep) && !inside(a.deep, s.deep)) return true;
+        }
+        return false;
+    };
     for (int i = (int)_scopes.size() - 1; i >= 0; --i)
         for (auto& pa : _scopes[i].payloadAliases)
-            if (placesConflict(pa.subject, p)) {
+            if (hits(pa)) {
                 _moveState[pa.alias] = MoveState::Moved;
                 _staleAlias[pa.alias] = { placeText(pa.subject), line };
             }
@@ -38935,15 +38985,30 @@ void CEmitter::elemPlaces(SharedExpression e, std::vector<std::vector<std::strin
             && isViewCType(exprClass(base))) { viewRootPlaces(base, out); return; }
         std::vector<std::vector<std::string>> bs;
         elemPlaces(base, bs);
-        for (auto& b : bs) { b.push_back(step); out.push_back(b); }
+        for (auto& b : bs) { if (!step.empty()) b.push_back(step); out.push_back(b); }
+    };
+    // Past an element somewhere in its receiver (elementAnywhere), every step is somewhere there too: `this[0][1]` and
+    // `this[0].inner` are in `this` whole, as `this[0]` is, so a window over `this[0][1].view()` holds `this.items`.
+    auto anywhere = [&](SharedExpression b) {
+        for (ASTNode* n = b.get(); n; ) {
+            if (auto* x = dynamic_cast<ElementAccessNode*>(n)) {
+                if (elementAnywhere(x)) return true;
+                n = x->expression ? static_cast<ASTNode*>(x->expression.get()) : static_cast<ASTNode*>(x->identifier.get());
+                continue;
+            }
+            if (auto* m = dynamic_cast<MemberAccessNode*>(n)) { n = m->expression.get(); continue; }
+            return false;
+        }
+        return false;
     };
     if (auto* ea = dynamic_cast<ElementAccessNode*>(e.get())) {
-        if (ea->expression) extend(ea->expression, "[]");
-        else if (ea->identifier) extend(std::static_pointer_cast<ExpressionNode>(ea->identifier), "[]");
+        SharedExpression base = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+        if (base) extend(base, elementAnywhere(ea) || anywhere(base) ? "" : "[]");
         return;
     }
     if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get())) {
-        if (ma->expression && ma->identifier && ma->identifier->value) extend(ma->expression, *ma->identifier->value);
+        if (ma->expression && ma->identifier && ma->identifier->value)
+            extend(ma->expression, anywhere(ma->expression) ? "" : *ma->identifier->value);
         return;
     }
     if (auto* inv = dynamic_cast<InvocationNode*>(e.get()))
@@ -40815,18 +40880,36 @@ bool CEmitter::foreachElementBinding(const std::string& name) const
 // payload of `c` as a write of all of `xs`, and a window over `c.view()` let `xs[0] = …` free what it read.
 std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<std::string>& place, bool exact)
 {
-    std::vector<AliasSubject> work{ { place, "", exact, {}, place.empty() ? std::string() : place[0] } };
+    std::vector<AliasSubject> work{ { place, "", exact, {}, place.empty() ? std::string() : place[0], {}, place } };
     // `subject` stands for the root of `work[k]`. The rest of `work[k]`'s path is kept past an exact subject, and dropped
     // past a call's roots, which stand for anything inside them.
     // A place reached two ways is inside every loop's element either way says it is in: each is true of the one place.
+    // `deep` is the place with `#p` where a step entered a payload of what it stood at (notePlaceWritten): a binding of
+    // `match (o)` is `o.#p`, inside `o`'s payload, where a `foreach (ref …)` binding is the element itself. A place reached
+    // two ways keeps the deeper, since a `match` records its subject's own subjects too, flattened.
     auto add = [&](std::vector<std::string> p, bool subjectExact, size_t k, const std::string& step,
-                   const std::set<std::string>& loops) {
+                   const std::set<std::string>& loops, bool payload = false) {
         const AliasSubject from = work[k];   // `work` grows below
-        if (subjectExact) p.insert(p.end(), from.place.begin() + 1, from.place.end());
+        std::vector<std::string> deep = p;
+        if (payload) deep.push_back("#p");
+        if (subjectExact) {
+            p.insert(p.end(), from.place.begin() + 1, from.place.end());
+            deep.insert(deep.end(), from.deep.begin() + 1, from.deep.end());
+        }
         std::set<std::string> in = from.loops;
         in.insert(loops.begin(), loops.end());
-        for (AliasSubject& w : work) if (w.place == p) { w.loops.insert(in.begin(), in.end()); return; }
-        work.push_back({ p, from.how.empty() ? step : from.how + ", " + step, subjectExact && from.exact, in, from.from });
+        std::set<std::string> via = from.via;
+        via.insert(from.place[0]);
+        auto depth = [](const std::vector<std::string>& d) { return std::count(d.begin(), d.end(), std::string("#p")); };
+        for (AliasSubject& w : work)
+            if (w.place == p) {
+                w.loops.insert(in.begin(), in.end());
+                w.via.insert(via.begin(), via.end());
+                if (depth(deep) > depth(w.deep)) w.deep = deep;
+                return;
+            }
+        work.push_back({ p, from.how.empty() ? step : from.how + ", " + step, subjectExact && from.exact, in, from.from, via,
+                         deep });
     };
     for (size_t k = 0; k < work.size() && work.size() < 256; ++k) {
         if (work[k].place.empty()) continue;
@@ -40834,7 +40917,7 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
         for (auto& sc : _scopes)
             for (auto& pa : sc.payloadAliases)
                 if (pa.alias == root && !pa.subject.empty())
-                    add(pa.subject, pa.exact, k, "a payload of `" + placeText(pa.subject) + "`", pa.loops);
+                    add(pa.subject, pa.exact, k, "a payload of `" + placeText(pa.subject) + "`", pa.loops, true);
         auto op = _refBindingOperand.find(root);
         if (op != _refBindingOperand.end() && op->second && foreachElementBinding(root)) {
             std::vector<std::vector<std::string>> ops;
@@ -40908,13 +40991,7 @@ bool CEmitter::elementStore(SharedExpression op, std::vector<std::vector<std::st
     if (!at) return false;
     // Where the code can name a field of the operand's type (its own methods, a `friend`), a write may reach the element
     // through that field, beside the element's own path: a view's as a container's.
-    {
-        auto ci = _classes.find(exprClass(at));
-        if (ci == _classes.end()) return false;
-        for (ClassInfo* c = &ci->second; c; c = c->base)
-            for (const FieldInfo& f : c->fields)
-                if (accessAllowed(c, f.visibility, f.name)) return false;
-    }
+    if (!_classes.count(exprClass(at)) || fieldsNameable(exprClass(at))) return false;
     std::vector<std::vector<std::string>> own;
     auto* id = dynamic_cast<IdentifierNode*>(at.get());
     const bool view = isViewCType(exprClass(at));
@@ -41848,14 +41925,50 @@ SharedExpression CEmitter::inlineViewBase(SharedExpression e)
     return viewed == own ? at : nullptr;
 }
 
+// A loop's or window's own places, `own`, are judged as the storage it views (writeHits: an element written in place leaves
+// it put) only when its operand is a chain of mints (std's, or a `@viewable` contract's) from a place reached through
+// names, fields and elements whose own path they are, or from a window's alias whose window's are. Anything else views
+// storage somewhere in its roots and is judged by plain overlap: through 0.9.1316 `foreach (ref int32 c in
+// xs.viewMut()[0].iterMut())` and `borrow this.list().viewMut() as w`, `list()` returning `this.items[0]`, held `[xs]` and
+// `[this]` as the buffer they view, and `xs[0] = mk()` or `this.items[0] = mk()` passed as an element written in place,
+// freeing the buffer the loop or window read (KR-672).
+bool CEmitter::ownPlacesExact(SharedExpression op, const std::vector<std::vector<std::string>>& own, int depth)
+{
+    SharedExpression at = op;
+    for (int k = 0; k < 32 && at; ++k) {
+        auto* inv = dynamic_cast<InvocationNode*>(at.get());
+        auto* ma = inv ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr;
+        if (!ma || !ma->expression || !ma->identifier || !ma->identifier->value) break;
+        if (invocationReturnsPlace(inv)) return false;   // a place it chooses, anywhere in its roots
+        auto ci = _classes.find(exprClass(ma->expression));
+        if (ci == _classes.end()) return false;
+        const MethodInfo* mi = findMethod(&ci->second, *ma->identifier->value, nullptr);
+        const bool nullary = !inv->args || inv->args->empty();
+        if (!(mi && mi->cName.compare(0, 5, "std__") == 0) && !(nullary && grantedMint(ci->second, *ma->identifier->value)))
+            return false;
+        at = ma->expression;
+    }
+    if (!at || !exactPlace(at.get())) return false;
+    if (auto* id = dynamic_cast<IdentifierNode*>(at.get()))
+        if (id->value && depth < 16) {
+            auto rv = _viewAliasRecv.find(*id->value);
+            if (rv != _viewAliasRecv.end() && frozenAliasRoot(*id->value)) return ownPlacesExact(rv->second, own, depth + 1);
+        }
+    std::vector<std::vector<std::string>> base;
+    elemPlaces(at, base);
+    return base == own;
+}
+
 // A place reached through names, fields and elements alone (either arm of a `?:` of such): its elemPlaces path is the
 // place itself. One a call hands back is given as the call's roots, whole, which the rest of a path may not be added to.
 bool CEmitter::exactPlace(ASTNode* n)
 {
     if (dynamic_cast<IdentifierNode*>(n) || dynamic_cast<ThisAccessNode*>(n)) return true;
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) return exactPlace(ma->expression.get());
-    if (auto* ea = dynamic_cast<ElementAccessNode*>(n))
+    if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+        if (elementAnywhere(ea)) return false;
         return ea->expression ? exactPlace(ea->expression.get()) : ea->identifier != nullptr;
+    }
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return exactPlace(t->LHS.get()) && exactPlace(t->RHS.get());
     return false;
 }

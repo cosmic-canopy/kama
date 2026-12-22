@@ -1,0 +1,1 @@
+`x` borrows the payload of `xs[…]`, which the write at line 15 replaced

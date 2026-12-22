@@ -5642,11 +5642,16 @@ private:
     // the storage itself rather than a call's roots, which stand for anything inside them; the `foreach (ref …)` bindings
     // it was reached through, whose loops a write through them never hits; and the root of the place it was reached from.
     struct AliasSubject { std::vector<std::string> place; std::string how; bool exact; std::set<std::string> loops;
-                          std::string from; };
+                          std::string from; std::set<std::string> via;   // `via`: every binding it was reached through
+                          std::vector<std::string> deep; };   // `place` with `#p` after each payload a step entered
     // The places a place stands at through `match` payload bindings (KR-645) and `foreach (ref …)` bindings, transitively,
     // the rest of its path kept past an exact one. `exact`: `place` is the place itself (exactPlace), not a call's roots.
     std::vector<AliasSubject> payloadSubjects(const std::vector<std::string>& place, bool exact = true);
-    static bool exactPlace(ASTNode* n);   // names, fields and elements alone: elemPlaces gives the place itself
+    bool exactPlace(ASTNode* n);   // names, fields and elements alone: elemPlaces gives the place itself
+    bool fieldsNameable(const std::string& cls);   // this code can name a field of `cls` (its own methods, a `friend`)
+    bool elementAnywhere(ElementAccessNode* ea);   // an `operator[]`'s element, somewhere in a type whose fields it can name
+    // A loop's or window's own places (`own`) are the storage it views exactly, its chain of mints from a place they are.
+    bool ownPlacesExact(SharedExpression op, const std::vector<std::vector<std::string>>& own, int depth = 0);
     SharedExpression inlineViewBase(SharedExpression e);   // the in-place storage a view reads, or null (KR-641)
     bool foreachElementBinding(const std::string& name) const;   // a live `foreach (ref …)` loop's binding
     bool elementStore(SharedExpression op, std::vector<std::vector<std::string>>& out);   // where `op[…]` is all of it

@@ -538,7 +538,10 @@ Four rules, and together they are what lets the paragraph above say "cannot dang
    mutable*: `borrow this.buf.view() as b { this.hits = this.hits + 1; … }` is legal, because two distinct
    fields cannot overlap in storage. Reads are untouched — a `const fn` call, an index, a `foreach` over the
    frozen host, and (under a view) an element written in place, which moves no buffer — `arr[0][1] = 5` inside a
-   window over `arr[0]`, or `arr[0].add(…)` under `borrow arr.view()`, whose buffer stays where it is. One storage takes one name: two <!-- xfail: borrow_place_overlap, borrow_place_nested_same, borrow_two_bindings_overlap, borrow_nested_same_place, foreach_ref_nested_same -->
+   window over `arr[0]`, or `arr[0].add(…)` under `borrow arr.view()`, whose buffer stays where it is — where the
+   window's or the loop's operand is named through names, fields and elements: one a call hands back views storage <!-- xfail: operand_call_roots -->
+   somewhere in the call's roots, so `borrow this.list().viewMut()` (`list()` returning `this.items[0]`) and
+   `foreach (ref int32 c in xs.viewMut()[0].iterMut())` refuse `this.items[0] = …` and `xs[0] = …`. One storage takes one name: two <!-- xfail: borrow_place_overlap, borrow_place_nested_same, borrow_two_bindings_overlap, borrow_nested_same_place, foreach_ref_nested_same -->
    bindings over one container, or a window inside a window over the same storage, are refused — `xs[0]` and
    `xs[1]` are disjoint only when the indices are, which nothing proves in general. A window reached THROUGH an <!-- test: borrow_nested_through_alias -->
    enclosing window's alias is not a second name: `borrow tx.conn().transaction() as inner` freezes `tx` for its <!-- xfail: borrow_nested_alias_frozen -->
@@ -8410,6 +8413,9 @@ and the caller derefs the place, so `g[i] = v`, `g[i] += 1`, `m[i][j] = v`, `m[i
 `ref g[i]` all work — the same place semantics as a built-in collection, now expressible in the
 language (so a `Vec`/matrix can be written *in* kama). The place is a **second-class borrow** of
 `self`: it is used transiently and cannot be stored (there is no `ref`-local/`ref`-field to hold it — GOALS 3e, no stored borrows: a place is used where it is produced),
+and where the code can name the type's fields (its own methods, a `friend`) it is somewhere in the receiver, which the <!-- xfail: own_index_element -->
+body may reach as `this.cells[i]` too: `match (this[0])` is in `this`, so `this.cells[0] = …` ends its payload bindings
+and is refused under a window over one or `this[0]`; outside the type `g[0]` stays an element, apart from `g[1]`, <!-- test: binding_write_ok -->
 and a `const` receiver indexes through the `const ref T operator[]` declared beside it (§ `const fn`). A type whose elements are read-only by construction — a
 read-only view over an `UnsafeConstPtr<T>` — declares that in the operator itself: **`const ref T
 operator[](isize i)`** returns a read-only place (§ `const fn`), so `cv[i].method()` reaches only `const fn`
@@ -8905,7 +8911,10 @@ that hands back a place (`h.junk()` in `match (h.get())`), and the outer subject
 turn (`o = …` in `match (i)` inside `case Box(inner: i)`), a place a call hands back from it included (`give o` in <!-- xfail: payload_through_call -->
 `match (v.items()[0])` inside `case Some(value: v)`, read first and then moved: <!-- test: payload_through_call_ok -->
 legal), and a call through a contract local is in the objects the local borrows (`h = …` in `match (pk.pick())` <!-- xfail: payload_through_call -->
-with `Picker pk = h`). A write after the alias's last use is legal. It counts on every path it may <!-- test: match_payload_place_read -->
+with `Picker pk = h`). A write through a binding is a write of what the binding stands for: `c = E::B(…)` under <!-- xfail: payload_write_through_binding -->
+`foreach (ref E c in xs)` writes an element of `xs`, ending a payload of `match (xs[0])`, and `v = E::B(…)` writes
+the payload a second binding of `v`'s subject is matched on; a write through the alias's own binding, or one of its
+payload's, ends nothing. A write after the alias's last use is legal. <!-- test: binding_write_ok --> It counts on every path it may <!-- test: match_payload_place_read -->
 have taken, and inside a loop a use anywhere in the loop is refused when the loop writes the subject, because <!-- xfail: match_alias_subject_write_branch, match_alias_subject_write_loop -->
 the next pass runs it after the write. Read what you need first, or `match` again. Writing THROUGH the alias,
 and writing a disjoint sibling field, stay legal. A `borrow` window over an alias views the payload as well, so the <!-- xfail: borrow_payload_subject_write -->

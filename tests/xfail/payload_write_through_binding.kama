@@ -1,0 +1,40 @@
+// A write through a binding writes what the binding stands for, and ends a payload binding matched on that (KR-670):
+// `c = E::B(…)` under `foreach (ref E c in xs)` writes an element of `xs`, and `v = E::B(…)` the payload a second binding
+// of `v`'s subject is matched on. Through 0.9.1316 only the written place's own path was judged, and `x` read the bytes
+// of the `B` the write put there as an array (ASan SEGV).
+import { std::collections::DynamicArray };
+type enum E { A(DynamicArray<int32> xs), B(int64 p, int64 q, int64 s) }
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+
+fn int32 throughLoopBinding() {
+    DynamicArray<E> xs = DynamicArray.empty();
+    xs.add(item: E::A(xs: mk()));
+    int32 r = 0;
+    foreach (ref E c in xs) {
+        match (xs[0]) {
+            case A(xs: x): { c = E::B(p: 4096, q: 50, s: 50); r = r + x[2]; }   // ERROR: `c` is an element of `xs`
+            case B(p: p, q: q, s: s): r = 1;
+        };
+    }
+    return r;
+}
+fn int32 throughSecondBinding() {
+    Optional<E> oo = Optional::Some(value: E::A(xs: mk()));
+    int32 r = 0;
+    match (oo) {
+        case Some(value: v): {
+            match (oo) {
+                case Some(value: w2): {
+                    match (w2) {
+                        case A(xs: x): { v = E::B(p: 4096, q: 50, s: 50); r = x[2]; }   // ERROR: `v` is what `w2` is
+                        case B(p: p, q: q, s: s): r = 1;
+                    };
+                }
+                case None: r = 1;
+            };
+        }
+        case None: r = 1;
+    };
+    return r;
+}
+fn uint8 main() { return cast<uint8>(throughLoopBinding() + throughSecondBinding()); }

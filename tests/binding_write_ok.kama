@@ -1,0 +1,100 @@
+// What KR-670, KR-671 and KR-672 leave legal. A write through a payload binding is in its payload and ends no binding
+// of what that payload is in, nor a second binding of the same payload; a type's own `operator[]` element is read and
+// written in its methods as before, and from outside the type `g[0]` is still an element apart from the rest; a loop or
+// window over a place named through names, fields and elements still lets an element of that place be written in place.
+import { std::collections::DynamicArray };
+type enum E { A(DynamicArray<int32> xs), B(int64 p, int64 q, int64 s) }
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+
+fn int32 nested() {
+    Optional<E> oo = Optional::Some(value: E::A(xs: mk()));
+    int32 r = 0;
+    match (oo) {
+        case Some(value: v): {
+            match (v) { case A(xs: x): { x.add(item: 1); x[0] = 2; } case B(p: p, q: q, s: s): r = 100; };
+            match (v) { case A(xs: y): r = r + y[0] + cast<int32>(y.length()); case B(p: p, q: q, s: s): r = 100; };
+            v = E::B(p: 1, q: 2, s: 3);
+            match (v) { case A(xs: y): r = 100; case B(p: p, q: q, s: s): r = r + cast<int32>(q); };
+        }
+        case None: r = 100;
+    };
+    return r;   // 2 + 65 + 2
+}
+fn int32 elements() {
+    DynamicArray<Optional<E>> xs = DynamicArray.empty();
+    xs.add(item: Optional::Some(value: E::A(xs: mk())));
+    int32 r = 0;
+    foreach (ref Optional<E> c in xs) {
+        match (c) {
+            case Some(value: v): {
+                match (v) { case A(xs: x): x[1] = 7; case B(p: p, q: q, s: s): r = 100; };
+                v = E::B(p: 0, q: 3, s: 0);
+            }
+            case None: r = 100;
+        };
+        match (c) {
+            case Some(value: v): { match (v) { case B(p: p, q: q, s: s): r = r + cast<int32>(q); case A(xs: x): r = 100; }; }
+            case None: r = 100;
+        };
+    }
+    return r;   // 3
+}
+fn int32 secondBinding() {
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: mk());
+    int32 r = 0;
+    match (o1) {
+        case Some(value: v): {
+            match (o1) { case Some(value: u): { for (int32 i = 0; i < 200; i++) { u.add(item: 1); } } case None: r = 100; };
+            r = v[2] + cast<int32>(v.length()) - 264;   // `u` and `v` are one slot: `v` reads the grown array
+        }
+        case None: r = 100;
+    };
+    return r;   // 42
+}
+type resource G {
+    DynamicArray<Optional<DynamicArray<int32>>> items;
+    public ctor make() {
+        this.items = DynamicArray.empty();
+        this.items.add(item: Optional::Some(value: mk()));
+        this.items.add(item: Optional::None);
+    }
+    public ref Optional<DynamicArray<int32>> operator[](int32 i) { return this.items[i]; }
+    public fn int32 run() {
+        int32 r = 0;
+        match (this[0]) {
+            case Some(value: v): { v[0] = 1; r = v[2] + cast<int32>(this.items.length()) + v[0]; }
+            case None: r = 100;
+        };
+        this[1] = Optional::Some(value: mk());
+        match (this[1]) { case Some(value: v): r = r - v[0] + 40; case None: r = 100; };
+        return r;   // 42 + 2 + 1
+    }
+}
+fn int32 ownIndex() {
+    G g = G.make();
+    int32 r = g.run();
+    int32 s = 0;
+    match (g[0]) { case Some(value: v): { borrow v.view() as w { s = w[2]; } } case None: s = 100; };
+    return r + s;   // 45 + 42
+}
+fn int32 operands(ref DynamicArray<DynamicArray<int32>> xs) {
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> c in xs) { c[0] = 1; xs[0][1] = 2; r = r + c[0] + c[1]; }
+    foreach (ref int32 c in xs[0].iterMut()) { xs[0][1] = 3; }
+    borrow xs.viewMut() as w {
+        xs[0][2] = 5;
+        foreach (ref DynamicArray<int32> d in w.iterMut()) { xs[0][3] = 7; d[4] = 1; }
+    }
+    borrow xs[0].viewMut() as v { xs[0][5] = 9; r = r + v[5]; }
+    return r;   // 1 + 2 + 9
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty();
+    xs.add(item: mk());
+    if (nested() != 69) { return 1; }
+    if (elements() != 3) { return 2; }
+    if (secondBinding() != 42) { return 5; }
+    if (ownIndex() != 87) { return 3; }
+    if (operands(xs: ref xs) != 12) { return 4; }
+    return 42;
+}

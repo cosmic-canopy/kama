@@ -1,0 +1,101 @@
+// An element a type's `operator[]` hands back is somewhere in the receiver where the code can name the type's fields:
+// in its own methods and in a `friend`, `this[0]` is reached as `this.items[0]` too (KR-671). Through 0.9.1316 it stood
+// at `this[…]`, apart from `this.items[0]`, and a window over its payload, the payload binding itself and a view argument
+// beside a write of `this.items` each read what the write freed (ASan heap-use-after-free, a panic for the binding).
+// Every step past such an element is in the receiver whole too: `this[0][1]`, `this[0].inner`, `o[0][1]` of another
+// instance, and `ref this[0][1]` handed beside `ref this.items`.
+import { std::collections::DynamicArray, std::collections::ConstView };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn int32 sum(ConstView<int32> v, int32 k) { int32 s = k; foreach (int32 x in v) { s = s + x; } return s; }
+fn int32 wipe(ref DynamicArray<Optional<DynamicArray<int32>>> d) { d[0] = Optional::None; return 0; }
+
+type resource G {
+    friend poke[items];
+    DynamicArray<Optional<DynamicArray<int32>>> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: Optional::Some(value: mk())); }
+    public ref Optional<DynamicArray<int32>> operator[](int32 i) { return this.items[i]; }
+    public fn int32 window() {
+        int32 r = 0;
+        match (this[0]) {
+            case Some(value: v): { borrow v.view() as w { this.items[0] = Optional::None; r = w[2]; } }   // ERROR: in `this`
+            case None: r = 1;
+        };
+        return r;
+    }
+    public fn int32 binding() {
+        int32 r = 0;
+        match (this[0]) { case Some(value: v): { this.items[0] = Optional::None; r = v[2]; } case None: r = 1; };   // ERROR
+        return r;
+    }
+    public fn int32 argument() {
+        int32 r = 0;
+        match (this[0]) { case Some(value: v): r = sum(v: v.view(), k: wipe(d: ref this.items)); case None: r = 1; };   // ERROR
+        return r;
+    }
+}
+fn int32 poke(ref G g) {
+    int32 r = 0;
+    match (g[0]) {
+        case Some(value: v): { borrow v.view() as w { g.items[0] = Optional::None; r = w[2]; } }   // ERROR: a `friend`
+        case None: r = 1;
+    };
+    return r;
+}
+type resource H {
+    DynamicArray<DynamicArray<int32>> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: mk()); }
+    public ref DynamicArray<int32> operator[](int32 i) { return this.items[i]; }
+    public fn int32 run() {
+        int32 r = 0;
+        borrow this[0].view() as w { this.items[0] = mk(); r = w[2]; }   // ERROR: `this[0]` is somewhere in `this`
+        return r;
+    }
+}
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn int32 two(ref DynamicArray<int32> a, ref DynamicArray<DynamicArray<DynamicArray<int32>>> b) { b[0] = mk2(); return a[2]; }
+type resource K {
+    DynamicArray<DynamicArray<DynamicArray<int32>>> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: mk2()); }
+    public ref DynamicArray<DynamicArray<int32>> operator[](int32 i) { return this.items[i]; }
+    public fn int32 twice() {
+        int32 r = 0;
+        borrow this[0][1].view() as w { this.items[0] = mk2(); r = w[2]; }   // ERROR: `this[0][1]` is in `this`
+        return r;
+    }
+    public fn int32 other(ref K o) {
+        int32 r = 0;
+        borrow o[0][1].view() as w { o.items[0] = mk2(); r = w[2]; }   // ERROR: in `o`
+        return r;
+    }
+    public fn int32 refs() { return two(a: ref this[0][1], b: ref this.items); }   // ERROR: `this[0][1]` is in `this.items`
+}
+type resource Bag {
+    friend L[inner]; friend pokeBag[inner];
+    DynamicArray<int32> inner;
+    public ctor make() { this.inner = mk(); }
+}
+type resource L {
+    friend pokeBag[items];
+    DynamicArray<Bag> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: Bag.make()); }
+    public ref Bag operator[](int32 i) { return this.items[i]; }
+    public fn int32 field() {
+        int32 r = 0;
+        borrow this[0].inner.view() as w { this.items[0] = Bag.make(); r = w[2]; }   // ERROR: `this[0].inner` is in `this`
+        return r;
+    }
+}
+fn int32 pokeBag(ref L l) {
+    int32 r = 0;
+    borrow l[0].inner.view() as w { l.items[0] = Bag.make(); r = w[2]; }   // ERROR: a `friend`
+    return r;
+}
+fn uint8 main() {
+    G g = G.make();
+    H h = H.make();
+    K k = K.make();
+    K o = K.make();
+    L l = L.make();
+    return cast<uint8>(g.window() + g.binding() + g.argument() + poke(g: ref g) + h.run() + k.twice() + k.other(o: ref o)
+                       + k.refs() + l.field() + pokeBag(l: ref l));
+}

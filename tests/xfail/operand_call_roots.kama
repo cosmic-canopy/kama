@@ -1,0 +1,35 @@
+// A loop or a window whose operand a call hands back views storage somewhere in the call's roots, not those roots'
+// own buffer (KR-672): `xs.viewMut()[0].iterMut()` iterates the buffer `xs[0]` owns, and `this.list().viewMut()`, with
+// `list()` returning `this.items[0]`, views that one's. Through 0.9.1316 each held its roots as the buffer it viewed, and
+// `xs[0] = mk()` or `this.items[0] = mk()` passed as an element written in place, freeing what the loop or window read
+// (ASan heap-use-after-free).
+import { std::collections::DynamicArray };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+
+fn int32 loopOverElementOfView(ref DynamicArray<DynamicArray<int32>> xs) {
+    int32 r = 0;
+    foreach (ref int32 c in xs.viewMut()[0].iterMut()) { xs[0] = mk(); r = r + c; }   // ERROR: the loop reads `xs[0]`'s
+    return r;
+}
+type resource H {
+    friend poke[items];
+    DynamicArray<DynamicArray<int32>> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: mk()); }
+    public fn ref DynamicArray<int32> list() { return this.items[0]; }
+    public fn int32 window() {
+        int32 r = 0;
+        borrow this.list().viewMut() as w { this.items[0] = mk(); r = w[2]; }   // ERROR: `w` views `this.items[0]`'s
+        return r;
+    }
+}
+fn int32 poke(ref H h) {
+    int32 r = 0;
+    foreach (ref int32 c in h.list().iterMut()) { h.items[0] = mk(); r = r + c; }   // ERROR: through a `friend`
+    return r;
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty();
+    xs.add(item: mk());
+    H h = H.make();
+    return cast<uint8>(loopOverElementOfView(xs: ref xs) + h.window() + poke(h: ref h));
+}

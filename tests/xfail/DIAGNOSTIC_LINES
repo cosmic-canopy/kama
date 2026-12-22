@@ -1584,6 +1584,7 @@ op_literal_oob	op_literal_oob.kama:1:36
 op_mixed_sign	op_mixed_sign.kama:1:52
 op_mixed_width	op_mixed_width.kama:1:51
 op_shift_float	op_shift_float.kama:5:14 op_shift_float.kama:6:14 op_shift_float.kama:7:16 op_shift_float.kama:8:4
+operand_call_roots	operand_call_roots.kama:11:57 operand_call_roots.kama:21:44 operand_call_roots.kama:27:50
 operator_arity	operator_arity.kama:5:4
 operator_cmp_declared	operator_cmp_declared.kama:14:8 operator_cmp_declared.kama:9:4
 operator_compound_result_type	operator_compound_result_type.kama:14:4 operator_compound_result_type.kama:16:4
@@ -1644,6 +1645,7 @@ override_label_mismatch	override_label_mismatch.kama:10:0
 override_nonvirtual	override_nonvirtual.kama:9:0
 override_param_mismatch	override_param_mismatch.kama:11:0
 override_return_mismatch	override_return_mismatch.kama:15:0
+own_index_element	own_index_element.kama:20:58 own_index_element.kama:27:85 own_index_element.kama:32:51 own_index_element.kama:39:54 own_index_element.kama:50:37 own_index_element.kama:62:40 own_index_element.kama:67:37 own_index_element.kama:70:36 own_index_element.kama:84:43 own_index_element.kama:90:36
 owned_contract_string_bare	owned_contract_string_bare.kama:7:4
 owned_iface_nonimpl	owned_iface_nonimpl.kama:7:4
 owned_inline_elem_arm_move	owned_inline_elem_arm_move.kama:15:4
@@ -1733,6 +1735,7 @@ parser_stack_depth	parser_stack_depth.kama:27:50
 payload_call_rooted_window	payload_call_rooted_window.kama:15:76 payload_call_rooted_window.kama:21:76 payload_call_rooted_window.kama:30:89 payload_call_rooted_window.kama:43:81 payload_call_rooted_window.kama:53:89 payload_call_rooted_window.kama:65:89
 payload_call_subject_held	payload_call_subject_held.kama:26:79 payload_call_subject_held.kama:31:57 payload_call_subject_held.kama:36:72 payload_call_subject_held.kama:41:59 payload_call_subject_held.kama:48:85 payload_call_subject_held.kama:57:80
 payload_through_call	payload_through_call.kama:25:67 payload_through_call.kama:45:53 payload_through_call.kama:54:61 payload_through_call.kama:56:68 payload_through_call.kama:65:69
+payload_write_through_binding	payload_write_through_binding.kama:15:70 payload_write_through_binding.kama:29:78
 pin_conformance_concrete	pin_conformance_concrete.kama:7:29
 pin_keyword_typo	pin_keyword_typo.kama:3:26
 pin_not_first	pin_not_first.kama:3:0
