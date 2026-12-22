@@ -1,9 +1,9 @@
 // KR-531: what a copy out of a `const` place may still do. A handle read through a `const` place goes into a `const`
 // local or a `const` parameter; a `const fn` hands it back read-only, as its return type says, and its `Mut` twin hands
-// a mutable receiver the writable one (KR-532's R4). A value holding a handle goes back out of the `const fn` whose
-// `this` it came through, and its caller holds it as `const` as the receiver it called it on: a mutable receiver gets an
-// ordinary one from the same `const fn`, and from std's `const` accessors. A `Locked` copies freely (each write is made
-// under its lock), and so does a `Shared<immutable T>` (nothing writes it). The refusals are xfail/const_copy_*. Returns 42.
+// a mutable receiver the writable one (KR-532's R4). A value holding a handle is the same since point b: read through a
+// `const` place it holds read-only handles, so a `const fn` declares that, beside a writable twin; and std's `const`
+// accessors hand a mutable receiver ordinary ones. A `Locked` copies freely (each write is made under its lock), and so
+// does a `Shared<immutable T>` (nothing writes it). The refusals are xfail/const_copy_*. Returns 42.
 import { std::collections::DynamicArray, std::collections::Map, std::concurrent::Locked, std::memory::sameObject };
 type resource Leaf {
     int32 n;
@@ -23,7 +23,8 @@ type resource Holder {
     }
     public const fn Shared<const Leaf> handle() { return this.leaf; }                // handed back through `this`
     public fn Shared<Leaf> handleMut() { return this.leaf; }                         // ...and its writable twin
-    public const fn Optional<Shared<Leaf>> maybe() { return copy this.opt; }        // a value holding a handle
+    public const fn Optional<Shared<const Leaf>> maybe() { return copy this.opt; }  // a value holding a handle
+    public fn Optional<Shared<Leaf>> maybeMut() { return copy this.opt; }           // ...and its writable twin
     public const fn int32 look() {
         const Shared<Leaf> mine = this.leaf;                                          // a `const` local
         int32 t = mine.get() + read(s: this.leaf);                                    // a `const` parameter
@@ -39,7 +40,7 @@ fn uint8 main() {
     Holder h = Holder.make();
     Shared<Leaf> w = h.handleMut(); w.bump();                    // a mutable receiver: the writable twin
     if (h.handle().get() != 1) { return 1; }                     // the read-only one reads
-    match (h.maybe()) { case Some(value: s): { s.bump(); } case None: { } };
+    match (h.maybeMut()) { case Some(value: s): { s.bump(); } case None: { } };
     Map<int32, Shared<Leaf>> m = Map.empty(); m.put(key: 1, value: copy w);
     match (m.get(key: 1)) { case Some(value: s): { s.bump(); } case None: { } };   // `Map.get` on a mutable map
     DynamicArray<Shared<Leaf>> xs = DynamicArray.empty(); xs.add(item: copy w);

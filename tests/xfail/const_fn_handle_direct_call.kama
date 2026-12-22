@@ -1,4 +1,4 @@
-// KR-542, closed by KR-532's R3 and R4: what a `const fn` hands back through `this` is a read-only handle, so a call
+// Closed by KR-532's R3 and R4: what a `const fn` hands back through `this` is a read-only handle, so a call
 // made directly on it that is not `const` is refused by its type, as on any read-only handle: through a `const` holder,
 // a `const` handle to the holder, and a holder held mutably alike.
 import { std::memory::Shared };

@@ -7533,14 +7533,24 @@ read-only arm. So a copy of it is a `Shared<const Leaf>`, kept, passed and hande
 wants a `Shared<Leaf>` is refused, since nothing widens a read-only handle. A `const` binding of the plain type reads its <!-- xfail: const_handle_read_through -->
 handle so, and takes it: `const Shared<Leaf> mine = this.leaf;`.
 
-What has no read-only form is judged by its type instead, through its fields, variants and type arguments: a value that
-holds a handle inside it (an `Optional<Shared<Leaf>>`, a list of handles, a type with a `Shared` field) and a writable
-view. A `Locked<T>` (each write is made under its lock), a `Shared<immutable T>` and a plain value copy freely. Such a
-copy may initialize a `const` local or a `const` by-value parameter, and go nowhere else: not a plain local, <!-- xfail: const_copy_const_local, const_copy_element, const_copy_argument -->
+**A generic type that holds handles has a read-only form too,** `const` at every handle it holds by value: read through a
+`const` place, a `DynamicArray<Shared<Leaf>>` is a `DynamicArray<Shared<const Leaf>>` and an `Optional<Shared<Leaf>>` an <!-- test: const_generic_form_ok -->
+`Optional<Shared<const Leaf>>`. So what comes out of it is read-only: an element, a by-value `foreach` binding, an
+iterator's `next()`, a window and what it lends, `Map.get()`, a generic holder's `const fn T get()`. It is kept as that
+type, and a destination that wants the plain one is refused: `DynamicArray<Shared<Leaf>> mine = copy xs;` from a `const <!-- xfail: const_generic_form_launder, const_copy_foreach -->
+ref` list. A `const` binding of the plain type reads it so, and takes it: a `const ref DynamicArray<Shared<Leaf>>`
+parameter takes a list of read-only handles, and a `foreach (const ref …)` binds either. What a read-only handle points at
+is read through it, so `Shared<const Box<Shared<Leaf>>>` reaches a `Box<Shared<const Leaf>>`. A type whose bounds its
+read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) has none.
+
+What has no read-only form is judged by its type instead, through its fields, variants and type arguments: a type with
+a `Shared` field, a generic type whose bounds rule a form out, and a writable view. A `Locked<T>` (each write is made under
+its lock), a `Shared<immutable T>` and a plain value copy freely. Such a copy may initialize a `const` local or a `const`
+by-value parameter, and go nowhere else: not a plain local, <!-- xfail: const_copy_const_local, const_copy_element, const_copy_argument -->
 a field or an element, an argument to a parameter that is not `const`, an operator's operand or index that is not <!-- xfail: const_copy_operand -->
 `const`, or the `return` of a function that read it <!-- xfail: const_copy_return, const_copy_payload_field -->
 through a `const` parameter. A variant built around it and a value-producing `match` are judged where their whole
-value goes. A by-value `foreach` over a `const` place copies each element, so it borrows them instead: <!-- xfail: const_copy_foreach -->
+value goes. A by-value `foreach` over a `const` place of one copies each element, so it borrows them instead:
 `foreach (const ref T x in …)`. `sameObject` takes `const` handles, so it compares them too.
 
 **What a `const fn` hands back is what its return type says.** A handle it reads through `this` is read-only, so a
@@ -7550,12 +7560,15 @@ returns it. The writable accessor is its `Mut` twin, a `fn` that is not `const`:
 caller holds it writable, `const` or not. A call made directly on what a `const fn` handed back is checked by that
 type, as on any handle. <!-- xfail: const_fn_handle_direct_call -->
 
-A result that is a generic's own type parameter (`const fn T get()`) or holds a handle inside it (`Optional<Shared<Leaf>>`)
-is judged as a copy out of the receiver it was called on — Rust's `get(&self) -> &V`. Called on a `const` place, it <!-- xfail: const_copy_const_fn_result, const_copy_map_get -->
-is judged as a copy out of that place, and a `match` over it binds a handle `const`. Called on a mutable receiver, the
-same call hands back an ordinary value. So inside such a `const fn`, a `return` read through `this` is accepted, since
-the caller judges it, as long as the return type shows the handle: boxed into an `Owned<Error>`, it would reach a <!-- xfail: const_copy_boxed_return -->
-caller that cannot see it.
+A result that holds handles is the same: read through `this`, an `Optional<Shared<Leaf>>` holds read-only handles, so <!-- xfail: const_copy_const_fn_result -->
+its `const fn` declares `Optional<Shared<const Leaf>>`, beside a `Mut` twin, and boxing it into an `Owned<Error>` whose
+variant holds writable ones is refused. A generic type's member called through a `const` place or a read-only handle <!-- xfail: const_copy_boxed_return -->
+hands back its read-only form's result: on a `const ref Map<int32, Shared<Leaf>>`, `get()` is an <!-- xfail: const_copy_map_get -->
+`Optional<Shared<const Leaf>>`. What goes in is the plain form's to say: a by-value parameter keeps the type its plain <!-- test: const_form_param_control -->
+form declares, since the object may pass what it is handed on to something that writes, and a `ref` one, which goes <!-- xfail: const_form_param_plain, const_form_param_plain_handle -->
+both ways, is refused. Inside a generic's body, a value of its own type parameter (`const fn T get()`'s `T`) keeps its <!-- xfail: const_form_param_ref -->
+plain type, and is judged as a copy out of the receiver it was read through — Rust's `get(&self) -> &V` — until
+KR-532's point h types it.
 
 ```kama fragment
 type resource Holder {

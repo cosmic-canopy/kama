@@ -429,11 +429,11 @@ const_contract_param_impl_drops	const_contract_param_impl_drops.kama:15:0
 const_contract_param_override_drops	const_contract_param_override_drops.kama:21:0
 const_contract_recv	const_contract_recv.kama:11:38
 const_copy_argument	const_copy_argument.kama:13:36
-const_copy_boxed_return	const_copy_boxed_return.kama:17:43
+const_copy_boxed_return	const_copy_boxed_return.kama:17:50
 const_copy_const_fn_result	const_copy_const_fn_result.kama:15:36
 const_copy_const_local	const_copy_const_local.kama:9:64
 const_copy_element	const_copy_element.kama:9:57
-const_copy_foreach	const_copy_foreach.kama:10:57
+const_copy_foreach	const_copy_foreach.kama:11:57
 const_copy_local	const_copy_local.kama:12:36
 const_copy_map_get	const_copy_map_get.kama:11:51
 const_copy_operand	const_copy_operand.kama:25:57 const_copy_operand.kama:26:59 const_copy_operand.kama:27:45
@@ -458,6 +458,10 @@ const_field_write_through	const_field_write_through.kama:29:29
 const_fn_handle_direct_call	const_fn_handle_direct_call.kama:17:29 const_fn_handle_direct_call.kama:18:37 const_fn_handle_direct_call.kama:19:23
 const_fn_result_spelled	const_fn_result_spelled.kama:19:44 const_fn_result_spelled.kama:20:42 const_fn_result_spelled.kama:21:35 const_fn_result_spelled.kama:22:48
 const_fnptr_bind_writing_method	const_fnptr_bind_writing_method.kama:13:4
+const_form_param_plain	const_form_param_plain.kama:21:72
+const_form_param_plain_handle	const_form_param_plain_handle.kama:21:76
+const_form_param_ref	const_form_param_ref.kama:15:86
+const_generic_form_launder	const_generic_form_launder.kama:15:54 const_generic_form_launder.kama:16:51 const_generic_form_launder.kama:17:43 const_generic_form_launder.kama:18:45
 const_generic_qualified_private_local	main.kama:4:29 main.kama:4:4
 const_give	const_give.kama:7:4
 const_handle_bind_plain	const_handle_bind_plain.kama:10:36 const_handle_bind_plain.kama:11:36

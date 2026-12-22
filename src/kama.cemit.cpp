@@ -3329,14 +3329,18 @@ bool CEmitter::constNarrows(const std::string& dst, const std::string& src)
     return added;
 }
 
-// ...and the reverse refused wherever a value goes: a read-only handle does not widen, by any sink or hand-off.
+// ...and the reverse refused wherever a value goes: a read-only handle does not widen, by any sink or hand-off, and
+// neither does a value read as its read-only form through a `const` place (point b: `DynamicArray<Shared<const Pane>>`).
 bool CEmitter::rejectConstWiden(const std::string& dst, const std::string& src, const char* what, int line)
 {
-    if (!constNarrows(src, dst)) return false;
-    unsupported((std::string(what) + " expects a `" + demangleForDisplay(dst) + "`, and a `" + demangleForDisplay(src)
-                 + "` is read-only: what it points at is read through it and never written, and nothing widens it. "
-                   "Take the writable handle where it was made, or declare this one `" + demangleForDisplay(src)
-                 + "` too").c_str(), line);
+    const bool handle = constNarrows(src, dst);
+    if (!handle && !(src != dst && hasConstMark(src) && allConst(dst) == src)) return false;
+    unsupported((std::string(what) + " expects " + aOrAn(demangleForDisplay(dst)) + ", and " + aOrAn(demangleForDisplay(src))
+                 + (handle ? " is read-only: what it points at is read through it and never written, and nothing widens it. "
+                             "Take the writable handle where it was made, or declare this one `"
+                           : " holds read-only handles: what they point at is read through them and never written, and "
+                             "nothing widens them. Take the value where it is held mutably, or declare this one `")
+                 + demangleForDisplay(src) + "` too").c_str(), line);
     return true;
 }
 
@@ -3355,6 +3359,9 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
     if (!src.empty() && !dstCType.empty()) {
         if (constNarrows(dstCType, src)) return;                  // KR-532's A: a handle narrows to its read-only form
         if (_constSink && constNarrows(src, dstCType)) return;    // ...and a `const` binding of the plain type reads it so
+        // ...and so, through what it holds by value (point b): a `const ref DynamicArray<Shared<Pane>>` reads its handles
+        // read-only, so it takes the list read through a `const` place, and a list of read-only handles.
+        if (_constSink && src != dstCType && allConst(src) == allConst(dstCType)) return;
         if (rejectConstWiden(dstCType, src, what, line)) return;  // ...and never back
         if (constViewOf(dstCType, src)) return;
         if (constViewOf(src, dstCType)) {
@@ -20165,7 +20172,8 @@ bool CEmitter::foldLayout(SizeofNode* s, int64_t& out, std::string* why)
 void CEmitter::noteBakedLayout(SharedIdentifier t, int64_t size, int64_t align, const std::string& arch, int srcLine)
 {
     const std::string ct = cType(t);
-    if (ct.empty() || !_bakedLayouts.insert(ct).second) return;
+    // ...its C name as emitted: a read-only form's is its plain instance's (KR-532), which its bodies bake too.
+    if (ct.empty() || !_bakedLayouts.insert(eraseConstMark(ct)).second) return;
     const std::string n = std::to_string(size), a = std::to_string(align);
     std::string at;
     // A collection pass has no diagnostic file, but the namespace context still names the file being folded.
@@ -23364,29 +23372,79 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     registerReadOnlyForm(tmpl, mangled, concrete);
 }
 
-// R3 (KR-532's step 2): a handle read through a `const` place has the read-only form of its type, so the form exists
-// beside every plain instance of a handle that can be copied out of such a place. An `Owned` cannot leave one (finding 9),
-// and over an immutable value a `Shared` is read-only already (readOnlyByClause). A read-only handle over a contract is
-// not built yet, and is left to the copy rule.
+// R3 (KR-532's step 2): a value read through a `const` place has the read-only form of its type, so the form exists
+// beside every plain instance that holds a handle which can be copied out of such a place: the handle itself, and (point
+// b) every generic type that holds one by value, `DynamicArray<Shared<Pane>>` beside `DynamicArray<Shared<const Pane>>`.
 void CEmitter::registerReadOnlyForm(const std::string& tmpl, const std::string& mangled,
                                     const std::vector<SharedIdentifier>& concrete)
 {
     if (_probingTemplate || hasConstMark(mangled) || _constFormOf.count(mangled)) return;
-    auto c = _classes.find(mangled);
-    auto ps = _genericTypeParams.find(tmpl);
-    if (c == _classes.end() || !c->second.copyable || ps == _genericTypeParams.end()) return;
     std::vector<SharedIdentifier> form(concrete);
-    bool any = false;
-    for (size_t i = 0; i < form.size(); ++i) {
-        if (!form[i] || !handleParam(tmpl, i) || isConstTypeArg(form[i])) continue;
-        if (isInterface(cType(form[i]))) return;
-        if (readOnlyByClause(tmpl, i, ps->second, concrete)) continue;
-        form[i] = constArgOf(form[i]);
-        any = true;
-    }
-    if (!any) return;
+    if (!readOnlyFormArgs(tmpl, mangled, form)) return;
     _constFormOf[mangled] = instanceOf(tmpl, form);
     registerGenericTypeInst(tmpl, std::make_shared<IdentifierList>(form.begin(), form.end()));
+}
+
+// The arguments of `mangled`'s read-only form, rewritten in place; false when it has none. A handle adds `const` at the
+// parameter it marks when it can be copied out of a `const` place: an `Owned` cannot (finding 9), over an immutable value a
+// `Shared` is read-only already (readOnlyByClause), and a read-only handle over a contract is not built yet. Any other
+// generic type holds its arguments by value, and takes each one's own form (point b); a raw pointer's argument stays.
+bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mangled, std::vector<SharedIdentifier>& form)
+{
+    auto c = _classes.find(mangled);
+    auto ps = _genericTypeParams.find(tmpl);
+    if (c == _classes.end() || ps == _genericTypeParams.end()) return false;
+    const std::vector<SharedIdentifier> concrete(form);
+    bool any = false;
+    if (!_handleParams.count(tmpl)) {
+        for (auto& a : form) { SharedIdentifier f = constFormType(a); any = any || f != a; a = f; }
+    } else {
+        if (!c->second.copyable) return false;
+        for (size_t i = 0; i < form.size(); ++i) {
+            if (!form[i] || !handleParam(tmpl, i) || isConstTypeArg(form[i])) continue;
+            if (isInterface(cType(form[i]))) return false;
+            if (readOnlyByClause(tmpl, i, ps->second, concrete)) continue;
+            form[i] = constArgOf(form[i]);
+            any = true;
+        }
+    }
+    if (!any) return false;
+    // ...and a form exists only where it is a type: its arguments meet the template's bounds. One that writes through its
+    // `T` (`T: DerefMut<Leaf>`, a sink of `T`) has none, and the copy rule judges its value read through `const` (R6).
+    auto bounds = _genericTypeBounds.find(tmpl);
+    if (bounds == _genericTypeBounds.end() || !bounds->second) return true;
+    const std::vector<std::string>& params = ps->second;
+    std::map<std::string, SharedIdentifier> bind;
+    for (size_t i = 0; i < params.size() && i < form.size(); ++i) bind[params[i]] = form[i];
+    bool met = true;
+    ++_silentBounds;   // asked, not reported: the plain instance met its bounds, and its form is no use's mistake
+    for (size_t i = 0; met && i < params.size() && i < bounds->second->size() && i < form.size(); ++i)
+        met = checkBounds(params[i], form[i], (*bounds->second)[i], 0, tmpl, bind);
+    --_silentBounds;
+    return met;
+}
+
+// A type argument's read-only form (point b): the instance it names, with readOnlyFormArgs' arguments, or itself.
+SharedIdentifier CEmitter::constFormType(SharedIdentifier t)
+{
+    if (!t || isConstTypeArg(t) || (!t->genericArg && (!t->genericArgs || t->genericArgs->empty()))) return t;
+    const std::string mangled = cType(t);
+    auto gi = _genericTypeInsts.find(mangled);
+    if (gi == _genericTypeInsts.end()) return t;
+    std::vector<SharedIdentifier> form(gi->second.typeArgs);
+    if (!readOnlyFormArgs(gi->second.templateKey, mangled, form)) return t;
+    // Spelled as the type was: a defaulted argument the type did not write (`DynamicArray<T>`'s allocator) is never one
+    // a form changes, and written out it no longer matches a parameter spelled without it (`const ref DynamicArray<T>`).
+    size_t n = form.size();
+    if (t->genericArgs && !t->genericArgs->empty() && t->genericArgs->size() < n) {
+        bool positional = true;
+        for (auto& a : *t->genericArgs) if (a && a->argName) positional = false;
+        if (positional) n = t->genericArgs->size();
+    }
+    auto c = std::make_shared<IdentifierNode>(*t);
+    c->genericArgs = std::make_shared<IdentifierList>(form.begin(), form.begin() + (std::ptrdiff_t)n);
+    c->genericArg = n == 0 ? SharedIdentifier() : form[0];
+    return c;
 }
 
 // A generic function's instance over a read-only form is a call of its instance over the plain types, whose name the
@@ -28515,7 +28573,9 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     // did the rest — `foreach (bool v in someInt32Array)` compiled to `bool v = __o.u.k_Some.k_value;`, so
     // every non-zero element silently became `true`. Skipped when actualElem could not be determined, so
     // an iterator shape this does not understand keeps working rather than becoming an error.
-    if (!actualElem.empty() && actualElem != elemTy) {
+    // A `const ref` binding reads what it is bound to read-only, so it takes an element in either form (point b).
+    if (!actualElem.empty() && actualElem != elemTy && !(fe->isConstRef && allConst(actualElem) == allConst(elemTy))) {
+        if (rejectConstWiden(elemTy, actualElem, "a `foreach` binding", fe->line)) { *_out << "\n"; return; }
         std::string msg = "foreach element type does not match what the iterator yields (binding is `"
                         + elemTy + "`, elements are `" + actualElem + "`)";
         unsupported(msg.c_str(), fe);
@@ -38425,7 +38485,10 @@ std::string CEmitter::derefTarget(const std::string& cls)
         MethodInfo* mi = findMethod(&it->second, member, &oc);
         if (!mi || !mi->returnType) return "";
         std::string t = cTypeInInstance(cls, mi->returnType);   // resolves `ref T` under a generic wrapper's subst
-        return isClass(t) ? t : "";
+        if (!isClass(t)) return "";
+        // Point b: what a read-only handle points at is read through `const`, so it reads as its read-only form, as a
+        // `const` place does (`Shared<const Box<Shared<Leaf>>>` reaches a `Box<Shared<const Leaf>>`).
+        return isReadOnlyHandle(cls) && !_r3Off ? allConst(t) : t;
     }
     return "";
 }
@@ -38468,6 +38531,57 @@ void CEmitter::rejectHandleOperand(const std::string& op, SharedExpression handl
     unsupported(("`" + op + "` on `" + h + "`, " + aOrAn(demangleForDisplay(cls)) + ": a handle forwards its methods to what "
                  "it holds, not its operators — write `" + h + (target ? ".derefMut()` to update" : ".deref()` for")
                  + " the object, as in `" + as + "`").c_str(), line);
+}
+
+// Is `cls` a read-only handle: one whose marked argument is `const` (`Shared<const Box<…>>`, not a `Shared<Box<…>>` whose
+// box merely holds read-only handles)?
+bool CEmitter::isReadOnlyHandle(const std::string& cls) const
+{
+    auto gi = _genericTypeInsts.find(cls);
+    if (gi == _genericTypeInsts.end()) return false;
+    for (size_t i = 0; i < gi->second.typeArgs.size(); ++i)
+        if (handleParam(gi->second.templateKey, i) && isConstTypeArg(gi->second.typeArgs[i])) return true;
+    return false;
+}
+
+// F (KR-532's step 2): read through a `const` place or a read-only handle, a generic type reads as its read-only form for
+// what comes OUT. What goes IN is the type the object was built as to say: built over writable handles, it may pass what
+// it is handed on to something that writes (a sink it holds). So a by-value parameter takes that type's parameter, and a
+// `ref` one, which goes both ways, is refused. An object built as the read-only form (`Bag<Shared<const Pane>>`) was not
+// adapted, and takes what its own type says.
+void CEmitter::rejectFormParams(const std::string& form, const MethodInfo* mi, InvocationNode* call, const std::string& method,
+                                SharedExpression receiver, bool viaDeref)
+{
+    auto gi = _genericTypeInsts.find(form);
+    if (!mi || !call->args || gi == _genericTypeInsts.end() || !hasConstMark(form) || _handleParams.count(gi->second.templateKey))
+        return;
+    std::string built;
+    {
+        ScopedBool off(_r3Off, true);
+        built = exprClass(receiver);
+        if (viaDeref) built = derefTarget(built);
+    }
+    if (built.empty() || built == form || !_classes.count(built)) return;
+    ClassInfo* bo = nullptr;
+    const MethodInfo* bmi = findMethod(&_classes[built], method, &bo);
+    if (!bmi) return;
+    for (auto& p : mi->params) {
+        if (p.isConst || p.isOut || !hasConstMark(p.className)) continue;
+        std::string plainParam;
+        for (auto& q : bmi->params) if (q.name == p.name) plainParam = q.className;
+        if (plainParam.empty() || plainParam == p.className) continue;
+        for (auto& a : *call->args) {
+            if (!a || !a->name || !a->name->value || *a->name->value != p.name) continue;
+            SharedExpression ae = a->expression;
+            if (auto* h = dynamic_cast<HandoffNode*>(ae.get())) ae = h->value;
+            if (p.byRef)
+                unsupported(("`" + method + "` takes `" + p.name + "` by `ref`, a place it both reads and writes, and through a "
+                             "`const` place the handles it holds are read-only going out and writable coming in: call it on "
+                             "the place held mutably").c_str(), call);
+            else
+                rejectClassIdentityMismatch(plainParam, ae, ("argument `" + p.name + "`").c_str(), call->line);
+        }
+    }
 }
 
 // The accessor an auto-deref through `cls` goes through for THIS receiver: `derefMut()` when the type
@@ -42794,6 +42908,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 // instead of emitting a bad reinterpreting cast.
                 // One sentence for one mistake: the identity check above has already named most of these.
                 if (isClass(p.className) && isClass(argCls) && argCls != p.className
+                    && !(p.isConst && allConst(argCls) == allConst(p.className))   // point b: one struct, read-only
                     && !isBaseOf(p.className, argCls) && _diagAttempts == argSaid)
                     unsupported(("cannot borrow a `" + demangleForDisplay(argCls) + "` as `ref "
                                  + demangleForDisplay(p.className) + "` — it is not that object"
@@ -43085,7 +43200,9 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             // for the call (HOLD), and its check is dropped.
             // A `fnptr`'s own name is no body's: through 0.9.1370 `F f = use; f(v: h.all(), o: copy h)` was reduced as a call
             // that reaches nothing, and `use` read the buffer `o.grow()` freed.
-            std::string named = isSimpleIdent(cName) && calleeKey == cName ? "/*kca:" + cName + "*/" : std::string();
+            // A read-only form's member is named as the C calls it, its plain twin (KR-532).
+            const std::string callee = eraseConstMark(cName);
+            std::string named = isSimpleIdent(callee) && calleeKey == cName ? "/*kca:" + callee + "*/" : std::string();
             // `op`: the operand, a parameter's position or -1 for the receiver. `holds`: KAMA_ACC_HOLDS, or KAMA_ACC_VIEW.
             enum { kHolds = 1, kView = 64 };
             struct CallAccess { AccessTarget t; std::string hlo, hlen, hcls; bool modify; int holds, op; std::string place, placeLen; bool wary; };
@@ -48158,11 +48275,18 @@ std::string CEmitter::readOnlyFormText(const std::string& cls)
     return demangleForDisplay(cf != _constFormOf.end() ? cf->second : cls);
 }
 
-// Is `cls` what one of the generic body's own type parameters is bound to?
+// Is `cls` what one of the generic body's own type parameters is bound to, or a type that holds one by value (point b:
+// `DynamicArray<V>` in a body over `V` would otherwise read its elements as their read-only form before point h)?
 bool CEmitter::isOwnTypeParamValue(const std::string& cls) const
 {
+    if (_typeSubst.empty() || cls.empty()) return false;
+    CEmitter* self = const_cast<CEmitter*>(this);
     for (auto& kv : _typeSubst)
-        if (kv.second && !isConstTypeArg(kv.second) && const_cast<CEmitter*>(this)->cType(kv.second) == cls) return true;
+        if (kv.second && !isConstTypeArg(kv.second) && self->cType(kv.second) == cls) return true;
+    auto gi = _genericTypeInsts.find(cls);
+    if (gi == _genericTypeInsts.end() || _handleParams.count(gi->second.templateKey)) return false;
+    for (auto& a : gi->second.typeArgs)
+        if (a && !isConstTypeArg(a) && isOwnTypeParamValue(self->cType(a))) return true;
     return false;
 }
 
@@ -48174,7 +48298,11 @@ bool CEmitter::resultIsSpelledHandle(const MethodInfo* mi, const std::string& cl
 {
     // `retC` is the result's C type where the caller already has it: the declaration's own identifier is resolved only
     // in its own file's context, and resolving it here reported a missing import against whatever file was current.
-    if (!mi || !mi->isConst || mi->isStatic || !_constFormOf.count(retC)) return false;
+    // A handle, not any type with a read-only form: since point b a value that holds one (`Optional<T>`, a list) has a
+    // form too, which types it for a caller reading through a `const` place, and its `return` is judged as before.
+    auto rt = _genericTypeInstOf.find(retC);
+    if (!mi || !mi->isConst || mi->isStatic || !_constFormOf.count(retC)
+        || rt == _genericTypeInstOf.end() || !_handleParams.count(rt->second)) return false;
     const SharedIdentifier d = mi->node ? mi->node->returnType : SharedIdentifier();
     if (d && d->value && !d->genericArg && (!d->genericArgs || d->genericArgs->empty())) {
         auto io = _genericTypeInstOf.find(eraseConstMark(cls));
@@ -66526,6 +66654,7 @@ std::string CEmitter::indexElemTypeRaw(SharedExpression e)
 std::string CEmitter::exprClass(SharedExpression e)
 {
     if (!e) return "";
+    if (_r3Off) return exprClassImpl(e);   // F: the class a value was built as, unmemoized (see rejectFormParams)
     if (!_chainPins.empty()) {   // KR-304: see emitLongChain
         auto pin = _chainPins.find(e.get());
         if (pin != _chainPins.end()) return pin->second.cls;
@@ -70286,10 +70415,12 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         std::string mcls = isSmartPtrClass(cls) ? _classes[cls].collElemClass : cls;
         ClassInfo* rowner = nullptr;
         MethodInfo* rmi = _classes.count(mcls) && !methodPastWrapper(mcls, method) ? findMethod(&_classes[mcls], method, &rowner) : nullptr;
+        bool viaDeref = false;
         if (!rmi && _classes.count(mcls)) {   // std's `Owned`/`Shared`: the pointee's method, reached by auto-deref
             const std::string dt = memberHolder(mcls, method, /*field=*/false);   // as far down the chain as it goes (KR-664)
-            if (!dt.empty() && dt != mcls) { mcls = dt; rmi = findMethod(&_classes[mcls], method, &rowner); }
+            if (!dt.empty() && dt != mcls) { viaDeref = isReadOnlyHandle(mcls); mcls = dt; rmi = findMethod(&_classes[mcls], method, &rowner); }
         }
+        if (rmi && (viaDeref || (mcls == cls && isConstReceiver(receiver)))) rejectFormParams(mcls, rmi, call, method, receiver, viaDeref);   // F
         // A non-`const fn` borrows its receiver MUTABLY, so calling one on frozen storage is the shape
         // finding ⑤ rides — `a.add(item: 3)` can realloc, and the window's alias would be left pointing
         // at the freed buffer. `const fn` is what makes this precise rather than "any method call": the

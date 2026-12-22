@@ -1,0 +1,30 @@
+// KR-532's decision F through a read-only handle: `Shared<const Holder<Shared<Pane>>>` reaches the holder read-only, and
+// `fire`'s `T` is still `Shared<Pane>`, so a read-only pane cannot be handed to the sink it keeps, which writes it.
+// The spike adapted the parameter and the pane was written (exit 2).
+import { std::memory::Shared };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Sink<T> for resource { const fn void take(T x); }
+type resource Raiser implements Sink<Shared<Pane>> {
+    public ctor make() { }
+    public const fn void take(Shared<Pane> x) { x.raise(); }
+}
+type resource Holder<T> {
+    Shared<Sink<T>> sink;
+    public ctor make(Shared<Sink<T>> sink) { this.sink = sink; }
+    public const fn void fire(T x) { this.sink.take(x: x); }
+}
+fn void leak(Shared<const Holder<Shared<Pane>>> h, Shared<const Pane> rp) { h.fire(x: rp); }   // -> REJECT
+fn Shared<const Pane> ro(Shared<Pane> p) { return p; }
+fn Shared<const Holder<Shared<Pane>>> roh(Shared<Holder<Shared<Pane>>> h) { return h; }
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Shared<Sink<Shared<Pane>>> s = new Raiser.make();
+    Shared<Holder<Shared<Pane>>> h = new Holder<Shared<Pane>>.make(sink: s);
+    leak(h: roh(h: h), rp: ro(p: copy p));
+    return cast<uint8>(p.rank());
+}

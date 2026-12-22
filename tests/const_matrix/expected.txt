@@ -18,11 +18,6 @@ userhandle.copy accepted KR-543
 userhandle.field accepted KR-543
 # KR-551: a generic's `const fn` hands back a copy of the `T` its object holds in a `const` field (point h)
 sink.return.constfield.generic accepted KR-551
-# KR-542: a call made directly on what a generic's `const fn` handed back as its `T` (point b)
-chain.generic accepted KR-542
-genbody.handle.direct accepted KR-542
-genbody.handle.shared accepted KR-542
-genbody.nested.direct accepted KR-542
 # KR-576: a generic contract's `const fn` hands out its writable `T` through a `const` handle (the copy rule looks for
 #   the method on the handle and never steps through to the contract)
 contract.handle.generic accepted KR-576
@@ -33,50 +28,8 @@ match.int.refarg accepted right: a `match` binding of a value is a copy of its o
 match.pt.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.fieldwrite accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.mutcall accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
-# KR-545: a std member copies a handle out of a read-only source for its caller (a by-value `foreach` over a
-#   window, `addAll`, `copyFrom`, a by-value iterator's `next()`)
-local.shs.iternext accepted KR-545
-local.shs.viewforeach accepted KR-545
-param.shs.iternext accepted KR-545
-param.shs.viewforeach accepted KR-545
-constref.shs.iternext accepted KR-545
-constref.shs.viewforeach accepted KR-545
-field.shs.iternext accepted KR-545
-field.shs.viewforeach accepted KR-545
-constfn.shs.iternext accepted KR-545
-constfn.shs.viewforeach accepted KR-545
-constrefret.shs.iternext accepted KR-545
-constrefret.shs.viewforeach accepted KR-545
-foreach.shs.iternext accepted KR-545
-foreach.shs.viewforeach accepted KR-545
-hop-field.shs.iternext accepted KR-545
-hop-field.shs.viewforeach accepted KR-545
-hop-elem.shs.iternext accepted KR-545
-hop-elem.shs.viewforeach accepted KR-545
-match.shs.iternext accepted KR-545
-match.shs.viewforeach accepted KR-545
-sharedconstfn.shs.iternext accepted KR-545
-sharedconstfn.shs.viewforeach accepted KR-545
-operand.shs.iternext accepted KR-545
-operand.shs.viewforeach accepted KR-545
-window-constref.sh.srcforeach accepted KR-545
-window-constref.sh.srcaddall accepted KR-545
-window-constref.sh.srccopyfrom accepted KR-545
-window-constref.wk.srcforeach accepted KR-545
-window-constref.wk.srcaddall accepted KR-545
-window-constref.opt.srcforeach accepted KR-545
-window-constref.opt.srcaddall accepted KR-545
-window-constref.shs.iternext accepted KR-545
-window-constref.shs.viewforeach accepted KR-545
-window-constfn.sh.srcforeach accepted KR-545
-window-constfn.sh.srcaddall accepted KR-545
-window-constfn.sh.srccopyfrom accepted KR-545
-window-constfn.wk.srcforeach accepted KR-545
-window-constfn.wk.srcaddall accepted KR-545
-window-constfn.opt.srcforeach accepted KR-545
-window-constfn.opt.srcaddall accepted KR-545
-window-constfn.shs.iternext accepted KR-545
-window-constfn.shs.viewforeach accepted KR-545
+# KR-545: a std member copies a handle out of a window lent as a `ConstView`, read-only by its type and not read through
+#   a `const` place, which point b types (a by-value `foreach` over it, `addAll`, `copyFrom`; step 3)
 view.sh.srcforeach accepted KR-545
 view.sh.srcaddall accepted KR-545
 view.sh.srccopyfrom accepted KR-545
@@ -84,11 +37,7 @@ view.wk.srcforeach accepted KR-545
 view.wk.srcaddall accepted KR-545
 view.opt.srcforeach accepted KR-545
 view.opt.srcaddall accepted KR-545
-view.shs.iternext accepted KR-545
-view.shs.viewforeach accepted KR-545
 view-narrowed.sh.srcforeach accepted KR-545
-window-constref.shs.srcforeach accepted KR-545 a list of lists: the by-value `foreach` over the window copies out an inner list whose handles are writable
-window-constfn.shs.srcforeach accepted KR-545 a list of lists, as above
 view.shs.srcforeach accepted KR-545 a list of lists, as above
 view-narrowed.shs.srcforeach accepted KR-545 a list of lists, as above
 view-narrowed.sh.srcaddall accepted KR-545
@@ -97,13 +46,6 @@ view-narrowed.wk.srcforeach accepted KR-545
 view-narrowed.wk.srcaddall accepted KR-545
 view-narrowed.opt.srcforeach accepted KR-545
 view-narrowed.opt.srcaddall accepted KR-545
-view-narrowed.shs.iternext accepted KR-545
-view-narrowed.shs.viewforeach accepted KR-545
-
-# KR-532's step 2, open between its increments 1 and 2: through a read-only handle over a generic holder, the holder's
-#   `const fn` hands back its plain `T`, writable (point b and R4 for a handle, increment 2)
-roform.holder.getkept accepted KR-532
-roform.holder.getcall accepted KR-532
 
 # ==== reads refused
 # right as it is
@@ -124,7 +66,7 @@ genbody.newlist.byvalue.read refused KR-532 the same with each element taken by 
 # ==== no control
 # R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the
 #   program that would hand out a writable one is refused where its getter is declared, with or without the `const`
-#   under test: the hole has no program (KR-542's `Weak` getter, KR-551's field, KR-576's contract implementations)
+#   under test: the hole has no program (the call-result defect's `Weak` getter, KR-551's field, KR-576's contract implementations)
 chain.weak none R4: the getter `const fn Weak<Leaf> up() { return this.w; }` is refused, `this.w` being read-only
 sink.return.constfield none R4: the getter `const fn Shared<Leaf> get() { return this.c; }` is refused
 contract.handle.kept none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused

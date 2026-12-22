@@ -1,6 +1,6 @@
-// KR-531: a `const fn` may hand back a value holding a handle it reads through `this`, because its caller holds the
-// result as `const` as the receiver it called it on — judged by the result's type. Boxed into an `Owned<Error>`, the
-// handle is hidden from that judgement, so the return is refused. (A handle itself is a read-only handle, KR-532's R3.)
+// KR-531: a value holding a handle that a `const fn` reads through `this` holds read-only handles (KR-532's R3 and point
+// b), so it cannot be boxed into an `Owned<Error>` whose variant holds writable ones, where the handle would be hidden
+// from its caller: refused by typing where it is copied in.
 type resource Leaf {
     int32 n;
     public ctor make() { this.n = 0; }

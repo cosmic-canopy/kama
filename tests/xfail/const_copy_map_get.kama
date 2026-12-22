@@ -1,5 +1,5 @@
-// KR-531: what a `const fn` hands back is as `const` as the receiver it was called on. `Map.get` copies the value out in
-// unsafe code, so the result is judged at the call: on a `const ref` map, the `match` binds the handle `const`.
+// KR-531: what a `const fn` hands back is as `const` as the receiver it was called on. On a `const ref` map, `get` is the
+// read-only form's (KR-532's point b): it hands back an `Optional<Shared<const Leaf>>`, and its handle writes nothing.
 import { std::collections::Map };
 type resource Leaf {
     int32 n;

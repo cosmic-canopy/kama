@@ -4883,6 +4883,13 @@ private:
     std::map<std::string, std::string> _constFormOf;   // a plain handle instance -> its read-only form
     std::set<const ASTNode*> _r3Busy;
     void registerReadOnlyForm(const std::string& tmpl, const std::string& mangled, const std::vector<SharedIdentifier>& concrete);
+    bool readOnlyFormArgs(const std::string& tmpl, const std::string& mangled, std::vector<SharedIdentifier>& form);
+    SharedIdentifier constFormType(SharedIdentifier t);   // point b: a type argument's read-only form, or itself
+    bool isReadOnlyHandle(const std::string& cls) const;
+    void rejectFormParams(const std::string& form, const MethodInfo* mi, InvocationNode* call, const std::string& method,
+                          SharedExpression receiver, bool viaDeref);
+    bool _r3Off = false;   // F: classify a value as it was built, before a `const` place or a read-only handle adapted it
+    std::string allConst(const std::string& cls) const { auto f = _constFormOf.find(cls); return f == _constFormOf.end() ? cls : f->second; }
     std::string constFormIfReadOnly(const std::string& cls, SharedExpression e);
     bool isOwnTypeParamValue(const std::string& cls) const;
     std::string readOnlyFormText(const std::string& cls);

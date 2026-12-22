@@ -1,0 +1,19 @@
+// KR-532's point b: what comes out of a generic type read through a `const` place is its read-only form's, so keeping it
+// writable is refused by typing: a whole list copied out, a map's value, and a generic holder's `T`.
+import { std::memory::Shared, std::memory::Weak, std::collections::DynamicArray, std::collections::Map };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Hold<T: Copyable<T>> {
+    T item;
+    public ctor make(T item) { this.item = give item; }
+    public const fn T get() { return copy this.item; }
+}
+fn void b1(const ref DynamicArray<Shared<Pane>> xs) { DynamicArray<Shared<Pane>> mine = copy xs; mine[0].raise(); }      // -> REJECT
+fn void b2(const ref Map<int32, Shared<Pane>> m) { Optional<Shared<Pane>> o = m.get(key: 1); }                         // -> REJECT
+fn void b3(const ref Hold<Weak<Pane>> h) { Weak<Pane> w = h.get(); }                                                    // -> REJECT
+fn void b4(const ref Hold<Shared<Pane>> h) { h.get().raise(); }                                                         // -> REJECT
+fn uint8 main() { return 0; }

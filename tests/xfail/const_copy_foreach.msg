@@ -1,1 +1,1 @@
-`foreach (Shared<Leaf> s in …)` copies each element out of a `const` place
+a `foreach` binding expects a `std::memory::Shared<Leaf>`, and a `std::memory::Shared<const Leaf>` is read-only

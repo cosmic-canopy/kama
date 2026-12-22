@@ -1,0 +1,26 @@
+// KR-532's decision F, the control of `xfail/const_form_param_plain`: held mutably, a generic holder hands a writable
+// pane to the sink it keeps, which writes it (2). A member's parameter keeps its declared type.
+import { std::memory::Shared };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Sink<T> for resource { const fn void take(T x); }
+type resource Raiser implements Sink<Shared<Pane>> {
+    public ctor make() { }
+    public const fn void take(Shared<Pane> x) { x.raise(); }
+}
+type resource Holder<T> {
+    Shared<Sink<T>> sink;
+    public ctor make(Shared<Sink<T>> sink) { this.sink = sink; }
+    public const fn void fire(T x) { this.sink.take(x: x); }
+}
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Shared<Sink<Shared<Pane>>> s = new Raiser.make();
+    Holder<Shared<Pane>> h = Holder.make(sink: s);
+    h.fire(x: copy p);
+    return cast<uint8>(p.rank());
+}

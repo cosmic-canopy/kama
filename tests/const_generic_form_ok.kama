@@ -1,0 +1,51 @@
+// KR-532's point b: through a `const` place, a generic type that holds handles by value reads as its read-only form for
+// what comes out of it. A `const ref DynamicArray<Shared<Pane>>` is read as a `DynamicArray<Shared<const Pane>>`: it goes
+// to a parameter that names either form, its elements and a map's values come out read-only, a `const ref` loop binds
+// either form, a generic holder's `T` is a read-only handle, kept as one, and a generic function infers its `T` from a
+// read-only form. Nothing is written through any of them.
+import { std::memory::Shared, std::memory::Weak, std::collections::DynamicArray, std::collections::Map };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Hold<T: Copyable<T>> {
+    T item;
+    public ctor make(T item) { this.item = give item; }
+    public const fn T get() { return copy this.item; }
+}
+fn int32 sumRo(const ref DynamicArray<Shared<const Pane>> xs) { int32 s = 0; foreach (const ref Shared<const Pane> p in xs) { s = s + p.rank(); } return s; }
+fn int32 sumPlain(const ref DynamicArray<Shared<Pane>> xs) { int32 s = 0; foreach (const ref Shared<Pane> p in xs) { s = s + p.rank(); } return s; }
+// the list read through `const`, handed to both forms, and back
+fn int32 both(const ref DynamicArray<Shared<Pane>> xs) { return sumRo(xs: xs) + sumPlain(xs: xs); }
+fn int32 back(const ref DynamicArray<Shared<const Pane>> ys) { return sumPlain(xs: ys); }
+// an element read through `const` is a read-only handle, kept as one
+fn int32 first(const ref DynamicArray<Shared<Pane>> xs) { Shared<const Pane> p = copy xs[0]; return p.rank(); }
+// a map's value read through `const` is `Optional<Shared<const Pane>>`
+fn int32 look(const ref Map<int32, Shared<Pane>> m) {
+    Optional<Shared<const Pane>> o = m.get(key: 1);
+    return match (o) { case Some(value: p): p.rank(); case None: -1; };
+}
+// a generic holder's `T` read through `const` is the read-only form's: here a `Weak<const Pane>`
+// a generic function infers its `T` from what a read-only handle's holder hands back, a list of read-only handles
+fn int32 sizeOf<T: Copyable<T>>(const ref DynamicArray<T> xs) { return cast<int32>(xs.length()); }
+fn int32 count(Shared<const Hold<DynamicArray<Shared<Pane>>>> b) { return sizeOf(xs: b.get()); }
+fn int32 follow(const ref Hold<Weak<Pane>> h) {
+    Weak<const Pane> w = h.get();
+    return match (w.tryUpgrade()) { case Some(value: p): p.rank(); case None: -1; };
+}
+fn uint8 main() {
+    Shared<Pane> a = new Pane.make(order: 1);
+    Shared<Pane> b = new Pane.make(order: 2);
+    DynamicArray<Shared<Pane>> xs = DynamicArray.empty();
+    xs.add(item: copy a); xs.add(item: copy b);
+    DynamicArray<Shared<const Pane>> ys = DynamicArray.empty();
+    ys.add(item: copy a);
+    Map<int32, Shared<Pane>> m = Map.empty();
+    m.put(key: 1, value: copy b);
+    Hold<Weak<Pane>> h = Hold::<Weak<Pane>>.make(item: a.downgrade());
+    Shared<Hold<DynamicArray<Shared<Pane>>>> hl = new Hold::<DynamicArray<Shared<Pane>>>.make(item: copy xs);
+    // 6 + 1 + 1 + 2 + 1 + 2 = 13
+    return cast<uint8>(both(xs: xs) + back(ys: ys) + first(xs: xs) + look(m: m) + follow(h: h) + count(b: copy hl));
+}

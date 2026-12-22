@@ -1,0 +1,29 @@
+// KR-532's decision F: a member's parameter keeps its plain form's type through a `const` place. Lent a holder `const`
+// and holding only a read-only pane, a caller must not reach the sink the holder keeps, which writes what it is handed.
+// Refused at the argument: `fire`'s `T` is `Shared<Pane>` however the holder is reached.
+import { std::memory::Shared };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Sink<T> for resource { const fn void take(T x); }
+type resource Raiser implements Sink<Shared<Pane>> {
+    public ctor make() { }
+    public const fn void take(Shared<Pane> x) { x.raise(); }
+}
+type resource Holder<T> {
+    Shared<Sink<T>> sink;
+    public ctor make(Shared<Sink<T>> sink) { this.sink = sink; }
+    public const fn void fire(T x) { this.sink.take(x: x); }
+}
+fn void leak(const ref Holder<Shared<Pane>> h, Shared<const Pane> rp) { h.fire(x: rp); }   // -> REJECT
+fn Shared<const Pane> ro(Shared<Pane> p) { return p; }
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Shared<Sink<Shared<Pane>>> s = new Raiser.make();
+    Holder<Shared<Pane>> h = Holder.make(sink: s);
+    leak(h: h, rp: ro(p: copy p));
+    return cast<uint8>(p.rank());
+}

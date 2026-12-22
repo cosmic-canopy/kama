@@ -17,23 +17,13 @@ ptr.* hole KR-543
 # KR-551: a `const fn` hands back a writable copy of a handle its object holds in a `const` field (a `pin` lent
 #   mutably, whose field is the only `const` on the way)
 *.pin.mutref.* hole KR-551
-# KR-532's step 2, open between its increments 1 and 2: through a read-only handle over a generic holder
-#   (`Shared<const Box<T>>`), what the holder's `const fn` hands back is its plain `T`, writable, and is written kept,
-#   passed or called on. Point b and R4 for a handle close it, with the copy rule cut to R6 (increment 2)
-*.shhold.rohandle.* hole KR-532
-# KR-542: a call made directly on what a `const fn` handed back, through a `const` place
-*.hold.*.get.* hole KR-542
-*.pin.*.pget.* hole KR-542
-*.shhold.*.hget.* hole KR-542
-*.shhold.*.hhead.* hole KR-542
 # KR-576: a contract's `const fn` hands out a writable handle through a `const` place: the copy rule never steps through
 #   the handle to the contract, so what `get()` hands back is never judged, kept or called on
 *.src.*.sget.* hole KR-576
 # KR-578: a handle copied out through a read-only raw pointer: the generic `rawfirst` reads `dataPtr()[0]` of a list it
 #   was lent `const ref`, where the copy rule's reader stops at the raw pointer step (`first`, through `xs[0]`, is refused)
 *.rawfirst.* hole KR-578
-# KR-545: a std member copies a handle out of a read-only source for its caller: a by-value iterator's `next()`, a
-#   by-value `foreach` over a window, `addAll` from a window
-*.iter.some.* hole KR-545
+# KR-545: a std member copies a handle out of a window lent as a `ConstView` (the `view` bound), read-only by its type
+#   and not read through a `const` place, which point b types: a by-value `foreach` over it, `addAll` from it (step 3)
 *.view.veach.* hole KR-545
 *.view.vaddall.* hole KR-545

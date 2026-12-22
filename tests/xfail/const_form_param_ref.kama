@@ -1,0 +1,16 @@
+// KR-532's decision F: through a `const` place a generic type's member takes the plain form's parameters, and a `ref`
+// one goes both ways: read-only handles going out, writable ones coming in. So a `const fn` taking `ref T` is refused
+// through a `const` place, and called on the place held mutably (a `ref` that names a handle itself waits on point h).
+import { std::memory::Shared };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+}
+type resource Holder<T: Copyable<T>> {
+    T item;
+    public ctor make(T item) { this.item = give item; }
+    public const fn void lend(ref T x) { }
+}
+fn void f(const ref Holder<Optional<Shared<Pane>>> h, ref Optional<Shared<Pane>> o) { h.lend(x: ref o); }   // -> REJECT
+fn uint8 main() { return 0; }

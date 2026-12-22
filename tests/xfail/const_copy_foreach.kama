@@ -1,5 +1,6 @@
-// KR-531: a by-value `foreach` copies each element out of what it loops over, so over a `const` place it would hand
-// out writable handles. `foreach (const ref Shared<Leaf> s in xs)` borrows each one instead.
+// KR-531: a by-value `foreach` copies each element out of what it loops over, and over a `const` place each is a
+// read-only handle (KR-532's point b), so a writable binding is refused by typing. `foreach (const ref Shared<Leaf> s in
+// xs)` borrows each one instead.
 import { std::collections::DynamicArray };
 type resource Leaf {
     int32 n;
