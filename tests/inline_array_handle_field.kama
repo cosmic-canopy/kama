@@ -1,0 +1,25 @@
+// KR-649: a field reached through a handle an `InlineArray` holds is reached in place, as through a `DynamicArray`
+// element: read, compound, `++`, a `ref` argument, in a field and a local. Through 0.9.1259 each passed `kama check` and
+// clang refused the C, which took the address of the element's by-value read; a method through it built. Returns 42.
+import { std::memory::Shared };
+type value H { public int32 n; public ctor make(int32 n) { this.n = n; } public fn int32 plus(int32 v) { return this.n + v; } }
+fn void put(ref int32 p, int32 v) { p = p + v; }
+type resource R { InlineArray<Shared<H>>#(2) ih;
+    public ctor make() { Shared<H> a = new H.make(n: 10); Shared<H> b = new H.make(n: 1); this.ih = [give a, give b]; }
+    public fn int32 run() {
+        this.ih[0].n += 2;                        // 12
+        put(p: ref this.ih[0].n, v: 3);           // 15
+        this.ih[1].n++;                           // 2
+        int32 k = this.ih[0].n;
+        return k + this.ih[1].plus(v: 0);         // 17
+    }
+}
+fn uint8 main() {
+    R o = R.make();
+    Shared<H> a = new H.make(n: 20); Shared<H> b = new H.make(n: 0);
+    InlineArray<Shared<H>>#(2) ih = [give a, give b];
+    ih[0].n += 2;                                 // 22
+    --ih[0].n;                                    // 21
+    put(p: ref ih[1].n, v: 4);                    // 4
+    return cast<uint8>(o.run() + ih[0].n + ih[1].n);   // 17 + 21 + 4
+}

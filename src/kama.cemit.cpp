@@ -7551,9 +7551,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         }
         std::string uop = emitUnaryUserOp(v->token, v->expression, v->line);   // kama_op_inc/kama_op_dec on a user type
         if (!uop.empty()) return uop;
-        // `++x` is `x += 1` — the place operator, by address: checked at every width, evaluated once.
+        // `++x` is `x += 1` — the place operator, by address: checked at every width, evaluated once. An element is
+        // its place (`*__at`), as `+=`'s is: through 0.9.1259 an `InlineArray`'s was its by-value `__get` (KR-652).
         return std::string(v->token == PLUSPLUS ? "KAMA_ADDEQ(&(" : "KAMA_SUBEQ(&(")
-             + emitExpression(v->expression) + "), 1, " + trapLoc(v->line) + ")";
+             + emitPlace(v->expression) + "), 1, " + trapLoc(v->line) + ")";
     }
 
     if (auto* v = dynamic_cast<PostIncrDecrNode*>(n)) {
@@ -7572,7 +7573,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         if (!uop.empty()) return uop;
         // `x++` hands back the OLD value (tests/post_increment_expr) through the post variant.
         return std::string(v->token == PLUSPLUS ? "KAMA_POSTADD(&(" : "KAMA_POSTSUB(&(")
-             + emitExpression(v->expression) + "), 1, " + trapLoc(v->line) + ")";
+             + emitPlace(v->expression) + "), 1, " + trapLoc(v->line) + ")";
     }
 
     if (auto* v = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
@@ -56809,7 +56810,8 @@ std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
                 checkFieldAccess(fo, field, ma->line);
                 recordFieldRef(fo, field, ma->identifier.get());
                 if (dref) {
-                    const std::string hp = "&(" + emitExpression(ma->expression) + ")";
+                    // The handle is reached as a place: an `InlineArray` element's by-value `__get` has no address (KR-649).
+                    const std::string hp = "&(" + emitPlace(ma->expression) + ")";
                     return dref->cName + "(" + hp + ")->" + bp + kMember(*fo, field);
                 }
             }

@@ -1,0 +1,19 @@
+// KR-652: `++` and `--` on an `InlineArray` element step the element in place, as `+=` does, prefix and postfix, on a
+// local, a field, and through a `Shared` and an `Owned`. Through 0.9.1259 each passed `kama check` and clang refused
+// the C: the step took the address of the element's by-value read. Returns 42.
+import { std::memory::Shared, std::memory::Owned };
+type value P { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [10, 10, 10, 10]; } }
+type resource R { InlineArray<int32>#(2) ib;
+    public ctor make() { this.ib = [5, 5]; }
+    public fn int32 run() { this.ib[0]++; --this.ib[1]; return this.ib[0] + this.ib[1]; } }   // 6 + 4
+fn uint8 main() {
+    InlineArray<int32>#(4) ia = [40, 40, 40, 40];
+    int32 old = ia[1]++;                          // 40, and ia[1] is 41
+    ++ia[2];                                      // 41
+    ia[3]--;                                      // 39
+    Shared<P> s = new P.make(); s.ia[0]++; ++s.ia[0];          // 12
+    Owned<P> o = new P.make(); o.ia[3]--;                      // 9
+    R r = R.make();
+    int32 t = old + ia[1] + ia[2] + ia[3] + s.ia[0] + o.ia[3] + r.run();   // 40+41+41+39+12+9+10 = 192
+    return cast<uint8>(t - 150);
+}

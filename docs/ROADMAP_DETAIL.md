@@ -4588,7 +4588,7 @@ freezes the local, not the object it borrows (`contractLocalPlaces`), so a write
 The reverse is refused today: a window through `h` and `k.junk()` inside it. Probes `p13d_baseline_contract_param` and
 `p13e_baseline_contract_local` (the `match` forms are `p13` and `p13c`). **Size:** S.
 
-### Found by the reviews of the run-time hold, 2026-12-20 (KR-633..643, KR-649..654)
+### Found by the reviews of the run-time hold, 2026-12-20 (KR-633..643, KR-650..654)
 
 The adversarial review of the run-time hold on a place reached through a `Shared` (`0.9.1253`) ran 98 probes on the build under review and on `0.9.1249`. What
 it found in the hold was fixed before the commit: clang refused a hold an operand that runs only sometimes or a long
@@ -4635,7 +4635,7 @@ holds stopped the walk for the box, so it was held, checked and judged by nothin
 (`o.sc.get(k: o2.replaceSc())`) was read before the arguments and checked by nothing; and the park rule refused a wait
 that only a box check spans, and lost a hold's close when the compound's right side held a compound of its own. A box
 replaced while its old object lives on elsewhere traps too, since the check sees the replacement and not what it freed;
-`0.9.1249` built those. KR-649 is older. An eighth (241 probes, and the seventh's 229 again) found nothing in the
+`0.9.1249` built those. A field through an `InlineArray` element that is a handle, older, was fixed in `0.9.1260`. An eighth (241 probes, and the seventh's 229 again) found nothing in the
 hold or the check; KR-651..654 are older, and so is a box replaced by an index, which joins KR-626.
 
 <a id="s2-contract-access"></a>
@@ -4825,25 +4825,6 @@ payload, as the access a borrowing `match` takes does; or the `match` can hold i
 **Size:** M.
 
 
-<a id="s2-inline-array-handle-field"></a>
-
-#### A field of an `InlineArray` element that is a handle reaches clang (KR-649)
-
-```kama fragment
-type resource R { InlineArray<Shared<H>>#(2) ih; … }
-o.ih[0].n += 2;                    // clang: "cannot take the address of an rvalue of type `Shared<H>`"
-int32 k = o.ih[0].n;               // the same
-o.ih[0].firstPlus(v: 2);           // builds
-```
-
-Each passes `kama check`, and clang refuses the C (probes `z11`..`z18` of the run-time hold's seventh review, on
-`0.9.1249` and `0.9.1253`; a local `InlineArray<Shared<H>>#(2) ih = [give a, give b]` the same). The element is read by
-value (`InlineArray<…>__get`), and a field reached through the handle auto-derefs it as a place, `…__derefMut(&(<that
-rvalue>))`. A method through the element takes the handle as a receiver and builds. The note in *The graph channel*
-below, that `InlineArray<Shared<X>>` "is refused earlier (an element must be a `value`)", does not hold: the type is
-accepted as a field and as a local. The fix reads the element as a place (`__at`) wherever a field or a method reaches
-through it, as a `DynamicArray<Shared<H>>` element already is. **Size:** S.
-
 <a id="s2-contract-arg-call-access"></a>
 
 #### A contract argument is no access for the call's length (KR-651)
@@ -4863,17 +4844,6 @@ contract parameter is by value, though it borrows its object as a `ref` one does
 (`contractBorrowPlaces`) and the static rule already treat it so. The fix arms the call's access over each place a
 contract argument borrows (`contractBorrowPlaces`), as for a `ref` one. With the old object kept alive elsewhere
 (`keep = copy o.sc`, `c3_54`) such a call then traps, as a box check does. KR-633 is the callee's side. **Size:** S.
-
-<a id="s2-inline-array-incr"></a>
-
-#### `++` or `--` on an `InlineArray` element reaches clang (KR-652)
-
-`InlineArray<int32>#(4) ia = [40, 40, 40, 40]; ia[1]++;` passes `kama check`, and clang refuses
-`KAMA_POSTADD(&(InlineArray…__get(…)), …)`: "cannot take the address of an rvalue of type `int32_t`" (probes `c2_35a`
-to `c2_35h` of the run-time hold's eighth review: a local, a value field, through `Shared<H>` and `Owned<H>`, prefix and
-postfix, `--`; `0.9.1249` and `0.9.1253`). `ia[1] += 1` reaches the element through the `__at` place accessor and
-builds, as does `d[0]++` on a `DynamicArray`. The increment reads the element through the `__get` accessor, which
-returns a value; it wants the place accessor `+=` uses. **Size:** S.
 
 <a id="s2-static-bare-field"></a>
 
@@ -6582,8 +6552,8 @@ and `binary` (KBIN)** — see [SPEC.md](SPEC.md) "Serialization". What remains i
     both claim it does. Both are wrong, and the comment has claimed it since Phase A.
   - **The "collection OF nodes is not walked yet" message has nothing to do with collections.** It fires only
     for `Owned<Shared<X>>`, reporting the subject as `std::memory::Shared<Leaf>` — it calls a smart pointer a
-    collection. `InlineArray<Shared<X>>` is refused earlier (an element must be a `value`; not so, KR-649 found), so no intrinsic
-    collection of edges can exist at all.
+    collection. `InlineArray<Shared<X>>` is accepted (this note said it was refused, as an element must be a `value`; it is not), so an intrinsic
+    collection of edges can exist, and whether the graph walks one is unprobed.
   - **The adapters POLLUTE the user's type.** `head.typeName()` and `head.typeIndex()` compile from user code
     on a user's own `@generate` node type: 7 synthesized public members + 3 conformances, because a contract
     member must be `public`. Nothing in `tests/ examples/ bench/ lib/ prelude/ seed/` calls them outside
