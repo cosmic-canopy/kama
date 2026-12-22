@@ -4951,6 +4951,11 @@ an assignment to `a`. A literal takes the other operand's type only where it fit
 arithmetic, and `%` is integer-only, or lowers to `fmod` if kama wants float remainder (a decision for then, with what
 C#, Rust and Swift do). **Size:** S.
 
+**Ruled 2026-12-22** (the maintainer): `%` is an integer operator. On a float it is refused, naming `std::math`'s
+`fmod`, as C, C++, Go and Swift refuse it; Rust, C# and Java lower it to `fmod`'s truncated remainder, which would
+give the one operation two spellings. SPEC's numeric contracts already leave `%` out because "a float's is not an
+integer's".
+
 <a id="s2-index-operator-argument"></a>
 
 ### A user `operator[]`'s index is emitted raw (KR-655)
