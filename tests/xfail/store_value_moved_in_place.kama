@@ -1,0 +1,18 @@
+// A plain `=` runs its value first (KR-676), so a place that reads what the value gave away reads a moved value, and is
+// refused as any use after a move is. Through 0.9.1296 the place was emitted first, which hid the move: the store built
+// and read the `x` that `consume` had freed (ASan heap-use-after-free), through a `fn ref` and a user `operator[]` alike.
+import { std::collections::DynamicArray };
+type resource R { string s; public ctor make(int32 n) { this.s = "heap string ${n} long enough to be on the heap"; } public const fn isize idx() { return this.s.length() > 3 ? 1 : 0; } }
+type value Q { public int32 u; public ctor make(int32 u) { this.u = u; } }
+type resource H {
+    DynamicArray<Q> qs;
+    public ctor make() { this.qs = DynamicArray.empty(); this.qs.add(item: Q.make(u: 1)); this.qs.add(item: Q.make(u: 2)); }
+    public fn ref Q at(isize i) { return this.qs[i]; }
+}
+fn Q consume(R r) { return Q.make(u: 42); }
+fn uint8 main() {
+    H h = H.make();
+    R x = R.make(n: 1);
+    h.at(i: x.idx()) = consume(r: give x);
+    return cast<uint8>(h.at(i: 1).u);
+}

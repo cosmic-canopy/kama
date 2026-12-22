@@ -5094,9 +5094,12 @@ private:
     std::map<std::string, std::string> _holdRegionEnd;   // a hold -> the marker that closes its park-rule region
     std::string _storeRegionEnd;   // placeBeforeValue's hold's region close, which placeFirst writes after the store
     std::string placeFirst(const std::string& pre, const std::string& store);
-    // A plain `=` whose value may act runs it first, into a temporary, and reaches its place after (KR-676).
+    // A plain `=` whose value may act runs it first, into a temporary, and reaches its place after (KR-676): emitted in
+    // that order, so every rule that follows emission sees the order the store runs in.
     bool        storeValueFirst(AssignmentNode* v);
-    std::string valueThenPlace(const std::string& place, const std::string& value, size_t hp, size_t hv);
+    struct HeldValue { std::string t, value, read; size_t at = 0, after = 0; bool hoisted = false; };
+    HeldValue   holdStoreValue(const std::string& value, const std::string& cls);
+    std::string storeHeldValue(const HeldValue& h, const std::string& place, bool simple);
     std::string placeOnce(const std::string& place, int depth);   // a place a drop and a store both write, reached once
     std::string emitInterpolation(InterpolatedStringNode* is);   // `"a ${x} b"` -> a hoisted Formatter build
     std::string emitTaggedInterpolation(InterpolatedStringNode* is);   // `tag"a ${x} b"` -> a Template + a `<tag>(ref Template)` call
@@ -5521,6 +5524,14 @@ private:
     };
     bool regionLeaves(const LeaveFrame& f) const { return f.stmt ? bodyDiverges(f.stmt) : (f.expr && exprDiverges(f.expr)); }
     void reportMove(const DeferredMove& d, const DeferredHold& h);
+    // While a value-first store's place is emitted, where in _heldRefused the moves its value had refused begin: the place
+    // runs after the value since 0.9.1297, and its read of such a local said the same mistake twice.
+    size_t _placeAfterValue = (size_t)-1;
+    struct PlaceAfterValue {
+        CEmitter& e; size_t saved;
+        PlaceAfterValue(CEmitter& em, size_t at) : e(em), saved(em._placeAfterValue) { em._placeAfterValue = at; }
+        ~PlaceAfterValue() { e._placeAfterValue = saved; }
+    };
     std::vector<std::string> _heldRefused;   // the places a held use refused a move of, so a later check says it once
     struct HeldMark {   // drops what was held after it, at the end of a construct that holds as it goes
         std::vector<HeldPlace>& v; size_t n;

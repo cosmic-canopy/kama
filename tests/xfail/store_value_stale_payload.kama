@@ -1,0 +1,18 @@
+// A plain `=` runs its value first (KR-676), so a place that reads a `match` payload binding reads it after the value ran,
+// and a value that writes the subject leaves the binding pointing at a payload it replaced: refused, as a read of the
+// binding after such a write is. Through 0.9.1296 the place was emitted first, and `rows[p.idx()].q = growQ(xs: ref xs)`
+// built and read `p` out of the buffer `growQ` had freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray };
+type resource R { string s; public ctor make(int32 n) { this.s = "heap string long enough to be on the heap ${n}"; } public const fn isize idx() { return this.s.length() > 3 ? 1 : 0; } }
+type value Q { public int32 u; public ctor make(int32 u) { this.u = u; } }
+type value Row { public Q q; public ctor make() { this.q = Q.make(u: 0); } }
+fn Q growQ(ref DynamicArray<Optional<R>> xs) { for (int32 i = 0; i < 1000; i++) { xs.add(item: Optional::None); } return Q.make(u: 42); }
+fn uint8 main() {
+    DynamicArray<Optional<R>> xs = DynamicArray.empty(); xs.add(item: Optional::Some(value: R.make(n: 1)));
+    DynamicArray<Row> rows = DynamicArray.empty(); rows.add(item: Row.make()); rows.add(item: Row.make());
+    match (xs[0]) {
+        case Some(value: p): { rows[p.idx()].q = growQ(xs: ref xs); }
+        case None: { }
+    };
+    return cast<uint8>(rows[1].q.u);
+}

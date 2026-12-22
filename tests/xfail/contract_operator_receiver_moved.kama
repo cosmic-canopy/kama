@@ -1,0 +1,19 @@
+// An operator on a contract value is a call of the contract's member on the object it borrows, so its receiver is judged
+// against its operand as a method call's is against its arguments: an operand that gives away the object the value
+// borrows is refused, as `c.plus(k: eat(c: give c0))` is. Through 0.9.1296 `c + eat(c: give c0)` built and ran the
+// operator on the object `eat` had freed (ASan heap-use-after-free).
+type contract Counter for value, resource { int32 operator+(int32 k); fn int32 plus(int32 k); }
+type resource C implements Counter {
+    string s; int32 n;
+    public ctor make(int32 n) { this.n = n; this.s = "heap string long enough to be on the heap for su${n}"; }
+    public int32 operator+(int32 k) { return this.n + k + cast<int32>(this.s.length()); }
+    public const fn int32 plus(int32 k) { return this.n + k; }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 eat(C c) { return c.get(); }
+fn uint8 main() {
+    C c0 = C.make(n: 1);
+    Counter c = c0;
+    int32 r = c + eat(c: give c0);
+    return cast<uint8>(r);
+}

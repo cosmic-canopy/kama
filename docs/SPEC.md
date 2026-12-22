@@ -7097,7 +7097,8 @@ index as the argument, and answers to every rule a method call's receiver does. 
 where it lies, as a method's is: `++vs[0]` steps the element. A writable contract operand or index
 may not be the receiver again or hold it (`t + t`, `t[t]`, `g.first() + g`), a view index may not view the storage
 of a receiver its operator grows, and an operand or index that moves what the receiver is in is refused <!-- xfail: operator_receiver_argument -->
-(`a[0][grow(a: ref a)]`), each as `t.plus(g: t)` or `a[0].at(i: grow(a: ref a))` is.
+(`a[0][grow(a: ref a)]`), each as `t.plus(g: t)` or `a[0].at(i: grow(a: ref a))` is. A contract value's operator is
+judged so too: with `Counter c` borrowing `c0`, `c + eat(c: give c0)` is refused as `c.plus(k: eat(c: give c0))` is. <!-- xfail: contract_operator_receiver_moved -->
 
 A type indexed through a `const` receiver declares **`const ref T operator[]`** beside it, which reads `this` as <!-- test: operator_index_pair -->
 `const`. The two are one index read two ways, so they take the same index type, `const` included, hand out the same
@@ -8245,7 +8246,7 @@ not initialize a `W`.
 operand is handed over as the same value passed to a call is: under `Copyable(bare: copy)` it is copied and stays
 the caller's, and any other resource moves, so reading it afterwards is refused as after a call. The left operand <!-- xfail: operator_operand_moved -->
 of the method form is `this`, a borrow, and is never moved; a temporary there (`(x + y) + z`) is dropped with the
-statement's scope. A store back into the operand re-arms it, as it does after a call, so a resource whose operator is <!-- test: operator_free_form_update -->
+statement's scope, as a unary operator's value is wherever it is a temporary (`-(-a)`, `(-a).get()`, `++a;`). <!-- test: operator_unary_result_drop --> A store back into the operand re-arms it, as it does after a call, so a resource whose operator is <!-- test: operator_free_form_update -->
 the free form is updated by either spelling, `f = f + g` or `f += g`, and a compound drops the value it replaces
 unless the operator took it. In a generic body an operand of the body's own type parameter is judged in each instance, where
 its type is known: `a + a + a` under an `Arithmetic` bound copies a number, a value or a `Copyable(bare: copy)` resource,

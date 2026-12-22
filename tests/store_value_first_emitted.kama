@@ -1,0 +1,59 @@
+// A plain `=` whose value may act runs the value first and reaches its place after (KR-676), and it is EMITTED in that
+// order, so every rule that follows emission sees the order the store runs in. Through 0.9.1296 the place was emitted
+// first and its statements moved after the value's, so:
+// - a `return` in the place's `match`, after the value had taken `x`, dropped `x` again (a double free);
+// - one after the value had built an owner (`mkT().count()`, a resource `mkR()`) leaked it;
+// - one in the value named a temporary of the place declared after it (a clang error).
+// The value's result is in flight while the place runs: a `return` or `break` there drops it. Drop counts are checked.
+import { std::collections::DynamicArray };
+static int32 live = 0;
+type resource T { int32 n; public ctor make(int32 n) { this.n = n; live = live + 1; } ~T() { live = live - 1; } public const fn int32 count() { return this.n; } }
+type resource R { int32 n; public ctor make(int32 n) { this.n = n; live = live + 1; } ~R() { live = live - 1; } public const fn int32 get() { return this.n; } }
+type value Q { public int32 u; public ctor make(int32 u) { this.u = u; } }
+type resource It { R r; friend run[r]; public ctor make() { this.r = R.make(n: 1); } public const fn int32 get() { return this.r.get(); } }
+type resource H {
+    DynamicArray<Q> qs;
+    DynamicArray<It> items;
+    public ctor make() {
+        this.qs = DynamicArray.empty(); this.qs.add(item: Q.make(u: 1)); this.qs.add(item: Q.make(u: 2));
+        this.items = DynamicArray.empty(); this.items.add(item: It.make()); this.items.add(item: It.make());
+    }
+    public fn ref Q at(isize i) { return this.qs[i]; }
+    public fn ref It item(isize i) { return this.items[i]; }
+}
+fn T mkT() { return T.make(n: 5); }
+fn R mkR(int32 n) { return R.make(n: n); }
+fn int32 consume(T t) { return t.count(); }
+fn isize idx(isize v) { return v; }
+fn int32 runMove(Optional<isize> o) {
+    H h = H.make();
+    T x = T.make(n: 5);
+    h.at(i: match (o) { case Some(value: v): v; case None: { return 7; } }).u = consume(t: x);
+    return h.at(i: 1).u;
+}
+fn int32 run(Optional<isize> o, int32 form) {
+    H h = H.make();
+    if (form == 0) { return runMove(o: o); }
+    if (form == 1) { h.at(i: match (o) { case Some(value: v): v; case None: { return 7; } }).u = mkT().count(); }
+    if (form == 2) {
+        h.at(i: idx(v: cast<isize>(mkT().count()) - 4)).u = cast<int32>(idx(v: match (o) { case Some(value: v): v; case None: { return 7; } }));
+    }
+    if (form == 3) { h.item(i: match (o) { case Some(value: v): v; case None: { return 7; } }).r = mkR(n: 5); }
+    if (form == 4) {
+        for (int32 k = 0; k < 2; k++) { h.item(i: match (o) { case Some(value: v): v; case None: { break; } }).r = mkR(n: 5); }
+        if (h.item(i: 1).get() == 1) { return 7; }
+    }
+    if (form == 1) { return h.at(i: 1).u; }
+    if (form == 2) { return h.at(i: 1).u + 4; }
+    return h.item(i: 1).get();
+}
+fn uint8 main() {
+    int32 bad = 0;
+    for (int32 f = 0; f < 5; f++) {
+        if (run(o: Optional::Some(value: 1), form: f) != 5) { bad = bad + 1; }
+        if (live != 0) { bad = bad + 2; live = 0; }
+        if (run(o: Optional::None, form: f) != 7) { bad = bad + 4; }
+        if (live != 0) { bad = bad + 8; live = 0; }
+    }
+    return cast<uint8>(bad == 0 ? 42 : bad | 1);
+}

@@ -585,6 +585,7 @@ contract_method_on_call_result	contract_method_on_call_result.kama:8:16
 contract_no_for	contract_no_for.kama:1:0
 contract_operator_form_missing	contract_operator_form_missing.kama:6:0
 contract_operator_mismatch	contract_operator_mismatch.kama:11:0
+contract_operator_receiver_moved	contract_operator_receiver_moved.kama:17:14
 contract_operator_unsafe	contract_operator_unsafe.kama:3:0
 contract_owned_unserializable	contract_owned_unserializable.kama:9:0
 contract_param_mismatch	contract_param_mismatch.kama:7:0
@@ -2170,7 +2171,9 @@ static_ref_ternary_arm	static_ref_ternary_arm.kama:8:23
 static_shadows_inherited	static_shadows_inherited.kama:11:0
 static_this	static_this.kama:5:42
 static_virtual	static_virtual.kama:5:4
+store_value_moved_in_place	store_value_moved_in_place.kama:16:12
 store_value_moves_collection	store_value_moves_collection.kama:15:4 store_value_moves_collection.kama:17:4
+store_value_stale_payload	store_value_stale_payload.kama:14:36
 string_bytes_no_constview	string_bytes_no_constview.kama:6:14
 string_bytes_no_constview_borrow	string_bytes_no_constview_borrow.kama:5:4
 string_bytes_no_constview_chained	string_bytes_no_constview_chained.kama:5:23

@@ -1,0 +1,31 @@
+// A unary operator's value on a user type is its operator's by-value result, fresh as a call's is, so a temporary of it
+// that owns is dropped as a binary operator's is: a receiver (`(-a).get()`), an operand (`-(-a)`), and a statement whose
+// value is discarded (`++a;`, `++rs[0];`). Through 0.9.1296 each leaked the value its operator returned (LeakSanitizer).
+import { std::collections::DynamicArray };
+static int32 live = 0;
+type resource R {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; live = live + 1; }
+    ~R() { live = live - 1; }
+    public R operator-() { return R.make(n: 0 - this.n); }
+    public R operator++() { this.n = this.n + 1; return R.make(n: this.n); }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 run(int32 form) {
+    R a = R.make(n: 2);
+    DynamicArray<R> rs = DynamicArray.empty(); rs.add(item: R.make(n: 5));
+    if (form == 0) { return (-a).get(); }                // -2
+    if (form == 1) { ++a; return a.get(); }               // 3
+    if (form == 2) { return (++a).get(); }                // 3
+    if (form == 3) { return (-(-a)).get(); }             // 2
+    if (form == 4) { ++rs[0]; return rs[0].get(); }       // 6
+    R b = -a;
+    return b.get();                                       // -2
+}
+fn uint8 main() {
+    int32 bad = 0;
+    int32 sum = 0;
+    for (int32 i = 0; i < 6; i++) { sum = sum + run(form: i); if (live != 0) { bad = bad + 1; live = 0; } }
+    if (sum != 10) { bad = bad + 16; }
+    return cast<uint8>(bad == 0 ? 42 : bad | 1);
+}

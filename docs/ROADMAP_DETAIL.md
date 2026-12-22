@@ -3838,6 +3838,14 @@ ran: those two paths take a value that may act into a temporary first and reach 
 right side is refused (`rows[0].ia[1] = growR(a: ref rows)`), holding it through a `Shared`. So the defect left is two
 orders for one statement, and a refusal one spelling makes and the other does not.
 
+*Since `0.9.1297`* the value-first paths are also emitted value first, so each rule that follows emission sees the order
+the store runs in. `0.9.1286` emitted the place first and moved its statements after the value's, so a move in the
+value went unseen by the place (`h.at(i: x.idx()).q = consume(r: give x)` read the freed `x`), as did a write to a
+`match` subject whose payload binding the place read, and a `return` in the place dropped what the value had taken
+or leaked what it had built. Both reads are now refused (`store_value_moved_in_place`, `store_value_stale_payload`), as
+Rust refuses its own value-first `=`; under answer 3 below the place's index would run before the value again, and
+both would build.
+
 **What other languages do** (read 2026-12-21):
 
 - Rust (Reference, *Assignment expressions*): "The assigned value operand is evaluated first, followed by the assignee

@@ -5703,6 +5703,15 @@ std::string CEmitter::constantTempCType(SharedExpression e)
     return xk.empty() ? "" : cType(_externConsts[xk].type);
 }
 
+// A unary operator's value: on a user type it is its operator's by-value result, fresh as a call's is, so a temporary of it
+// that owns is the statement's to drop. Through 0.9.1296 only a binary operator's was: `(-a).get()`, `(++a).get()` and the
+// statement `++rs[0];` on a resource whose operator returns one leaked it. On a primitive it is no class, and owns nothing.
+static bool unaryOperatorValue(const ASTNode* n)
+{
+    return dynamic_cast<const SimpleUnaryExpressionNode*>(n) || dynamic_cast<const PreIncrDecrNode*>(n)
+        || dynamic_cast<const PostIncrDecrNode*>(n);
+}
+
 std::string CEmitter::addrOfOperand(SharedExpression e, const std::string& cls, int line)
 {
     ASTNode* n = e.get();
@@ -5744,7 +5753,7 @@ std::string CEmitter::addrOfOperand(SharedExpression e, const std::string& cls, 
     // `a[i]` hands back an element the container keeps (hoistStringTemp's comment has that double free, which
     // tests/dynarr_string_index_compare pins), and dropping it here freed the array's buffer twice (0.9.961 on CI).
     auto* iv = dynamic_cast<InvocationNode*>(n);
-    const bool fresh = (iv && !invocationReturnsPlace(iv)) || dynamic_cast<BinaryExpressionNode*>(n)
+    const bool fresh = (iv && !invocationReturnsPlace(iv)) || dynamic_cast<BinaryExpressionNode*>(n) || unaryOperatorValue(n)
                     || dynamic_cast<CastNode*>(n);   // into a type, a cast is its member's fresh result (KR-504)
     auto ci = _classes.find(cls);
     if (fresh && _hoistOK && ci != _classes.end() && ci->second.destructible) {
@@ -5918,15 +5927,26 @@ std::string CEmitter::emitContractOperator(const std::string& iface, const Inter
                                            SharedExpression operand, int line)
 {
     SharedArgumentList args;
+    std::shared_ptr<InvocationNode> call;
     if (operand) {
         const std::vector<ParamSig> ps = contractMemberParams(iface, *m);
         if (ps.empty()) return "0";   // its declaration was refused
         if (!_synthCtx) _synthCtx = std::make_shared<CodeGenContext>(std::make_shared<std::string>("<interp>"));
         auto a = std::make_shared<ArgumentNode>(*_synthCtx, synthId(ps[0].name), nullptr, operand);
         a->line = operand->line;
+        a->synthesized = true;
         args = std::make_shared<ArgumentList>();
         args->push_back(a);
+        call = std::make_shared<InvocationNode>(*_synthCtx, SharedExpression(), args);
+        call->synthesized = true;
+        call->line = line;
     }
+    // ...and its receiver is judged against its operand as a method call's is against its arguments: through 0.9.1296
+    // `c + eat(c: give c0)`, with `Counter c` borrowing `c0`, ran the operator on the object `eat` had freed, where
+    // `c.plus(k: eat(c: give c0))` is refused.
+    const RecvAliasGuard guard{ this, args.get(), line };
+    LaterSay recvMoved{ this, std::string() };
+    if (call && !_probingTemplate) judgeReceiverArgs(call.get(), recv, iface, iface, nullptr, m->name, nullptr, _diagAttempts, recvMoved);
     return emitInterfaceDispatch(emitExpression(recv), iface, m->name, args, line, "", nullptr, recv);
 }
 
@@ -7592,7 +7612,12 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             }
             // A user place-returning `operator[]`: assign/compound-assign THROUGH the place.
             if (indexesUserOp(ea)) {
-                const size_t hp = _hoisted.size();
+                if (storeValueFirst(v)) {
+                    const size_t refusedAt = _heldRefused.size();
+                    const HeldValue hv = holdStoreValue(emitExpression(v->expression), exprClass(v->unaryExpression));
+                    const PlaceAfterValue pav(*this, refusedAt);
+                    return storeHeldValue(hv, emitPlace(v->unaryExpression), /*simple=*/false);
+                }
                 std::string place = emitPlace(v->unaryExpression);
                 const size_t h0 = _hoisted.size();
                 std::string rhs = emitExpression(v->expression);
@@ -7602,7 +7627,6 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                     const std::string call = std::string(compoundOp(v)) + "(" + at + ", " + checkedValue(rhs) + ", " + trapLoc(v->line) + ")";
                     return placeFirst(pre, call);
                 }
-                if (storeValueFirst(v)) return valueThenPlace(place, rhs, hp, h0);
                 return "(" + place + " " + assignmentOperator(v->token) + " (" + rhs + "))";
             }
             // Raw pointer store `p[i] = v` — only inside an `unsafe fn`.
@@ -7727,9 +7751,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             const std::string call = std::string(compoundOp(v)) + "(" + at + ", " + checkedValue(rhs) + ", " + trapLoc(v->line) + ")";
             return placeFirst(pre, call);
         }
-        const size_t hp = _hoisted.size();
-        std::string lhs = emitExpression(v->unaryExpression);
-        const size_t hv = _hoisted.size();
+        // A value that runs first is emitted first, and the place after it (holdStoreValue).
+        const bool valueFirst = storeValueFirst(v);
+        const size_t refusedAt = _heldRefused.size();
+        std::string lhs = valueFirst ? std::string() : emitExpression(v->unaryExpression);
         // An object stored into a contract binding is bound as its declaration binds one — a fat pointer to it, so
         // it is emitted as a place (a fixed array's element too). Through 0.9.720 `fo = y` passed `kama check` and
         // reached the C compiler as `k_fo = k_y`.
@@ -7751,11 +7776,15 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                                                     + demangleForDisplay(lc) + "` if it only reads", v->line);
             if (_diagAttempts == said) bindContractLocal(ln, v->expression, /*rebind=*/true);
         }
-        if (storeValueFirst(v)) {   // a place that runs code, hoisted any, or can move (a name or a field of one cannot)
+        if (valueFirst) {   // a place that runs code, hoisted any, or can move (a name or a field of one cannot) takes a temporary
+            const HeldValue hv = holdStoreValue(rhs, exprClass(v->unaryExpression));
+            {
+                const PlaceAfterValue pav(*this, refusedAt);
+                lhs = emitExpression(v->unaryExpression);
+            }
             std::vector<std::vector<std::string>> in;
             std::vector<std::string> box;
-            if (hv > hp || cTextCalls(lhs) || placeCanMove(v->unaryExpression, in, box))
-                return valueThenPlace(lhs, rhs, hp, hv);
+            return storeHeldValue(hv, lhs, !cTextCalls(lhs) && !placeCanMove(v->unaryExpression, in, box));
         }
         return "(" + lhs + " " + assignmentOperator(v->token) + " " + rhs + ")";
     }
@@ -14266,17 +14295,28 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (ci != _classes.end() && (ci->second.kind == TypeKind::Resource || ci->second.destructible)) {
                     checkConstWrite(as->unaryExpression, n->line);
                     std::string lname = lvalueMoveKey(as->unaryExpression);
-                    std::string b = emitPlace(as->unaryExpression);
+                    // A value that runs first is emitted first, and the place after it (holdStoreValue).
+                    const bool valueFirst = storeValueFirst(as);
+                    const size_t refusedAt = _heldRefused.size();
+                    std::string b = valueFirst ? std::string() : emitPlace(as->unaryExpression);
                     bool ph = _hoistOK; _hoistOK = true;
                     std::string rv = emitExpression(rhs);
-                    _hoistOK = ph;
                     // After the right side: `r = wrap(r: give r)` consumed the old value, and dropping it too
                     // would free it twice.
                     bool bMoved = !assignTargetLive(lname);
-                    std::string t = "kama_asgn" + std::to_string(_tempCounter++);
+                    std::string t;
+                    if (valueFirst) {
+                        t = holdStoreValue(rv, lty).read;
+                        const PlaceAfterValue pav(*this, refusedAt);
+                        b = emitPlace(as->unaryExpression);
+                    }
+                    _hoistOK = ph;
                     line(n->line);
                     flushHoisted(depth);
-                    indent(depth); *_out << lty << " " << t << " = " << rv << ";\n";
+                    if (!valueFirst) {
+                        t = "kama_asgn" + std::to_string(_tempCounter++);
+                        indent(depth); *_out << lty << " " << t << " = " << rv << ";\n";
+                    }
                     b = placeOnce(b, depth);
                     if (!bMoved && ci->second.destructible)                 // release the old value (only if live)
                         { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
@@ -14359,7 +14399,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // (`s = s.concat(…)`), so hoist it into a temp BEFORE releasing the old buffer, then assign.
                 // Enable hoisting for the RHS emit so an interpolation operand (`acc = acc + "${x}"`) can
                 // lift its Formatter build — the only owning-string sink that otherwise forgot to.
-                std::string b = emitExpression(as->unaryExpression);
+                // A value that runs first is emitted first, and the place after it (holdStoreValue).
+                const bool valueFirst = storeValueFirst(as);
+                const size_t refusedAt = _heldRefused.size();
+                std::string b = valueFirst ? std::string() : emitExpression(as->unaryExpression);
                 bool ph = _hoistOK; _hoistOK = true;
                 // The destination types a value-producing `match` or a variant here, as it does for every other
                 // type: `s = match (e) { … };` into an existing `string` was refused as "not a typed position"
@@ -14369,11 +14412,19 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     ScopedStr mt(_matchTargetCType, lty), vt(_variantTargetType, lty);
                     rv = emitExpression(as->expression);
                 }
+                std::string t;
+                if (valueFirst) {
+                    t = holdStoreValue(rv, lty).read;
+                    const PlaceAfterValue pav(*this, refusedAt);
+                    b = emitExpression(as->unaryExpression);
+                }
                 _hoistOK = ph;
-                std::string t = "kama_asgn" + std::to_string(_tempCounter++);
                 line(n->line);
                 flushHoisted(depth);                                   // Formatter build + operand temps first…
-                indent(depth); *_out << lty << " " << t << " = " << rv << ";\n";
+                if (!valueFirst) {
+                    t = "kama_asgn" + std::to_string(_tempCounter++);
+                    indent(depth); *_out << lty << " " << t << " = " << rv << ";\n";
+                }
                 b = placeOnce(b, depth);
                 if (assignTargetLive(lkey)) { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
                 if (!lkey.empty()) _moveState[lkey] = MoveState::NotMoved;
@@ -14452,14 +14503,19 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // through to `emitExpression` for every other LHS shape, so this is exactly equivalent
                 // elsewhere. (It is used twice below — the RAII dtor takes `&lhs` — and `&(*__at(…))` folds
                 // back to the same `T*`.)
-                const size_t hp = _hoisted.size();
-                std::string lhs = emitPlace(as->unaryExpression);
-                const size_t hv = _hoisted.size();
+                // The value first, as the general path runs it (storeValueFirst), emitted first (holdStoreValue): through
+                // 0.9.1285 `h.rowAt(i: 0).ia = [1, 2, 3, h.growI()]` stored into the row `growI` had freed, and
+                // `h.at(i: stepz(1)).arr = [step(3), step(4)]` ran the place between the elements. A fill literal is
+                // filled where it lives, so its place comes first.
+                const bool fill = isFillLiteral(as->expression.get()) && isPlainFixed(lhsCType);
+                const bool valueFirst = !fill && storeValueFirst(as);
+                const size_t refusedAt = _heldRefused.size();
+                std::string lhs = valueFirst ? std::string() : emitPlace(as->unaryExpression);
                 line(n->line);
                 bool ph = _hoistOK; _hoistOK = true;
                 std::string pm = _matchTargetCType, pv = _variantTargetType;
                 _matchTargetCType = _variantTargetType = lhsCType;
-                if (isFillLiteral(as->expression.get()) && isPlainFixed(lhsCType)) {   // filled where it lives
+                if (fill) {   // filled where it lives
                     const std::string st = emitArrayLiteral(static_cast<ArrayLiteralNode*>(as->expression.get()), &lhs);
                     _matchTargetCType = pm; _variantTargetType = pv;
                     _hoistOK = ph;
@@ -14470,21 +14526,28 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 }
                 std::string rv = emitExpression(as->expression);
                 _matchTargetCType = pm; _variantTargetType = pv;
-                // The value first, as the general path runs it (storeValueFirst), when the place runs code, hoisted any,
-                // or can move: through 0.9.1285 `h.rowAt(i: 0).ia = [1, 2, 3, h.growI()]` stored into the row `growI`
-                // had freed, and `h.at(i: stepz(1)).arr = [step(3), step(4)]` ran the place between the elements. A live
-                // destructible target builds its value into a temporary first below.
-                if (storeValueFirst(as) && !(destructible && assignTargetLive(mkey))) {
+                if (valueFirst) {
+                    // A live destructible target is dropped once the value is built, which may have consumed it, and the
+                    // place is reached once for the drop and the store (placeOnce).
+                    const bool live = destructible && assignTargetLive(mkey);
+                    const HeldValue hv = holdStoreValue(rv, lhsCType);
+                    {
+                        const PlaceAfterValue pav(*this, refusedAt);
+                        lhs = emitPlace(as->unaryExpression);
+                    }
                     std::vector<std::vector<std::string>> in;
                     std::vector<std::string> box;
-                    if (hv > hp || cTextCalls(lhs) || placeCanMove(as->unaryExpression, in, box)) {
-                        const std::string st = valueThenPlace(lhs, rv, hp, hv);
-                        _hoistOK = ph;
-                        flushHoisted(depth);
-                        if (!mkey.empty()) _moveState[mkey] = MoveState::NotMoved;
-                        indent(depth); *_out << st << ";\n";
-                        return;
+                    const bool simple = !live && !cTextCalls(lhs) && !placeCanMove(as->unaryExpression, in, box);
+                    const std::string st = live ? std::string() : storeHeldValue(hv, lhs, simple);
+                    _hoistOK = ph;
+                    flushHoisted(depth);
+                    if (live) {
+                        lhs = placeOnce(lhs, depth);
+                        indent(depth); *_out << kamaMember(lhsCType, "dtor") << "(&" << lhs << ");\n";
                     }
+                    if (!mkey.empty()) _moveState[mkey] = MoveState::NotMoved;
+                    indent(depth); *_out << (live ? lhs + " = " + hv.read : st) << ";\n";
+                    return;
                 }
                 _hoistOK = ph;
                 flushHoisted(depth);
@@ -14631,7 +14694,7 @@ bool CEmitter::isDiscardedResult(SharedExpression e)
 std::string CEmitter::discardedOwningType(SharedExpression e)
 {
     auto* iv = dynamic_cast<InvocationNode*>(e.get());
-    if (!iv || invocationReturnsPlace(iv)) return "";
+    if (iv ? invocationReturnsPlace(iv) : !unaryOperatorValue(e.get())) return "";
     const std::string ct = typeOfExpr(e);
     if (ct.empty() || isInterface(ct)) return "";
     auto ci = _classes.find(ct);
@@ -24880,7 +24943,7 @@ std::string CEmitter::indexReceiverPlace(SharedExpression recv, const std::strin
     // Only a FRESH result is the temporary's to drop. A member copied out of one is a shallow copy of storage
     // its root owns, and a ternary or cast may yield a named value — dropping either would free it twice.
     auto* inv = dynamic_cast<InvocationNode*>(n);
-    bool fresh = dynamic_cast<BinaryExpressionNode*>(n) || dynamic_cast<HandoffNode*>(n)
+    bool fresh = dynamic_cast<BinaryExpressionNode*>(n) || unaryOperatorValue(n) || dynamic_cast<HandoffNode*>(n)
                  || (inv && !invocationReturnsPlace(inv))
                  || (dynamic_cast<TernaryExpressionNode*>(n) && ternaryOwns(cls));   // a named arm made it a place
 
@@ -27545,6 +27608,10 @@ void CEmitter::checkNotMoved(const std::string& cVar, int line)
     // reports them first (it runs before any emission), with a message that says what actually went
     // wrong. Once the slot is assigned it leaves _slotLocals and ordinary move tracking resumes.
     if (_slotLocals.count(cVar)) return;
+    // A value-first store's place reading a local its own value's move was refused for: "cannot move `d` here: the store
+    // into `d[…]` uses it" said it already. Any other use of the local is still reported.
+    if (_placeAfterValue != (size_t)-1 && _placeAfterValue <= _heldRefused.size()
+        && std::find(_heldRefused.begin() + (long)_placeAfterValue, _heldRefused.end(), cVar) != _heldRefused.end()) return;
     auto it = _moveState.find(cVar);
     if (it != _moveState.end() && it->second != MoveState::NotMoved) {
         auto st = _staleAlias.find(cVar);
@@ -35984,19 +36051,37 @@ bool CEmitter::storeValueFirst(AssignmentNode* v)
     return v->token == EQ && !_scopes.empty() && !_ctCheck && !_probingTemplate && operandMayAct(v->expression);
 }
 
-// The value, into a temporary, then the place: what the place hoisted (from `hp`) moves after what the value hoisted
-// (from `hv`), with the temporary between them; with nothing hoisted, both are a statement expression's.
-std::string CEmitter::valueThenPlace(const std::string& place, const std::string& value, size_t hp, size_t hv)
+// The value of a store that runs it first, just emitted: into a temporary declared after its own statements, so it runs
+// before anything the place hoists, and in flight while the place runs, so a `return` or `break` there drops it. The
+// place is emitted after this, as it runs: a move or a write in the value is then seen by the place that reads what it
+// took, and a jump in the place by what the value built. Through 0.9.1296 the place was emitted first and its statements
+// moved after the value's, so each of those rules followed the written order instead: `h.at(i: x.idx()).q =
+// consume(r: give x)` read the `x` the value had freed, `rows[p.idx()].q = growQ(xs: ref xs)` a payload binding into the
+// `xs` it had grown, and a `return` in the place's `match` dropped the `x` the value had taken (a double free), leaked
+// what the value had built, or named a temporary of the place declared after it (a clang error).
+CEmitter::HeldValue CEmitter::holdStoreValue(const std::string& value, const std::string& cls)
 {
-    const std::string t = "kama_sv" + std::to_string(_tempCounter++);
-    const std::string decl = "__auto_type " + t + " = (" + value + ");";
-    if (_hoisted.size() > hp) {
-        const size_t nv = _hoisted.size() - hv;
-        std::rotate(_hoisted.begin() + (long)hp, _hoisted.begin() + (long)hv, _hoisted.end());
-        _hoisted.insert(_hoisted.begin() + (long)(hp + nv), decl);
-        return "(" + place + " = " + t + ")";
+    HeldValue h;
+    h.t = "kama_sv" + std::to_string(_tempCounter++);
+    h.value = value;
+    h.read = h.t;
+    h.at = _hoisted.size();
+    h.hoisted = _hoistOK;
+    if (h.hoisted) { _hoisted.push_back("__auto_type " + h.t + " = (" + value + ");"); h.read = holdInFlight(h.t, cls); }
+    h.after = _hoisted.size();
+    return h;
+}
+
+// The store, once the place is emitted. A `simple` place (its C runs no code and it cannot move) that hoisted nothing reads
+// nothing the value can change, and takes the value as written; with no statement slot the two are a statement expression.
+std::string CEmitter::storeHeldValue(const HeldValue& h, const std::string& place, bool simple)
+{
+    if (simple && h.read == h.t && _hoisted.size() == h.after) {
+        if (h.hoisted) _hoisted.erase(_hoisted.begin() + (long)h.at);
+        return "(" + place + " = " + h.value + ")";
     }
-    return "({ " + decl + " " + place + " = " + t + "; })";
+    if (h.hoisted) return "(" + place + " = " + h.read + ")";
+    return "({ __auto_type " + h.t + " = (" + h.value + "); " + place + " = " + h.t + "; })";
 }
 
 // A store's place that its old value's drop and the store both write, reached once, after the value: when its C runs
@@ -60328,13 +60413,14 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
                                  const std::string& mcls, MethodInfo* rmi, const std::string& method,
                                  const MethodInfo* opMi, long recvSaid, LaterSay& recvMoved)
 {
-    const bool op = opMi != nullptr;
-    const ClassOperatorDeclaratorNode* opDecl = op && opMi->opDecl ? opMi->opDecl->operatorDeclarator.get() : nullptr;
+    // A contract's operator has no MethodInfo, only its member's name (emitContractOperator).
+    const bool op = opMi != nullptr || method.compare(0, 8, "kama_op_") == 0;
+    const ClassOperatorDeclaratorNode* opDecl = opMi && opMi->opDecl ? opMi->opDecl->operatorDeclarator.get() : nullptr;
     const std::string m = op ? operatorSpelling(method) : method;   // as the author wrote it: `operator[]`
     auto fnRef = [&](bool constFn) {
         return op ? "`" + m + "`" : std::string(constFn ? "`const fn` `" : "non-`const fn` `") + m + "`";
     };
-    bool mutating = op ? !operatorReadsThis(opDecl, opMi) : (rmi && !rmi->isConst);
+    bool mutating = opMi ? !operatorReadsThis(opDecl, opMi) : (rmi && !rmi->isConst);
     const std::string who = op ? "the operator" : "the method";
     // An operator's one argument is its operand or index, which its caller writes without a name.
     auto argShown = [&](const std::string& by) {
@@ -61149,7 +61235,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         InvocationNode* riv = dynamic_cast<InvocationNode*>(receiver.get());
         auto cmt = riv ? _closingMintTemps.find(riv) : _closingMintTemps.end();   // KR-226: the window's own guard
         // A ternary is fresh unless an arm names a value, which makes it a place (isNamedValue).
-        bool byValueRvalue = dynamic_cast<BinaryExpressionNode*>(receiver.get())
+        bool byValueRvalue = dynamic_cast<BinaryExpressionNode*>(receiver.get()) || unaryOperatorValue(receiver.get())
                              || (riv && !invocationReturnsPlace(riv))
                              || (dynamic_cast<TernaryExpressionNode*>(receiver.get()) && !isNamedValue(receiver.get()));
         if (cmt != _closingMintTemps.end()) {
