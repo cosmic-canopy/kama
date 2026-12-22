@@ -286,8 +286,14 @@ type resource DynamicArray<T, A: Allocator = GlobalAllocator> implements Copyabl
         this.mods = this.mods + 1;                                     // structural change — invalidates iterators
     }
 
+    // The pair Rust calls `Index` and `IndexMut`: a read, and any index of a `const` array, takes the `const ref` one.
     @trackCaller
     public unsafe ref T operator[](isize i) {
+        if (i < 0 || i >= this.len) { panic(msg: "DynamicArray index out of bounds"); }
+        return this.data[i];
+    }
+    @trackCaller
+    public unsafe const ref T operator[](isize i) {
         if (i < 0 || i >= this.len) { panic(msg: "DynamicArray index out of bounds"); }
         return this.data[i];
     }

@@ -1,0 +1,74 @@
+// std's buffer containers declare both `operator[]`s (KR-579), and an element written takes the writable one, which hands
+// out a slot of the buffer and moves nothing. So a `Deque` element is written inside a `ref` loop over it and on both
+// sides of a compound, a row of a 2-D array is written and read by `parallel_for`, and a handle copied out of a nested
+// element is written through. A handle copied out takes the writable one on a type's own pair as well, since the copy can
+// write what it holds: `copy m[0]` reaches `d[0]`, never the `const` field the read one hands out. A copy of a plain
+// value, and a `match` that copies a plain payload out, read through the read one, so neither writes beside `ref c[0]`.
+import { std::collections::DynamicArray, std::collections::Deque, std::concurrent::Isolate, std::concurrent::Atomic };
+type resource Leaf {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type resource M {
+    DynamicArray<Shared<Leaf>> d;
+    const Shared<Leaf> pinned;
+    public ctor make() {
+        this.d = DynamicArray.empty(); Shared<Leaf> a = new Leaf.make(n: 0); this.d.add(item: give a);
+        Shared<Leaf> l = new Leaf.make(n: 0); this.pinned = give l;
+    }
+    public ref Shared<Leaf> operator[](isize i) { return this.d[i]; }
+    public const ref Shared<Leaf> operator[](isize i) { return this.pinned; }
+    public const fn int32 pinnedN() { return this.pinned.get(); }
+}
+fn void take(Shared<Leaf> s) { s.bump(); }
+type value Zz { public int32 x; public ctor of(int32 x) { this.x = x; } }
+type resource GX<E: Copyable<E>> {
+    DynamicArray<E> d;
+    public ctor make(E seed) { this.d = DynamicArray.empty(); this.d.add(item: give seed); }
+    public ref E operator[](isize i) { while (i >= this.d.length()) { this.d.add(item: copy this.d[0]); } return this.d[i]; }
+    public const ref E operator[](isize i) { if (i >= this.d.length()) { return this.d[0]; } return this.d[i]; }
+    public const fn isize len() { return this.d.length(); }
+}
+fn void putAny<E>(ref E p, E v) { p = give v; }
+fn void run<E: Copyable<E>>(ref GX<E> c) { putAny::<E>(p: ref c[0], v: copy c[1000]); }
+type resource GO {
+    DynamicArray<Optional<int32>> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: Optional::Some(value: 1)); this.d.add(item: Optional::Some(value: 41)); }
+    public ref Optional<int32> operator[](isize i) { while (i >= this.d.length()) { this.d.add(item: Optional::None); } return this.d[i]; }
+    public const ref Optional<int32> operator[](isize i) { return this.d[i]; }
+    public const fn int32 at(isize i) { return match (this.d[i]) { case Some(value: v): v; case None: 0; }; }
+}
+fn void putOpt(ref Optional<int32> p, int32 v) { p = Optional::Some(value: v); }
+fn uint8 main() {
+    int32 t = 0;
+    Deque<int32> d = Deque.empty(); d.pushBack(item: 2); d.pushBack(item: 40);
+    foreach (ref int32 x in d) { d[1] = 40; t = t + x; }              // 42
+    d[0] += d[1]++;                                                     // d[0] 42, d[1] 41
+    t = t + d[0] - d[1];                                                // 43
+    DynamicArray<DynamicArray<int32>> a = DynamicArray.empty();
+    DynamicArray<int32> r = DynamicArray.empty(); r.add(item: 1); r.add(item: 20); a.add(item: give r);
+    parallel_for (ref int32 e in a[0], chunks: 2) { e = e * 2; }
+    Atomic<int32> total = Atomic.make(value: 0);
+    parallel_for (const ref int32 e in a[0], chunks: 2) { total.fetchAdd(delta: e); }
+    t = t + total.load();                                               // 85
+    DynamicArray<DynamicArray<Shared<Leaf>>> g = DynamicArray.empty();
+    DynamicArray<Shared<Leaf>> row = DynamicArray.empty(); Shared<Leaf> l = new Leaf.make(n: 40);
+    row.add(item: give l); g.add(item: give row);
+    Shared<Leaf> q = copy g[0][0];
+    q.bump();
+    take(s: copy g[0][0]);
+    t = t + g[0][0].get();                                              // 127
+    M m = M.make();
+    Shared<Leaf> h = copy m[0];
+    h.bump();
+    t = t + m.pinnedN() * 100;                                          // `pinned` untouched: 127
+    GX<Zz> z = GX.make(seed: Zz.of(x: 1));
+    run::<Zz>(c: ref z);
+    if (z.len() != 1) { return 1; }                                     // the read one ran: nothing grew
+    GO o = GO.make();
+    putOpt(p: ref o[0], v: match (o[1]) { case Some(value: v): v + 1; case None: 0; });
+    if (o.at(i: 0) != 42) { return 2; }
+    return cast<uint8>(t - 85);                                         // 42
+}

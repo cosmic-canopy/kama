@@ -1,0 +1,33 @@
+// A user operator's contract operand and a constructor's contract argument borrow their object for writing, as a call's
+// contract argument does, so each is a write of the place it names (KR-579). Through 0.9.1282 neither was counted:
+// `k + a` and `Mk.make(g: a)` grew `a` after `ref a.first()` was taken, and `put` wrote freed memory. With an
+// index pair, `m[1000]` read as a read took the `const ref` operator, and the writable one grew `m` under `ref m[0]`.
+import { std::collections::DynamicArray };
+type contract Grower for value, resource { fn void grow(); }
+type resource GA implements Grower {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 1); }
+    public fn void grow() { for (int32 k = 0; k < 1000; k++) { this.d.add(item: 0); } }
+    public fn ref int32 first() { return this.d[0]; }
+}
+type value P implements Grower {
+    public int32 x;
+    public ctor of(int32 x) { this.x = x; }
+    public fn void grow() { this.x = this.x + 1; }
+}
+type resource GP {
+    DynamicArray<P> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: P.of(x: 1)); }
+    public ref P operator[](isize i) { while (i >= this.d.length()) { this.d.add(item: P.of(x: 0)); } return this.d[i]; }
+    public const ref P operator[](isize i) { return this.d[i]; }
+}
+type value K { public int32 z; public ctor make() { this.z = 0; } public int32 operator+(Grower g) { g.grow(); return 1; } }
+type value Mk { public int32 z; public ctor make(Grower g) { g.grow(); this.z = 1; } }
+fn void put(ref int32 p, int32 v) { p = v; }
+fn void putP(ref P p, int32 v) { p.x = v; }
+fn void operands() { GA a = GA.make(); K k = K.make(); put(p: ref a.first(), v: k + a); }
+fn void ctorArgument() { GA a = GA.make(); put(p: ref a.first(), v: Mk.make(g: a).z); }
+fn void elementOperand() { GP m = GP.make(); K k = K.make(); putP(p: ref m[0], v: k + m[1000]); }
+fn void elementCompound() { GP m = GP.make(); K k = K.make(); m[0].x += k + m[1000]; }
+fn void elementCtorArgument() { GP m = GP.make(); putP(p: ref m[0], v: Mk.make(g: m[1000]).z); }
+fn uint8 main() { operands(); ctorArgument(); elementOperand(); elementCompound(); elementCtorArgument(); return 42; }

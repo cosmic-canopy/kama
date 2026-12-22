@@ -1,0 +1,15 @@
+// A writable `operator[]` is a method that is not `const`: it may grow or replace the storage its element is in, so
+// every rule that guards a write counts it as one of its receiver (KR-579). With no `const ref T operator[]` declared,
+// `m[100]` in `put`'s second argument runs the growing one after `ref m[0]` was taken; in a `ref` loop over `m`,
+// `m[100] = 5` grows the storage the loop iterates. Both built through 0.9.1282, and the program died on freed memory.
+import { std::collections::DynamicArray, std::collections::DynamicArrayIterMut };
+type resource M implements IterableMut<int32> {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 1); }
+    public fn DynamicArrayIterMut<int32> iterMut() { return this.d.iterMut(); }
+    public ref int32 operator[](isize i) { while (i >= this.d.length()) { this.d.add(item: 0); } return this.d[i]; }
+}
+fn void put(ref int32 p, int32 v) { p = v; }
+fn int32 argument() { M m = M.make(); put(p: ref m[0], v: m[100] + 1); return m[0]; }
+fn int32 loop() { M m = M.make(); int32 r = 0; foreach (ref int32 x in m) { m[100] = 5; r = r + x; } return r; }
+fn uint8 main() { return cast<uint8>(argument() + loop()); }

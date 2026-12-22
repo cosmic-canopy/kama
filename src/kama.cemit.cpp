@@ -5520,11 +5520,16 @@ std::string CEmitter::operatorOperandKey(SharedIdentifier paramType, const std::
     return isScalarPrimKey(k) ? k : "";               // a scalar, by width; a type parameter is the same type
 }
 
-std::string CEmitter::operatorName(int opToken, int arity, SharedIdentifier paramType, const std::string& owner,
-                                   SharedIdentifier param2Type, const std::vector<std::string>* ownTypeParams)
+// `const ref T operator[]` is keyed apart (`kama_op_index__const`), so a type may declare it beside `ref T operator[]`:
+// a read picks it, a write the writable one (KR-579, selectIndexOp).
+std::string CEmitter::operatorName(const ClassOperatorDeclaratorNode* d, int arity, const std::string& owner,
+                                   const std::vector<std::string>* ownTypeParams)
 {
+    const int opToken = d->opToken;
+    const SharedIdentifier paramType = d->param1Type, param2Type = d->param2Type;
     std::string base = operatorMangle(opToken, arity);
     if (base.empty()) return "";
+    if (opToken == LEFT_BRACKET && d->constRefReturn) return base + "__const";
     if (arity == 2) {
         const std::string l = operatorOperandKey(paramType, owner, ownTypeParams),
                           r = operatorOperandKey(param2Type, owner, ownTypeParams);
@@ -6353,6 +6358,7 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
             rejectContractNonConformance(p.className, e, what.c_str(), line);
             const std::string t = hoistCtorIfInline(e);
             if (t.empty()) rejectUnhoistableCtor(e);
+            if (!p.isConst) markIndexWrite(e);   // borrowed for writing: its `[]` is the writable one (KR-579)
             return contractBorrowOf(p.className, e, t.empty() ? emitExpression(e) : t, !t.empty(), what, line, p.isConst);
         }
         const std::string val = emitOperandByValue(e);
@@ -7319,6 +7325,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<AssignmentNode*>(n)) {
+        markIndexWrite(v->unaryExpression);   // a `[]` it writes through is the writable one (KR-579)
         const std::unique_ptr<HeldScope> heldTarget(holdStoreTarget(v));   // the store's holder (KR-644)
         // Before the const rule: in a `const fn` the thing wrong with `this = …` is not the const.
         if (dynamic_cast<ThisAccessNode*>(v->unaryExpression.get())) { rejectThisAssign(v->expression, v->line); return "0"; }
@@ -7572,6 +7579,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // reached the C compiler as `k_fo = k_y`.
         const std::string lc = v->token == EQ ? lvalueCType(v->unaryExpression) : std::string();
         const bool intoContract = isInterface(lc) && exprClass(v->expression) != lc;
+        if (isInterface(lc)) markIndexWrite(v->expression);   // the binding borrows it for writing (KR-579)
         std::string rhs = intoContract ? emitPlace(v->expression) : emitExpression(v->expression);
         // `this` is `self`, the receiver's address, so a store of it stores the object it points at (KR-590), as a
         // declaration and a `return` of it already do.
@@ -7623,6 +7631,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<PreIncrDecrNode*>(n)) {
+        markIndexWrite(v->expression);
         if (refuseValueTarget(v->expression, v->line) || refuseStepKind(v->expression, v->token, v->line)) return "0";
         checkConstWrite(v->expression, v->line);
         if (_writeChecked != v) {   // an access to the storage it changes (KR-211)
@@ -7643,6 +7652,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<PostIncrDecrNode*>(n)) {
+        markIndexWrite(v->expression);
         if (refuseValueTarget(v->expression, v->line) || refuseStepKind(v->expression, v->token, v->line)) return "0";
         checkConstWrite(v->expression, v->line);
         if (_writeChecked != v) {   // an access to the storage it changes (KR-211)
@@ -9677,6 +9687,9 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
     std::function<void(SharedStatement)> S;
     bool armed = after == nullptr;   // with `after`, only what follows that statement, in source order, is reported
     auto fn = [&](const std::vector<std::string>& p, int ln) { if (armed) fn_(p, ln); };
+    // The expression about to be visited as a place something writes, which a `[]` on its spine reads as its writable
+    // `operator[]` (KR-579): the same contexts markIndexWrite is called in while emitting.
+    const ASTNode* placeUse = nullptr;
     // A write's target, at its widest nameable extent: an element or a place a call hands back is a write of what it is
     // in (`ref g[0]` writes `g`'s element, which may own storage another place is in). Through 0.9.1242 those had no
     // path here, so `g[0][0] += growRow(r: ref g[0])` went unseen.
@@ -9704,7 +9717,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
                 // child writes its storage.
                 const std::string vc = byRef ? std::string() : exprClass(a->expression);
                 const bool view = isViewCType(vc);
-                if (byRef && writesOnly && !spawnArgReads(iso, a.get())) wrote(a->expression, ln);
+                if (byRef && writesOnly && !spawnArgReads(iso, a.get())) { wrote(a->expression, ln); placeUse = a->expression.get(); }
                 if (view && writesOnly && !isConstViewCType(vc)) wrote(a->expression, ln);
                 if ((!byRef && !view) || writesOnly) E(a->expression, ln);
             }
@@ -9721,6 +9734,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
             if (!p.empty()) fn(p, ln);
         } else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
             std::vector<std::string> p = writesOnly ? std::vector<std::string>() : placePath(e);
+            if (placeUse == n) placeUse = ma->expression.get();   // a field of a written place is in it
             if (!p.empty()) fn(p, ln); else E(ma->expression, ln);
         } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
             // What the callee writes, from its resolved signature (the `ref` marker is optional): a method that is not a
@@ -9743,6 +9757,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
                                            : findMethod(&_classes[rc], *ma->identifier->value, nullptr)) {
                     if (isConsumingMethod(own)) wrote(ma->expression, ln);
                 } else { hp.push_back("*"); fn(hp, ln); }
+                if (recvWrites) placeUse = ma->expression.get();
                 E(ma->expression, ln);
             }
             if (inv->args) for (auto& a : *inv->args) if (a) {
@@ -9757,26 +9772,73 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
                         for (const ParamSig& p : sig) if (p.name == *a->name->value) pointee = p.className != ac;
                     if (pointee) { hp.push_back("*"); fn(hp, ln); }
                     else wrote(a->expression, ln);
+                    placeUse = a->expression.get();
                 }
                 E(a->expression, ln);
             }
         } else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
-            E(ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier), ln);
+            SharedExpression r = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+            // A writable `operator[]` is a method that is not `const`: it writes its receiver whole (KR-579), and the
+            // receiver is a written place in turn.
+            const bool written = placeUse == n;
+            MethodInfo* op = pickIndexOp(ea, written);
+            const bool writable = op && !op->isConstPlace;
+            if (writable && writesOnly && !contiguousElemColl(receiverClass(r))) wrote(r, ln);
+            if (writable || written) placeUse = r.get();
+            E(r, ln);
             if (ea->expressionlist) for (auto& x : *ea->expressionlist) E(x, ln);
         } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
             if (writesOnly) wrote(as->unaryExpression, ln);
             if (onAssign && armed) (*onAssign)(as);
-            E(as->unaryExpression, ln); E(as->expression, ln);
-        } else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) { E(b->LHS, ln); E(b->RHS, ln);
+            placeUse = as->unaryExpression.get();
+            E(as->unaryExpression, ln);
+            if (as->token == EQ && isInterface(lvalueCType(as->unaryExpression))) placeUse = as->expression.get();   // borrowed for writing (KR-534)
+            // A compound's user operator takes the right side as its operand, which a writable contract parameter
+            // borrows for writing, as it does `a + b`'s below (operatorOperand): `m[0] += m[1000]` over `P operator+(Grower g)`.
+            else if (as->token != EQ && writesOnly) if (const int bt = compoundToBinary(as->token)) {
+                const std::string lc = exprClass(as->unaryExpression), rc = exprClass(as->expression);
+                if (userOperandType(lc, _classes) || userOperandType(rc, _classes)) {
+                    ClassInfo* owner = nullptr;
+                    std::string why;
+                    MethodInfo* omi = findBinaryOperator(bt, lc, rc, &owner, as->unaryExpression, as->expression, &why);
+                    const size_t pi = omi && omi->arity == 1 ? 0 : 1;
+                    if (omi && pi < omi->params.size() && paramWrites(omi->params[pi])) {
+                        wrote(as->expression, ln);
+                        placeUse = as->expression.get();
+                    }
+                }
+            }
+            E(as->expression, ln);
+        } else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) {
+            // A user operator's writable contract operand borrows its object for writing, as such an argument does: through
+            // 0.9.1282 `put(p: ref a.first(), v: k + a)` read `a` as a read, and `operator+` grew it under `p`.
+            MethodInfo* omi = nullptr;
+            if (writesOnly) {
+                const std::string lc = exprClass(b->LHS), rc = exprClass(b->RHS);
+                if (userOperandType(lc, _classes) || userOperandType(rc, _classes)) {
+                    ClassInfo* owner = nullptr;
+                    std::string why;
+                    omi = findBinaryOperator(b->token, lc, rc, &owner, b->LHS, b->RHS, &why);
+                }
+            }
+            auto operand = [&](size_t pi, SharedExpression x) {
+                if (omi && pi < omi->params.size() && paramWrites(omi->params[pi])) { wrote(x, ln); placeUse = x.get(); }
+                E(x, ln);
+            };
+            if (omi && omi->arity == 1) { E(b->LHS, ln); operand(0, b->RHS); }   // the method form reads `this`
+            else { operand(0, b->LHS); operand(1, b->RHS); }
         } else if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) { E(l->LHS, ln); E(l->RHS, ln);
         } else if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) { E(t->condition, ln); E(t->LHS, ln); E(t->RHS, ln);
         } else if (auto* c = dynamic_cast<CastNode*>(n)) { E(c->unaryExpression, ln);
         } else if (auto* bc = dynamic_cast<BitcastNode*>(n)) { E(bc->unaryExpression, ln);
         } else if (auto* ad = dynamic_cast<AsDowncastNode*>(n)) { E(ad->operand, ln);
         } else if (auto* su = dynamic_cast<SimpleUnaryExpressionNode*>(n)) { E(su->expression, ln);
-        } else if (auto* pre = dynamic_cast<PreIncrDecrNode*>(n)) { if (writesOnly) wrote(pre->expression, ln); E(pre->expression, ln);
-        } else if (auto* po = dynamic_cast<PostIncrDecrNode*>(n)) { if (writesOnly) wrote(po->expression, ln); E(po->expression, ln);
-        } else if (auto* h = dynamic_cast<HandoffNode*>(n)) { if (writesOnly && h->isGive) wrote(h->value, ln); E(h->value, ln);
+        } else if (auto* pre = dynamic_cast<PreIncrDecrNode*>(n)) { if (writesOnly) wrote(pre->expression, ln); placeUse = pre->expression.get(); E(pre->expression, ln);
+        } else if (auto* po = dynamic_cast<PostIncrDecrNode*>(n)) { if (writesOnly) wrote(po->expression, ln); placeUse = po->expression.get(); E(po->expression, ln);
+        } else if (auto* h = dynamic_cast<HandoffNode*>(n)) {
+            if (writesOnly && h->isGive) wrote(h->value, ln);
+            if (h->isGive || placeUse == n) placeUse = h->value.get();
+            E(h->value, ln);
         } else if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
             // `new Grower.make(b: ref a)`: a constructor's `ref` argument is written as a call's is.
             const std::vector<ParamSig>* ctorSig = nullptr;
@@ -9786,7 +9848,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
                     if (MethodInfo* mi = findMethod(&_classes[cls], *oc->ctorName->value, nullptr)) ctorSig = &mi->params;
             }
             if (oc->args) for (auto& a : *oc->args) if (a) {
-                if (writesOnly && argWrites(a.get(), ctorSig)) wrote(a->expression, ln);
+                if (writesOnly && argWrites(a.get(), ctorSig)) { wrote(a->expression, ln); placeUse = a->expression.get(); }
                 E(a->expression, ln);
             }
             E(oc->value, ln);   // `new give v` (KR-470)
@@ -9796,8 +9858,16 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
         } else if (auto* is = dynamic_cast<InterpolatedStringNode*>(n)) {
             for (auto& h : is->holes) E(h, ln);
         } else if (auto* m = dynamic_cast<MatchNode*>(n)) {
+            const bool armsWritten = placeUse == n;   // each arm value is the place, into a writable contract value
+            // A payload bound as an alias of the subject writes it where it can (emitMatchSwitch, matchAliasesPayload);
+            // a subject whose arms copy every payload out is read, and indexed through the `const ref` operator.
+            const std::string sc = exprClass(m->subject);
+            auto sci = _classes.find(sc);
+            const bool copiesOut = m->arms && sci != _classes.end() && sci->second.isVariant
+                                   && !matchAliasesPayload(m, sci->second, sc);
+            if (!copiesOut) placeUse = m->subject.get();
             E(m->subject, ln);
-            if (m->arms) for (auto& a : *m->arms) if (a) { E(a->body, ln); if (a->block) S(a->block); }
+            if (m->arms) for (auto& a : *m->arms) if (a) { if (armsWritten) placeUse = a->body.get(); E(a->body, ln); if (a->block) S(a->block); }
         }
     };
     S = [&](SharedStatement st) {
@@ -9809,7 +9879,9 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
         if (auto* blk = dynamic_cast<BlockNode*>(n)) {
             if (blk->statements) for (auto& x : *blk->statements) S(x);
         } else if (auto* d = dynamic_cast<LocalVariableDeclaration*>(n)) {
-            if (d->variables) for (auto& v : *d->variables) if (v) E(v->initializer, ln);
+            // A contract local borrows its initializer for writing (KR-534): through the writable `[]` (KR-579).
+            const bool borrows = d->type && isInterface(cType(d->type));
+            if (d->variables) for (auto& v : *d->variables) if (v) { if (borrows) placeUse = v->initializer.get(); E(v->initializer, ln); }
         } else if (auto* cd = dynamic_cast<ConstLocalVariableDeclaration*>(n)) {
             if (cd->variables) for (auto& v : *cd->variables) if (v) E(v->initializer, ln);
         } else if (auto* r = dynamic_cast<ReturnNode*>(n)) { E(r->expression, ln);
@@ -9822,11 +9894,15 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
             E(fr->booleanExpression, ln);
             if (fr->iteratorStatements) for (auto& x : *fr->iteratorStatements) S(x);
             S(fr->body);
-        } else if (auto* fe = dynamic_cast<ForEachNode*>(n)) { E(fe->expression, ln); S(fe->body);
-        } else if (auto* pf = dynamic_cast<ParallelForNode*>(n)) { E(pf->expression, ln); S(pf->body);
+        } else if (auto* fe = dynamic_cast<ForEachNode*>(n)) {
+            if (fe->isRef && !fe->isConstRef) placeUse = fe->expression.get();
+            E(fe->expression, ln); S(fe->body);
+        } else if (auto* pf = dynamic_cast<ParallelForNode*>(n)) {
+            if (!parforReads(pf)) placeUse = pf->expression.get();   // every worker writes its slice (KR-579)
+            E(pf->expression, ln); S(pf->body);
         } else if (auto* sc = dynamic_cast<ScopeNode*>(n)) { S(sc->body);
         } else if (auto* bn = dynamic_cast<BorrowNode*>(n)) {
-            if (bn->bindings) for (auto& b : *bn->bindings) if (b) E(b->host, ln);
+            if (bn->bindings) for (auto& b : *bn->bindings) if (b) { placeUse = b->host.get(); E(b->host, ln); }
             S(bn->body);
         } else if (dynamic_cast<ExpressionStatementNode*>(n)) {   // a statement-form `match` included
             E(std::dynamic_pointer_cast<ExpressionNode>(st), ln);
@@ -9999,6 +10075,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
         if (lockWin) lockAliases.insert(alias);
         bool constPlace = false;
         if (auto* inv = dynamic_cast<InvocationNode*>(host.get())) placeCallParams(inv, &constPlace);
+        markIndexWrite(host);   // the alias writes it where it can (KR-579)
         const bool readOnly = constPlace || isConstReceiver(host);
         std::string ct = typeOfExpr(host);
         if (ct.empty()) ct = rawPtrIndexPointee(host);   // `borrow p[0] as v` through a raw pointer that is not a field (KR-364)
@@ -10041,7 +10118,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             // The mint is emitted as a direct call below, never through the dispatch site, so its access is asked here,
             // as that site asks it: an intrinsic collection's mints are its own and carry no visibility.
             if (!mmi->isIntrinsic && !canAccess(&_classes[mcls], mmi->visibility, mint, bn->line)) return false;
-            if (!mmi->isConst) recordStaticWrite(mrecv);   // a writable mint writes its receiver (see emitMethodCall)
+            if (!mmi->isConst) { recordStaticWrite(mrecv); markIndexWrite(mrecv); }   // a writable mint writes its receiver (see emitMethodCall)
             if (!mmi->isConst && isConstReceiver(mrecv)) {
                 if (!rejectCaptureWrite(mrecv, bn->line) && !refuseTernaryWrite(mrecv, bn->line)) unsupported(("cannot call non-const method `" + mint + "` on a const receiver — `" + unparseExpr(mrecv)
                              + "` is read-only here").c_str(), bn);
@@ -10246,7 +10323,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             // The mint is emitted as a direct call below, never through the dispatch site, so its access is asked here,
             // as that site asks it: an intrinsic collection's mints are its own and carry no visibility.
             if (!vmi->isIntrinsic && !canAccess(&_classes[hostCls], vmi->visibility, mint, bn->line)) continue;
-            if (!vmi->isConst) recordStaticWrite(recvExpr);   // a writable window writes its host (see emitMethodCall)
+            if (!vmi->isConst) { recordStaticWrite(recvExpr); markIndexWrite(recvExpr); }   // a writable window writes its host (see emitMethodCall)
             if (!vmi->isConst && isConstReceiver(recvExpr)) {
                 const bool bytesMint = mint == "bytesMut";   // a byte view's read-only twin is `bytes()` (KR-127)
                 if (!rejectCaptureWrite(recvExpr, bn->line) && !refuseTernaryWrite(recvExpr, bn->line)) unsupported(("cannot call non-const method `" + mint + "` on a const receiver — a window over "
@@ -10280,9 +10357,12 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 continue;
             }
             if (!preMinted) {
+                // A place, as a mint's receiver is (KR-524). One read through a `const ref T operator[]` is a `T const*` in
+                // C and the mint takes `T*` (a `const fn` is ABI-neutral), so it is cast, as addrOfOperand casts it.
+                const std::string place = emitPlace(recvExpr);
                 indent(depth + 1);
-                *_out << viewCType << " " << kName(alias) << " = " << vmi->cName
-                      << "(&(" << emitPlace(recvExpr) << "));\n";   // a place, as a mint's receiver is (KR-524)
+                *_out << viewCType << " " << kName(alias) << " = " << vmi->cName << "("
+                      << (chainThroughConstPlace(recvExpr) ? "(" + hostCls + "*)" : std::string()) << "&(" << place << "));\n";
             }
             noteScopedBinding(alias);   // the window's scope owns the alias — popScope retires all three entries
             _localTypes[alias] = viewCType;
@@ -10595,11 +10675,15 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         return c;
     };
     auto operandAddr = [&]() {
-        return fromTemp ? hoisting([&] { return addrOfOperand(pf->expression, itCls, pf->line); })
-                        : "&(" + emitExpression(pf->expression) + ")";
+        if (fromTemp) return hoisting([&] { return addrOfOperand(pf->expression, itCls, pf->line); });
+        // An element read through a `const ref T operator[]` is a `T const*` in C, and the mint takes `T*` (KR-579).
+        const std::string place = emitExpression(pf->expression);
+        return (chainThroughConstPlace(pf->expression) ? "(" + itCls + "*)" : std::string()) + "&(" + place + ")";
     };
     // A `ref` worker writes its slice, so the operand must be writable: a read-only place is refused here, where
-    // `viewMut()` is called straight from the lowering and no dispatch-site check would see it (KR-175).
+    // `viewMut()` is called straight from the lowering and no dispatch-site check would see it (KR-175). An element it
+    // is is indexed writable, as a `foreach (ref …)` operand is (KR-579).
+    if (!reads) markIndexWrite(pf->expression);
     if (!reads && isConstReceiver(pf->expression)) {
         if (!refuseTernaryWrite(pf->expression, pf->line)) unsupported((KW + " binds " + writes + ", so every worker writes its slice, and `" + rootBinding(pf->expression)
                      + "` is read-only here — workers that only read take `" + readForm + "`").c_str(), pf);
@@ -12799,12 +12883,17 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             retArms.push_back(h ? h->value : e);
         };
         if (retExpr) armsOf(retExpr);
+        if (_returnIsPlace && !_returnIsConstPlace) for (auto& a : retArms) markIndexWrite(a);   // a writable place (KR-579)
         if (retExpr && !_returnIsPlace) {   // KR-531: a `const fn` hands back what it reads through `this`; its caller judges that
             ConstCopyDest cd;
-            cd.what = "this `return`"; cd.constFnReturn = _constLocals.count("this") != 0;
+            // An operator's caller holds its result as it holds any value, never as `const` (KR-579): no exemption.
+            cd.what = "this `return`"; cd.constFnReturn = _constLocals.count("this") != 0 && !_operatorReadsThisBody;
             cd.remedy = cd.constFnReturn
                 ? "a `const fn` hands back what it reads through `this`, which its caller then holds as `const` as the "
                   "receiver it called it on, and nothing it reads through another `const` place — take that one mutably"
+                : _operatorReadsThisBody
+                ? "an operator reads `this` as `const`, and its caller holds what it returns as a fresh value — hand the "
+                  "copy out of a method, or write the operator in the free form, which takes its operands by value"
                 : "take the place it is read through mutably, or keep the copy in a `const` local";
             checkConstCopy(retExpr, cd, n->line);
         }
@@ -13288,6 +13377,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     if (dynamic_cast<ContinueNode*>(n)) { emitLoopJump(n->line, /*isBreak=*/false, depth); return; }
 
     if (auto* fe = dynamic_cast<ForEachNode*>(n)) {
+        if (fe->isRef && !fe->isConstRef) markIndexWrite(fe->expression);   // its elements are written in place (KR-579)
         // A `comptime fn` iterates a fixed array, by value (KR-102).
         if (_ctFnBody && !n->synthesized) {
             if (fe->isRef) ctRefuse(kCtForeachRef, n->line);
@@ -13557,6 +13647,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     // The write is an access to the storage it changes (KR-211), checked before any handler below emits it — an
     // owning store drops the old value through the target first.
     if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
+        markIndexWrite(as->unaryExpression);   // before anything reads the target (KR-579)
         const std::string wc = writeAccessC(as->unaryExpression, n->line);
         if (!wc.empty()) { indent(depth); *_out << wc << ";\n"; }
     }
@@ -15247,7 +15338,7 @@ void CEmitter::collectInterfaces(SharedCompilationUnit unit)
                     // owner="" — a `This` param is same-type → the bare name `kama_op_add`, matching the concrete
                     // class's same-type operator; a different-type contract operand keeps its `__<Type>` suffix.
                     if (refuseStringOperand(d, ii.name, od->line)) continue;
-                    std::string opName = operatorName(d->opToken, arity, d->param1Type, "", d->param2Type);
+                    std::string opName = operatorName(d, arity, "");
                     if (opName.empty())
                         unsupported((std::string("operator '") + binaryOperator(d->opToken)
                                      + "' has no " + (arity == 0 ? "unary" : "binary") + " form").c_str(), od);
@@ -17013,7 +17104,7 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                     if (refuseStringOperand(d, demangleForDisplay(ci.name), od->line)) continue;
                     std::vector<std::string> ownParams;   // a template's operand may be one of its parameters
                     if (cd->typeParams) for (auto& p : *cd->typeParams) if (p) ownParams.push_back(*p);
-                    std::string opName = operatorName(d->opToken, arity, d->param1Type, ci.name, d->param2Type,
+                    std::string opName = operatorName(d, arity, ci.name,
                                                       ownParams.empty() ? nullptr : &ownParams);   // type-suffixed
                     if (opName.empty())
                         unsupported((std::string("operator '") + binaryOperator(d->opToken)
@@ -17026,6 +17117,10 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                     if (ci.methods.count(opName))
                         unsupported((std::string("duplicate operator '") + binaryOperator(d->opToken)
                                      + "' on '" + ci.name + "' for the same operand type").c_str(), od);
+                    else if (d->opToken == LEFT_BRACKET) {
+                        auto twin = ci.methods.find(d->constRefReturn ? "kama_op_index" : "kama_op_index__const");
+                        if (twin != ci.methods.end()) refuseIndexPairMismatch(d, &twin->second, demangleForDisplay(ci.name), od->line);
+                    }
                     MethodInfo mi;
                     mi.cName      = ci.name + "__" + opName;
                     mi.returnType = d->returnType;
@@ -17123,7 +17218,7 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                 else if (sn == "Owned")  _ownedTmpl  = ci.name;
                 else if (sn == "Weak")   _weakTmpl   = ci.name;
                 else if (ci.scope == "std__collections" && (sn == "DynamicArray" || sn == "FixedArray"
-                         || sn == "InlineDynamicArray" || sn == "View" || sn == "ConstView"))
+                         || sn == "InlineDynamicArray" || sn == "View" || sn == "ConstView" || sn == "Deque"))
                     _contiguousTmpls.insert(ci.name);
                 else if (sn == "Channel"  && ci.scope == "std__concurrent") _channelTmpl  = ci.name;
                 else if (sn == "Sender"   && ci.scope == "std__concurrent") _senderTmpl   = ci.name;
@@ -20199,7 +20294,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
                     ? mi.opDecl->operatorDeclarator.get() : nullptr;
             // A refused type argument's instance says nothing about its operators: they are the argument's consequence.
             if (d && boundsOk && refuseStringOperand(d, demangleForDisplay(mangled), line)) { ++it; continue; }
-            const std::string now = d ? operatorName(d->opToken, mi.arity, d->param1Type, mangled, d->param2Type) : "";
+            const std::string now = d ? operatorName(d, mi.arity, mangled) : "";
             if (now.empty() || now == it->first) { ++it; continue; }
             renamed.push_back({ now, std::move(mi) });
             it = ci.methods.erase(it);
@@ -24391,7 +24486,24 @@ std::string CEmitter::emitPlace(SharedExpression e)
         // The receiver is emitted as a place too, so a nested `m[i][j]` chains cleanly.
         SharedExpression recv = ea->expression ? ea->expression
                                                : std::static_pointer_cast<ExpressionNode>(ea->identifier);
-        if (recv) if (MethodInfo* op = userIndexOp(receiverClass(recv))) {
+        if (recv) if (MethodInfo* op = selectIndexOp(ea)) {
+            // A writable `operator[]` takes its receiver writable, as a method that is not `const` does (KR-579).
+            if (!op->isConstPlace) {
+                const std::string rc = receiverClass(recv);
+                markIndexWrite(recv);   // first: an element it is in is indexed writable too, before its constness is read
+                if (isConstReceiver(recv)) {
+                    if (!rejectCaptureWrite(recv, ea->line) && !refuseTernaryWrite(recv, ea->line))
+                        unsupported(("cannot index `" + unparseExpr(recv) + "`: it is read-only here, and `"
+                                     + demangleForDisplay(rc) + "` declares only `ref T operator[]`, which takes its "
+                                     "receiver writable — declare `const ref T operator[]` beside it to index a read-only "
+                                     "one" + operatorThisNote(rootBinding(recv))).c_str(), ea);
+                    return "0";
+                }
+                if (!contiguousElemColl(rc)) {
+                    rejectFrozenWrite(recv, ea->line);
+                    noteSubjectWrite(recv, ea->line);
+                }
+            }
             // `this` is already `self` (a pointer) — pass it directly; any other lvalue's address is `&place`.
             // A receiver that is itself a READ-ONLY place (`o.stdout()[i]`) is a `T const*` in C; the
             // operator takes `T*` (the ABI-neutral rule — every write was already refused), so cast, as
@@ -24496,14 +24608,99 @@ std::string CEmitter::indexReceiverPlace(SharedExpression recv, const std::strin
     return "(*(" + cls + "[]){ " + emitExpression(recv) + " })";
 }
 
-// The place-returning `operator[]` on `cls` or an ancestor (else null). `kama_op_index` is registered with
-// `isPlaceReturn` only for `ref T operator[]`.
-MethodInfo* CEmitter::userIndexOp(const std::string& cls)
+// The `operator[]` on `cls` or an ancestor (else null): `ref T operator[]`, or with `constTwin` the `const ref T
+// operator[]` keyed apart from it (`kama_op_index__const`).
+// A type's two `operator[]`s are one index read two ways (KR-579): the `const ref` one takes the index type and hands
+// out the element type the writable one does. A pair that disagreed was typed by the writable one and run through the
+// other, so `ref Big` beside `const ref Small` read past the smaller element: a heap overflow from safe code.
+void CEmitter::refuseIndexPairMismatch(const ClassOperatorDeclaratorNode* d, const MethodInfo* twin, const std::string& where,
+                                       int line)
+{
+    const ClassOperatorDeclaratorNode* o = twin && twin->opDecl ? twin->opDecl->operatorDeclarator.get() : nullptr;
+    if (!d || !o) return;
+    if (kamaTypeText(d->param1Type) == kamaTypeText(o->param1Type) && kamaTypeText(d->returnType) == kamaTypeText(o->returnType))
+        return;
+    const ClassOperatorDeclaratorNode* w = d->constRefReturn ? o : d;
+    const ClassOperatorDeclaratorNode* c = d->constRefReturn ? d : o;
+    unsupported(("`" + where + "` declares `const ref " + kamaTypeText(c->returnType) + " operator[](" + kamaTypeText(c->param1Type)
+                 + ")` beside `ref " + kamaTypeText(w->returnType) + " operator[](" + kamaTypeText(w->param1Type) + ")` — the "
+                 "two are one index read two ways, so they take the same index type and hand out the same element type")
+                    .c_str(), line);
+}
+
+MethodInfo* CEmitter::indexOpOf(const std::string& cls, bool constTwin)
 {
     if (cls.empty() || !_classes.count(cls)) return nullptr;
     ClassInfo* owner = nullptr;
-    MethodInfo* mi = findMethod(&_classes[cls], "kama_op_index", &owner);
+    MethodInfo* mi = findMethod(&_classes[cls], constTwin ? "kama_op_index__const" : "kama_op_index", &owner);
     return (mi && mi->isOperator && mi->isPlaceReturn) ? mi : nullptr;
+}
+
+// Either `operator[]` on `cls`, for what both answer alike: that it indexes, and the element's type.
+MethodInfo* CEmitter::userIndexOp(const std::string& cls)
+{
+    MethodInfo* w = indexOpOf(cls, false);
+    return w ? w : indexOpOf(cls, true);
+}
+
+// The `operator[]` `ea` calls (KR-579, Rust's `Index`/`IndexMut`): where the element is `written` (assigned, stepped,
+// handed to a writable parameter, the receiver of a method that is not `const`, a `foreach (ref …)` operand) the
+// writable one, else the `const ref` one when the type declares it, and on a `const` receiver always that one. A type
+// with one of them is indexed by it everywhere. `written` is read off `_indexWrites` while emitting (markIndexWrite) and
+// off the place use while scanning (forEachPlaceUse), which the same contexts set.
+MethodInfo* CEmitter::pickIndexOp(ElementAccessNode* ea, bool written)
+{
+    SharedExpression recv = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+    if (!recv) return nullptr;
+    const std::string cls = receiverClass(recv);
+    MethodInfo* w = indexOpOf(cls, false);
+    MethodInfo* c = indexOpOf(cls, true);
+    if (!w || !c) return w ? w : c;
+    if (isConstReceiver(recv)) return c;
+    return written || elementHoldsWritableHandle(ea) ? w : c;
+}
+
+// An element holding a handle that can write what it holds is reached through the writable `operator[]` on a writable
+// receiver, wherever it is used: any read of it can copy the handle out, as writable as the place it came from (a
+// `Shared` cloned out of `IndexMut`). So the pick reads only the element's type and the receiver, which the emission and
+// the write scan see alike: a copy marked at emission alone would leave the scan judging `put(p: ref m[0],
+// v: copy m[1000])` by the read one while the call ran the one that grows `m` under `p`.
+bool CEmitter::elementHoldsWritableHandle(ElementAccessNode* ea)
+{
+    const std::string et = indexElemTypeRaw(SharedExpression(SharedExpression(), ea));
+    if (et.empty()) return false;
+    auto it = _elemHoldsHandle.find(et);
+    if (it != _elemHoldsHandle.end()) return it->second;
+    std::set<std::string> seen;
+    const bool r = !regionInputReason(et, "e", seen, /*definite=*/true).empty();
+    _elemHoldsHandle[et] = r;
+    return r;
+}
+
+MethodInfo* CEmitter::selectIndexOp(ElementAccessNode* ea) { return pickIndexOp(ea, _indexWrites.count(ea) != 0); }
+
+// A place about to be written: every `[]` on its spine is indexed writable (selectIndexOp). A field of an element is
+// in the element, and an element of an element in the outer one, so the walk goes down to the root.
+void CEmitter::markIndexWrite(SharedExpression e)
+{
+    for (int hops = 0; e && hops < 256; ++hops) {
+        ASTNode* n = e.get();
+        if (auto* h = dynamic_cast<HandoffNode*>(n)) e = h->value;
+        else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) e = ma->expression;
+        else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+            _indexWrites.insert(ea);
+            e = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+        } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+            // A method that writes its receiver, or hands back a writable place in it (`getRefMut`), is reached
+            // through a writable receiver: the walk goes on into it, before the call is emitted or judged.
+            auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+            std::vector<ParamSig> sig;
+            bool writes = false;
+            if (!ma || !ma->expression || !callSignature(inv, sig, &writes)) return;
+            if (!writes && !(invocationReturnsPlace(inv) && !invocationIsConstPlace(inv))) return;
+            e = ma->expression;
+        } else return;
+    }
 }
 
 bool CEmitter::contiguousElemColl(const std::string& cls) const
@@ -24535,7 +24732,8 @@ bool CEmitter::refuseUnindexable(SharedExpression recv, ElementAccessNode* ea)
     if (_classes.count(t) || _enums.count(t)) {
         if (_classes.count(t)) {
             ClassInfo* owner = nullptr;
-            if (findMethod(&_classes[t], "kama_op_index", &owner)) return false;   // any `operator[]` answers it
+            if (findMethod(&_classes[t], "kama_op_index", &owner)
+                || findMethod(&_classes[t], "kama_op_index__const", &owner)) return false;   // any `operator[]` answers it
         }
         std::string msg = "`" + demangleForDisplay(t) + "` has no `operator[]`, so it cannot be indexed" + reads;
         if (_classes.count(t)) {
@@ -29543,6 +29741,9 @@ std::vector<ClassInfo*> CEmitter::unifiedStructOrder()
 void CEmitter::buildVtables()
 {
     for (ClassInfo* ci : topoOrderClasses()) {
+        // A refusal below is about this type, in the file that declares it. This pass runs after collection, where a
+        // program that imports a module has no current file: through 0.9.1282 its refusals printed `:9:0` with no name.
+        ScopedStr _edf(_emitDeclFile, ci->declFile);
         // Inherit base's vtable model.
         if (ci->base && ci->base->hasVtable) {
             ci->hasVtable  = true;
@@ -29578,6 +29779,25 @@ void CEmitter::buildVtables()
         for (auto& kv : ci->methods) {
             MethodInfo& mi = kv.second;
             const std::string& mname = kv.first;
+            // An index pair is one index read two ways (KR-579), so both are declared on one type. Keyed apart, a
+            // derived type's `const ref Small operator[]` beside an inherited `ref Big operator[]` was no shadowing
+            // and no pair to compare, and a read typed by one ran the other: a heap overflow from safe code.
+            if (mi.isOperator && ci->base && (mname == "kama_op_index" || mname == "kama_op_index__const")) {
+                ClassInfo* towner = nullptr;
+                const bool constOne = mname == "kama_op_index__const";
+                MethodInfo* other = findMethod(ci->base, constOne ? "kama_op_index" : "kama_op_index__const", &towner);
+                auto shown = [&](const MethodInfo* m) -> std::string {
+                    const ClassOperatorDeclaratorNode* d = m && m->opDecl ? m->opDecl->operatorDeclarator.get() : nullptr;
+                    return d ? std::string(d->constRefReturn ? "const ref " : "ref ") + kamaTypeText(d->returnType)
+                                   + " operator[](" + kamaTypeText(d->param1Type) + ")"
+                             : std::string("operator[]");
+                };
+                if (other && towner)
+                    unsupported(("`" + demangleForDisplay(ci->name) + "` declares `" + shown(&mi) + "` beside the `"
+                                 + shown(other) + "` it inherits from `" + demangleForDisplay(towner->name) + "` — the two "
+                                 "are one index read two ways, so both are declared on one type").c_str(),
+                                mi.opDecl ? mi.opDecl->line : 0);
+            }
             // A free-form operator (arity 2) is keyed by its operand types, not a name a reader writes, so it
             // stays out of this rule as it always has.
             if (!mi.isVirtual && mi.fromContract.empty() && ci->base && !(mi.isOperator && mi.isStatic)) {
@@ -30170,8 +30390,12 @@ void CEmitter::checkLockMint(BlockNode* body, const std::string& cName, int line
             SharedExpression recv = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
             if (!plain(recv)) return false;
             if (ea->expressionlist) for (auto& i : *ea->expressionlist) if (!plain(i)) return false;
-            MethodInfo* op = userIndexOp(receiverClass(recv));
-            return !op || op->isUnsafe ? true : refuse(e, "runs an `operator[]` that is not `unsafe`");
+            // Either `[]` of a pair may be the one the mint runs: which is picked by how the place is used, and this
+            // runs before the body marks it (KR-579), so both are judged.
+            for (bool written : { true, false })
+                if (MethodInfo* op = pickIndexOp(ea, written))
+                    if (!op->isUnsafe) return refuse(e, "runs an `operator[]` that is not `unsafe`");
+            return true;
         }
         std::vector<SharedExpression> ops;
         if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n)) ops = { u->expression };
@@ -32570,7 +32794,7 @@ void CEmitter::injectImplMethods(ClassInfo& tci, SharedClassMemberDeclarationLis
                 auto* d = od->operatorDeclarator.get();
                 if (!d) continue;
                 const int arity = (d->param1Type ? 1 : 0) + (d->param2Type ? 1 : 0);
-                const std::string opName = operatorName(d->opToken, arity, d->param1Type, tci.name, d->param2Type);
+                const std::string opName = operatorName(d, arity, tci.name);
                 if (opName.empty() || !od->body) continue;   // the contract's own declaration already refused it
                 if (!declaredBy(opName)) {
                     refuseOnce(od, "`operator" + binaryOperator(d->opToken) + "` is not a member of `"
@@ -32581,6 +32805,10 @@ void CEmitter::injectImplMethods(ClassInfo& tci, SharedClassMemberDeclarationLis
                 if (tci.methods.count(keyOf(opName))) {
                     declaredTwice(std::string("`operator") + binaryOperator(d->opToken) + "`", od);
                     continue;
+                }
+                if (d->opToken == LEFT_BRACKET) {
+                    auto twin = tci.methods.find(keyOf(d->constRefReturn ? "kama_op_index" : "kama_op_index__const"));
+                    if (twin != tci.methods.end()) refuseIndexPairMismatch(d, &twin->second, demangleForDisplay(tci.name), od->line);
                 }
                 MethodInfo mi;
                 mi.cName        = tkey + "__" + opName;
@@ -33454,6 +33682,7 @@ void CEmitter::contractBorrowPlaces(SharedExpression e, std::vector<SharedExpres
 void CEmitter::judgeContractBorrow(SharedExpression e, const std::string& via, int line, bool constantInPlace)
 {
     if (refuseTernaryWrite(e, line)) return;   // borrowed for writing, as a contract: a `?:` is never written (KR-585)
+    markIndexWrite(e);   // its `[]` is the writable one (KR-579); a caller that emits it first marks it first too
     std::vector<SharedExpression> places;
     contractBorrowPlaces(e, places, constantInPlace);
     if (places.empty()) return;
@@ -33613,8 +33842,9 @@ void CEmitter::emitAdapterOperatorBody(ClassInfo& tci, ClassOperatorDeclarationN
     line(od->line);
     _returnIsPlace = mi->isPlaceReturn;
     _returnIsConstPlace = mi->isConstPlace;
-    emitMethodOrCtorBody(mi->cName, ret.c_str(), operatorParamList(d), od->body, tci, false, mi->arity == 2,
-                         mi->isUnsafe, nullptr, od->attributes);
+    ScopedBool _rt(_operatorReadsThisBody, operatorReadsThis(d, mi));
+    emitMethodOrCtorBody(mi->cName, ret.c_str(), operatorParamList(d), od->body, tci, operatorReadsThis(d, mi),
+                         mi->arity == 2, mi->isUnsafe, nullptr, od->attributes);
     _returnIsPlace = false;
     _returnIsConstPlace = false;
 }
@@ -33637,6 +33867,28 @@ std::string CEmitter::missingContractMethod(const ClassInfo& ci, const std::stri
 // reached the message as "missing method `kama_op_add::int32`", or `kama_op_mul::kF_c::W` for a user type: no name
 // a reader wrote. It is `operator+(int32 rhs)`, and the forms of that operator the type does have follow it, since
 // a form for another operand type (`operator+(int64 rhs)`) is the likeliest reason the one asked for is missing.
+// KR-579: an operator's body reads `this` as a `const fn`'s does, so it runs on any receiver. Two say they write it: `++`
+// and `--` by their symbol, and a `ref T operator[]` by the writable place it hands out, which a `const ref T operator[]`
+// beside it gives a `const` receiver (Rust's `Index` and `IndexMut`). Through 0.9.1282 every operator body could write
+// `this`, and `~w` on a `const ref W` did.
+bool CEmitter::operatorReadsThis(const ClassOperatorDeclaratorNode* d, const MethodInfo* mi)
+{
+    if (mi && mi->isPlaceReturn && !mi->isConstPlace) return false;
+    return !d || (d->opToken != PLUSPLUS && d->opToken != MINUSMINUS);
+}
+
+// Why `this` is `const` in an operator's body, said where a write to it is refused; empty anywhere else.
+std::string CEmitter::operatorThisNote(const std::string& root)
+{
+    if (!_operatorReadsThisBody || root != "this") return std::string();
+    if (_returnIsPlace)   // the one operator that hands back a place and still reads `this`: `const ref T operator[]`
+        return " — a `const ref T operator[]` reads `this` as a `const fn` does: a change belongs in the `ref T operator[]` "
+               "beside it, which reads `this` writable and runs where the element is written";
+    return " — an operator reads `this` as a `const fn` does (`++`, `--` and a `ref T operator[]` are the ones that write "
+           "it): write the operator in its free form, which takes its operands by value (`T operator+(T a, T b)`), or "
+           "give a change a method that names it";
+}
+
 // An operator member as its author wrote it, from the C key it is registered under (`kama_op_add`, or
 // `kama_op_add__int32` once a form is keyed by its operand type): `operator+`. "" for any other member. A
 // diagnostic and the query's symbols both name members, and neither may show a name no source wrote.
@@ -36204,6 +36456,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // the marker (give=move / copy=retain) only matters for a smart pointer passed
         // BY VALUE (ownership transfer) — it's meaningless on a borrow.
         SharedExpression argExpr = f->second->expression;
+        if (paramWrites(p)) markIndexWrite(argExpr);   // a place its callee may write (KR-579)
         // A parameter whose type names a refused import, which said why (KR-530): the value is indexed, not lowered.
         if (refusedCType(p.className)) { indexOnly([&] { emitExpression(argExpr); }); s += "0"; continue; }
         const long argSaid = _diagAttempts;   // what this argument's own emission reports — see the ownership rule
@@ -37792,6 +38045,11 @@ bool CEmitter::callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, boo
                     if (writesReceiver) *writesReceiver = !im.isConst && !im.isStatic;
                     return true;
                 }
+        // A constructor or a static method called on its type (`Mk.make(g: a)`), which has no receiver to write: through
+        // 0.9.1282 its signature was not read, so a writable contract argument counted as a read.
+        std::string dt;
+        if (rcls.empty() && isTypeReceiver(ma, dt) && _classes.count(dt))
+            if (MethodInfo* cm = findMethod(&_classes[dt], ctorNameOfCall(_classes[dt], m), nullptr)) { ps = cm->params; return true; }
         return false;
     }
     if (!inv->identifier || !inv->identifier->value) return false;
@@ -37824,6 +38082,12 @@ bool CEmitter::exprIsScalarPlace(SharedExpression e)
     return !ct.empty() && isScalarPrimKey(primKeyOfCType(ct));
 }
 
+// A parameter its callee may write through: a `ref` or `out` one that is not `const`, or a contract one that is not.
+bool CEmitter::paramWrites(const ParamSig& p)
+{
+    return p.isOut || (p.byRef && !p.isConst) || (!p.byRef && !p.isConst && isInterface(p.className));
+}
+
 // Does an argument hand its callee a place to write: a `ref` or `out` parameter that is not `const`, or a contract
 // parameter that is not, which borrows its object writable (KR-534). Read off the resolved signature, since the `ref`
 // marker is optional at a call site; the marker is the fallback for a callee kama cannot see.
@@ -37832,8 +38096,7 @@ bool CEmitter::argWrites(const ArgumentNode* a, const std::vector<ParamSig>* ps)
     if (!a) return false;
     if (ps && a->name && a->name->value) {
         for (const ParamSig& p : *ps)
-            if (p.name == *a->name->value)
-                return p.isOut || (p.byRef && !p.isConst) || (!p.byRef && !p.isConst && isInterface(p.className));
+            if (p.name == *a->name->value) return paramWrites(p);
         return false;
     }
     return a->modifier && a->modifier->value && (*a->modifier->value == "ref" || *a->modifier->value == "out");
@@ -39351,7 +39614,7 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
     if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
         SharedExpression base = ea->expression ? ea->expression
                                                : std::static_pointer_cast<ExpressionNode>(ea->identifier);
-        if (MethodInfo* op = userIndexOp(receiverClass(base))) if (op->isConstPlace) return true;
+        if (MethodInfo* op = selectIndexOp(ea)) if (op->isConstPlace) return true;
         return chainThroughConstPlace(base);
     }
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
@@ -40152,7 +40415,7 @@ void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
                      "defines").c_str(), srcLine);
     else if (rootIsConst(root))
         unsupported(("cannot write to `const " + root + "` (const is deep — neither the "
-                     "binding nor anything reached through it may be mutated)").c_str(), srcLine);
+                     "binding nor anything reached through it may be mutated)" + operatorThisNote(root)).c_str(), srcLine);
     else if (!constFieldStep(target.get(), /*teardown=*/false).empty())
         unsupported("cannot assign to a `const` field outside the constructor", srcLine);
     else if (!constFieldInChain(target).empty())
@@ -40305,7 +40568,7 @@ void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
         if (ea->expression) constSources(ea->expression, t, o);
         else if (ea->identifier) constSources(ea->identifier, t, o);
         if (t || o) { viaThis |= t; viaOther |= o; return; }
-        if (chainThroughConstPlace(e)) classify(e);   // a `const ref T operator[]`
+        if (chainThroughConstPlace(e)) classify(e);   // a `const ref T operator[]`, the one the copy reads through
         return;
     }
     if (dynamic_cast<ThisAccessNode*>(n) || dynamic_cast<IdentifierNode*>(n)) {
@@ -43662,6 +43925,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
     // object, never a copy of it, which a view that closes its window would refuse to be.
     if (what == kMatchArm && v && isInterface(dstCType) && !exprClass(v).empty() && exprClass(v) != dstCType) {
         bool ph = _hoistOK; _hoistOK = true;
+        if (!_matchTargetConst) markIndexWrite(v);   // borrowed for writing: its `[]` is the writable one (KR-579)
         std::string e = contractBorrowOf(dstCType, v, emitPlace(v), false, "a `match` arm", line, _matchTargetConst);
         _hoistOK = ph;
         flushHoisted(depth);
@@ -43883,6 +44147,8 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                    || dynamic_cast<ElementAccessNode*>(m->subject.get())
                    || subjPlaceCall
                    || (dynamic_cast<TernaryExpressionNode*>(m->subject.get()) && isNamedValue(m->subject.get()));
+    // A payload bound as an alias of the subject writes it where it can, as a `borrow` alias does (KR-579).
+    if (subjLvalue && !subjConsumed && matchAliasesPayload(m, ci, subjCls)) markIndexWrite(m->subject);
     std::string subjOwner;
     size_t subjLocMark = 0;      // where the subject temp sits in the enclosing scope; see the drop below
     std::string handlePlaceC;    // a handle subject's own C place, read again without running anything (KR-211)
@@ -49380,6 +49646,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
 
     // Track by-ref params (deref on read) and param classes (for member calls).
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
+    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _paramNames.clear();
     _paramDeclKeys.clear();   // LSP index: params are per-function (they outlive every scope)
     // `_localCTypes` belongs on this line and was missing from it — here and at the other three
@@ -49516,6 +49783,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
         *_out << "void kama__board_panic(void) { " << name << "(); }\n\n";
 
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
+    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _viewParams.clear();
     _viewRefParams.clear();
 
@@ -50513,6 +50781,7 @@ void CEmitter::emitDtorDefinition(ClassInfo& ci)
     // exactly like any other body.
     _inUnsafe = ci.dtorNode && modHas(ci.dtorNode->modifiers, "unsafe");
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
+    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _paramNames.clear();
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
     _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear(); _constBindingSource.clear();
@@ -50792,6 +51061,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     if (ctorBody) _inStaticMethod = false;
     _ctorSelfUsed = false;
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
+    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _paramNames.clear();
     _paramDeclKeys.clear();   // LSP index: params are per-function (they outlive every scope)
     _viewParams.clear();
@@ -51114,6 +51384,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     _scopes.clear();
     _currentClass = nullptr;
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
+    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
     _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear(); _constBindingSource.clear();
     _inStaticMethod = false;
@@ -51144,8 +51415,9 @@ void CEmitter::emitClassDefinitions(ClassInfo& ci)
             std::string ret = cType(mi.returnType) + placeRetSuffix(mi.isPlaceReturn, mi.isConstPlace);
             _returnIsPlace = mi.isPlaceReturn;
             _returnIsConstPlace = mi.isConstPlace;
-            emitMethodOrCtorBody(mi.cName, ret.c_str(), operatorParamList(d), mi.opDecl->body, ci, false,
-                                 mi.arity == 2, mi.isUnsafe, nullptr, mi.opDecl->attributes);
+            ScopedBool _rt(_operatorReadsThisBody, operatorReadsThis(d, &mi));
+            emitMethodOrCtorBody(mi.cName, ret.c_str(), operatorParamList(d), mi.opDecl->body, ci,
+                                 operatorReadsThis(d, &mi), mi.arity == 2, mi.isUnsafe, nullptr, mi.opDecl->attributes);
             _returnIsPlace = false;
             _returnIsConstPlace = false;
             continue;
@@ -52329,6 +52601,7 @@ void CEmitter::emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place,
     const HeldPause heldPause(*this);
     auto savedHoisted = _hoisted;           ClassInfo* savedClass = _currentClass;  std::string savedRetC = _currentReturnCType;
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _paramNames.clear();
+    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
     _constLocals.clear(); _constBindingSource.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear();
     _scopes.clear(); _hoisted.clear();
@@ -56343,6 +56616,7 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
         && inv->args && inv->args->size() == 1 && (*inv->args)[0] && (*inv->args)[0]->expression) {
         SharedExpression a = (*inv->args)[0]->expression;
         std::string ct = lvalueCType(a);
+        markIndexWrite(a);   // a writable place's address is a writable pointer: its `[]` is the writable one (KR-579)
         bool isConst = rootIsConst(rootBinding(a)) || chainThroughConstPlace(a);
         // A PLACE CALL (`addr(of: b.at(i: 0))`, `addr(of: pick(d: d, i: 0))`) and a user-indexed element
         // (`addr(of: cv[i])`) are places `lvalueCType` does not type. Their element type is what the
@@ -59559,6 +59833,11 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             return "0";
         }
     std::string cls = callReceiverClass(receiver);
+    {   // A method that is not `const` writes its receiver, so a `[]` it is reached by is the writable one (KR-579).
+        std::vector<ParamSig> sig;
+        bool writes = false;
+        if (callSignature(call, sig, &writes) && writes) markIndexWrite(receiver);
+    }
     // KR-261 — a consuming method (`give fn`). The call says so where the move happens (`give w.finish()`), the
     // receiver is one the caller owns, and the caller's local is moved by it: no drop follows, and a use after it is
     // the use-after-move error. The ABI is the borrow's — `&k_w` — and the callee drops what it does not hand on.
@@ -59643,8 +59922,9 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         MethodInfo* mi = _classes.count(mcls) && !methodPastWrapper(mcls, method) ? findMethod(&_classes[mcls], method, &owner) : nullptr;
         if (mi && !mi->isConst && !isConsumingMethod(mi))   // a consuming call's own refusal says it, once (KR-261)
             if (!rejectCaptureWrite(receiver, call->line) && !refuseTernaryWrite(receiver, call->line))
-                unsupported(("cannot call non-const method `" + method + "` on a const receiver "
-                         "(declare it `const fn` if it does not mutate)").c_str(), call);
+                unsupported(("cannot call non-const method `" + method + "` on a const receiver"
+                         + (operatorThisNote(rootBinding(receiver)).empty() ? std::string(" (declare it `const fn` if it does not mutate)")
+                                                                           : operatorThisNote(rootBinding(receiver)))).c_str(), call);
         // A CONTRACT-typed receiver resolves in `_interfaces`, not `_classes`, so the lookup above comes
         // back null and the call sails through. The contract member is the only thing visible here — the
         // concrete implementation is behind a vtable slot — which is exactly why the member carries

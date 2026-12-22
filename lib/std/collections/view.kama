@@ -69,7 +69,7 @@ type view ConstView<T> implements Iterable<T> when [T: Copyable<T>], IterableCon
     public const fn isize length() { return this.len; }
     public const fn bool  isEmpty() { return this.len == 0; }
 
-    // The read-only place. An operator is never `const fn`; the PLACE is const (`T const*` in C), so the
+    // The read-only place. An operator reads `this` as a `const fn` does, and the PLACE is const (`T const*` in C), so the
     // caller may read, `copy`, and call `const fn`s through it, and may not assign, `give`, pass it
     // `ref`/`out` or call a non-const method on it — the same deep const a `const ref` parameter has.
     @trackCaller   // a miss names the caller's line (KR-179)
@@ -146,6 +146,13 @@ type view View<T> implements IterableMut<T>, IterableConst<T>, Iterable<T> when 
 
     @trackCaller
     public unsafe ref T operator[](isize i) {
+        if (i < 0 || i >= this.len) { panic(msg: "View index out of bounds"); }
+        return this.data[i];
+    }
+    // The read (KR-579); it goes when `ConstView` folds into `View<const T>` (KR-532), whose one operator hands a
+    // read-only place back by substitution.
+    @trackCaller
+    public unsafe const ref T operator[](isize i) {
         if (i < 0 || i >= this.len) { panic(msg: "View index out of bounds"); }
         return this.data[i];
     }

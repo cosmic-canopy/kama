@@ -7072,9 +7072,30 @@ The standard library's two-name split — `get`/`getRef`, `iterator`/`iterMut`, 
 convention for the WRITABLE twin (Rust's `get`/`get_mut`, not C++'s const-overloading, which would need
 every accessor written twice); it is no longer the only way to reach an element through a const receiver.
 
-Operators cannot be `const fn`, and need not be: a write through `operator[]` on a const receiver is
-already rejected at the assignment, since its root is const. An operator's PLACE can be const, though —
-`const ref T operator[]` is how a read-only view indexes.
+An operator is never written `const fn`, and need not be: it reads `this` as a `const fn` does, so it runs on a <!-- xfail: operator_reads_this -->
+`const` receiver, and its body neither writes `this` nor calls a method on it that is not `const` (through 0.9.1282
+`~w` on a `const ref W` whose `operator~` wrote a field of `this` changed the caller's `W`). Its caller never holds
+what it returns as `const`, so a handle in a `const` field is not handed out of one. Two forms
+write their operand and say so: `++`/`--`, refused on a `const` operand, and `ref T operator[]`, which reads `this`
+writable and so needs a writable receiver. An operator that needs `this` writable for a call that changes nothing is
+written in the free form, which takes both operands by value (`T operator+(T a, T b)`).
+
+A type indexed through a `const` receiver declares **`const ref T operator[]`** beside it, which reads `this` as <!-- test: operator_index_pair -->
+`const`. The two are one index read two ways, so they take the same index type, hand out the same element type,
+and are declared on one type: a derived type does not add one beside the other it inherits. <!-- xfail: operator_index_pair_mismatch -->
+`v[i]` picks one as Rust picks `Index` or `IndexMut`: the writable one where the element is written (assigned, stepped,
+handed to a writable parameter or bound to a contract value that is not `const`, an operator's operand and a <!-- test: operator_index_pick -->
+constructor's argument among them, the receiver of a method that is not `const`, returned as a writable place, a <!-- xfail: operator_operand_writes -->
+`foreach (ref …)` or `parallel_for (ref …)` operand, a `borrow` host, a `match` subject whose owning payload is bound in
+place, `addr(of:)`), the `const ref` one anywhere else, and on a `const` receiver always that one. An element whose
+type reaches a writable `Shared`, `Weak` or view (judged as a copy out of a `const` place is) takes the writable one on
+a writable receiver even where it is only read: a copy of it writes what the handle reaches. Through a `const` <!-- xfail: operator_index_copy_handle -->
+receiver, a type with only `ref T operator[]` is refused, naming the declaration to add. A writable `operator[]` is a <!-- xfail: operator_index_writes_receiver -->
+method that is not `const` to every rule that guards a write — a frozen place, an argument a later argument writes —
+except on std's buffer containers (`DynamicArray`, `FixedArray`, `InlineDynamicArray`, `Deque`, `View`), whose <!-- test: index_pair_writes_in_place -->
+operator hands out a slot and moves nothing. Each of std's indexed types declares both; `View`'s second goes when
+`ConstView` folds into `View<const T>` (KR-532). A type whose elements are read-only by construction declares
+`const ref T operator[]` alone, as `ConstView` does.
 
 ### Constness in a contract
 
@@ -8274,7 +8295,7 @@ and the caller derefs the place, so `g[i] = v`, `g[i] += 1`, `m[i][j] = v`, `m[i
 `ref g[i]` all work — the same place semantics as a built-in collection, now expressible in the
 language (so a `Vec`/matrix can be written *in* kama). The place is a **second-class borrow** of
 `self`: it is used transiently and cannot be stored (there is no `ref`-local/`ref`-field to hold it — GOALS 3e, no stored borrows: a place is used where it is produced),
-and a `const` receiver makes it read-only. A type whose elements are read-only by construction — a
+and a `const` receiver indexes through the `const ref T operator[]` declared beside it (§ `const fn`). A type whose elements are read-only by construction — a
 read-only view over an `UnsafeConstPtr<T>` — declares that in the operator itself: **`const ref T
 operator[](isize i)`** returns a read-only place (§ `const fn`), so `cv[i].method()` reaches only `const fn`
 methods and `cv[i] = v` is refused whatever the receiver's own constness. Bounds safety is the operator's responsibility — a <!-- xfail: const_ref_index_write -->

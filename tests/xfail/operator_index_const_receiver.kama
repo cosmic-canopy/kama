@@ -1,0 +1,11 @@
+// A `ref T operator[]` reads `this` writable, as a method that is not `const` does, so it needs a writable receiver
+// (KR-579); a type indexed through a `const` one declares `const ref T operator[]` beside it. Through 0.9.1282 one
+// operator served both, and its body could not reach an element through a handle or grow its storage.
+import { std::collections::DynamicArray };
+type resource M {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 42); }
+    public ref int32 operator[](isize i) { return this.d[i]; }
+}
+fn int32 readC(const ref M m) { return m[0]; }
+fn uint8 main() { M m = M.make(); return cast<uint8>(readC(m: m)); }

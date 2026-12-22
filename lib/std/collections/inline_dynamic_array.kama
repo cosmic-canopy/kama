@@ -132,6 +132,11 @@ type resource InlineDynamicArray<T> comptime(int32 N) value when [T: value]
         if (i < 0 || i >= this.length()) { panic(msg: "InlineDynamicArray index out of bounds"); }
         return this.items.dataPtrMut()[i];   // a place in `this`'s own storage
     }
+    @trackCaller   // the read: any index of a `const` array, and a read of a writable one
+    public unsafe const ref T operator[](isize i) {
+        if (i < 0 || i >= this.length()) { panic(msg: "InlineDynamicArray index out of bounds"); }
+        return this.items.dataPtr()[i];
+    }
 
     public unsafe const fn InlineDynamicArrayIter<T> iterator() when [T: Copyable<T>] {
         return InlineDynamicArrayIter::<T>.make(data: this.items.dataPtr(), lenp: addr(of: this.len));

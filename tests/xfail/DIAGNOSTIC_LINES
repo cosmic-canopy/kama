@@ -1230,10 +1230,10 @@ local_scope_shadow_match_cond_move	local_scope_shadow_match_cond_move.kama:17:4
 local_scope_sibling_slot_cond_move	local_scope_sibling_slot_cond_move.kama:21:0
 lock_group_place_before_locks	lock_group_place_before_locks.kama:12:0
 lock_group_sibling_receiver	lock_group_sibling_receiver.kama:12:4
-lock_guard_from_operator	lock_guard_from_operator.kama:9:0
+lock_guard_from_operator	lock_guard_from_operator.kama:10:0 lock_guard_from_operator.kama:10:51
 lock_mint_call_in_place	lock_mint_call_in_place.kama:9:61
 lock_mint_generic_instance	lock_mint_generic_instance.kama:14:61
-lock_mint_index_operator	lock_mint_index_operator.kama:14:49
+lock_mint_index_operator	lock_mint_index_operator.kama:15:49 lock_mint_index_operator.kama:26:49
 lock_mint_own_code	lock_mint_own_code.kama:11:8
 lock_mint_same_line	lock_mint_same_line.kama:10:126
 lock_mint_through_deref	lock_mint_through_deref.kama:14:49
@@ -1564,12 +1564,18 @@ operator_arity	operator_arity.kama:5:4
 operator_cmp_declared	operator_cmp_declared.kama:14:8 operator_cmp_declared.kama:9:4
 operator_dup	operator_dup.kama:7:4
 operator_eq_missing	operator_eq_missing.kama:10:8
+operator_index_const_receiver	operator_index_const_receiver.kama:10:39
+operator_index_copy_handle	operator_index_copy_handle.kama:30:43 operator_index_copy_handle.kama:33:4
+operator_index_pair_mismatch	operator_index_pair_mismatch.kama:14:0 operator_index_pair_mismatch.kama:20:0 operator_index_pair_mismatch.kama:32:0
+operator_index_writes_receiver	operator_index_writes_receiver.kama:13:38 operator_index_writes_receiver.kama:14:76
 operator_instance_collision	operator_instance_collision.kama:11:0
 operator_literal_fits_two	operator_literal_fits_two.kama:11:10
 operator_missing	operator_missing.kama:10:13
 operator_operand_moved	operator_operand_moved.kama:13:23
 operator_operand_moved_generic	operator_operand_moved_generic.kama:14:48 operator_operand_moved_generic.kama:14:52
 operator_operand_no_conversion	operator_operand_no_conversion.kama:11:10
+operator_operand_writes	operator_operand_writes.kama:28:55 operator_operand_writes.kama:29:43 operator_operand_writes.kama:30:61 operator_operand_writes.kama:31:62 operator_operand_writes.kama:32:50
+operator_reads_this	operator_reads_this.kama:12:27 operator_reads_this.kama:19:38 operator_reads_this.kama:27:49 operator_reads_this.kama:34:49
 operator_scalar_ambiguous	operator_scalar_ambiguous.kama:11:10
 operator_string_operand	operator_string_operand.kama:10:0 operator_string_operand.kama:18:0 operator_string_operand.kama:9:0
 opindex_const_write	opindex_const_write.kama:9:4

@@ -1,0 +1,39 @@
+// A copy of an element that holds a writable handle can write what the handle reaches, so `copy m[1000]` indexes through
+// the writable `operator[]` (KR-579), which grows the storage here. Beside `ref m[0]` passed before it, that is a write of
+// `m` while `p` points into it: refused, as any argument that writes its neighbour's root is. A generic body is judged
+// per instance, so `run` is refused for its `GX<H>` instance (a handle) even though its `GX<Zz>` one (a number) runs.
+import { std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } }
+type resource H implements Copyable<This>(bare: copy) {
+    Shared<Leaf> s;
+    int32 v;
+    public ctor make(int32 n) { Shared<Leaf> l = new Leaf.make(n: n); this.s = give l; this.v = n; }
+    public ctor copy(ref H source) { this.s = copy source.s; this.v = source.v; }
+    public const fn int32 get() { return this.v; }
+    public fn void set(int32 v) { this.v = v; }
+}
+type resource GS {
+    DynamicArray<H> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: H.make(n: 1)); }
+    public ref H operator[](isize i) { while (i >= this.d.length()) { this.d.add(item: H.make(n: 0)); } return this.d[i]; }
+    public const ref H operator[](isize i) { return this.d[i]; }
+}
+type resource GX<E: Copyable<E>> {
+    DynamicArray<E> d;
+    public ctor make(E seed) { this.d = DynamicArray.empty(); this.d.add(item: give seed); }
+    public ref E operator[](isize i) { while (i >= this.d.length()) { this.d.add(item: copy this.d[0]); } return this.d[i]; }
+    public const ref E operator[](isize i) { if (i >= this.d.length()) { return this.d[0]; } return this.d[i]; }
+}
+type value Zz { public int32 x; public ctor of(int32 x) { this.x = x; } }
+fn void put(ref H p, H v) { p.set(v: v.get()); }
+fn void putAny<E>(ref E p, E v) { p = give v; }
+fn void run<E: Copyable<E>>(ref GX<E> c) { putAny::<E>(p: ref c[0], v: copy c[1000]); }
+fn uint8 main() {
+    GS m = GS.make();
+    put(p: ref m[0], v: copy m[1000]);
+    GX<H> a = GX.make(seed: H.make(n: 1));
+    run::<H>(c: ref a);
+    GX<Zz> z = GX.make(seed: Zz.of(x: 1));
+    run::<Zz>(c: ref z);
+    return 42;
+}

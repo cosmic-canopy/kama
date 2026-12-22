@@ -3032,6 +3032,7 @@ private:
     bool               _returnIsPlace = false;         // emitting a `ref T operator[]` body: `return e` -> `return &(place)`
     bool               _returnIsConstPlace = false;    // …and that place is `const ref T`: a read-only root may be returned
     std::string        _placeRetCType, _placeElemCType;  // …its C result `T*`/`T const*`, and the `T` it points at (KR-584)
+    bool               _operatorReadsThisBody = false; // an operator's body that reads `this` as `const` (KR-579)
     std::string        _matchTargetCType;              // result C type of a value-producing `match` (set by the liftable site)
     bool               _matchTargetConst = false;      // ...a `const` contract parameter, which its arms borrow to read (KR-590)
     std::string        _variantTargetType;             // target union instance for a generic-variant construction (Optional<int32>)
@@ -3297,6 +3298,8 @@ private:
     std::string missingContractMethod(const ClassInfo& ci, const std::string& contract, const InterfaceMethod& m);
     std::string missingMemberText(const ClassInfo& ci, const InterfaceMethod& m);
     static std::string operatorSpelling(const std::string& key);   // `kama_op_add__int32` -> `operator+`; "" otherwise
+    static bool operatorReadsThis(const ClassOperatorDeclaratorNode* d, const MethodInfo* mi);   // KR-579
+    std::string operatorThisNote(const std::string& root);   // why `this` is const there, for a refusal (KR-579)
     void rejectPlainCrossing(const SharedIdentifier& t, const char* where, const std::string& fname,
                              bool isExternFn, int line);
     void rejectPlainCrossingC(const std::string& cty, const char* where, const std::string& fname,
@@ -3517,7 +3520,18 @@ private:
     std::string indexReceiverPlace(SharedExpression recv, const std::string& cls, int line, const std::string& field = "",
                                    bool call = false);   // `call`: `field` names a method called on a smart pointer
     // The user-defined place-returning `operator[]` on `cls` (or a base), else null.
-    MethodInfo* userIndexOp(const std::string& cls);
+    MethodInfo* userIndexOp(const std::string& cls);                 // either `operator[]`: the writable one first
+    MethodInfo* indexOpOf(const std::string& cls, bool constTwin);   // `ref T operator[]`, or its `const ref` twin
+    void refuseIndexPairMismatch(const ClassOperatorDeclaratorNode* d, const MethodInfo* twin, const std::string& where,
+                                 int line);   // the two `operator[]`s agree (KR-579)
+    MethodInfo* pickIndexOp(ElementAccessNode* ea, bool written);    // the one `ea` calls (KR-579)
+    bool elementHoldsWritableHandle(ElementAccessNode* ea);          // ...the writable one on a writable receiver
+    std::map<std::string, bool> _elemHoldsHandle;                     // its answer, per element type
+    MethodInfo* selectIndexOp(ElementAccessNode* ea);                // ...with `written` read off `_indexWrites`
+    bool indexWritesReceiver(ElementAccessNode* ea, bool written);
+    bool paramWrites(const ParamSig& p);                             // a `ref`/`out`/contract parameter not `const`   // a writable one, on a type std does not vouch for
+    void markIndexWrite(SharedExpression e);                         // every `[]` on a written place's spine
+    std::set<const ASTNode*> _indexWrites;                           // the `[]`s written where they stand (KR-579)
     // `foreach` over a user type via the iterator protocol (structural — direct monomorphized calls):
     // value = `iterator()`/`next() -> Optional<T>`; mutable (`ref`) = `iterMut()`/`hasNext()` + a
     // place-returning `next()`. A type that IS an iterator (has `next()`) is iterated directly.
@@ -4269,9 +4283,10 @@ private:
     // std::concurrent's channel-family generic-template keys, captured at collection (like the memory
     // triad above). Used by checkChannelSendability to find every `channel<T>` instantiation site.
     std::string _channelTmpl, _senderTmpl, _receiverTmpl;
-    // std::collections' contiguous containers (`DynamicArray`, `FixedArray`, `InlineDynamicArray`, `View`, `ConstView`),
-    // whose elements are siblings in one buffer: element `i` never owns element `j`, so two elements handed to one call
-    // overlap exactly when their address ranges do (contiguousElemColl, the call-argument alias check).
+    // std::collections' buffer containers (`DynamicArray`, `FixedArray`, `InlineDynamicArray`, `View`, `ConstView`, and
+    // `Deque`, a ring of the same slots), whose elements are siblings in one buffer: element `i` never owns element `j`, so
+    // two elements handed to one call overlap exactly when their address ranges do (contiguousElemColl, the call-argument
+    // alias check), and their writable `operator[]` hands out a slot and moves nothing (KR-579).
     std::set<std::string> _contiguousTmpls;
     bool contiguousElemColl(const std::string& cls) const;
     // std::concurrent's `Atomic<T>` generic-template key (M6). Captured at collection like the family above;
@@ -5727,8 +5742,7 @@ private:
     // `ownTypeParams` is a generic template's parameter list, null everywhere else (see operatorOperandKey).
     std::string operatorOperandKey(SharedIdentifier paramType, const std::string& owner,
                                    const std::vector<std::string>* ownTypeParams = nullptr);
-    std::string operatorName(int opToken, int arity, SharedIdentifier paramType, const std::string& owner,
-                             SharedIdentifier param2Type = nullptr,
+    std::string operatorName(const ClassOperatorDeclaratorNode* d, int arity, const std::string& owner,
                              const std::vector<std::string>* ownTypeParams = nullptr);
     MethodInfo* findBinaryOperator(int token, const std::string& lc, const std::string& rc, ClassInfo** ownerOut,
                                    SharedExpression lhs = nullptr, SharedExpression rhs = nullptr,

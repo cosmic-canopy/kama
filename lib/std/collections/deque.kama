@@ -221,6 +221,12 @@ type resource Deque<T, A: Allocator = GlobalAllocator> implements Copyable<This>
         isize idx = (this.head + i) % this.cap;
         return this.data[idx];
     }
+    @trackCaller   // the read: any index of a `const` deque, and a read of a writable one
+    public unsafe const ref T operator[](isize i) {
+        if (i < 0 || i >= this.len) { panic(msg: "Deque index out of bounds"); }
+        isize idx = (this.head + i) % this.cap;
+        return this.data[idx];
+    }
 
     // The by-value `foreach (T x in deque)` yields COPIES, so it exists only for a Copyable element.
     public unsafe const fn DequeIter<T> iterator() when [T: Copyable<T>] {

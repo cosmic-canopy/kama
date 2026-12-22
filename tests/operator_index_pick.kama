@@ -1,0 +1,72 @@
+// Which `operator[]` each context takes (KR-579), counted: the writable one bumps `w`, and the `const ref` one cannot.
+// The writable one where the element is written — assigned, compound-assigned, the receiver of a method that is not
+// `const`, a writable contract argument, a `ref` argument, a `borrow` host, a writable place returned, the subject of a
+// `match` that binds an owning payload in place — and the `const ref` one where it is read: a `const` method, a field
+// read, a `const` contract or `const ref` argument, a `const ref` place returned, a `match` that copies a plain payload
+// out, and anything through a `const ref` parameter. Exit 42; otherwise 1 + the failed checks' bits.
+import { std::collections::DynamicArray };
+type contract Bump for value, resource { fn void bump(); const fn int32 get(); }
+type value Cell implements Bump {
+    public int32 n;
+    public Optional<int32> o;
+    public ctor make(int32 n) { this.n = n; this.o = Optional::Some(value: n); }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type resource P {
+    DynamicArray<Cell> d;
+    int32 w;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: Cell.make(n: 1)); this.d.add(item: Cell.make(n: 2)); this.w = 0; }
+    public ref Cell operator[](isize i) { this.w = this.w + 1; return this.d[i]; }
+    public const ref Cell operator[](isize i) { return this.d[i]; }
+    public const fn int32 writes() { return this.w; }
+}
+type resource Q {
+    P p;
+    public ctor make() { this.p = P.make(); }
+    public fn ref Cell first() { return this.p[0]; }
+    public const fn const ref Cell firstC() { return this.p[0]; }
+    public const fn int32 writes() { return this.p.writes(); }
+}
+type resource PS {
+    DynamicArray<Optional<DynamicArray<int32>>> d;
+    int32 w;
+    public ctor make() {
+        this.d = DynamicArray.empty();
+        DynamicArray<int32> one = DynamicArray.empty(); one.add(item: 5);
+        this.d.add(item: Optional::Some(value: give one));
+        this.w = 0;
+    }
+    public ref Optional<DynamicArray<int32>> operator[](isize i) { this.w = this.w + 1; return this.d[i]; }
+    public const ref Optional<DynamicArray<int32>> operator[](isize i) { return this.d[i]; }
+    public const fn int32 writes() { return this.w; }
+}
+fn int32 firstLen(const ref PS s) { return match (s[0]) { case Some(value: v): cast<int32>(v.length()); case None: 0; }; }
+fn void reseat(Bump b) { b.bump(); }
+fn int32 peek(const Bump b) { return b.get(); }
+fn void step(ref Cell c) { c.bump(); }
+fn int32 look(const ref Cell c) { return c.get(); }
+fn uint8 main() {
+    P p = P.make();
+    int32 bad = 0;
+    p[0] = Cell.make(n: 10);        if (p.writes() != 1) { bad = bad + 1; }
+    p[0].bump();                    if (p.writes() != 2) { bad = bad + 2; }
+    int32 x = p[0].get();           if (p.writes() != 2) { bad = bad + 4; }
+    x = x + p[1].n;                 if (p.writes() != 2) { bad = bad + 8; }
+    reseat(b: p[0]);                if (p.writes() != 3) { bad = bad + 16; }
+    x = x + peek(b: p[0]);          if (p.writes() != 3) { bad = bad + 32; }
+    step(c: ref p[1]);              if (p.writes() != 4) { bad = bad + 64; }
+    x = x + look(c: p[1]);          if (p.writes() != 4) { bad = bad + 128; }
+    p[1].n += 1;                    if (p.writes() != 5) { bad = bad + 256; }
+    borrow p[0] as c { c.bump(); }  if (p.writes() != 6) { bad = bad + 512; }
+    Q q = Q.make();
+    q.first().bump();               if (q.writes() != 1) { bad = bad + 1024; }
+    x = x + q.firstC().get();       if (q.writes() != 1) { bad = bad + 2048; }
+    match (p[0].o) { case Some(value: v): x = x + v; case None: x = x + 0; };   // a plain payload is copied out
+    if (p.writes() != 6) { bad = bad + 4096; }
+    PS s = PS.make();
+    match (s[0]) { case Some(value: v): v.add(item: 6); case None: x = x + 0; };   // an owning one is bound in place
+    if (s.writes() != 1) { bad = bad + 8192; }
+    if (firstLen(s: s) != 2 || s.writes() != 1) { bad = bad + 16384; }
+    return cast<uint8>(bad == 0 ? 42 : 1 + bad % 200);
+}

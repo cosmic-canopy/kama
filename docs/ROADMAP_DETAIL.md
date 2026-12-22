@@ -3756,6 +3756,26 @@ window's alias carries its window's exactness to a loop over it; anything else i
 `placesConflict`. It narrows what builds inside such a loop: an element write of `xs` stops passing there.
 **Size:** S.
 
+<a id="s2-returned-handle-field"></a>
+
+### A field read through a handle a call returns reaches clang (KR-673)
+
+**Found 2026-12-21** on `0.9.1280`, writing the index pair's probe (`0.9.1283`) of an operator that calls `this.expr()`.
+
+```kama
+type value Expr { public int32 v; public ctor of(int32 v) { this.v = v; } }
+type resource F {
+    Shared<Expr> e;
+    public ctor of(int32 v) { Shared<Expr> x = new Expr.of(v: v); this.e = give x; }
+    public fn Shared<Expr> expr() { return copy this.e; }
+}
+fn uint8 main() { F f = F.of(v: 42); return cast<uint8>(f.expr().v); }   // kama passes it; clang refuses the C
+```
+
+The field step auto-derefs the handle by its address, and a call's by-value result has none: the C takes `&` of an
+rvalue. A method call through the same handle (`f.expr().getV()`) builds, and so does a named local; the field step
+wants its handle held where it can be addressed, and dropped as a call's result is. **Size:** S.
+
 <a id="s2-raw-element-untyped"></a>
 
 ### An element read through a typed raw pointer is not type-checked (KR-659)
@@ -3953,161 +3973,6 @@ same way, by sharing the place path's step.
 
 **Size:** S.
 
-<a id="s2-const-operator-receiver"></a>
-
-### A non-`const` operator runs on a `const ref` receiver (KR-579)
-
-**The problem.** Found by an adversarial review of `0.9.1223`'s lock-mint rule. A method call through a `const ref` is
-refused unless the method is `const`; an operator's call is not checked, so a function handed a `const ref` writes it:
-
-```kama
-type resource W {
-    int32 x;
-    public ctor make() { this.x = 1; }
-    public W operator~() { this.x = this.x + 41; return W.make(); }
-    public const fn int32 get() { return this.x; }
-}
-fn int32 viaConst(const ref W w) { W r = ~w; return 0; }
-fn uint8 main() { W w = W.make(); viaConst(w: w); return cast<uint8>(w.get()); }   // exits 42 (`0.9.1223`): written through `const`
-```
-
-**Why it cannot simply be checked the way a call is.** SPEC § *Constness* rules that "operators cannot be `const fn`,
-and need not be", since a write through `operator[]`'s place is refused at the assignment. So no operator carries
-`isConst`: std declares 115 operators and none is `const fn`. Holding an operator's receiver to a method's rule as it
-stands would refuse every `a + b` on a `const ref` operand, `Fixed`, vectors and matrices included. The ruling's reason
-covers a write through an operator's result, not a body that writes `this`, which is this defect. `++n` on a `const`
-operand is already refused (a deep-const write), so only the body is open.
-
-**Who writes `this` from an operator today.** Of 518 operator bodies in every kama tree on the Mac (the compiler's
-corpus and every package and program built on it), two write a field of `this`: `tests/operator_all.kama`'s `++` and
-`--`. The calls operators make on their own fields are `wide()` (a `const fn`) and, in `InlineDynamicArray`'s
-`unsafe ref T operator[]`, `this.items.dataPtrMut()` (not `const`).
-
-**What others do** (read 2026-12-19):
-- Rust takes the operand by value where it does not change it, and by `&mut` where it does: `fn add(self, rhs: Rhs)`,
-  `fn neg(self)`, `fn index(&self, index: Idx)`; `fn add_assign(&mut self, rhs: Rhs)`, `fn index_mut(&mut self, …)`
-  (doc.rust-lang.org/std/ops, traits `Add`, `Neg`, `Index`, `AddAssign`, `IndexMut`).
-- Swift: an operator method's parameters are immutable, and "you mark a compound assignment operator's left input
-  parameter type as `inout`, because the parameter's value will be modified directly from within the operator method";
-  the book's prefix `+++` takes `vector: inout Vector2D` (swift-book, *Advanced Operators*).
-- C++ enforces nothing: "the language puts no other constraints on what the overloaded operators do"; by convention
-  `operator+` is a free function taking its left operand by value, and `operator+=`/`operator++` are non-`const` members
-  returning `*this` (cppreference, *operator overloading*, canonical implementations).
-
-So in both languages that check it, an operator that does not change its operand cannot, and the one that does says so
-in its signature and needs a writable operand.
-
-**What GOALS says.** 4, one way: the operators that change their operand are `++` and `--`, and a second, silent way to
-write a receiver is what this row is. 5, explicit over implicit: a method says it writes by not saying `const fn`; an
-operator's symbol already says it (`~w` reads, `++w` writes), so the answer can be fixed by the symbol, with no word to
-forget on the common case.
-
-**Ruled 2026-12-19 (user: "I'll take your rec"): fork 1.** The probes under *My uncertainty* (a place an index
-operator hands out of a `const` receiver, passed on as a `ref` argument and bound by `foreach ref`) are the fix's
-first fixtures.
-
-**The forks.**
-1. **(Recommended.) An operator reads `this` as `const`, except `++`/`--` and a `ref` index operator's place.** Its body
-   reads `this` as a `const fn`'s does: a write to it, or a call of a non-`const` method on it, is refused there, so
-   every operator runs on any receiver. `++`/`--` write their operand, which is already refused when it is `const`. A
-   `ref T operator[]` reads `this` as `const` too, but may return a writable place in it, since the caller's write
-   through that place is checked against the receiver (`fn void wr(const ref H h) { h[0] = 5; }` is refused, "cannot
-   write to `const h`", and a read through it runs; probed on `0.9.1223`). SPEC's "operators cannot be `const fn`"
-   becomes "need not be: they are". Costs: `InlineDynamicArray`'s index operator reaches its storage another way than
-   the non-`const` `dataPtrMut()` (as `DynamicArray`'s reads its own `data` field); an operator that caches in `this`
-   becomes a method. Nothing else in the corpus or the packages changes.
-2. **An operator may say `const`, and a non-`const` one needs a writable receiver.** Reverses SPEC's ruling. All 115
-   std operators gain `const`, and one left out refuses `a + b` on a `const ref` operand: the qualifier is a second
-   thing to remember on the common case, which Rust and Swift make the default.
-
-**My uncertainty.** Low on the direction. The one judgement is the index operator's exception: it is what makes a
-`ref` index operator usable on both a writable and a `const` receiver (as std's are today), and it is sound only because
-a place handed out of a `const` receiver is `const` at the use, which I probed for an assignment and a read; I have not
-yet probed it passed on as a `ref` argument or bound by `foreach ref`, and the fix's fixtures must.
-
-**Size:** S (fork 1: an operator body's `this` is `const` unless the operator is `++`/`--`; the index operator's returned
-place; an xfail per shape).
-
-**Built 2026-12-19 as fork 1, and reopened before its commit.** The build passed the suite (4137 fixtures, 133
-guards), and three things the ruling's sweep did not count came back:
-
-1. **A package's operators call a method that hands out a handle.** `@kama/graphics` builds shader expressions with
-   operators, 33 of them in `src/nodes.kama`, and kyoten builds on it:
-
-   ```kama fragment
-   type resource FloatNode implements Copyable<This>(bare: copy), Node<This> {
-       Shared<Expr> e;
-       public fn Shared<Expr> expr() { return copy this.e; }
-       public FloatNode operator+(FloatNode rhs) { return FloatNode.of(e: binary(op: "+", wgslType: "f32", a: this.expr(), b: rhs.expr())); }
-   }
-   ```
-
-   `expr()` copies a writable `Shared<Expr>` out of `this`, so it cannot be a `const fn` (kama's `const` is deep: a
-   copy out of a `const` place stays read-only, and making it `const` moves the refusal to the call). With `this` read-only, all 33
-   are refused, and kyoten went from `OK` to 33 errors. The sweep counted operators that write a field of `this`;
-   these call a method that does not write and is not `const`. The free form, `FloatNode operator+(FloatNode a,
-   FloatNode b)`, takes both operands by value, as Rust's `fn add(self, rhs)` does, and builds on both compilers
-   (probe `gfx/p2.kama`, 42); the package already writes its scalar-on-the-left operators that way.
-2. **A `ref T operator[]` can reach its element only through fields and elements.** Through a field holding an
-   `Owned` or a `Shared`, its own `fn ref` accessor, `Map.getRefMut`, or after growing its storage, it is refused, and
-   no safe spelling remains: the message's own advice (`…Mut`, `derefMut()`) is refused too (review probes
-   `b04`–`b07`, `b11`, `b20`). Every index operator in every tree on the Mac (25, five in std) reaches its element
-   through fields and elements, so nothing breaks today; what is lost is a map- or handle-backed container offering
-   `operator[]`. Rust's `IndexMut` takes `&mut self`.
-3. **The build opened one hole and left an older one.** An operator returning a copy of a handle held in a `const`
-   field (`public Shared<Leaf> operator~() { return this.pinned; }`) was refused before and built after (probes
-   `i17`–`i19`): with `this` `const`, the `const fn` return exemption (a caller holds a `const fn`'s result as
-   `const`) applied inside operator bodies. It assumes the caller judges the result, and for an operator the caller
-   does not: `fn void f(const ref H h) { Shared<Leaf> q = ~h; q.bump(); }` writes through `const` on both compilers
-   (`i02`–`i16`), where `q = h.handle()` is refused. That is KR-542's shape for operators, and every fork closes it.
-
-**The forks, again.** Each closes the defect: no operator body writes a `const` receiver.
-
-1. **Fork 1 as built.** Operators read `this` as `const` but `++`/`--`; a `ref T operator[]` returns a place in
-   fields and elements. Sacrifices: the 33 graphics operators move to the free form (by value, one more handle copy
-   per operator); a container whose element is reached through a handle, a map or a growth cannot offer `operator[]`,
-   only a named `fn ref` method.
-2. **Fork 1, with Rust's two index operators (recommended).** As fork 1 for every operator but the index one: a
-   `ref T operator[]` reads `this` as a method does, writable, and so needs a writable receiver; a type indexed
-   through a `const` receiver also declares `const ref T operator[]`, which reads `this` as `const`. A read picks
-   the read one, and a write through `v[i]` (or a `ref` to it) the writable one: Rust's `Index` and `IndexMut`, C++'s
-   `const` and non-`const` pair. Sacrifices: the five std containers declare both; the graphics operators move to the
-   free form, as in fork 1; and `operator[]` takes a second declaration where a type wants both.
-3. **The ruling's fork 2: an operator may say `const`, and one that does not needs a writable receiver.** Operators
-   follow the method rule. Sacrifices: the 115 std operators gain the word, and one left out refuses `a + b` on a
-   `const ref` operand; `const ref T operator[]` already spells a read-only place, so `const` on the operator needs a
-   spelling of its own. The graphics package is unchanged.
-
-**My uncertainty.** Medium on 2 against 1: 1 keeps one index declaration and loses a container kind; 2 is the model
-both checked languages chose. Low that 3 is worse: it is the qualifier the ruling declined, and the package it saves
-is fixed by a form kama already has.
-
-**Two more shapes it decides.** The write scan behind the compound and argument rules reads no operator as a write, so
-an operator that writes `this` is unseen: `put(p: ref h.at(i: 0), v: h + 2)` with an `operator+` that grows `h`, and
-`put(p: ref m[0], v: m[100] + 1)` with a `ref int32 operator[]` that extends its buffer, build and write freed storage
-(ASan heap-use-after-free, `0.9.1252`), and so do `h.at(i: 0) += h + 2` and `m[0] += m[100]`. Once ruled, the scan
-reads an operator's write of `this` off the ruling: under every option a `const`-reading operator writes nothing, and
-under 2 and 3 a writable one writes its receiver.
-
-**And a third, the run-time model's.** The review of the run-time hold (2026-12-20, `0.9.1253`) found the same
-blindness wherever a write is looked for. On a plain local, `borrow x.at(i: 0) as y { int32 k = x + 1; … }` writes freed
-storage (ASan), and so does `x.at(i: 0) += x + 1` (probes `op04`, `op10`); through two handles to one object,
-`a.h.at(i: 0) += b.h + 1` and `put(p: ref a.h.at(i: 0), v: b.h + 1)` write freed storage too (`op06`, `op09`), where
-the same shapes calling a method that grows `b.h` trap (`op07`). Under every option a `const`-reading operator writes
-nothing, and under 2 and 3 a writable operator is a non-`const` method call to the freeze, the write scan and the
-run-time access alike.
-
-**Re-ruled 2026-12-21 (user): fork 2, Rust's index pair.** Asked whether KR-532 (the Linux box's `const` refactor)
-changes the answer: it does not decide it, since KR-532 types what is read through a `const` place and this row
-decides whether an operator's `this` is one. Under KR-532 a `const` `this`'s handle field reads as `Owned<const X>`,
-whose `derefMut()` exists only for a writable `X`, so fork 1 still could not reach an element through a handle and
-fork 2 can. KR-532's fold of `ConstView` into `View<const T>` hands back a read-only place from the one `ref T
-operator[]` by substitution, so `View`'s second declaration goes with that fold, and the four owning containers
-(`DynamicArray`, `FixedArray`, `InlineDynamicArray`, `Deque`) keep both. The hole the first build opened (an operator
-handing back a writable handle from a `const` field) is KR-542's shape, which KR-532's step 2 closes by typing; this
-build keeps it shut by today's rule. The cost said with the ruling: this is the one place kama picks between two
-declarations by how the result is used, where a method pair is `name`/`nameMut`; an operator has no name to mark.
-
 <a id="s2-trackcaller-mint"></a>
 
 ### A `@trackCaller` mint named in a `borrow` does not compile in C (KR-580)
@@ -4137,10 +4002,10 @@ compares a view being stored with the view it is stored into. Three routes reach
 The call-site rule wants every pair of view-bearing arguments the callee could store one into the other, and a contract
 value bound to a view wants the view's depth. **Size:** M.
 
-### Found by the third review of the place rules and the review of KR-579, 2026-12-19 (KR-609..616)
+### Found by the third review of the place rules and the review of the operator rules, 2026-12-19 (KR-609..616)
 
 The third adversarial review of `0.9.1240`–`0.9.1242` (the `?:`, compound-assignment and `match` place rules) and the
-review of KR-579's first build ran every probe on the build under review, `0.9.1239` and `0.9.1228`. What they found
+review of the operator rules' first build ran every probe on the build under review, `0.9.1239` and `0.9.1228`. What they found
 in the new rules was fixed in `0.9.1244`; these are the older defects their baselines showed. Each was measured on
 `0.9.1242`.
 
@@ -4509,7 +4374,7 @@ a view a free function makes, were not held; neither were the arms of a `?:` arg
 path was not held. KR-633 and KR-634 are older, and `0.9.1249` shows each, through a window as well as through the
 hold; KR-635..637 are older defects outside the hold that the probes met on the way (a fourth, a `ref` virtual slot's
 C type, was fixed in `0.9.1262`). A user operator that writes its operand, which neither the hold nor the static rules
-see, is KR-579's. A third review (210 probes) found six more,
+saw, was refused in `0.9.1283`. A third review (210 probes) found six more,
 fixed too: in a method entered clean, a write through `this` while a place reached through a handle to the same object
 was held skipped its check, since the fast body counted only `borrow` windows; a place nine objects down was held in
 none of them; a view a constructor or an enum case builds from a place was not held, nor a receiver that is a view,

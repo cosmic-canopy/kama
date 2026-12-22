@@ -166,6 +166,11 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
         if (i < 0 || i >= this.size) { panic(msg: "FixedArray index out of bounds"); }
         return this.data[i];
     }
+    @trackCaller   // the read: any index of a `const` array, and a read of a writable one
+    public unsafe const ref T operator[](isize i) {
+        if (i < 0 || i >= this.size) { panic(msg: "FixedArray index out of bounds"); }
+        return this.data[i];
+    }
 
     // The FixedArray->pointer bridge, in the two halves every accessor pair here has (`get`/`getRef`,
     // `iterator`/`iterMut`): the reading half is `const fn` and hands out the read-only pointer, so a

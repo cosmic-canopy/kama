@@ -1,0 +1,38 @@
+// An operator reads `this` as a `const fn` does (KR-579): its body writes no field of `this`, calls no method on it that
+// is not `const`, and hands no handle out of a `const` field, since its caller holds what it returns as a fresh value.
+// Through 0.9.1282 `~w` on a `const ref W` whose `operator~` wrote `this.x` changed the caller's `W` (exit 42). The
+// `this.pinned` return was refused there too; a body reading `this` as `const` must not let it through as a `const fn`'s
+// return is, since no caller holds an operator's result as `const` (`viaHandle` would bump a `const ref H`'s leaf). An
+// operator that calls a writing method on `this` is written in the free form, which takes its operands by value. A
+// `const ref T operator[]` reads `this` as `const` too: a count of reads kept there belongs in the writable one.
+import { std::collections::DynamicArray };
+type resource W {
+    int32 x;
+    public ctor make() { this.x = 1; }
+    public W operator~() { this.x = this.x + 41; return W.make(); }
+    public const fn int32 get() { return this.x; }
+}
+type resource Leaf { int32 n; public ctor make() { this.n = 1; } public fn void bump() { this.n = this.n + 1; } }
+type resource H {
+    const Shared<Leaf> pinned;
+    public ctor make() { Shared<Leaf> l = new Leaf.make(); this.pinned = give l; }
+    public Shared<Leaf> operator~() { return this.pinned; }
+}
+type value Expr { public int32 v; public ctor of(int32 v) { this.v = v; } }
+type resource F implements Copyable<This>(bare: copy) {
+    Shared<Expr> e;
+    public ctor of(int32 v) { Shared<Expr> x = new Expr.of(v: v); this.e = give x; }
+    public ctor copy(ref F source) { this.e = copy source.e; }
+    public fn Shared<Expr> expr() { return copy this.e; }
+    public F operator+(F rhs) { Shared<Expr> x = this.expr(); Shared<Expr> y = rhs.expr(); return F.of(v: x.v + y.v); }
+}
+type resource G {
+    DynamicArray<int32> d;
+    int32 reads;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 42); this.reads = 0; }
+    public ref int32 operator[](isize i) { return this.d[i]; }
+    public const ref int32 operator[](isize i) { this.reads = this.reads + 1; return this.d[i]; }
+}
+fn int32 viaConst(const ref W w) { W r = ~w; return 0; }
+fn void viaHandle(const ref H h) { Shared<Leaf> q = ~h; q.bump(); }
+fn uint8 main() { W w = W.make(); viaConst(w: w); return cast<uint8>(w.get()); }

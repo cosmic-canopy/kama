@@ -1,0 +1,1 @@
+declare `const ref T operator[]` beside it

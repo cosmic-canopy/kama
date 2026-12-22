@@ -1,0 +1,53 @@
+// A type declares `ref T operator[]` and `const ref T operator[]`, and `v[i]` picks one as Rust picks `IndexMut` or
+// `Index` (KR-579): the writable one where the element is written, the `const ref` one where it is read and on any
+// `const` receiver. So a writable operator that grows its storage runs only where the element is written: a read of
+// `m[1]` beside `ref m[0]`, in a compound's right side or in a `ref` loop over `m` reaches the read one, which changes
+// nothing. An operator reaching its element through a handle (`Owned<Inner>`) reads `this` writable, as a method does.
+// std's indexed types declare both, and a `const ref` parameter indexes each of them.
+import { std::collections::DynamicArray, std::collections::DynamicArrayIterMut, std::collections::Deque };
+type resource M implements IterableMut<int32> {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 1); this.d.add(item: 41); }
+    public fn DynamicArrayIterMut<int32> iterMut() { return this.d.iterMut(); }
+    public ref int32 operator[](isize i) { while (i >= this.d.length()) { this.d.add(item: 0); } return this.d[i]; }
+    public const ref int32 operator[](isize i) { return this.d[i]; }
+}
+type resource Inner {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 1); this.items.add(item: 2); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public const fn const ref int32 atC(isize i) { return this.items[i]; }
+}
+type resource Boxed {
+    Owned<Inner> box;
+    public ctor make() { Owned<Inner> b = new Inner.make(); this.box = give b; }
+    public ref int32 operator[](isize i) { return this.box.at(i: i); }
+    public const ref int32 operator[](isize i) { return this.box.atC(i: i); }
+}
+fn void put(ref int32 p, int32 v) { p = v; }
+fn int32 readM(const ref M m) { return m[1]; }
+fn int32 readBoxed(const ref Boxed b) { return b[1]; }
+fn int32 sumC(const ref DynamicArray<int32> a) { int32 s = 0; for (isize i = 0; i < a.length(); i++) { s = s + a[i]; } return s; }
+fn int32 front(const ref Deque<int32> d) { return d[0]; }
+fn uint8 main() {
+    int32 t = 0;
+    M m = M.make();
+    put(p: ref m[0], v: m[1] + 1);                       // 42: `m[1]` is read, so it grows nothing under `ref m[0]`
+    m[0] += m[1] - 41;                                   // 42
+    t = t + m[0] + readM(m: m);                          // 83
+    int32 r = 0;
+    foreach (ref int32 x in m) { r = r + m[1]; x = x + 0; }
+    t = t + r;                                           // 165
+    m[5] = 3;                                            // the writable one grows it
+    t = t + m[5];                                        // 168
+    Boxed b = Boxed.make();
+    b[0] = 40;
+    b[0] += readBoxed(b: b);
+    t = t + b[0];                                        // 210
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 20); a.add(item: 20);
+    a[0] += a[1];
+    Deque<int32> d = Deque.empty(); d.pushBack(item: 2);
+    d[0] += 0;
+    t = t + sumC(a: a) + front(d: d);                    // 272
+    return cast<uint8>(t - 230);                         // 42
+}

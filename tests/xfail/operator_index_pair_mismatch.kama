@@ -1,0 +1,39 @@
+// A type's two `operator[]`s are one index read two ways (KR-579), so the `const ref` one takes the index type and hands
+// out the element type the writable one does. A pair that disagreed was typed by the writable one and run through the
+// other: `m[0]` handed to a `const ref Big` read the `Small` the read one returned, past its end, and an index converted
+// to `uint8` by one and not by the other reached a different element. Both are refused at the declaration, and so is a
+// pair split across a type and its base, which no declaration of the pair could check against the other.
+import { std::collections::DynamicArray };
+type value Small { public int32 a; public ctor of(int32 a) { this.a = a; } }
+type value Big { public int64 a; public int64 f; public ctor of(int64 a) { this.a = a; this.f = 42; } }
+type resource Elements {
+    DynamicArray<Big> d;
+    DynamicArray<Small> e;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: Big.of(a: 1)); this.e = DynamicArray.empty(); this.e.add(item: Small.of(a: 2)); }
+    public ref Big operator[](isize i) { return this.d[i]; }
+    public const ref Small operator[](isize i) { return this.e[i]; }
+}
+type resource Indexes {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 42); }
+    public ref int32 operator[](isize i) { return this.d[i]; }
+    public const ref int32 operator[](uint8 i) { return this.d[cast<isize>(i)]; }
+}
+type virtual(maxDepth: 1) resource Base {
+    DynamicArray<Big> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: Big.of(a: 1)); }
+    public ref Big operator[](isize i) { return this.d[i]; }
+    protected virtual fn int64 hook() { return 0; }
+    public fn int64 run() { return this.hook(); }
+}
+type final resource Derived extends Base {
+    DynamicArray<Small> e;
+    public ctor make() { this.base = Base.make(); this.e = DynamicArray.empty(); this.e.add(item: Small.of(a: 2)); }
+    private const ref Small operator[](isize i) { return this.e[i]; }
+    protected override fn int64 hook() { return readF(b: this[0]); }
+}
+fn int64 readF(const ref Big b) { return b.f; }
+fn uint8 main() {
+    Elements m = Elements.make(); Indexes n = Indexes.make(); Derived o = Derived.make();
+    return cast<uint8>(readF(b: m[0]) + cast<int64>(n[0]) + o.run());
+}
