@@ -4922,11 +4922,48 @@ immutable-replacement rule (`0.9.1428`), and the read-only handle with decisions
 1. The rest of step 2's increment 2, *depth is the type* (*Step 2, prepared*; its plan was approved on 2026-12-21; its
    first commit, the raw element's type, C and point b with F are built, *Done in a thirteenth* to *fifteenth session*):
    a read-only handle over a contract (`g2`, `g7`) with E at the call (the spike's other shortfall: it checks no bound
-   against a read-only form), which closes KR-576's generic contract; then the two waiting programs, and the whole gate
+   against a read-only form), which closes KR-576's generic contract (*The read-only contract handle, prepared*);
+   then the two waiting programs, and the whole gate
    at increment 2's head. KR-578's and KR-551's generic forms wait on increment 3.
 2. Increment 3, *generic bodies*: point h as ruled, decision 7's deep form with F's plain parameters, privacy as the
    spike built it (`99894a88`, `d1a325de`), `u4`, `x2` as a matrix cell, and a generator carrier that *takes* a `T`
    (every carrier today only holds one, which is why the generator never met `x1` or `x2`).
+
+**The read-only contract handle, prepared (2026-12-22).** Item 1's next commit, mapped against `0.9.1434` before any
+edit. The probes are the spike's (`../kama-spike/probes/`), run with `0.9.1434`; the lines are `src/kama.cemit.cpp`'s at
+`709a6778`.
+- **Where it starts.**
+  - `step2/f9_owned_const_error` is refused with "`Owned` … does not satisfy bound `Error`", and `f9_shared_const_allconst`
+    and `f9_bad_mixed_bound` with "cannot infer … `S`". Both errors come from the refusal below.
+  - `h/g2` is refused only because a `ref` parameter may not name a smart pointer.
+  - `h/g7` and `h/kb` are **accepted, and the write lands** (exit 2): a `const Shared<Source<Shared<Pane>>>`
+    parameter's `get()` hands out a writable `Shared<Pane>`. That is KR-576's listed `contract.handle.generic` (`kb`'s
+    kept shape). `g7`'s direct call (`s.get().raise()`) has no cell of its own: add one with the commit.
+  - The same write lands through a `const ref DynamicArray<Shared<Source<Shared<Pane>>>>` (`xs[0].get()`, exit 2).
+    The generator holds it inside `*.src.*.sget.*`, so it is not a new hole. It means point b's `constFormType` must
+    map a handle over a contract to its form too, which it does not today.
+  - `h/x3` and `h/x4` are refused by typing (F). They must stay refused once a contract handle has a form.
+- **Where it changes.**
+  - **The refusal.** `constArgRefusal`'s `isInterface(inner)` arm (3644, `xfail/const_handle_contract`, SPEC's "is not
+    built yet" sentence at 2148) is lifted, and `validateGenericArgs` (18533) with it.
+  - **The form.** `readOnlyFormArgs` refuses a contract element (`isInterface(cType(form[i]))`, 20547). Point b added
+    that check, so that a form is made only where this commit makes it sound.
+  - **The handle is a different kind.** A handle over a contract is not std's `Shared<T>`. It is the built-in that
+    `registerSmartPtr` makes (19618), whose `deref`/`derefMut` are added at 19656–19662 with no `when [T: nonconst]`
+    clause to drop the writable half, so the form drops `derefMut` there (the spike's `357409af` hunk).
+  - **The C.** The sites that skip a form's C already test `_collections.count(eraseConstMark(…))`, which the built-in
+    handle's plain instance meets (24516, 29497, 29542, 54258, 62041, 62161, 62220). Whether they need more is read off
+    the corpus C diff, not assumed.
+- **E's site, corrected.** The plan names `satisfiesBound`'s intrinsic arm. The test that lets a `Shared<Src>` meet
+  `S: Src` today (`step2/dev_f9_bound`, exit 7) is `checkBounds`' `boxed` arm (34847–34855, `elem == contract`), so E
+  goes there: a read-only handle over a contract is `boxed` exactly when every member is a `const fn`, and the
+  refusal names the first member that is not. `satisfiesBound`'s `hasConstMark` arm (26764) answers only `Immutable`
+  and `Sendable`, from the plain form. A `Shared<Box>` over a class that implements `Src` does not meet `S: Src`
+  today (`step2/dev_f9_class`), so E has only the handle over the contract itself to answer for.
+- **Commit 5 is smaller than planned.** Both waiting programs already run with their `const` back: `spike/p4_req` and
+  `spike/p4_list` exit 30, and `p4_bad_elem`, `p4_bad_keep`, `p4_bad_r4` and `p4_bad_write` are refused by typing.
+  `waiting/gpu.kama`, the package's spelling today, is refused by R4 at `copy this.text`, as it should be. What is left
+  is their fixtures under the sanitizers, and the record.
 
 **Step 2, prepared (2026-12-20, late).** Nothing in it waits on a ruling. The spike's handle half was mapped hunk by
 hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be23`, `085dfd04`, `b11c8133`,
