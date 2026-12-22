@@ -1,0 +1,31 @@
+// A compound assignment on an element of a user value type runs the type's operator, as it does on a local: through
+// 0.9.1287 `vs[0] += V.make(x: 2)` on a `DynamicArray<V>` reached the C compiler as the primitive `+=` on a struct.
+// The element is reached once, so a counting `operator[]` runs once, and the result is stored where it was
+// read: through a std container, an `InlineArray`, a user `operator[]`, and a field of an element.
+import { std::collections::DynamicArray };
+type value V { public int32 x; public ctor make(int32 x) { this.x = x; } public V operator+(V rhs) { return V.make(x: this.x + rhs.x); } }
+type value Box { public V v; public ctor make() { this.v = V.make(x: 1); } }
+type resource P {
+    DynamicArray<V> d;
+    int32 w;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: V.make(x: 10)); this.w = 0; }
+    public ref V operator[](isize i) { this.w = this.w + 1; return this.d[i]; }
+    public const ref V operator[](isize i) { return this.d[i]; }
+    public const fn int32 writes() { return this.w; }
+}
+fn uint8 main() {
+    DynamicArray<V> vs = DynamicArray.empty(); vs.add(item: V.make(x: 40));
+    vs[0] += V.make(x: 2);
+    InlineArray<V>#(2) fx = [V.make(x: 1), V.make(x: 2)];
+    fx[1] += V.make(x: 3);
+    P p = P.make();
+    p[0] += V.make(x: 5);
+    DynamicArray<Box> bs = DynamicArray.empty(); bs.add(item: Box.make());
+    bs[0].v += V.make(x: 2);
+    int32 bad = 0;
+    if (vs[0].x != 42) { bad = bad + 1; }
+    if (fx[1].x != 5) { bad = bad + 2; }
+    if (p[0].x != 15 || p.writes() != 1) { bad = bad + 4; }
+    if (bs[0].v.x != 3) { bad = bad + 8; }
+    return cast<uint8>(bad == 0 ? 42 : bad);
+}

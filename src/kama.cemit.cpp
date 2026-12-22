@@ -7446,8 +7446,13 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             const std::string call = "kama_str_push(" + at + ", " + add + ")";
             return placeFirst(pre, call);
         }
+        // A compound on an element of a user operand type (`vs[0] += V.make(x: 2)`) runs the type's operator, below: the
+        // element forms here are for primitives, and through 0.9.1287 such an element reached clang as `KAMA_ADDEQ` on a
+        // struct.
+        const bool userCompound = v->token != EQ && compoundToBinary(v->token)
+                                  && userOperandType(exprClass(v->unaryExpression), _classes);
         // Indexed assignment to a collection lowers to __set, not `lhs = rhs`.
-        if (auto* ea = dynamic_cast<ElementAccessNode*>(v->unaryExpression.get())) {
+        if (auto* ea = userCompound ? nullptr : dynamic_cast<ElementAccessNode*>(v->unaryExpression.get())) {
             std::string coll, recvExpr, idx, ixPre;
             std::vector<std::string> ixStmts;
             if (collectionElemAccess(ea, coll, recvExpr, idx, ixPre, &ixStmts)) {
@@ -7541,9 +7546,16 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             // The place is reached once, before the right side runs, and the operator reads it and is stored back through
             // it. When the right side may act, it is a temporary, held while it does (KR-608): through 0.9.1252
             // `a.atW(i: 0) += W.make(x: b.grow())` read the element `grow` had freed.
-            if (_scopes.empty() || _ctCheck || !operandMayAct(v->expression))
+            // A target named by fields alone is read and stored by name; one through an index or a call is reached once,
+            // below, so its `operator[]` runs once and an element is stored where it was read.
+            auto byName = [](SharedExpression t) {
+                while (auto* ma = dynamic_cast<MemberAccessNode*>(t.get())) t = ma->expression;
+                return dynamic_cast<IdentifierNode*>(t.get()) || dynamic_cast<ThisAccessNode*>(t.get());
+            };
+            if (_scopes.empty() || _ctCheck || (!operandMayAct(v->expression) && byName(v->unaryExpression))) {
                 return "(" + emitExpression(v->unaryExpression) + " = "
                            + emitBinaryInOrder(binTok, v->unaryExpression, v->expression, v->line) + ")";
+            }
             const std::string pt = "kama_plc" + std::to_string(_tempCounter++);
             const std::string at = "&(" + emitPlace(v->unaryExpression) + ")";
             const size_t h0 = _hoisted.size();

@@ -4122,21 +4122,12 @@ compares a view being stored with the view it is stored into. Three routes reach
 The call-site rule wants every pair of view-bearing arguments the callee could store one into the other, and a contract
 value bound to a view wants the view's depth. **Size:** M.
 
-### Found by the third review of the place rules and the review of the operator rules, 2026-12-19 (KR-609..616)
+### Found by the third review of the place rules and the review of the operator rules, 2026-12-19 (KR-610..616)
 
 The third adversarial review of `0.9.1240`–`0.9.1242` (the `?:`, compound-assignment and `match` place rules) and the
 review of the operator rules' first build ran every probe on the build under review, `0.9.1239` and `0.9.1228`. What they found
 in the new rules was fixed in `0.9.1244`; these are the older defects their baselines showed. Each was measured on
 `0.9.1242`.
-
-<a id="s2-user-operator-element-compound"></a>
-
-#### A compound assignment on an element of a user value type reaches clang (KR-609)
-
-`vs[0] += V.make(x: 2)`, with `V` a value type declaring `V operator+(V rhs)`, is emitted as `KAMA_ADDEQ`, the
-primitive macro, on a struct; clang refuses its `_Generic` controlling expression. `w += V.make(x: 2)` on a local
-lowers to the operator and returns 42. The primitive half of compound typing shipped in `0.9.1259`; this is the user-type half,
-on a place that is not a local. Probe `c1_user_operator_compound_plain`. **Size:** S.
 
 <a id="s2-comptime-table-ref"></a>
 
