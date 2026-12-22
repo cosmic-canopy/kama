@@ -3709,6 +3709,39 @@ destination is a raw pointer. Not about `const`.
   pointer, and the class and kind rules after it judge no destination that is not a plain class or a known kind.
   **Size:** S.
 
+<a id="s2-simd-scalar-operand"></a>
+
+### A scalar beside a `Simd` is an implicit splat (KR-661)
+
+**Found 2026-12-22 on `0.9.1261`,** typing a `Simd` operator's operands. `a * 2`, `a + n` and `f + 0.5` build, and C
+splats each scalar in silence, but SPEC's *Explicit SIMD* names `[v; N]` as the splat. `0.9.1261` typed the scalar (the
+lane type, or a literal of its kind) and kept the broadcast; this row takes the broadcast out. What other languages do,
+read 2026-12-22 from their own sources:
+
+| | a scalar beside a vector | read at |
+|---|---|---|
+| Rust `std::simd` | the arithmetic and bit operators take two `Simd`s (`impl $op<Self> for Simd<$scalar, N>`); a shift takes a scalar count of the lane type ("Shift operations uniquely typically only have a scalar on the right-hand side") | portable-simd `crates/core_simd/src/ops.rs`, `ops/shift_scalar.rs` |
+| Zig | "It is prohibited to use a math operator on a mixture of scalars (individual numbers) and vectors"; `@splat` first | ziglang.org/documentation/master, *Vectors* |
+| Go 1.27 `simd/archsimd` | each operation is a method taking the vector (`func (x Int32x4) Add(y Int32x4)`); `BroadcastInt32x4(x)` names the splat | the local Go source |
+| C++26 `std::simd` | the operators take two `vec`s, and a scalar converts by the broadcast constructor implicitly only when the conversion is value-preserving: `vec<float> * 2.0f` builds, `vec<float> * 2` and `vec<int> + 1.5` do not | libstdc++ 16.2 `bits/simd_vec.h`, `bits/simd_details.h` |
+| .NET `Vector128<T>` | `*` and `/` take a `T`; `+` and `-` do not | learn.microsoft.com, `Vector128<T>` |
+| C vector extensions | any scalar broadcasts | the C kama emits |
+
+**Ruled 2026-12-22 (the maintainer): Rust's rule.**
+
+1. An arithmetic or bit operator takes two batches of one `Simd<T>#(N)`. A scalar operand is refused, and the message
+   names the splat beside it (`a * [2; 4]`).
+2. A shift's count may be a scalar of the lane type (`a << 3`), as Rust's is: one count for every lane is the common
+   shift. A batch of counts stays accepted.
+3. The splat is written inline. An array literal beside a batch, `[v; N]` or `[a, b, c, d]`, takes the batch's type, as
+   `Simd::splat` infers its type in Rust. Today it is refused, "its type must be known from context" (`a + [1; 4]`).
+4. A compound takes its operator's operands, so `a += 1` goes and `a += [1; 4]` comes. `++`/`--` stay refused, and
+   their message's compound becomes the inline splat.
+5. SPEC's *operands* bullet and `tests/simd_compound` (scalar operands throughout) change with it; the lane checks of
+   `0.9.1261` do not.
+
+**Size:** S–M: decision 3 is a destination for an array literal at an operand.
+
 <a id="s2-contract-narrow"></a>
 
 ### A boxed contract cannot be narrowed back to its type (KR-314)
@@ -4368,6 +4401,12 @@ A method's `give this` hands the object on; here the hand-off neither dereferenc
 constructor's `this` is handed on by value like a `give fn`'s, and nothing after the `give` may touch it, or a
 constructor may not give away what it is building. The second is the smaller rule. **Size:** S.
 
+**Ruled 2026-12-22 (the maintainer): refused.** A constructor's work is to produce the object, so it may not give it
+away; the caller gives the result after the constructor returns. A Swift initializer cannot consume `self`. Rust has no
+constructors. In C++, `std::move(*this)` in a constructor compiles, and leaves a moved-from object that the constructor
+still hands back. The refusal names the `give` and says to give the constructed value at the call site, in a plain
+constructor and a fallible one alike.
+
 ### Found by the third review of the move rule, 2026-12-20 (KR-625, KR-626)
 
 The third adversarial review of the same rule (`0.9.1250`, after the second review's fixes) ran about 130 probes on it
@@ -4695,6 +4734,17 @@ clang refuses the C: "cannot take the address of an rvalue" of the `Shared<H>` t
 call returning a handle passes that check because the place is the object, not the handle. The answer wants deciding:
 hold the returned handle in a temporary to the end of the statement, which keeps an object the handle alone owns alive
 for the call, or refuse it as every other temporary is. **Size:** S.
+
+**Ruled 2026-12-22 (the maintainer): held to the end of the statement.** C++ and Rust both answer this way. `*f()` on a
+returned `shared_ptr` is a place in the pointee, and the temporary lives to the end of the full expression; a Rust
+temporary lives to the end of its statement.
+
+1. `pick(h: ref x.getH()) += 2` holds the returned handle in a temporary, so an object only that handle owns lives
+   through the call and the write, and the handle is dropped when the statement ends.
+2. A place derived from it that would outlive the statement, a `borrow` window or a `ref` binding over it, is refused,
+   as a place derived from any temporary is.
+3. A `ref` of a value a call returns stays refused ("a non-`const` `ref` cannot take a temporary"). The handle differs
+   because its place is the object it holds.
 
 <a id="s2-call-access-forwarder"></a>
 
