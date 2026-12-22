@@ -7962,7 +7962,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             else judgeContractBorrow(v->expression, " — " + what + " borrows it for writing; declare it `const "
                                                     + demangleForDisplay(lc) + "` if it only reads", v->line);
             if (_diagAttempts == said && _contractObjectRefused != v->expression.get()) {   // refused, it holds nothing
-                bindContractLocal(ln, v->expression, /*rebind=*/true);
+                bindContractLocal(ln, v->expression, /*rebind=*/true, /*replace=*/_writeChecked == v);
                 holdContractLocal(ln, v->expression, /*rebind=*/true, v->line, /*replace=*/_writeChecked == v);
             }
         }
@@ -9458,6 +9458,29 @@ void CEmitter::popScope()
         }
         settleLoopExit(_scopes.back());
     }
+    // What a loop's passes handed contract variables, settled once a pass is over: through 0.9.1312 `while (k < 2) { p =
+    // t; t = u; … }` stored into `p`, on the second pass, the local `t` was rebound to (KR-686). A `continue` reaches the
+    // next pass too. A `do … while`'s is settled after its condition, the pass's last step; a `for`'s after its update
+    // (popLoopBody). A block's own names leave the record of the loop it is in when it closes.
+    {
+        const int me = (int)_scopes.size() - 1;
+        if (_scopes.back().isLoopBoundary) {
+            const bool nextPass = !_scopes.back().bodyDiverges || _scopes.back().sawContinue;
+            const bool doBody = _doFlowSink && dynamic_cast<const DoWhileNode*>(_scopes.back().loopNode);
+            if (doBody) _doNextPass = nextPass;
+            if (!_scopes.back().contractFlow.empty()) {
+                Scope::ContractFlow f = std::move(_scopes.back().contractFlow);
+                _scopes.back().contractFlow = Scope::ContractFlow();
+                lowerContractFlow(f, me);
+                if (doBody) {
+                    for (auto& r : f.rejudge) _doFlowSink->rejudge.push_back(std::move(r));
+                    _doFlowSink->rebinds.insert(_doFlowSink->rebinds.end(), f.rebinds.begin(), f.rebinds.end());
+                } else
+                    settleContractFlow(std::move(f), nextPass, contractFlowAt(me));
+            }
+        } else if (Scope::ContractFlow* f = contractFlowAt(me))
+            lowerContractFlow(*f, me);
+    }
     // A loop body that a `break` left by label: the loop site places it once the C loop closes. Loops
     // nest, so an inner site has placed its label before any outer body can close.
     if (_scopes.back().isLoopBoundary && !_scopes.back().exitLabel.empty()) _loopExitPending = _scopes.back().exitLabel;
@@ -9483,8 +9506,10 @@ void CEmitter::popLoopBody(int depth)
 {
     const ForNode* f = _scopes.back().forTail;
     if (!f) { popScope(); return; }
+    lowerContractFlow(_scopes.back().contractFlow, (int)_scopes.size() - 1);   // the body's own names are gone by the update
     const Scope loop = _scopes.back();
     _scopes.back().rearm.clear(); _scopes.back().refill.clear(); _scopes.back().fillFirst.clear();   // judged after the update (emitForUpdate)
+    _scopes.back().contractFlow = Scope::ContractFlow();
     popScope();
     emitForUpdate(f, loop, depth);
 }
@@ -9507,6 +9532,7 @@ void CEmitter::emitForUpdate(const ForNode* f, const Scope& loop, int depth)
     Scope sc; sc.isLoopBoundary = true; sc.switchDepth = _switchDepth; sc.loopNode = loop.loopNode;
     sc.rearm = loop.rearm; sc.refill = loop.refill; sc.fillFirst = loop.fillFirst; sc.condMoved = loop.condMoved; sc.breakStates = loop.breakStates;
     sc.exitsNormally = loop.exitsNormally;
+    sc.contractFlow = loop.contractFlow;   // settled once the update has run
     sc.bodyDiverges = loop.bodyDiverges && loop.continueStates.empty();   // nothing reaches the update
     _scopes.push_back(sc);
     indent(depth); *_out << "{\n";
@@ -9729,7 +9755,10 @@ void CEmitter::emitLoopJump(int srcLine, bool isBreak, int depth)
     // what gives a moved local its value again.
     // A `break` is recorded even when nothing is tracked yet: a value given away, or a hole filled, later in the body is
     // still as the loop found it on this path, which settleLoopExit reads off its absence.
-    if (!isBreak) { if (!_scopes[li].forTail) { checkRearmed(_scopes[li], srcLine, "this `continue`"); checkRefilled(_scopes[li], srcLine, "this `continue`"); } }
+    if (!isBreak) {
+        _scopes[li].sawContinue = true;   // a next pass is reached (settleContractFlow)
+        if (!_scopes[li].forTail) { checkRearmed(_scopes[li], srcLine, "this `continue`"); checkRefilled(_scopes[li], srcLine, "this `continue`"); }
+    }
     else {
         std::map<std::string, MoveState> st;
         for (const auto& r : _scopes[li].rearm)  { auto ms = _moveState.find(r.first); if (ms != _moveState.end()) st[r.first] = ms->second; }
@@ -9885,7 +9914,8 @@ void CEmitter::emitBlockScoped(BlockNode* block, int depth, bool loopBoundary, b
     if (loopBoundary) { sc.exitsNormally = _nextLoopExitsNormally; _nextLoopExitsNormally = true; sc.loopNode = _nextLoopNode; _nextLoopNode = nullptr;
                            sc.forTail = _nextLoopForTail; _nextLoopForTail = nullptr;
                            sc.rearm.insert(_nextLoopCondMoves.begin(), _nextLoopCondMoves.end());
-                           for (auto& cm : _nextLoopCondMoves) sc.condMoved.insert(cm.first); _nextLoopCondMoves.clear(); }
+                           for (auto& cm : _nextLoopCondMoves) sc.condMoved.insert(cm.first); _nextLoopCondMoves.clear();
+                           sc.contractFlow = std::move(_nextLoopFlow); _nextLoopFlow = Scope::ContractFlow(); }
     _scopes.push_back(sc);
     // by-value smart-ptr params the callee owns drop at fn-end. Recorded FIRST in
     // the root scope, so they're destroyed LAST (after every local), at function exit.
@@ -11433,6 +11463,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         auto savedMoveState           = _moveState;
         auto savedScopes              = _scopes;
         const HeldPause heldPause(*this);
+        const HeadFlow noHead(*this, nullptr);   // the body is no loop's head
         auto savedHoisted             = _hoisted;
         ClassInfo* savedClass         = _currentClass;
         const bool savedConsuming     = _consumingThis;   // a worker has no receiver to consume (KR-261)
@@ -11783,12 +11814,14 @@ std::string CEmitter::emitCondition(SharedExpression cond, const char* what, int
 {
     if (!cond) return "";
     requireBoolCondition(cond, what, line > 0 ? line : cond->line);
+    const int pcs = _condScope; _condScope = (int)_scopes.size();   // its C statement is a block of its own
     bool ph = _hoistOK; _hoistOK = true;
     std::string pmt = _matchTargetCType;
     if (dynamic_cast<MatchNode*>(cond.get())) _matchTargetCType = "bool";
     std::string s = emitExpression(cond);
     _matchTargetCType = pmt;
     _hoistOK = ph;
+    _condScope = pcs;
     return stripRedundantOuterParens(s);
 }
 
@@ -13603,7 +13636,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
         const std::map<std::string, MoveState> preCond = _moveState;
         std::string cond;
-        { LoopHead lh(*this, "a `while` condition"); cond = emitCondition(w->booleanExpression, "a `while` condition"); }
+        Scope::ContractFlow headFlow;   // the loop's, as every pass runs it
+        { LoopHead lh(*this, "a `while` condition"); HeadFlow hf(*this, &headFlow);
+          cond = emitCondition(w->booleanExpression, "a `while` condition"); }
+        _nextLoopFlow = std::move(headFlow);
         refuseCondFills(preCond, w->line, "this `while` condition");
         _nextLoopCondMoves = condMoves(preCond, w->line);   // the body must give each a new value before the next test
         _nextLoopExitsNormally = !alwaysTrue(w->booleanExpression);   // for settleLoopExit
@@ -13647,14 +13683,23 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         std::ostream* const out = _out;
         std::ostringstream body, mark;
         _out = &body;
+        Scope::ContractFlow doFlow;   // the body's, settled after the condition, the pass's last step
+        Scope::ContractFlow* const sinkWas = _doFlowSink;
+        const bool passWas = _doNextPass;
+        _doFlowSink = &doFlow; _doNextPass = false;
         emitBody(d->doWhileStatement, depth, /*loopBoundary=*/true);
+        _doFlowSink = sinkWas;
+        const bool doNextPass = _doNextPass;
+        _doNextPass = passWas;
         _out = &mark;
         const std::map<std::string, MoveState> preCond = _moveState;
         const size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
         // F5: the condition is a span, checked before the next pass; the literal `true` none, as a `while`'s.
         const int head = alwaysTrue(d->booleanExpression) ? -1 : openLandSpan();
         std::string cond;
-        { LoopHead lh(*this, "a `do … while` condition"); cond = emitCondition(d->booleanExpression, "a `do … while` condition", d->line); }
+        { LoopHead lh(*this, "a `do … while` condition"); HeadFlow hf(*this, &doFlow);
+          cond = emitCondition(d->booleanExpression, "a `do … while` condition", d->line); }
+        settleContractFlow(std::move(doFlow), doNextPass, contractFlowAt((int)_scopes.size()));
         _out = out;
         if (_hoisted.empty()) {                                   // fast path — unchanged
             indent(depth); *_out << "do " << body.str() << mark.str();
@@ -13724,11 +13769,15 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
         const std::map<std::string, MoveState> preCond = _moveState;
         std::string cond, iter;
-        { LoopHead lh(*this, "a `for` condition"); cond = emitCondition(f->booleanExpression, "a `for` condition"); }
+        Scope::ContractFlow headFlow;   // the loop's, as every pass runs the condition and the update in the C header
+        { LoopHead lh(*this, "a `for` condition"); HeadFlow hf(*this, &headFlow);
+          cond = emitCondition(f->booleanExpression, "a `for` condition"); }
         refuseCondFills(preCond, f->line, "this `for` condition");
         std::map<std::string, int> forCondMoves = condMoves(preCond, f->line);
         const std::map<std::string, MoveState> preIter = _moveState;
-        if (!tail) { LoopHead lh(*this, "a `for` loop's update"); iter = emitForClause(f->iteratorStatements); }
+        if (!tail) { LoopHead lh(*this, "a `for` loop's update"); HeadFlow hf(*this, &headFlow);
+                     iter = emitForClause(f->iteratorStatements); }
+        _nextLoopFlow = std::move(headFlow);
         refuseCondFills(preIter, f->line, "this `for` loop's update");
         _nextLoopCondMoves = forCondMoves;
         _nextLoopExitsNormally = f->booleanExpression && !alwaysTrue(f->booleanExpression);   // for settleLoopExit
@@ -13859,7 +13908,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         const bool operandTemp = isCRvalue(fe->expression) && !dynamic_cast<MemberAccessNode*>(fe->expression.get())
                               && !dynamic_cast<ElementAccessNode*>(fe->expression.get());
         const bool hoistWas = _hoistOK; _hoistOK = true;
+        const int csWas = _condScope; _condScope = (int)_scopes.size();   // the loop's wrapper is a block of its own
         std::string recvExpr = operandTemp ? emitExpression(fe->expression) : emitPlace(fe->expression);
+        _condScope = csWas;
         _hoistOK = hoistWas;
         if ((operandTemp || rootIsTemporary(fe->expression)) && fe->isRef && !fe->isConstRef) {   // writes land nowhere
             unsupported(("a `ref` loop binding writes through each element, and `" + unparseExpr(fe->expression)
@@ -14998,7 +15049,8 @@ void CEmitter::emitBody(SharedStatement stmt, int depth, bool loopBoundary)
         if (loopBoundary) { sc.exitsNormally = _nextLoopExitsNormally; _nextLoopExitsNormally = true; sc.loopNode = _nextLoopNode; _nextLoopNode = nullptr;
                            sc.forTail = _nextLoopForTail; _nextLoopForTail = nullptr;
                            sc.rearm.insert(_nextLoopCondMoves.begin(), _nextLoopCondMoves.end());
-                           for (auto& cm : _nextLoopCondMoves) sc.condMoved.insert(cm.first); _nextLoopCondMoves.clear(); }
+                           for (auto& cm : _nextLoopCondMoves) sc.condMoved.insert(cm.first); _nextLoopCondMoves.clear();
+                           sc.contractFlow = std::move(_nextLoopFlow); _nextLoopFlow = Scope::ContractFlow(); }
         _scopes.push_back(sc);
         *_out << "{\n";
         if (loopBoundary) _scopes.back().landSpan = openLandSpan();
@@ -25526,7 +25578,9 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     auto emitIterable = [&]() -> std::string {
         bool ph = _hoistOK; _hoistOK = true;
         const InvocationNode* pm = _foreachMint; _foreachMint = closingMint;
+        const int csWas = _condScope; _condScope = (int)_scopes.size();   // the loop's wrapper is a block of its own
         std::string r = receiverObject(emitExpression(fe->expression));   // `foreach (x in this)` iterates the object
+        _condScope = csWas;
         _foreachMint = pm;
         _hoistOK = ph;
         return r;
@@ -34484,7 +34538,11 @@ const std::vector<SharedExpression>* CEmitter::contractLocalPlaces(SharedExpress
 // The contract local `name` borrows `from`, `const` or not, so a move of what it borrows leaves it moved
 // (noteContractMoved, KR-622). Bound again by a statement of the scope that declared it (`replace`), it stands for the new
 // places alone; a binding that may not run (in a branch, or an assignment used as a value) adds to what it may point at.
-void CEmitter::holdContractLocal(const std::string& name, SharedExpression from, bool rebind, int line, bool replace)
+// A call that may point it elsewhere (`maybe(sh: ref c, …)`, `mayNotRun`) adds the same, and leaves a moved `c` moved: the
+// callee may not reseat it, and through 0.9.1312 `eat(l: give b); maybe(sh: ref c, other: ref a); c.get(…)` read the
+// object `b` took with it.
+void CEmitter::holdContractLocal(const std::string& name, SharedExpression from, bool rebind, int line, bool replace,
+                                 bool mayNotRun)
 {
     if (name.empty() || _scopes.empty()) return;
     std::vector<SharedExpression> places;
@@ -34525,23 +34583,63 @@ void CEmitter::holdContractLocal(const std::string& name, SharedExpression from,
     }
     auto& held = _scopes[si].contractHeld[name];
     if (replace) held.clear();
-    held.insert(held.end(), got.begin(), got.end());
+    for (auto& g : got)   // bound again by a loop's next pass (settleContractFlow), only what it did not hold yet
+        if (!_replayingContract
+            || std::none_of(held.begin(), held.end(), [&](const std::pair<std::vector<std::string>, int>& h) {
+                   return h.first == g.first; }))
+            held.push_back(g);
+    // A binding a loop makes is made again on its next pass, after every other binding the pass made (KR-686).
+    if (rebind && !_replayingContract)
+        if (Scope::ContractFlow* f = contractFlowAt((int)_scopes.size())) f->rebinds.push_back({ name, from, line });
+    if (mayNotRun) return;
     _moveState[name] = MoveState::NotMoved;   // tracked from here, so a branch merge sees it (what moved stays recorded:
 }                                             // bound again on one path only, it is still moved on the other)
 
 // The contract local `name` borrows `from`. A rebinding adds to what it stands for, since which binding is live at a
-// later write is not followed: the local is judged against every place it has held.
-void CEmitter::bindContractLocal(const std::string& name, SharedExpression from, bool rebind)
+// later write is not followed: the local is judged against every place it has held. A statement of the scope that
+// declared it (`replace`) binds it again outright, as holdContractLocal's does: through 0.9.1313 `Counter t = m; t = q;
+// p = t;` was refused as storing `m`.
+void CEmitter::bindContractLocal(const std::string& name, SharedExpression from, bool rebind, bool replace)
 {
     if (name.empty() || _scopes.empty()) return;
     std::vector<SharedExpression> places;
     contractBorrowPlaces(from, places);
     int si = rebind ? findScopeDeclaring(name) : (int)_scopes.size() - 1;
+    replace = replace && si == (int)_scopes.size() - 1;
     if (si < 0) si = 0;   // a parameter, rebound
     std::vector<SharedExpression>& held = _scopes[si].contractPlaces[name];
-    // A contract value passed on stands for what it stood for, not for its own name.
+    if (replace) { held.clear(); _scopes[si].contractWidened.erase(name); }
+    // A contract value passed on stands for what it stood for, not for its own name. Bound again by a loop's next pass
+    // (settleContractFlow), it adds only what it did not stand for yet.
     for (auto& p : places)
-        if (!(isInterface(receiverClass(p)) && dynamic_cast<IdentifierNode*>(p.get()))) held.push_back(p);
+        if (!(isInterface(receiverClass(p)) && dynamic_cast<IdentifierNode*>(p.get()))
+            && !(_replayingContract && std::find(held.begin(), held.end(), p) != held.end()))
+            held.push_back(p);
+    // What it was bound from, which it stands for in a loop's record once its scope is gone (lowerContractFlow).
+    std::vector<SharedExpression>& froms = _scopes[si].contractFroms[name];
+    if (from && std::find(froms.begin(), froms.end(), from) == froms.end()) froms.push_back(from);
+    // A scalar is no place, so a write through the local writes its copy alone; but the copy is this frame's, which a
+    // `ref` parameter cannot be pointed at (unlentObject). Kept apart from the places, which are written through it.
+    auto ct = _localCTypes.find(name);
+    const std::string itf = ct != _localCTypes.end() ? ct->second : std::string();
+    // A contract variable passed on hands on its copy too: through 0.9.1312 `Counter t = n; Counter u = t; p = u;` built.
+    // A constant is borrowed through a copy in this frame as well: through 0.9.1313 `q = Lv::High; p = q;` built.
+    std::function<void(SharedExpression)> widened = [&](SharedExpression x) {
+        if (!x || !isInterface(itf)) return;
+        if (auto* h = dynamic_cast<HandoffNode*>(x.get())) { widened(h->value); return; }
+        if (auto* t = dynamic_cast<TernaryExpressionNode*>(x.get())) { widened(t->LHS); widened(t->RHS); return; }
+        if (!primWidenKey(x, itf).empty() || !constantTempCType(x).empty()) {
+            _scopes[si].contractWidened.emplace(name, x);
+            return;
+        }
+        auto* id = dynamic_cast<IdentifierNode*>(x.get());
+        if (!id || !id->value || (id->qualifier && !id->qualifier->empty()) || *id->value == name) return;
+        for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+            auto w = _scopes[i].contractWidened.find(*id->value);
+            if (w != _scopes[i].contractWidened.end()) { _scopes[si].contractWidened.emplace(name, w->second); return; }
+        }
+    };
+    widened(from);
 }
 
 std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpression e, std::string val, bool hoisted,
@@ -34600,8 +34698,18 @@ std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpressio
         // this the scalar fell through to `return val` and emitted a raw int where the callee
         // reads a fat pointer, which the C compiler caught but kama never explained.
         std::string pk = primWidenKey(e, iface);
-        return "(" + iface + "){ (void*)&(" + primConformance(pk)->name + "){ " + val
-           + " }, &" + intrinsicContractVtbl(pk, iface) + " }";
+        const std::string pc = primConformance(pk)->name;
+        // Its storage is declared in the statement's block and filled in place, so it lives as long as a compound
+        // literal written in that block would, wherever the call is emitted: a call that checks its arguments' accesses
+        // is a `({ … })`, a block of its own, and through 0.9.1312 `swap2(a: ref arr[i], b: ref arr[j], sh: ref c,
+        // other: x)` pointed `c` at a copy that ended there.
+        if (_hoistOK) {
+            const std::string w = "kama_wd" + std::to_string(_tempCounter++);
+            _hoisted.push_back(pc + " " + w + ";");
+            return "(" + iface + "){ (void*)(" + w + " = (" + pc + "){ " + val + " }, &" + w + "), &"
+                   + intrinsicContractVtbl(pk, iface) + " }";
+        }
+        return "(" + iface + "){ (void*)&(" + pc + "){ " + val + " }, &" + intrinsicContractVtbl(pk, iface) + " }";
     } else if (isInterface(c) && c != iface) {
         // A value of a REFINING contract where a parent is wanted (`Animated` as a `Drawable`): the same object, its
         // implementer's vtable for the parent read out of its own (upSlot) — KR-133. Any other contract value is not
@@ -37226,6 +37334,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     // Taken here, so no call among the arguments inherits them.
     const std::map<std::string, std::string> operandNames = std::move(_pendingOperandNames);
     _pendingOperandNames.clear();
+    judgeContractReseat(params, args, nullptr, shown, srcLine);   // what a `ref` contract argument may be pointed at
     auto argWord = [&](const std::string& n) -> std::string {
         auto it = operandNames.find(n);
         return it != operandNames.end() ? it->second : "argument `" + n + "`";
@@ -39790,13 +39899,22 @@ int CEmitter::contractObjectDepth(SharedExpression e, const std::string& iface)
 {
     ASTNode* n = e.get();
     if (!n) return kViewUnbounded;
-    if (dynamic_cast<ThisAccessNode*>(n)) return kViewCaller;
-    // A widened scalar is a compound literal of the block it is written in, whatever binding it was read from.
-    if (!primWidenKey(e, iface).empty()) return (int)_scopes.size() - 1;
+    // A payload-less enum's method is handed its value, `self`, by copy: an object of this call's frame.
+    if (dynamic_cast<ThisAccessNode*>(n)) return _currentClass && _currentClass->isScalarRecv ? 0 : kViewCaller;
+    // A widened scalar is a compound literal of the block it is written in, whatever binding it was read from, and a
+    // constant (an enum member, a `comptime` value, an `extern const`) is borrowed through a copy made there too. In an
+    // `if`, `while`, `do` or `for` condition, an enum `match`'s subject or a `foreach` operand, that block is the C
+    // statement's own, which ends with it: through 0.9.1312 `if (swapTo(sh: ref c, other: x)) { }` pointed `c` at a copy
+    // of `x` that C ends with the `if`, and `{ swapC(sh: ref c, other: Lv::High); }` and `{ c = SEVEN; }` at a copy that
+    // ended with the nested block.
+    if (!primWidenKey(e, iface).empty() || !constantTempCType(e).empty())
+        return _condScope == (int)_scopes.size() ? kViewTemporary : (int)_scopes.size() - 1;
     // `copy w` and `give w` make a value that nothing holds once the statement ends (KR-241).
     if (dynamic_cast<HandoffNode*>(n)) return kViewTemporary;
     const std::string c = exprClass(e);
-    if (isSmartPtrClass(c) || !derefTarget(c).empty()) return kViewUnbounded;   // reseating the handle frees it
+    // Reseating the handle frees it. A `BindableFunctionPtr` owns its object as a handle does, so it lends what may be
+    // freed: through 0.9.1312 `b(sh: ref c); b = give b2; c.get(…)` read the object `b` had owned.
+    if (isSmartPtrClass(c) || !derefTarget(c).empty() || isBindableClass(c)) return kViewUnbounded;
     if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
         if (!id->value) return kViewUnbounded;
         if (id->qualifier && !id->qualifier->empty()) return kViewCaller;      // an enum member, a module constant
@@ -39824,6 +39942,349 @@ int CEmitter::contractObjectDepth(SharedExpression e, const std::string& iface)
     }
     // An operator's result, a ternary's, a constructor's: values, which nothing holds past the statement (KR-241).
     return isNamedValue(n) && !dynamic_cast<TernaryExpressionNode*>(n) ? (int)_scopes.size() - 1 : kViewTemporary;
+}
+
+// A `ref` or `out` contract parameter is the caller's variable, so what is stored into it must outlive the call: an
+// object the caller lent it, through a contract, `ref` or view parameter or the receiver of a method that borrows it, or
+// a module's own. Why `e`'s object is none of those, or "" (KR-686). A by-value parameter is this call's copy, dropped
+// when it returns; a constructor's `this` moves to wherever it is stored once the constructor returns; a `give fn`'s is
+// the method's to drop, and a local of this function is its own, unless it stands for what was lent: a contract local
+// for the objects it borrows, a `match` payload binding or a `foreach (ref …)` binding for what it binds. A scalar a
+// `type adapter` gives the contract `itf` is widened by copying it into this call's frame. Through 0.9.1312
+// `fn void reseat(ref Counter p, Leaf l) { p = l; }` built, and the caller's local read the copy's freed array.
+std::string CEmitter::unlentObject(SharedExpression e, const std::string& itf)
+{
+    if (!itf.empty() && !primWidenKey(e, itf).empty())
+        return "`" + unparseExpr(e) + "` is widened to `" + demangleForDisplay(itf) + "` by a copy in this call's frame, "
+               "dropped when it returns";
+    // Through 0.9.1312 `fn void own(ref Ctr p) { p = Lv::High; }` built, and the caller read the copy the borrow made.
+    if (!constantTempCType(e).empty())
+        return "`" + unparseExpr(e) + "` is a constant, borrowed through a copy in this call's frame, dropped when it returns";
+    for (;;) {
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get())) { if (!ma->expression) return ""; e = ma->expression; continue; }
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(e.get())) {
+            SharedExpression b = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+            if (!b) return "";
+            e = b; continue;
+        }
+        // A contract value read out of a place points where it did, and a view minted from a place covers it.
+        if (auto* inv = dynamic_cast<InvocationNode*>(e.get())) {
+            auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+            const std::string rc = exprClass(e);
+            if (ma && ma->expression
+                && (isInterface(rc) || (isViewCType(rc) && contiguousElemColl(exprClass(ma->expression))))) {
+                e = ma->expression;
+                continue;
+            }
+        }
+        break;
+    }
+    if (dynamic_cast<ThisAccessNode*>(e.get())) {
+        // Through 0.9.1312 `public fn void seat(ref Ctr sh) { sh = this; }` on a payload-less enum built, and the caller
+        // read the method's dead copy.
+        if (_currentClass && _currentClass->isScalarRecv)
+            return "`this` is a copy of the value this method was called on, this call's own, dropped when it returns";
+        if (_inNamedCtorBody) return "`this` is the value under construction, which moves to wherever it is stored once "
+                                     "the constructor returns";
+        if (_consumingThis) return "`this` is this `give fn`'s own, dropped or handed on before the caller reads it";
+        return "";
+    }
+    auto* id = dynamic_cast<IdentifierNode*>(e.get());
+    if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return "";
+    const std::string& r = *id->value;
+    auto lt = _localCTypes.find(r);
+    const std::string rt = lt != _localCTypes.end() ? lt->second : exprClass(e);   // a payload binding has none kept
+    const bool param = _paramNames.count(r) && bindingScope(r) == 0;
+    if (param) {
+        if (_refParams.count(r) || _outParams.count(r) || _viewParams.count(r) || isViewCType(rt)) return "";
+        if (!isInterface(rt)) return "`" + r + "` is a by-value parameter, this call's own copy, dropped when it returns";
+    }
+    if (!param && bindingScope(r) == kViewCaller) return "";   // a module's own
+    auto op = _refBindingOperand.find(r);
+    if (op != _refBindingOperand.end() && op->second) return unlentObject(op->second, itf);
+    if (isInterface(rt)) {
+        // A contract parameter borrows what its caller lent, and a contract local what it was bound to; either, bound
+        // again here, may stand for this call's own. Through 0.9.1312 `fn void own(ref Counter p, Counter q) { Leaf l =
+        // …; q = l; p = q; }` and `Counter t = n; p = t;` built, and the caller read this frame's dead copy.
+        for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+            auto w = _scopes[i].contractWidened.find(r);
+            if (w != _scopes[i].contractWidened.end())
+                return "`" + r + "` holds `" + unparseExpr(w->second) + "`, "
+                       + (constantTempCType(w->second).empty() ? "widened to `" + demangleForDisplay(rt) + "` by"
+                                                               : std::string("a constant, borrowed through"))
+                       + " a copy in this call's frame, dropped when it returns";
+        }
+        const std::vector<SharedExpression>* ps = contractLocalPlaces(e);
+        if (!ps) return param ? "" : "`" + r + "` is a contract local of this function, whose object it cannot name";
+        for (auto& x : *ps) {
+            const std::string why = unlentObject(x, rt);
+            if (!why.empty()) return "`" + r + "` borrows `" + unparseExpr(x) + "`, and " + why;
+        }
+        return "";
+    }
+    if (isViewCType(rt) || carriesMutView(rt) || isConstViewCType(rt)) return "";   // a view: bounded where it was minted
+    return "`" + r + "` is this function's own local, dropped when it returns";
+}
+
+// The contract variable a stored or bound expression is rooted at, or "".
+static std::string contractFlowRoot(SharedExpression x)
+{
+    for (;;) {
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(x.get())) { x = ma->expression; continue; }
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(x.get())) {
+            x = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+            continue;
+        }
+        break;
+    }
+    auto* id = dynamic_cast<IdentifierNode*>(x.get());
+    return id && id->value && (!id->qualifier || id->qualifier->empty()) ? *id->value : std::string();
+}
+
+void CEmitter::rejudgeInLoop(SharedExpression x, const std::string& itf, std::function<void(const std::string&)> say)
+{
+    if (!x) return;
+    if (auto* h = dynamic_cast<HandoffNode*>(x.get())) { rejudgeInLoop(h->value, itf, say); return; }
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(x.get())) {
+        rejudgeInLoop(t->LHS, itf, say); rejudgeInLoop(t->RHS, itf, say);
+        return;
+    }
+    const std::string r = contractFlowRoot(x);
+    if (r.empty()) return;
+    auto lt = _localCTypes.find(r);
+    if (!isInterface(lt != _localCTypes.end() ? lt->second : exprClass(x))) return;   // only a contract variable is rebound
+    if (Scope::ContractFlow* f = contractFlowAt((int)_scopes.size())) f->rejudge.push_back({ x, itf, std::move(say) });
+}
+
+// The record of the innermost loop below the scope at `top`, or the head being emitted when that loop is outside it.
+CEmitter::Scope::ContractFlow* CEmitter::contractFlowAt(int top)
+{
+    int loop = -1;
+    for (int i = top - 1; i >= 0 && loop < 0; --i) if (_scopes[i].isLoopBoundary) loop = i;
+    if (_headFlow && loop < (int)_headFlowAt) return _headFlow;
+    return loop >= 0 ? &_scopes[loop].contractFlow : nullptr;
+}
+
+// A loop's record past the end of the scope at `dying`: a contract variable declared there is gone, so a store of it is
+// judged again as a store of each contract variable it was bound from (what else it was bound from is no contract
+// variable, whose objects a pass cannot change, and it was judged when it was bound), a binding from it is a binding from
+// those, and a binding of it is dropped.
+void CEmitter::lowerContractFlow(Scope::ContractFlow& f, int dying)
+{
+    if (f.empty() || dying < 0 || dying >= (int)_scopes.size()) return;
+    auto dies = [&](const std::string& n) { return !n.empty() && bindingScope(n) == dying; };
+    std::function<void(SharedExpression, std::vector<SharedExpression>&, int)> sources =
+        [&](SharedExpression x, std::vector<SharedExpression>& out, int depth) {
+            if (!x) return;
+            if (auto* h = dynamic_cast<HandoffNode*>(x.get())) { sources(h->value, out, depth); return; }
+            if (auto* t = dynamic_cast<TernaryExpressionNode*>(x.get())) {
+                sources(t->LHS, out, depth); sources(t->RHS, out, depth);
+                return;
+            }
+            const std::string r = contractFlowRoot(x);
+            if (!dies(r)) { out.push_back(x); return; }
+            auto it = _scopes[dying].contractFroms.find(r);
+            if (it == _scopes[dying].contractFroms.end() || depth > 16) return;
+            for (auto& from : it->second)
+                if (isInterface(receiverClass(from)) || dynamic_cast<HandoffNode*>(from.get())
+                    || dynamic_cast<TernaryExpressionNode*>(from.get()))
+                    sources(from, out, depth + 1);
+        };
+    std::vector<Scope::ContractRejudge> rejudge;
+    for (auto& r : f.rejudge) {
+        std::vector<SharedExpression> src;
+        sources(r.x, src, 0);
+        for (auto& x : src) rejudge.push_back({ x, r.itf, r.say });
+    }
+    std::vector<Scope::ContractRebind> rebinds;
+    for (auto& b : f.rebinds) {
+        if (dies(b.name)) continue;
+        std::vector<SharedExpression> src;
+        sources(b.from, src, 0);
+        for (auto& x : src) rebinds.push_back({ b.name, x, b.line });
+    }
+    f.rejudge = std::move(rejudge);
+    f.rebinds = std::move(rebinds);
+}
+
+// A loop's record once a pass is over. When a next pass is reached, each binding is made again, as that pass makes it,
+// until none binds anything new (`s = t; t = u;` reaches `s` on the second round), and each store is judged again with
+// all of them: through 0.9.1313 `while (k < 2) { p = t; t = u; … }` stored into `p`, on the second pass, the local `t`
+// was rebound to, and `while (k < 2) { s = t; t = u; … } p = s;` the same through `s`. What is judged clean, and every
+// binding, goes to the loop around this one (`outer`), whose next pass runs this one anew.
+void CEmitter::settleContractFlow(Scope::ContractFlow f, bool nextPass, Scope::ContractFlow* outer)
+{
+    if (f.empty()) return;
+    if (nextPass && !f.rebinds.empty()) {
+        auto bound = [&]() {
+            size_t n = 0;
+            for (auto& b : f.rebinds) {
+                int si = findScopeDeclaring(b.name);
+                Scope& sc = _scopes[si < 0 ? 0 : si];
+                auto pl = sc.contractPlaces.find(b.name);
+                if (pl != sc.contractPlaces.end()) n += pl->second.size();
+                auto he = sc.contractHeld.find(b.name);
+                if (he != sc.contractHeld.end()) n += he->second.size();
+                n += sc.contractWidened.count(b.name);
+            }
+            return n;
+        };
+        const bool was = _replayingContract;
+        _replayingContract = true;
+        for (size_t round = 0; round <= f.rebinds.size(); ++round) {
+            const size_t before = bound();
+            for (auto& b : f.rebinds) {
+                bindContractLocal(b.name, b.from, /*rebind=*/true);
+                holdContractLocal(b.name, b.from, /*rebind=*/true, b.line, /*replace=*/false, /*mayNotRun=*/true);
+            }
+            if (bound() == before) break;
+        }
+        _replayingContract = was;
+    }
+    for (auto& r : f.rejudge) {
+        const std::string why = nextPass ? unlentObject(r.x, r.itf) : std::string();
+        if (!why.empty()) r.say(why);
+        else if (outer) outer->rejudge.push_back(std::move(r));
+    }
+    if (outer) outer->rebinds.insert(outer->rebinds.end(), f.rebinds.begin(), f.rebinds.end());
+}
+
+// Can a value of type `t` lead to an object that is a `itf`: itself, a field, an element, a payload, what a handle or a
+// raw pointer leads to, or what a contract value's members hand back? Only such an object can be stored into a
+// `ref itf` variable, so a lent argument that cannot is no way for a call to point that variable anywhere:
+// `this[i].serialize(w: ref w)` lends an element no `Serializer` is in. A type the emitter cannot see into answers yes.
+bool CEmitter::typeReachesContract(const std::string& t0, const std::string& itf, std::set<std::string>& seen)
+{
+    std::string t = t0;
+    while (!t.empty() && (t.back() == '*' || t.back() == ' ')) t.pop_back();   // a raw pointer's pointee: a buffer
+    if (t.compare(0, 6, "const ") == 0) t = t.substr(6);
+    if (t.empty()) return true;
+    if (!seen.insert(t).second) return false;
+    if (isInterface(t)) {
+        // A contract value converts only upward, to a contract it refines, and its object is unseen, so it reaches
+        // whatever its members hand back or point a `ref` at: `g.give(sh: ref sh)`, with `give` declared
+        // `fn void give(ref Counter sh)`, points `sh` into `g`'s object.
+        const std::vector<std::string> up = refinedAncestors(t);
+        if (t == itf || std::find(up.begin(), up.end(), itf) != up.end()) return true;
+        auto ii = _interfaces.find(t);
+        if (ii == _interfaces.end()) return true;
+        for (auto& m : ii->second.methods) {
+            if (m.isCtor || m.isStatic) continue;
+            if (m.returnType && m.returnType->value) {
+                if (*m.returnType->value == "This") return true;
+                std::string rt;
+                {
+                    ScopedContractNs _cns(_nsCtx, _collectingUnitPath, ii->second);
+                    ContractSubst _cs(*this, ii->second);
+                    rt = cType(absolutizeType(deepSubstType(m.returnType)));
+                }
+                if (typeReachesContract(rt, itf, seen)) return true;
+            }
+            for (auto& q : contractMemberParams(t, m))
+                if (q.byRef && !q.isConst && !q.className.empty() && typeReachesContract(q.className, itf, seen))
+                    return true;
+        }
+        return false;
+    }
+    if (classDeclaresContract(t, itf)) return true;
+    if (isBindableClass(t)) return true;   // the object it is bound to, of any type
+    auto ci = _classes.find(t);
+    if (ci == _classes.end())   // a type the emitter cannot see into, unless it is a scalar
+        return !(isScalarPrimKey(primKeyOfCType(t)) || t == "void" || cNumBits(t));
+    if (!ci->second.collElemClass.empty() && typeReachesContract(ci->second.collElemClass, itf, seen)) return true;
+    const std::string dt = derefTarget(t);
+    if (!dt.empty() && typeReachesContract(dt, itf, seen)) return true;
+    for (auto& f : ci->second.fields) if (typeReachesContract(fieldCType(t, f), itf, seen)) return true;
+    for (auto& v : ci->second.variants)
+        for (auto& f : v.payload) if (typeReachesContract(fieldCType(t, f), itf, seen)) return true;
+    return false;
+}
+
+// A call handed `ref c`, `c` a contract variable, may point `c` at any object the call is lent (KR-686): what a contract,
+// `ref` or view argument reaches, or the receiver. So each must be one `c` may be bound to, by the store rule a rebind
+// of `c` answers to: a place, not a value; one no growth or reseat moves; declared no deeper than `c`; and, where `c` is
+// itself a `ref` parameter, lent by this function's own caller. Through 0.9.1312 `swapTo(sh: ref c, other: inner)`
+// with `inner` in a nested block, a temporary there, and `h.seat(sh: ref c)` with `h` in one built, and `c` read a dead
+// object after. A composite view's method is judged the same way for the views it may store (judgeReceiverArgs). Judged
+// per argument here, and for the receiver at the method call, which alone sees it.
+void CEmitter::judgeContractReseat(const std::vector<ParamSig>& params, SharedArgumentList args, SharedExpression receiver,
+                                   const std::string& callee, int line)
+{
+    if (!args || _probingTemplate) return;
+    auto paramOf = [&](const ArgumentNode& a) -> const ParamSig* {
+        if (!a.name || !a.name->value) return nullptr;
+        for (auto& p : params) if (p.name == *a.name->value) return &p;
+        return nullptr;
+    };
+    for (auto& a : *args) {
+        const ParamSig* p = a && a->expression ? paramOf(*a) : nullptr;
+        if (!p || !p->byRef || p->isConst || !isInterface(p->className)) continue;
+        auto* cid = dynamic_cast<IdentifierNode*>(a->expression.get());
+        if (!cid || !cid->value || (cid->qualifier && !cid->qualifier->empty())) continue;
+        const std::string& c = *cid->value;
+        const int cd = bindingScope(c);
+        const bool cParam = _refParams.count(c) || _outParams.count(c);
+        // `seen` is the type the callee sees `lend` as: a contract parameter's own, whose members are all it reaches,
+        // and which a scalar a `type adapter` gives it is widened to in this call's frame.
+        auto judge = [&](SharedExpression lend, bool view, const std::string& seenAs) {
+            std::set<std::string> seen;
+            const std::string itf = seenAs.empty() ? p->className : seenAs;
+            if (!typeReachesContract(seenAs.empty() ? exprClass(lend) : seenAs, p->className, seen))
+                return false;   // nothing in it is a `C`
+            const int d = view ? viewDepthOf(lend) : contractObjectDepth(lend, itf);
+            std::string why;
+            auto refuse = [this, c, callee, line, shown = unparseExpr(lend), pn = p->name,
+                           pt = demangleForDisplay(p->className)](const std::string& why) {
+                unsupported(("`ref " + c + "` lets `" + callee + "` point `" + c + "` at any object the call is lent, and `"
+                             + shown + "` " + why + ", so `" + c + "` could outlive it. Lend an object that outlives `" + c
+                             + "`; a callee that only uses `" + pn + "` takes `" + pt + " " + pn + "` by value").c_str(), line);
+            };
+            if (cParam) {   // the callee's own storage, said as that before where it lies
+                const std::string own = unlentObject(lend, seenAs);
+                if (!own.empty()) why = "is this function's own, and `" + c + "` is its caller's: " + own;
+                else rejudgeInLoop(lend, seenAs, [refuse, c](const std::string& w) {
+                    refuse("is this function's own on the loop's next pass, and `" + c + "` is its caller's: " + w);
+                });
+            }
+            if (!why.empty()) {}
+            else if (d == kViewTemporary && (!primWidenKey(lend, itf).empty() || !constantTempCType(lend).empty()))
+                why = (primWidenKey(lend, itf).empty() ? std::string("is a constant, borrowed through a copy")
+                                                       : "is widened to `" + demangleForDisplay(itf) + "` by a copy")
+                      + " that ends with the statement this call heads (an `if`, `while` or `for` condition, a `match` "
+                        "subject or a `foreach` operand), which C makes a block of its own (bind the call's result to a "
+                        "local first, and use the local there)";
+            else if (d == kViewTemporary) why = "is a value, which nothing holds beyond this statement";
+            else if (d == kViewUnbounded && isBindableClass(exprClass(lend)))
+                why = "owns its object as a handle does, and frees it when it is reseated while `" + c + "` lives";
+            else if (d == kViewUnbounded) why = "is in storage that can move or be freed while `" + c + "` lives — an element "
+                                                "of a container that grows, or the value behind a handle that can be reseated";
+            else if (d != kViewCaller && d > cd)
+                why = (constantTempCType(lend).empty() ? std::string("lives") : std::string("is a constant, borrowed through "
+                       "a copy made")) + " in a block nested inside the one `" + c + "` was declared in";
+            if (why.empty()) {
+                // From here `c` may point at it, as a rebind of `c` would: a later move of it leaves `c` moved, and a store
+                // of `c` into a `ref` parameter is judged by it. Through 0.9.1312 `viaRef(sh: ref c, other: ref b);
+                // eat(l: give b); c.get(…)` read the freed object, and a callee laundered its own through a contract
+                // local (`Counter t = p; viaRef(sh: ref t, other: ref l); p = t;`).
+                bindContractLocal(c, lend, /*rebind=*/true);
+                holdContractLocal(c, lend, /*rebind=*/true, line, /*replace=*/false, /*mayNotRun=*/!p->isOut);
+                return false;
+            }
+            refuse(why);
+            return true;
+        };
+        if (receiver) { if (judge(receiver, false, "")) return; continue; }
+        for (auto& b : *args) {
+            const ParamSig* q = b && b != a && b->expression ? paramOf(*b) : nullptr;
+            // A `const` argument is read-only all the way down, and `c` is a writable contract variable, so nothing
+            // reached through one can be stored into it.
+            if (!q || q->isConst) continue;
+            const bool view = isViewCType(q->className);
+            const bool itf = isInterface(q->className);
+            if (!view && !itf && !(q->byRef && _classes.count(q->className))) continue;
+            if (judge(b->expression, view, itf ? q->className : "")) return;
+        }
+    }
 }
 
 // The window rule and the store rule (KR-225 decision 6) for a contract local, keyed on its OBJECT: a declaration's
@@ -39899,12 +40360,31 @@ bool CEmitter::checkContractObject(const std::string& nm, SharedExpression rhs, 
                        "that takes the contract").c_str(), line);
         return false;
     }
+    if (isStore && got <= bindingScope(nm) && (_refParams.count(nm) || _outParams.count(nm))) {
+        const std::string own = unlentObject(rhs, lt->second);   // the caller's variable outlives this call (KR-686)
+        auto say = [this, nm, line](const std::string& why) {
+            unsupported(("`" + nm + "` is the caller's contract variable, so it outlives this call, and " + why
+                         + " — `" + nm + "` would point at a dead object. Store an object the caller lent: a contract, "
+                           "`ref` or view parameter, or `this` in a method that borrows it").c_str(), line);
+        };
+        if (!own.empty()) {
+            _contractObjectRefused = rhs.get();
+            say(own);
+            return false;
+        }
+        rejudgeInLoop(rhs, lt->second, [say](const std::string& why) { say("on the loop's next pass " + why); });
+    }
     if (!isStore || got <= bindingScope(nm)) return false;
     _contractObjectRefused = rhs.get();
-    unsupported(("`" + nm + "` outlives the object this stores into it: `" + unparseExpr(rhs) + "` lives in a block "
-                 "nested inside the one `" + nm + "` was declared in, so `" + nm + "` would point at a dead object once "
-                 "that block ends. Store an object that outlives `" + nm + "`, or declare a contract local inside the "
-                 "block").c_str(), line);
+    const std::string where = !primWidenKey(rhs, lt->second).empty()
+        ? "is widened to `" + demangleForDisplay(lt->second) + "` by a copy made in this block, nested inside the one `"
+          + nm + "` was declared in"
+        : !constantTempCType(rhs).empty()
+        ? "is a constant, borrowed through a copy made in this block, nested inside the one `" + nm + "` was declared in"
+        : "lives in a block nested inside the one `" + nm + "` was declared in";
+    unsupported(("`" + nm + "` outlives the object this stores into it: `" + unparseExpr(rhs) + "` " + where + ", so `"
+                 + nm + "` would point at a dead object once that block ends. Store an object that outlives `" + nm
+                 + "`, or declare a contract local inside the block").c_str(), line);
     return false;
 }
 
@@ -45140,7 +45620,7 @@ static std::string provenSlot(const SigInfo& sig, const std::string& f)
 // invoke a bindable — branch on obj (bound: pass it first; free: call directly).
 // The signature drives the fn-pointer casts and the named-arg reorder.
 std::string CEmitter::emitBindableInvoke(const std::string& shown, const std::string& recv, const std::string& cls,
-                                         SharedArgumentList args, int line, bool throughConst)
+                                         SharedArgumentList args, int line, bool throughConst, SharedExpression lender)
 {
     const SigInfo& sig = _sigs.at(_classes[cls].collElemClass);
     // KR-534: a bindable holds its object writable, and a call runs whatever method it was bound to. Through a `const`
@@ -45165,6 +45645,11 @@ std::string CEmitter::emitBindableInvoke(const std::string& shown, const std::st
     // A `@noheap` or `@noparks` signature is proven (every bind was checked), so the type-erased `fn` read carries
     // the marker the call graph reads.
     auto slot = [&](const std::string& t) { return provenSlot(sig, "((" + t + ")" + recv + ".kama_fn)"); };
+    // The bound object is lent to the call as a method's receiver is, so a `ref` contract argument may be pointed at it
+    // (KR-686): `lender` is the bindable, a local or a field, which owns that object as a handle does (contractObjectDepth).
+    // Through 0.9.1312 `b(sh: ref c)` with `b` bound to an object of a nested block built, and `c` read it after the
+    // block freed it.
+    if (lender && !sig.isConst) judgeContractReseat(sig.params, args, lender, shown, line);   // a `const fnptr` reads it
     // One lowering of the arguments, for the bound call and the free one (emitReorderedCall's `freeAlt`). Through
     // 0.9.1199 each was lowered on its own: a `give` argument was refused as used after it moved, and what an
     // argument built in a temporary (a constructed value, an interpolation) was built twice, and dropped twice.
@@ -46399,7 +46884,9 @@ void CEmitter::emitMatchPlainEnum(MatchNode* m, const std::string& enumTy, const
     // Build the subject FIRST: a call subject can hoist (a string argument temp), and those declarations
     // have to land before the `switch` line rather than inside it. Evaluated exactly once either way, so
     // the tagged path's owning `__msubj` temp is not needed here.
+    const int csWas = _condScope; _condScope = (int)_scopes.size();   // the `switch` is a block of its own
     std::string subjExpr = emitExpression(m->subject);
+    _condScope = csWas;
     flushHoisted(depth);
     indent(depth); *_out << "switch (" << landHeadCheck(_matchHead, subjExpr) << landHeadEnd(_matchHead) << ") {\n";
     _matchHead = -1;
@@ -47614,7 +48101,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         // `g(by: eatG(g: give g))` called through the function `eatG` had dropped.
         const HeldScope held(*this, call->identifier, "the function `" + name + "`");
         return emitBindableInvoke(name, _refParams.count(name) ? "(*" + kName(name) + ")" : kName(name),
-                                  _localTypes[name], call->args, call->line, rootIsConst(name));
+                                  _localTypes[name], call->args, call->line, rootIsConst(name), call->identifier);
     }
 
     // FFI: `addr(x)` is a builtin — the address of a local/value (`&(x)`), for out-params and passing a
@@ -54079,6 +54566,7 @@ void CEmitter::emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place,
     auto savedConstLocals = _constLocals;   auto savedMoveState = _moveState;       auto savedSlotLocals = _slotLocals;
     auto savedSlotDeclared = _slotDeclared; auto savedScopes = _scopes;
     const HeldPause heldPause(*this);
+    const HeadFlow noHead(*this, nullptr);
     auto savedHoisted = _hoisted;           ClassInfo* savedClass = _currentClass;  std::string savedRetC = _currentReturnCType;
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _paramNames.clear();
     _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
@@ -59205,8 +59693,15 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
                         if (isBindableClass(fc)) {
                             canAccess(fo, f.visibility, method, srcLine);
                             recordFieldRef(fo, method, site);
+                            // What it may point a `ref` contract argument at is the object the FIELD owns, which a
+                            // write of the field frees: through 0.9.1312 the receiver lent it, and `bx.seat(sh: ref c);
+                            // bx.reset(nb: give b2); c.get(…)` read the object the old bindable had owned.
+                            SharedExpression owner = recvExpr ? recvExpr : std::make_shared<ThisAccessNode>(*_synthCtx);
+                            auto field = std::make_shared<MemberAccessNode>(*_synthCtx, synthId(method), owner);
+                            field->line = srcLine;
                             return emitBindableInvoke(method, "(" + recvPtr + ")->" + kMember(*fo, method), fc, args, srcLine,
-                                                      recvExpr ? isConstReceiver(recvExpr) : _constLocals.count("this") != 0);
+                                                      recvExpr ? isConstReceiver(recvExpr) : _constLocals.count("this") != 0,
+                                                      field);
                         }
                     }
         }
@@ -61857,6 +62352,14 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                     break;
                 }
         judgeReceiverArgs(call, receiver, cls, mcls, rmi, method, nullptr, recvSaid, recvMoved);
+        // The receiver is lent to the call as its arguments are, so a `ref` contract argument may be pointed at it (KR-686).
+        // A `const fn` reads its receiver, so it stores nothing of it into a writable contract variable.
+        std::vector<ParamSig> ips;
+        const std::vector<ParamSig>* ps = rmi && !rmi->isConst ? &rmi->params : nullptr;
+        if (!rmi && isInterface(mcls))
+            for (auto& im : _interfaces[mcls].methods)
+                if (im.name == method && !im.isConst) { ips = contractMemberParams(mcls, im); ps = &ips; break; }
+        if (ps) judgeContractReseat(*ps, call->args, receiver, unparseExpr(receiver) + "." + method, call->line);
     }
     // std's `Shared.intoInner()` moves a `T` out by value, which only an exact type can be: behind a contract box is an
     // object of the contract's implementer, and behind a box of an extensible type may be a derived one, which a move

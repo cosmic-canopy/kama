@@ -2,7 +2,8 @@
 // called through a contract parameter or local, is a write of what the window views, and so is a write of the object a
 // contract local borrows, made directly. Through 0.9.1304 each of these built and read the array `junk` replaced (ASan
 // heap-use-after-free): the call through a contract was never judged against the window's freeze, and a window
-// through a contract local froze the local, not its object.
+// through a contract local froze the local, not its object. A contract local bound from another in a loop stands for
+// what that one is rebound to later in the body: through 0.9.1313 `snapshot`'s `s` was judged as borrowing `a` alone.
 import { std::collections::DynamicArray };
 type contract Holder for resource { fn void junk(); fn ref DynamicArray<int32> arr(); const fn int32 peek(); }
 type resource H implements Holder {
@@ -15,4 +16,10 @@ type resource H implements Holder {
 fn int32 viaParam(Holder k) { int32 r = 0; borrow k.arr().view() as w { k.junk(); r = w[2]; } return r; }
 fn int32 objectDirectly() { H h = H.make(); Holder k = h; int32 r = 0; borrow k.arr().view() as w { h.junk(); r = w[2]; } return r; }
 fn int32 viaLocal() { H h = H.make(); Holder k = h; int32 r = 0; borrow k.arr().view() as w { k.junk(); r = w[2]; } return r; }
-fn uint8 main() { H h = H.make(); return cast<uint8>(viaParam(k: h) + objectDirectly() + viaLocal()); }
+fn int32 snapshot() {
+    H a = H.make(); H b = H.make(); Holder t = a; Holder s = a; int32 k = 0; int32 r = 0;
+    while (k < 2) { s = t; t = b; k = k + 1; }
+    borrow b.arr().view() as w { s.junk(); r = w[2]; }
+    return r;
+}
+fn uint8 main() { H h = H.make(); return cast<uint8>(viaParam(k: h) + objectDirectly() + viaLocal() + snapshot()); }

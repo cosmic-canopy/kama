@@ -1,0 +1,113 @@
+// KR-686: a `ref` contract parameter is the caller's variable, so it outlives the call, and only an object the caller
+// lent may be stored into it. Through 0.9.1312 each of these built: a by-value parameter, the call's own copy (the
+// caller read its freed array), a constructor's `this`, which moves once the constructor returns, and a `give fn`'s,
+// which the method drops (heap-use-after-free); the function's own local, stored, lent to a call or a method that may
+// store it, borrowed by a contract local, or put in an `out` parameter, and a method's own; a scalar a `type adapter`
+// widens, which is a copy in the call's frame; a call through a by-value `BindableFunctionPtr`, the call's own copy
+// of what it is bound to; and its own, passed through a contract local a call is handed `ref`, which from there may
+// point at what that call was lent (`Counter t = p; viaRef(sh: ref t, other: ref l); p = t;`). Through 0.9.1312 these
+// built as well: a by-value contract parameter bound here to a local, and a contract local bound to a widened scalar
+// or handed by `ref` to a call lent one, each then stored, or passed on first to another contract variable (`Counter
+// t = n; Counter u = t; p = u;`); and a call through a `BindableFunctionPtr` field, whose object a write of the field
+// frees. So did a payload-less enum's `this`, the method's own copy (`sh = this`); a constant, which a contract value
+// borrows through a copy in the callee's frame (`p = Lv::High`, and lent); and in a loop, a contract local stored or lent
+// before the body rebinds it (`while (…) { p = t; t = u; }`), which on the next pass hands `p` what `t` was rebound to.
+// Through 0.9.1313 these built too: a constant reached through a contract variable (`q = Lv::High; p = q;`, lent, or
+// put in an `out` parameter); and in a loop, a store the next pass makes after a `continue`, a rebind in a `for` update,
+// a `do … while` condition or a store in a `while` condition, a contract local bound from another before the body
+// rebinds that one (`s = t; t = u;`, then `p = s` after the loop), and an inner loop's store the outer loop's next
+// pass makes after the outer body rebinds what it stores.
+import { std::collections::DynamicArray };
+type contract Counter for resource, intrinsic { const fn int32 get(int32 k); }
+type adapter <int32> implements Counter { public const fn int32 get(int32 k) { return this + k; } }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+fn void reseat(ref Counter p, Leaf l) { p = l; }
+type resource Built {
+    Leaf l;
+    public ctor make(ref Counter sh) { this.l = Leaf.make(v: 40); sh = this.l; }
+}
+type resource Spent {
+    Leaf l;
+    public ctor make() { this.l = Leaf.make(v: 40); }
+    public give fn void seat(ref Counter sh) { sh = this.l; }
+    public fn void own(ref Counter sh) { Leaf m = Leaf.make(v: 40); sh = m; }
+}
+type resource Holder {
+    Leaf l;
+    public ctor make() { this.l = Leaf.make(v: 40); }
+    public fn void seat(ref Counter sh) { sh = this.l; }
+}
+fnptr void Seat(ref Counter sh);
+fn void swapTo(ref Counter sh, Counter other) { sh = other; }
+fn void ownLocal(ref Counter p) { Leaf m = Leaf.make(v: 40); p = m; }
+fn void ownLent(ref Counter p) { Leaf m = Leaf.make(v: 40); swapTo(sh: ref p, other: m); }
+fn void ownReceiver(ref Counter p) { Holder h = Holder.make(); h.seat(sh: ref p); }
+fn void ownBorrowed(ref Counter p) { Leaf m = Leaf.make(v: 40); Counter cm = m; p = cm; }
+fn void ownFill(out Counter p) { Leaf m = Leaf.make(v: 40); p = m; }
+fn void widened(ref Counter p, ref int32 x) { p = x; }
+fn void viaBindable(ref Counter p, BindableFunctionPtr<Seat> b) { b(sh: ref p); }
+fn void viaRef(ref Counter sh, ref Leaf other) { sh = other; }
+fn void laundered(ref Counter p, Leaf l) { Counter t = p; viaRef(sh: ref t, other: ref l); p = t; }
+fn void rebound(ref Counter p, Counter q) { Leaf l = Leaf.make(v: 40); q = l; p = q; }
+fn void widenedLocal(ref Counter p, int32 n) { Counter t = n; p = t; }
+fn void widenedLent(ref Counter p, int32 n) { Counter t = p; swapTo(sh: ref t, other: n); p = t; }
+fn void widenedPassed(ref Counter p, int32 n) { Counter t = n; Counter u = t; p = u; }
+fn void widenedRebound(ref Counter p, Counter q, int32 n) { q = n; Counter t = q; p = t; }
+fn void widenedLentOn(ref Counter p, int32 n) { Counter t = n; Counter u = p; swapTo(sh: ref u, other: t); p = u; }
+type resource Box {
+    BindableFunctionPtr<Seat> b;
+    public ctor make(BindableFunctionPtr<Seat> b) { this.b = give b; }
+    public fn void seat(ref Counter sh) { this.b(sh: ref sh); }
+}
+type contract Lvl for resource, enum { const fn int32 get(int32 k); fn void seat(ref Lvl sh); }
+type enum Lv implements Lvl {
+    Low, High;
+    public const fn int32 get(int32 k) { return match (this) { case Low: 1 + k; case High: 40 + k; }; }
+    public fn void seat(ref Lvl sh) { sh = this; }
+}
+fn void swapLv(ref Lvl sh, Lvl other) { sh = other; }
+fn void ownConstant(ref Lvl p) { p = Lv::High; }
+fn void lentConstant(ref Lvl p) { swapLv(sh: ref p, other: Lv::High); }
+fn void loopOrder(ref Counter p) {
+    Leaf m = Leaf.make(v: 40); Counter u = m; Counter t = p; int32 k = 0;
+    while (k < 2) { p = t; t = u; k = k + 1; }
+}
+fn void loopOrderLent(ref Counter p) {
+    Leaf m = Leaf.make(v: 40); Counter u = m; Counter t = p; int32 k = 0;
+    while (k < 2) { swapTo(sh: ref p, other: t); t = u; k = k + 1; }
+}
+fn void constantRebound(ref Lvl p, Lvl q) { q = Lv::High; p = q; }
+fn void constantLocal(ref Lvl p) { Lvl t = p; t = Lv::High; p = t; }
+fn void constantLent(ref Lvl p, Lvl q) { swapLv(sh: ref q, other: Lv::High); p = q; }
+fn void constantOut(out Lvl p, Lvl q) { q = Lv::High; p = q; }
+fn bool swapB(ref Counter sh, Counter other) { sh = other; return true; }
+fn void loopContinue(ref Counter p) {
+    Leaf m = Leaf.make(v: 40); Counter u = m; Counter t = p; int32 k = 0;
+    while (k < 2) { p = t; t = u; k = k + 1; continue; }
+}
+fn void loopForUpdate(ref Counter p) {
+    Leaf m = Leaf.make(v: 40); Counter u = m; Counter t = p; int32 k = 0;
+    for (k = 0; k < 2; swapTo(sh: ref t, other: u)) { p = t; k = k + 1; }
+}
+fn void loopDoCondition(ref Counter p) {
+    Leaf m = Leaf.make(v: 40); Counter u = m; Counter t = p; int32 k = 0;
+    do { p = t; k = k + 1; } while (k < 2 && swapB(sh: ref t, other: u));
+}
+fn void loopWhileCondition(ref Counter p) {
+    Leaf m = Leaf.make(v: 40); Counter u = m; Counter t = p; int32 k = 0;
+    while (k < 2 && swapB(sh: ref p, other: t)) { t = u; k = k + 1; }
+}
+fn void loopSnapshot(ref Counter p) {
+    Leaf m = Leaf.make(v: 40); Counter u = m; Counter t = p; Counter s = p; int32 k = 0;
+    while (k < 2) { s = t; t = u; k = k + 1; }
+    p = s;
+}
+fn void loopOuterPass(ref Counter p) {
+    Leaf m = Leaf.make(v: 40); Counter u = m; Counter t = p; int32 j = 0;
+    while (j < 2) { int32 k = 0; while (k < 2) { p = t; k = k + 1; } t = u; j = j + 1; }
+}
+fn uint8 main() { return 0; }

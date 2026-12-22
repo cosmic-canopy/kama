@@ -2862,6 +2862,25 @@ private:
                    std::vector<std::string> inFlight;
                    // KR-534: what each contract local declared here borrows (bindContractLocal).
                    std::map<std::string, std::vector<SharedExpression>> contractPlaces;
+                   // A scalar a contract local declared here was bound to, widened by a copy in this frame, or a constant,
+                   // borrowed through one (unlentObject).
+                   std::map<std::string, SharedExpression> contractWidened;
+                   // KR-686: what a `ref` or `out` contract parameter was handed in this loop from a contract variable,
+                   // judged again once a pass is over (settleContractFlow), since a rebind later in the pass runs first
+                   // on the loop's next pass; and each binding of a contract variable the loop made, made again then, so
+                   // that what the variable stands for, on that pass and after the loop, counts every binding a pass
+                   // made. Then handed to the loop around it, whose next pass runs this one anew.
+                   struct ContractRejudge { SharedExpression x; std::string itf; std::function<void(const std::string&)> say; };
+                   struct ContractRebind { std::string name; SharedExpression from; int line; };
+                   struct ContractFlow {
+                       std::vector<ContractRejudge> rejudge; std::vector<ContractRebind> rebinds;
+                       bool empty() const { return rejudge.empty() && rebinds.empty(); }
+                   };
+                   ContractFlow contractFlow;
+                   bool sawContinue = false;   // a `continue` reaches this loop's next pass
+                   // What each contract variable declared here was bound from (bindContractLocal): what it stands for in
+                   // a loop's record once this scope is gone (lowerContractFlow).
+                   std::map<std::string, std::vector<SharedExpression>> contractFroms;
                    bool isLoopBoundary = false; bool isFunctionRoot = false;
                    // A loop's condition or a `for`'s update is being emitted here, and this is what it is: a `break` or
                    // `continue` there landing on a loop at or below this scope is refused (LoopHead, KR-628).
@@ -3055,6 +3074,9 @@ private:
     // inline ctor cleanly falls back to the existing rejection rather than emit a dangling temp.
     std::vector<std::string> _hoisted;
     bool                     _hoistOK = false;
+    // `_scopes.size()` where a statement head that C makes a block of its own is emitted: a condition, an enum `match`
+    // subject, a `foreach` operand.
+    int                      _condScope = -1;
     void flushHoisted(int depth);
     void guardHoisted(const std::vector<std::string>& stmts, size_t l0, size_t l1, const std::string& runIf);
     size_t scopeLocalCount() const;
@@ -3289,13 +3311,14 @@ private:
     // `const`, it writes that place, under every rule a `ref` argument answers to (checkConstWrite). A contract local
     // stands for the places it was made from, so a write through it is judged against them where it happens.
     void judgeContractBorrow(SharedExpression e, const std::string& via, int line, bool constantInPlace = false);
-    void holdContractLocal(const std::string& name, SharedExpression from, bool rebind, int line, bool replace = false);
+    void holdContractLocal(const std::string& name, SharedExpression from, bool rebind, int line, bool replace = false,
+                           bool mayNotRun = false);
     void noteContractMoved(const std::vector<std::string>& place, const std::string& what, int line);
     const std::vector<std::pair<std::vector<std::string>, int>>* contractHeldOf(const std::string& name) const;
     // A contract local a move left pointing at nothing -> what moved and the line (checkNotMoved says so).
     std::map<std::string, std::pair<std::string, int>> _contractGone;
     const ASTNode* _contractObjectRefused = nullptr;   // the object checkContractObject last refused a contract local
-    void bindContractLocal(const std::string& name, SharedExpression from, bool rebind);
+    void bindContractLocal(const std::string& name, SharedExpression from, bool rebind, bool replace = false);
     const std::vector<SharedExpression>* contractLocalPlaces(SharedExpression e);
     void contractBorrowPlaces(SharedExpression e, std::vector<SharedExpression>& out, bool constantInPlace = false);
     std::string _writeVia;   // ends a refusal made while a contract borrow is judged: what borrows, and the remedy
@@ -5649,6 +5672,33 @@ private:
     int bindingScope(const std::string& name) const;                         // the `_scopes` index a binding lives in
     int contractObjectDepth(SharedExpression e, const std::string& iface);   // where a contract value's object lives
     bool checkContractObject(const std::string& name, SharedExpression rhs, bool isStore, int line);   // true: a temporary, refused
+    bool typeReachesContract(const std::string& t, const std::string& itf, std::set<std::string>& seen);   // KR-686
+    std::string unlentObject(SharedExpression e, const std::string& itf = "");   // why `e`'s object is not one the caller lent this call, else ""
+    // KR-686, in a loop: judge `x`, found lent (unlentObject), again once a pass is over, when it is rooted at a contract
+    // variable; `say` refuses it with the reason. Where a binding or a store made now is recorded (contractFlowAt, below
+    // the scope at `top`), a record lowered past the end of the scope at `dying`, and a record settled (bound again,
+    // judged again when a next pass is reached, then handed to the loop around it).
+    void rejudgeInLoop(SharedExpression x, const std::string& itf, std::function<void(const std::string&)> say);
+    Scope::ContractFlow* contractFlowAt(int top);
+    void lowerContractFlow(Scope::ContractFlow& f, int dying);
+    void settleContractFlow(Scope::ContractFlow f, bool nextPass, Scope::ContractFlow* outer);
+    // A loop's condition, or a `for`'s update in its C header, being emitted: what it hands a contract variable is the
+    // loop's (its passes run it), though the loop's scope is not open yet, or for a `do … while` closed already.
+    // `_headFlowAt` is `_scopes`' size where the head began.
+    Scope::ContractFlow* _headFlow = nullptr;
+    size_t _headFlowAt = 0;
+    struct HeadFlow {
+        CEmitter& m; Scope::ContractFlow* was; size_t at;
+        HeadFlow(CEmitter& e, Scope::ContractFlow* f) : m(e), was(e._headFlow), at(e._headFlowAt)
+        { e._headFlow = f; e._headFlowAt = e._scopes.size(); }
+        ~HeadFlow() { m._headFlow = was; m._headFlowAt = at; }
+    };
+    Scope::ContractFlow _nextLoopFlow;            // a `while`'s or `for`'s head, which its body's scope takes
+    Scope::ContractFlow* _doFlowSink = nullptr;   // a `do … while` body's, settled after its condition…
+    bool _doNextPass = false;                     // …if that condition is reached
+    bool _replayingContract = false;              // settleContractFlow binding again: nothing new is recorded
+    void judgeContractReseat(const std::vector<ParamSig>& params, SharedArgumentList args, SharedExpression receiver,
+                             const std::string& callee, int line);   // what a `ref` contract argument may be pointed at
     SharedIdentifier mintReturnTypeNode(SharedExpression host, std::map<std::string, SharedIdentifier>& localTys);
     SharedIdentifier forwardedReturnNode(std::string cls, const std::string& method);   // through a box, Deref<T>, a contract
     bool rejectFrozenWrite(SharedExpression target, int line, bool reader = false, bool handle = false);
@@ -5781,7 +5831,7 @@ private:
     void        emitBindablePromote(const std::string& nm, const std::string& ty,
                                     SharedExpression init, int depth, int handoff);
     std::string emitBindableInvoke(const std::string& shown, const std::string& recv, const std::string& cls,
-                                   SharedArgumentList args, int line, bool throughConst);
+                                   SharedArgumentList args, int line, bool throughConst, SharedExpression lender);
     // Emit `cName(leadArg, <args reordered to params>)`. leadArg "" omits self.
     // `trailingArg` is a RAW C argument appended after the declared ones — the mirror of `leadArg`, which
     // has always carried `self` the same way. It exists for the serde graph parameter, which is a C fact

@@ -7720,7 +7720,28 @@ kama keeps every freeze a visible block. So does a handle over the contract itse
 (`draw(d: o)` with `Owned<Drawable> o`); a `ref` contract parameter takes no handle, since it reseats a contract <!-- xfail: contract_ref_param_from_handle -->
 variable and a handle is none. A <!-- test: contract_local_rebind -->
 contract local may be rebound (`fo = y`) to any object that outlives it; one declared in a block nested inside
-the local's is refused, as a view store from a nested window is (rule 4 of *The window*). <!-- xfail: contract_local_store_inner -->
+the local's is refused, as a view store from a nested window is (rule 4 of *The window*), and so is a constant (an <!-- xfail: contract_local_store_inner -->
+enum member, a `comptime` value) written there, which a contract value borrows through a copy made where it is written. <!-- xfail: contract_ref_param_lent_caller -->
+A `ref` contract parameter is its caller's variable, so the callee may point it only at an object the caller lent: <!-- test: contract_ref_param_lent_ok -->
+a contract, `ref` or view parameter, or `this` in a method that borrows it, never a by-value parameter, a <!-- xfail: contract_ref_param_lent_callee -->
+constructor's `this`, a `give fn`'s or a payload-less enum's, which is a copy, nor a local of its own, whether stored,
+lent to a call that may store it, or borrowed by a contract local, nor a scalar a `type adapter` widens or a constant,
+each borrowed through a copy in the call's frame, nor a contract parameter or local bound to any of those, even through <!-- xfail: contract_ref_param_lent_callee -->
+another. In a loop, what a contract variable is bound to anywhere in a pass counts, in its condition or a `for`'s <!-- xfail: contract_ref_param_lent_callee -->
+update as well, since a rebind after the store runs first on the next pass, a `continue`'s included; and one bound <!-- test: contract_ref_param_lent_ok -->
+from another stands for what that one is bound to later in the pass, there and after the loop. And a call handed <!-- xfail: contract_window_write, contract_local_holds_move -->
+`ref c` may point `c` at any object it is lent, so each lent argument and the receiver, whose type can hold the
+contract's, must outlive `c` as a rebind's object must: no value, nothing of a nested block, no element of a <!-- xfail: contract_ref_param_lent_caller -->
+container that grows, nothing behind a handle. A `BindableFunctionPtr` called with `ref c` lends the object it owns, <!-- xfail: contract_ref_param_lent_caller -->
+which reseating it frees, so it is refused as a handle is, a field of one as well. One whose type cannot hold the <!-- xfail: contract_ref_param_lent_callee -->
+contract's, a list of numbers or a contract value whose members hand back no object and point no `ref` at one, <!-- test: contract_ref_param_lent_ok -->
+lends nothing `c` could be pointed at, and nor does a `const` one, read-only all the way down, a `const fn`'s <!-- test: contract_ref_param_lent_ok -->
+receiver or a `const fnptr`'s object. From the call on, `c` stands for each object it was lent, as a rebind's <!-- xfail: contract_ref_param_lent_moved -->
+object: giving one away leaves `c` moved, and a contract local handed `ref` is judged by them where it is stored. <!-- xfail: contract_ref_param_lent_callee -->
+The call may read `c` before it points it anywhere, or not point it anywhere new, so a moved `c` handed to one by <!-- xfail: contract_ref_param_lent_moved -->
+`ref` is a use of it, and is moved after. A scalar widened, or a constant borrowed, in an `if`, `while`, `do` or
+`for` condition, an enum `match`'s subject or a `foreach` operand is a copy that ends with that statement, which C <!-- xfail: contract_ref_param_lent_caller -->
+makes a block of its own, so it is lent to no `ref c` there; elsewhere it is a copy of the block the call is in.
 
 **A contract value is a borrow, and is judged as one.** Made from a place (an argument, a local's initializer, a <!-- test: contract_borrow_const -->
 rebinding, an operator's operand), it borrows that place for writing, as a `ref` parameter does, unless the contract

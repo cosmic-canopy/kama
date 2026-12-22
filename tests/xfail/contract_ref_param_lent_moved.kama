@@ -1,0 +1,46 @@
+// A call handed `ref c`, `c` a contract variable, may point `c` at any object it is lent, so from there `c` stands for
+// each, as a rebind of `c` does: giving one away leaves `c` moved. Through 0.9.1312 each of the first two built, and `c`
+// read the object `eat` freed (ASan heap-use-after-free): lent as a `ref` and as the receiver. A call may also read `c`
+// before it points it anywhere, or not point it anywhere new, so a moved `c` handed to one by `ref` is a use of it, and
+// stays moved after (`maybe(sh: ref c, …)`, `swap(a: ref c, b: ref d)`).
+import { std::collections::DynamicArray, std::memory::swap };
+type contract Counter for resource { const fn int32 get(int32 k); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+type resource Holder {
+    Leaf l;
+    public ctor make() { this.l = Leaf.make(v: 40); }
+    public fn void seat(ref Counter sh) { sh = this.l; }
+}
+fn void viaRef(ref Counter sh, ref Leaf other) { sh = other; }
+fn void maybe(ref Counter sh, ref Leaf other, bool k) { if (k) { sh = other; } }
+fn void eat(Leaf l) { }
+fn void eatH(Holder h) { }
+fn int32 asRef() {
+    Leaf a = Leaf.make(v: 1); Leaf b = Leaf.make(v: 40); Counter c = a;
+    viaRef(sh: ref c, other: ref b);
+    eat(l: give b);
+    return c.get(k: 2);
+}
+fn int32 asReceiver() {
+    Leaf a = Leaf.make(v: 1); Holder h = Holder.make(); Counter c = a;
+    h.seat(sh: ref c);
+    eatH(h: give h);
+    return c.get(k: 2);
+}
+fn int32 notReseated() {
+    Leaf a = Leaf.make(v: 1); Leaf b = Leaf.make(v: 40); Counter c = b;
+    eat(l: give b);
+    maybe(sh: ref c, other: ref a, k: false);
+    return c.get(k: 2);
+}
+fn int32 swapped() {
+    Leaf a = Leaf.make(v: 1); Leaf b = Leaf.make(v: 40); Counter c = b; Counter d = a;
+    eat(l: give b);
+    swap(a: ref c, b: ref d);
+    return d.get(k: 2);
+}
+fn uint8 main() { return cast<uint8>(asRef() + asReceiver() + notReseated() + swapped()); }

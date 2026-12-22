@@ -9,7 +9,8 @@
 // declared outside it is refused at the move: the next pass would use the local after it. One declared in a `for`
 // initializer is held as one in the body is: through 0.9.1307 its C did not compile. A loop ends on a failed test, so a
 // `give` in its condition is the last thing the loop did: `condRebind` rebinds `c` to each new `l`, and the test that
-// ends the loop takes it.
+// ends the loop takes it. A contract local bound from another in a loop holds what that one is rebound to later in the
+// body: through 0.9.1313 `snapshot`'s `s` read the `Leaf` the move took.
 import { std::collections::DynamicArray };
 type contract Counter for resource { const fn int32 get(int32 k); }
 type resource Leaf implements Counter {
@@ -40,4 +41,10 @@ fn int32 forInit() { Leaf l = Leaf.make(); int32 r = 0; for (Counter c = l; r < 
 fn int32 condRebind() { Leaf l = Leaf.make(); Counter c = l; int32 i = 0; int32 r = 0;
     while (eatL(x: give l) > 0 && i < 2) { l = Leaf.make(); c = l; r = c.get(k: 2); i = i + 1; }
     return r + c.get(k: 0); }
-fn uint8 main() { return cast<uint8>(condRebind() + forInit() + afterMove() + writable() + inCall() + beside() + element() + payload() + passedOn() + somePaths(b: true) + inLoop()); }
+fn int32 snapshot() {
+    Leaf a = Leaf.make(); Leaf b = Leaf.make(); Counter t = a; Counter s = a; int32 k = 0;
+    while (k < 2) { s = t; t = b; k = k + 1; }
+    int32 z = eatL(x: give b);
+    return s.get(k: z);
+}
+fn uint8 main() { return cast<uint8>(snapshot() + condRebind() + forInit() + afterMove() + writable() + inCall() + beside() + element() + payload() + passedOn() + somePaths(b: true) + inLoop()); }

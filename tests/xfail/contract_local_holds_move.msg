@@ -1,1 +1,1 @@
-`c` borrows `l`, which was given away at line 22 — the object `c` points at went with it
+`c` borrows `l`, which was given away at line 23 — the object `c` points at went with it

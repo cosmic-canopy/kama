@@ -1,0 +1,101 @@
+// KR-686: a call handed `ref c`, `c` a contract variable, may point `c` at any object the call is lent, so each must
+// outlive `c`, as the object of a rebind of `c` must. Through 0.9.1312 each of these built, and `c` read a dead object
+// after: a temporary (ASan heap-use-after-free), an object of a nested block lent as a contract, as a `ref` and as the
+// receiver (stack-use-after-scope), a view of a list of them, whose element the callee may store, a contract value
+// whose member points a `ref Counter` into its object, the object a `BindableFunctionPtr` owns, which reseating it frees
+// as reseating a handle does, and a scalar a `type adapter` widens in an `if` or a `while` condition, a `match` subject or
+// a `foreach` operand, each a C statement of its own whose end ends the copy. So did a constant lent in a nested block or
+// in a condition, and stored into a contract local there (`{ c = Lv::High; }`): a contract value borrows a constant
+// through a copy made where it is written, which ends with that block or statement.
+import { std::collections::DynamicArray, std::collections::View };
+type contract Counter for resource, intrinsic { const fn int32 get(int32 k); }
+type adapter <int32> implements Counter { public const fn int32 get(int32 k) { return this + k; } }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+type contract Giver for resource { fn void give(ref Counter sh); }
+type resource Holder implements Giver {
+    Leaf l;
+    public ctor make() { this.l = Leaf.make(v: 40); }
+    public fn void seat(ref Counter sh) { sh = this.l; }
+    public fn void give(ref Counter sh) { sh = this.l; }
+}
+fn void swapTo(ref Counter sh, Counter other) { sh = other; }
+fn void viaRef(ref Counter sh, ref Leaf other) { sh = other; }
+fn void firstOf(ref Counter sh, View<Leaf> xs) { sh = xs[0]; }
+fn void viaGiver(ref Counter sh, Giver g) { g.give(sh: ref sh); }
+fn bool tested(ref Counter sh, Counter other) { sh = other; return true; }
+type enum K { A, B }
+fn K testedK(ref Counter sh, Counter other) { sh = other; return K::A; }
+fn DynamicArray<int32> testedD(ref Counter sh, Counter other) { sh = other; return DynamicArray.empty(); }
+fnptr void Seat(ref Counter sh);
+fn int32 temporary() {
+    Leaf a = Leaf.make(v: 1); Counter c = a;
+    swapTo(sh: ref c, other: Leaf.make(v: 40));
+    return c.get(k: 2);
+}
+fn int32 inner() {
+    Leaf a = Leaf.make(v: 1); Counter c = a;
+    { Leaf n = Leaf.make(v: 40); swapTo(sh: ref c, other: n); }
+    return c.get(k: 2);
+}
+fn int32 innerRef() {
+    Leaf a = Leaf.make(v: 1); Counter c = a;
+    { Leaf n = Leaf.make(v: 40); viaRef(sh: ref c, other: ref n); }
+    return c.get(k: 2);
+}
+fn int32 innerReceiver() {
+    Leaf a = Leaf.make(v: 1); Counter c = a;
+    { Holder h = Holder.make(); h.seat(sh: ref c); }
+    return c.get(k: 2);
+}
+fn int32 innerList() {
+    Leaf a = Leaf.make(v: 1); Counter c = a;
+    {
+        DynamicArray<Leaf> xs = DynamicArray.empty(); xs.add(item: Leaf.make(v: 40));
+        borrow xs.viewMut() as w { firstOf(sh: ref c, xs: w); }
+    }
+    return c.get(k: 2);
+}
+fn int32 innerGiver() {
+    Leaf a = Leaf.make(v: 1); Counter c = a;
+    { Holder h = Holder.make(); Giver g = h; viaGiver(sh: ref c, g: g); }
+    return c.get(k: 2);
+}
+fn int32 boundObject() {
+    Leaf a = Leaf.make(v: 1); Counter c = a;
+    Owned<Holder> h = new Holder.make(); Owned<Holder> h2 = new Holder.make();
+    BindableFunctionPtr<Seat> b = BindableFunctionPtr.bind(obj: h, method: Holder::seat);
+    BindableFunctionPtr<Seat> b2 = BindableFunctionPtr.bind(obj: h2, method: Holder::seat);
+    b(sh: ref c);
+    b = give b2;
+    return c.get(k: 2);
+}
+fn int32 inCondition() {
+    Leaf a = Leaf.make(v: 1); Counter c = a; int32 x = 40; int32 n = 0;
+    if (tested(sh: ref c, other: x)) { n = 1; }
+    while (n == 1 && tested(sh: ref c, other: x)) { n = 2; }
+    match (testedK(sh: ref c, other: x)) { case A: { n = n + 1; } case B: { } };
+    foreach (int32 e in testedD(sh: ref c, other: x)) { n = n + e; }
+    return c.get(k: n);
+}
+type contract Lvl for resource, enum { const fn int32 get(int32 k); }
+type enum Lv implements Lvl {
+    Low, High;
+    public const fn int32 get(int32 k) { return match (this) { case Low: 1 + k; case High: 40 + k; }; }
+}
+fn void swapLv(ref Lvl sh, Lvl other) { sh = other; }
+fn bool testedLv(ref Lvl sh, Lvl other) { sh = other; return true; }
+fn int32 constant(bool f) {
+    Lv lo = Lv::Low; Lvl c = lo; int32 n = 0;
+    { swapLv(sh: ref c, other: Lv::High); }
+    if (testedLv(sh: ref c, other: Lv::High)) { n = 1; }
+    if (f) { c = Lv::High; }
+    return c.get(k: n);
+}
+fn uint8 main() {
+    return cast<uint8>(temporary() + inner() + innerRef() + innerReceiver() + innerList() + innerGiver() + boundObject()
+                       + inCondition() + constant(f: true));
+}

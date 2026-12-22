@@ -4020,19 +4020,17 @@ enforce, made a rule. **Size:** M.
 
 <a id="s2-contract-hold-routes"></a>
 
-### A contract local's hold misses four routes to its object (KR-685)
+### A contract local's hold misses three routes to its object (KR-685)
 
 Found by the review of `0.9.1299` (2026-12-22). `0.9.1299` reads a contract local as moved once what it borrows is
-given away: a name, a field, an element's container, a payload binding's subject. Three routes still reach freed
-memory, and all predate it:
+given away: a name, a field, an element's container, a payload binding's subject. Two routes still reach freed
+memory, and both predate it (a third, a `ref c` argument the callee points at another of the caller's objects, was
+closed by `0.9.1313`, which holds `c` over every object such a call is lent):
 
 - **A rebind on a loop's back edge** (probes `p12`, `p35`). In
   `while (…) { if (i == 1) { eatL(x: give m); …; m = Leaf.make(); } c = m; … }`, the hold on `m` is recorded at `c = m`.
   The next pass's `give m` comes before it in the text, so it is never judged. A rebind in a loop body is to be judged
   against the moves anywhere in that body, as the move rule judges a loop's back edge.
-- **A `ref c` argument** (`p38`, `p40`). In `reseat(p: ref c, l: ref b)`, the callee stores `b` into `c`, while the
-  caller's hold stays on `a`. Then `give b` frees what `c` points at. At a `ref c` argument, the caller's hold is to grow
-  to every place the call's other arguments reach. With KR-686, those are the only objects the callee can store.
 - **A store that drops a payload** (`p33`). In `case Some(value: v): { const Counter c = v; o = Optional::None; c.get(…) }`,
   the store frees the payload `c` borrows. The program panics, or reads -76 from a `string` payload (`p33b`). Reading
   `v` itself after the store is refused (`p33c`). The store is to be judged against the hold as a move is, where it
@@ -4053,7 +4051,12 @@ such a branch, so a rebind at its top still holds the old object (`g06`, `g09`:
 `while (…) { c = m; eatL(x: give l); c.get(…); l = Leaf.make(); }` is refused at the `give`, and is sound). And the
 argument rules read an older record of what a contract local borrows, which adds each binding to the last, so
 `Counter c = g; c = h;` then `give g.eatWith(c: c)` is refused as though `c` still borrowed `g` (`f13`); they are to
-read the hold itself.
+read the hold itself. A `ref c` call is such a binding, so one on a single branch is held on every path: `if (k) {
+viaRef(sh: ref c, other: ref b); } else { eatL(x: give b); } c.get(…)` is refused as `c` borrowing what the other
+path gave away, and is sound (`o18` of the `0.9.1313` review); the merge above answers it too. So does what a store into
+a `ref` contract parameter is judged by: `while (k < 2) { t = q; p = t; … }`, with `t` bound before the loop to the
+function's own `m`, is refused as storing `m`, and is sound (`v02` of the reviews of `0.9.1313`); the same rebind by a
+statement of the local's own block builds (`v01`).
 
 The review of `0.9.1308` found two more routes, both on `0.9.1308` before its fixes too. **A hold the body makes, against
 the condition's next move** (`a04`): `Counter c = m; while (eatL(x: give l) > 0 && i < 2) { l = Leaf.make(); c = l; … }`
@@ -4064,23 +4067,6 @@ on the next pass (`a06`, `a14`). The condition's moves are to be judged against 
 well. **A write of what the local borrows** (`f01`–`f04`, `d13`): `case L(l: v): { Counter c = v; o = K::N(…); c.get(…) }`,
 and the same over an `Optional`, a `foreach` element and an `InlineArray` element, is the payload-dropping store above.
 **Size:** M.
-
-<a id="s2-ref-contract-param-store"></a>
-
-### A `ref` contract parameter pointed at the callee's own object (KR-686)
-
-Found by the review of `0.9.1299` (2026-12-22). It predates it.
-
-```kama fragment
-fn void reseat(ref Counter p, Leaf l) { p = l; }                      // p42: ASan stack-use-after-scope in the caller
-fn void reseat2(ref Counter p) { Leaf mine = Leaf.make(); p = mine; }  // p41: reads the dead frame (a panic)
-```
-
-The inner-store rule (`checkContractObject`) refuses a store into a contract local of an object declared in a block
-nested inside the local's own. A `ref` parameter is counted as the callee's, so the callee's own locals and by-value
-parameters pass that test. The parameter lives in the caller. Only an object the caller owns may be stored into it:
-another `ref` parameter, or a field reached through one. The review of `0.9.1308` met it again (`e03`: a
-stack-use-after-return, which ASan reports only with `ASAN_OPTIONS=detect_stack_use_after_return=1`). **Size:** S.
 
 <a id="s2-payload-view-beside-subject"></a>
 

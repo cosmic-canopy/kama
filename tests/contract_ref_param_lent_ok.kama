@@ -1,0 +1,125 @@
+// KR-686: what a `ref` contract parameter may be pointed at, lent by the caller: a contract argument, a `ref` one, the
+// receiver, a view's element in a window, each declared no deeper than the variable; a callee passing its own `ref`
+// parameter on with a contract parameter, a method passing it to another on `this`, and a generic over the contract. An
+// object whose type cannot hold the contract's, a list of numbers, a value of them, or a contract value whose members
+// hand back no object, lends nothing `c` could be pointed at, so it may be declared deeper: `t.add(sh: ref c)`,
+// `collect(sh: ref c, into: ref seen)`, `logged(sh: ref c, l: lg)`; nor does a `const` one, read-only all the way down
+// (`both(sh: ref c, l: n)`), a `const fn`'s receiver or a `const fnptr`'s object (`k.peek(sh: ref c)`). A callee may
+// store an element of a split part of a view it was lent, as it may one of the view itself. A scalar widened for a call
+// that checks its arguments apart is a copy that lives as long as the block, as it does for any call: `swapNum(sh: ref
+// nn, other: x, a: ref two[i], b: ref two[j])`, and so is a constant lent in the block `c` is declared in. A callee may
+// store a contract local on every pass of a loop that rebinds it only to what the caller lent (`loopLent`), after a
+// `continue`, from another bound before the loop rebinds that one, or with the rebind or the store in the loop's
+// condition or a `for`'s update (`loopContinue`, `loopSnapshot`, `loopCondition`, `loopDo`, `loopUpdate`). A contract
+// local bound again by a statement of its own block stands for the new object alone (`rebindFirst`). Returns 42.
+import { std::collections::DynamicArray, std::collections::View };
+type contract Counter for resource { const fn int32 get(int32 k); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+type resource Holder {
+    Leaf l;
+    public ctor make() { this.l = Leaf.make(v: 30); }
+    public fn void seat(ref Counter sh) { sh = this.l; }
+    public fn void seatVia(ref Counter sh) { this.seat(sh: ref sh); }
+    public const fn int32 peek(ref Counter sh) { return sh.get(k: 0) - this.l.get(k: 0); }
+}
+const fnptr int32 Peek(ref Counter sh);
+fn void fromPart(ref Counter p, View<Leaf> v) {
+    match (v.splitAt(index: 0)) { case Halves(before: l, after: x): { p = x[0]; } };
+}
+fn void swapTo(ref Counter sh, Counter other) { sh = other; }
+fn void viaRef(ref Counter sh, ref Leaf l) { sh = l; }
+fn void outer(ref Counter p, Counter o) { swapTo(sh: ref p, other: o); }
+fn void fromView(ref Counter p, View<Leaf> v) { p = v[0]; }
+fn void put<T>(ref T p, T q) { p = q; }
+fn void collect(ref Counter sh, ref DynamicArray<int32> into) { into.add(item: sh.get(k: 0)); }
+type contract Log for resource { fn void note(int32 v); const fn int32 total(); }
+type resource Lines implements Log {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); }
+    public fn void note(int32 v) { this.d.add(item: v); }
+    public const fn int32 total() { return cast<int32>(this.d.length()); }
+}
+fn void logged(ref Counter sh, Log l) { l.note(v: sh.get(k: 0)); }
+type value Tally {
+    int32 n;
+    public ctor zero() { this.n = 0; }
+    public fn void add(ref Counter sh) { this.n = this.n + sh.get(k: 0); }
+    public const fn int32 total() { return this.n; }
+}
+fn int32 read(ref Counter sh, int32 k) { return sh.get(k: k); }
+type contract Num for resource, intrinsic { const fn int32 get(int32 k); }
+type adapter <int32> implements Num { public const fn int32 get(int32 k) { return this + k; } }
+fn void swapNum(ref Num sh, Num other, ref int32 a, ref int32 b) { a = a + 1; b = b + 1; sh = other; }
+type contract Lvl for resource, enum { const fn int32 get(int32 k); }
+type enum Lv implements Lvl {
+    Low, High;
+    public const fn int32 get(int32 k) { return match (this) { case Low: 1 + k; case High: 40 + k; }; }
+}
+fn void swapLv(ref Lvl sh, Lvl other) { sh = other; }
+fn void loopLent(ref Counter p, Counter q) { Counter t = p; int32 k = 0; while (k < 2) { p = t; t = q; k = k + 1; } }
+fn bool swapB(ref Counter sh, Counter other) { sh = other; return true; }
+fn void loopContinue(ref Counter p, Counter q) { Counter t = p; int32 k = 0; while (k < 2) { p = t; t = q; k = k + 1; continue; } }
+fn void loopSnapshot(ref Counter p, Counter q) {
+    Counter t = p; Counter s = p; int32 k = 0;
+    while (k < 2) { s = t; t = q; k = k + 1; }
+    p = s;
+}
+fn void loopCondition(ref Counter p, Counter q) {
+    Counter t = p; int32 k = 0;
+    while (k < 2 && swapB(sh: ref p, other: t)) { t = q; k = k + 1; }
+}
+fn void loopDo(ref Counter p, Counter q) {
+    Counter t = p; int32 k = 0;
+    do { p = t; k = k + 1; } while (k < 2 && swapB(sh: ref t, other: q));
+}
+fn void loopUpdate(ref Counter p, Counter q) {
+    Counter t = p; int32 k = 0;
+    for (k = 0; k < 2; swapTo(sh: ref t, other: q)) { p = t; k = k + 1; }
+}
+fn void rebindFirst(ref Counter p, Counter q) { Leaf m = Leaf.make(v: 3); Counter t = m; int32 z = t.get(k: 0); t = q; p = t; }
+fn int32 loopForms(Counter a, Counter q) {
+    Counter c1 = a; Counter c2 = a; Counter c3 = a; Counter c4 = a; Counter c5 = a;
+    loopContinue(p: ref c1, q: q); loopSnapshot(p: ref c2, q: q); loopCondition(p: ref c3, q: q);
+    loopDo(p: ref c4, q: q); loopUpdate(p: ref c5, q: q);
+    Counter c6 = a; rebindFirst(p: ref c6, q: q);
+    return c1.get(k: 0) + c2.get(k: 0) + c3.get(k: 0) + c4.get(k: 0) + c5.get(k: 0) + c6.get(k: 0);
+}
+fn int32 both(ref Counter sh, const ref Leaf l) { return sh.get(k: 0) + l.get(k: 0); }
+fn uint8 main() {
+    Leaf a = Leaf.make(v: 1); Leaf b = Leaf.make(v: 2); Holder h = Holder.make();
+    Counter c = a;
+    int32 r = read(sh: ref c, k: 0);              // 1
+    swapTo(sh: ref c, other: b); r = r + c.get(k: 0);   // 3
+    viaRef(sh: ref c, l: ref a); r = r + c.get(k: 0);   // 4
+    outer(p: ref c, o: b); r = r + c.get(k: 0);         // 6
+    h.seat(sh: ref c); r = r + c.get(k: 0);             // 36
+    c = a; h.seatVia(sh: ref c); r = r + c.get(k: -30); // 36
+    Counter g = a; Counter gb = b; put(p: ref g, q: gb); r = r + g.get(k: 0);   // 38
+    DynamicArray<Leaf> d = DynamicArray.empty(); d.add(item: Leaf.make(v: 4));
+    borrow d.viewMut() as w {
+        Counter e = a; fromView(p: ref e, v: w); r = r + e.get(k: 0);   // 42
+        e = a; fromPart(p: ref e, v: w); r = r + e.get(k: -4);          // 42
+    }
+    {
+        DynamicArray<int32> seen = DynamicArray.empty(); collect(sh: ref c, into: ref seen);
+        Tally t = Tally.zero(); t.add(sh: ref c);
+        Lines ls = Lines.make(); Log lg = ls; logged(sh: ref c, l: lg);
+        r = r + seen[0] - t.total() + lg.total() - 1;
+        Leaf n = Leaf.make(v: 7); r = r + both(sh: ref c, l: n) - 37;   // 30 + 7
+        Holder k = Holder.make(); r = r + k.peek(sh: ref c);            // 30 - 30
+        Owned<Holder> ok = new Holder.make();
+        BindableFunctionPtr<Peek> pb = BindableFunctionPtr.bind(obj: ok, method: Holder::peek);
+        r = r + pb(sh: ref c);                                           // 30 - 30
+    }
+    int32 x0 = 1; int32 x = 40; Num nn = x0; isize i = 0; isize j = 1;
+    DynamicArray<int32> two = DynamicArray.empty(); two.add(item: 1); two.add(item: 2);
+    swapNum(sh: ref nn, other: x, a: ref two[i], b: ref two[j]); r = r + nn.get(k: 2) - 42;   // the copy of `x`
+    Lv lo = Lv::Low; Lvl lv = lo; swapLv(sh: ref lv, other: Lv::High); r = r + lv.get(k: 2) - 42;   // the copy of `High`
+    Counter lc = a; loopLent(p: ref lc, q: b); r = r + lc.get(k: 0) - 2;                            // `b`
+    r = r + loopForms(a: a, q: b) - 12;                                                             // `b` six times
+    return cast<uint8>(r);
+}
