@@ -1,0 +1,20 @@
+// A `break` in a `match` arm leaves the loop the `match` is in, whether the `match` is a statement or an expression, so
+// a `while (true)` holding one can fall out, and a function that ends with it can reach its end without returning.
+// Through 0.9.1303 only a statement `match` was looked into: each of these passed `kama check` as never falling out,
+// and clang refused the C ("non-void function does not return a value in all control paths").
+import { std::collections::DynamicArray };
+type enum K { A, B }
+fn int32 id(int32 x) { return x; }
+fn DynamicArray<int32> initializer(K k) {
+    while (true) { int32 q = match (k) { case A: { break; } case B: 1; }; DynamicArray<int32> r = DynamicArray.empty(); r.add(item: q); return r; }
+}
+fn int32 argument(K k) {
+    while (true) { int32 q = id(x: match (k) { case A: { break; } case B: 1; }); return q; }
+}
+fn int32 ternaryArm(K k, bool b) {
+    while (true) { int32 q = b ? match (k) { case A: { break; } case B: 1; } : 2; return q; }
+}
+fn int32 nested(K k) {
+    while (true) { match (k) { case A: { int32 z = match (k) { case A: { break; } case B: 3; }; } case B: { return 42; } }; }
+}
+fn uint8 main() { return cast<uint8>(initializer(k: K::B)[0] + argument(k: K::B) + ternaryArm(k: K::B, b: true) + nested(k: K::B)); }

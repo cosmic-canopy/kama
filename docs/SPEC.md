@@ -2311,7 +2311,9 @@ compile error in kama itself — not a C-compiler diagnostic against generated c
 server could not see. A path satisfies it by RETURNING or by DIVERGING, so all of these are accepted:
 an `if`/`else` where both arms return; a `match` where every arm does (a `match` is exhaustive by
 construction); a tail call to `panic`; and a loop that cannot exit: its condition is the literal `true`, or a <!-- test: return_paths -->
-`for` has none (`while (true)`, `for (;;)`, `do … while (true)`), and no `break` leaves it. `void` functions may
+`for` has none (`while (true)`, `for (;;)`, `do … while (true)`), and no `break` leaves it. A `break` in a `match`
+arm leaves the loop the `match` is in, an expression's `match` too (`int32 q = match (k) { case A: { break; } … };`), <!-- xfail: match_expr_break_falls_out -->
+so such a loop can fall out, and the code after it runs. `void` functions may <!-- test: match_expr_break_leaves_loop -->
 fall off the end. The analysis is deliberately one-sided — it reports only what it can prove, so a construct it
 does not model costs a diagnostic, never a false rejection.
 (Fixtures: `tests/return_paths.kama` for what must be accepted, `tests/xfail/missing_return` for what

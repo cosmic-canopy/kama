@@ -4457,7 +4457,7 @@ a place held outside a call's arguments that was not judged against a write (`0.
 (`0.9.1261`). By then the operator, index and value-first rules had closed all of the second's shapes but a variant's
 view payload, and the run-time hold trapped the box shapes.
 
-### Found by the fourth and fifth reviews of the move rule, 2026-12-20 (KR-630, KR-631)
+### Found by the fourth and fifth reviews of the move rule, 2026-12-20 (KR-631)
 
 The fourth review (`0.9.1250` with the third's fixes) ran 103 probes on it and on `0.9.1249`. What it found in the rule
 was fixed before the commit: a region that leaves was taken to come back to the use when a loop inside the region broke
@@ -4467,25 +4467,9 @@ diagnostic: a receiver moved before its consuming call is no longer also said to
 The fifth review (83 probes on the region rules) found that a move set aside kept only the first place it took, so
 passed out to an enclosing region it forgot a place held again inside that region (two calls holding `x`, one in the
 other's arm, with a `break` to a loop inside the inner call: the inner call read the freed array); fixed before the
-commit too. The two below are older, and `0.9.1249` shows each (a third, a jump in a loop's header, shipped in
-`0.9.1282`, and a fourth, a store whose right side moves its target on some paths, in `0.9.1303`).
-
-<a id="s2-hidden-loop-break"></a>
-
-#### A `break` inside a `match` expression is not seen to leave its loop (KR-630)
-
-```kama fragment
-fn DynamicArray<int32> run(K k) {
-    while (true) { int32 q = match (k) { case A: { break; } case B: 1; }; DynamicArray<int32> r = DynamicArray.empty(); r.add(item: q); return r; }
-}
-```
-
-passes `kama check`, and clang refuses it: "non-void function does not return a value in all control paths" (probe
-`x_hidden_break_fn`); as a value arm's block, "variable `kama_match1` is used uninitialized whenever switch case is
-taken" (`x_hidden_break_noval`), `0.9.1249`. `alwaysExits` and `bodyDiverges` read a `while (true)` as never falling
-out unless `hasLoopBreak` finds a `break`, and it walks statements and a statement `match`'s arms, never a `match` in
-an expression. A loop already emitted is read right (`loopBroken` asks `_loopsBroken` first), so the fix is
-`hasLoopBreak` walking expressions too. **Size:** S.
+commit too. The one below is older, and `0.9.1249` shows it. Three more shipped: a jump in a loop's header in
+`0.9.1282`, a store whose right side moves its target on some paths in `0.9.1303`, and a `break` in a `match`
+expression unseen by the return rule in `0.9.1304`.
 
 ### Found by the review of the payload-subject freeze, 2026-12-20 (KR-632)
 

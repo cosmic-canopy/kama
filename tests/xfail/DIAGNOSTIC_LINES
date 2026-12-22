@@ -1311,6 +1311,7 @@ match_element_ref_arg_in_arm	match_element_ref_arg_in_arm.kama:10:68
 match_element_subject_grow	match_element_subject_grow.kama:9:113
 match_element_write_in_loop	match_element_write_in_loop.kama:9:0
 match_empty_arm	match_empty_arm.kama:8:48
+match_expr_break_falls_out	match_expr_break_falls_out.kama:11:23 match_expr_break_falls_out.kama:14:33 match_expr_break_falls_out.kama:17:21 match_expr_break_falls_out.kama:8:40
 match_give_call_result	match_give_call_result.kama:13:16
 match_give_container_in_arm	match_give_container_in_arm.kama:10:65
 match_give_subject_in_arm	match_give_subject_in_arm.kama:11:63

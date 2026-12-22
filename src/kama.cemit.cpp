@@ -3967,25 +3967,92 @@ bool CEmitter::exprDiverges(const ASTNode* n) const
     return isFloorBuiltinCall(inv->identifier.get());
 }
 
-// Is there a `break` that would escape THIS loop? Nested loops swallow their own, and a `break` inside a
-// `match` arm belongs to the match, not the loop — but counting those merely makes the answer "cannot
-// prove it diverges", which is the safe direction.
+// Is there a `break` that would escape THIS loop? Nested loops swallow their own; one in a `match` arm leaves the loop the
+// `match` is in, a statement's or an expression's. Counting one too many only makes the answer "cannot prove it
+// diverges", the safe direction.
 bool CEmitter::hasLoopBreak(const SharedStatement& s) const
 {
     if (!s) return false;
     ASTNode* n = s.get();
     if (dynamic_cast<BreakNode*>(n)) return true;
-    if (dynamic_cast<WhileNode*>(n) || dynamic_cast<ForNode*>(n) ||
-        dynamic_cast<DoWhileNode*>(n) || dynamic_cast<ForEachNode*>(n)) return false;   // its own break
     if (auto* b = dynamic_cast<BlockNode*>(n)) {
         if (b->statements) for (auto& st : *b->statements) if (hasLoopBreak(st)) return true;
         return false;
     }
     if (auto* sc = dynamic_cast<ScopeNode*>(n)) return hasLoopBreak(sc->body);
-    if (auto* bn = dynamic_cast<BorrowNode*>(n)) return hasLoopBreak(bn->body);
-    if (auto* f = dynamic_cast<IfNode*>(n)) return hasLoopBreak(f->ifStatement) || hasLoopBreak(f->elseStatement);
+    // A nested loop's own `break`s are its own, but its header runs where this loop's body does (a `for`'s initializer
+    // once, before it): a `break` in a `match` there is this loop's.
+    if (auto* w = dynamic_cast<WhileNode*>(n)) return exprHasLoopBreak(w->booleanExpression);
+    if (auto* d = dynamic_cast<DoWhileNode*>(n)) return exprHasLoopBreak(d->booleanExpression);
+    if (auto* fe = dynamic_cast<ForEachNode*>(n)) return exprHasLoopBreak(fe->expression);
+    if (auto* fo = dynamic_cast<ForNode*>(n)) {
+        if (fo->initializerStatements) for (auto& st : *fo->initializerStatements) if (hasLoopBreak(st)) return true;
+        return exprHasLoopBreak(fo->booleanExpression);
+    }
+    if (auto* f = dynamic_cast<IfNode*>(n))
+        return exprHasLoopBreak(f->booleanExpression) || hasLoopBreak(f->ifStatement) || hasLoopBreak(f->elseStatement);
+    if (auto* bn = dynamic_cast<BorrowNode*>(n)) {
+        if (bn->bindings) for (auto& b : *bn->bindings) if (b && exprHasLoopBreak(b->host)) return true;
+        return hasLoopBreak(bn->body);
+    }
+    if (auto* lv = dynamic_cast<LocalVariableDeclaration*>(n)) {
+        if (lv->variables) for (auto& d : *lv->variables) if (d && exprHasLoopBreak(d->initializer)) return true;
+        return false;
+    }
+    if (auto* cl = dynamic_cast<ConstLocalVariableDeclaration*>(n)) {
+        if (cl->variables) for (auto& d : *cl->variables) if (d && exprHasLoopBreak(d->initializer)) return true;
+        return false;
+    }
+    if (auto* r = dynamic_cast<ReturnNode*>(n)) return exprHasLoopBreak(r->expression);
+    if (auto* av = dynamic_cast<ArmValueNode*>(n)) return exprHasLoopBreak(av->value);
+    // A `match`, an assignment, a call or a `spawn` in statement position is an expression too.
+    if (dynamic_cast<ExpressionStatementNode*>(n)) return exprHasLoopBreak(std::dynamic_pointer_cast<ExpressionNode>(s));
+    return false;
+}
+
+// ...inside an expression: a `match`'s arm block is a statement, so a `break` in one leaves the loop the `match` is in
+// (`int32 q = match (k) { case A: { break; } case B: 1; };`). Through 0.9.1303 expressions were not walked, so a
+// `while (true)` with one, ending a function, passed `kama check` as never falling out, and clang refused the C (KR-630).
+bool CEmitter::exprHasLoopBreak(const SharedExpression& e) const
+{
+    if (!e) return false;
+    ASTNode* n = e.get();
+    auto list = [&](const SharedExpressionList& l) {
+        if (l) for (auto& x : *l) if (exprHasLoopBreak(x)) return true;
+        return false;
+    };
+    auto args = [&](const SharedArgumentList& l) {
+        if (l) for (auto& a : *l) if (a && exprHasLoopBreak(a->expression)) return true;
+        return false;
+    };
     if (auto* m = dynamic_cast<MatchNode*>(n)) {
-        if (m->arms) for (auto& a : *m->arms) if (a && a->block && hasLoopBreak(a->block)) return true;
+        if (exprHasLoopBreak(m->subject)) return true;
+        if (m->arms) for (auto& a : *m->arms)
+            if (a && ((a->block && hasLoopBreak(a->block)) || exprHasLoopBreak(a->body))) return true;
+        return false;
+    }
+    if (auto* as = dynamic_cast<AssignmentNode*>(n)) return exprHasLoopBreak(as->unaryExpression) || exprHasLoopBreak(as->expression);
+    if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) return exprHasLoopBreak(b->LHS) || exprHasLoopBreak(b->RHS);
+    if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) return exprHasLoopBreak(l->LHS) || exprHasLoopBreak(l->RHS);
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n))
+        return exprHasLoopBreak(t->condition) || exprHasLoopBreak(t->LHS) || exprHasLoopBreak(t->RHS);
+    if (auto* inv = dynamic_cast<InvocationNode*>(n)) return exprHasLoopBreak(inv->expression) || args(inv->args);
+    if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) return args(oc->args) || args(oc->placement) || exprHasLoopBreak(oc->value);
+    if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) return exprHasLoopBreak(ea->expression) || list(ea->expressionlist);
+    if (auto* ba = dynamic_cast<BaseAccessNode*>(n)) return list(ba->expressionlist);
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) return exprHasLoopBreak(ma->expression);
+    if (auto* c = dynamic_cast<CastNode*>(n)) return exprHasLoopBreak(c->unaryExpression);
+    if (auto* bc = dynamic_cast<BitcastNode*>(n)) return exprHasLoopBreak(bc->unaryExpression);
+    if (auto* ad = dynamic_cast<AsDowncastNode*>(n)) return exprHasLoopBreak(ad->operand);
+    if (auto* su = dynamic_cast<SimpleUnaryExpressionNode*>(n)) return exprHasLoopBreak(su->expression);
+    if (auto* pe = dynamic_cast<PreIncrDecrNode*>(n)) return exprHasLoopBreak(pe->expression);
+    if (auto* po = dynamic_cast<PostIncrDecrNode*>(n)) return exprHasLoopBreak(po->expression);
+    if (auto* h = dynamic_cast<HandoffNode*>(n)) return exprHasLoopBreak(h->value);
+    if (auto* iso = dynamic_cast<IsolateNode*>(n)) return exprHasLoopBreak(iso->call) || exprHasLoopBreak(iso->stack);
+    if (auto* al = dynamic_cast<ArrayLiteralNode*>(n))
+        return list(al->elements) || exprHasLoopBreak(al->fillValue) || exprHasLoopBreak(al->fillCount);
+    if (auto* is = dynamic_cast<InterpolatedStringNode*>(n)) {
+        for (auto& x : is->holes) if (exprHasLoopBreak(x)) return true;
         return false;
     }
     return false;

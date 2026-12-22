@@ -4664,6 +4664,7 @@ private:
     bool isFloorBuiltinCall(const IdentifierNode* id) const;
     bool exprDiverges(const ASTNode* n) const;          // a `panic(...)` call
     bool hasLoopBreak(const SharedStatement& s) const;  // a `break` escaping THIS loop
+    bool exprHasLoopBreak(const SharedExpression& e) const;   // ...in a `match` arm block inside an expression
     bool isLiteralTrue(const SharedExpression& e) const;
     // A ctor call spelled on a generic TEMPLATE name (`Box.make(…)`) — resolved from the assignment
     // target, so the two assignment paths share this one predicate. See the definition.

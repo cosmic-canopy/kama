@@ -1,0 +1,21 @@
+// A `break` in a `match` expression's arm leaves the loop the `match` is in (xfail/match_expr_break_falls_out is a
+// function that then reaches its end): here the code after the loop runs, and an inner loop's `break` stays its own.
+type enum K { A, B }
+fn int32 id(int32 x) { return x; }
+fn int32 afterLoop(K k) {
+    int32 n = 0;
+    while (true) { n = n + id(x: match (k) { case A: { break; } case B: 1; }); if (n > 40) { return n + 1; } }
+    return 7;
+}
+fn int32 innerOwn(K k) {
+    while (true) { int32 q = 0; while (q < 1) { int32 d = match (k) { case A: { break; } case B: 1; }; q = q + d; } return q + 41; }
+}
+fn void counts(K k, ref int32 n) {
+    while (true) { int32 q = match (k) { case A: { break; } case B: 1; }; n = n + q; if (n > 2) { return; } }
+}
+fn uint8 main() {
+    int32 m = 0;
+    counts(k: K::A, n: ref m);
+    if (afterLoop(k: K::B) != 42 || afterLoop(k: K::A) != 7 || innerOwn(k: K::B) != 42 || innerOwn(k: K::A) != 41 || m != 0) { return 1; }
+    return 42;
+}
