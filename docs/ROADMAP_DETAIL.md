@@ -4143,6 +4143,8 @@ member's parameters in a read-only form).
 | a read-only handle over a contract: not read-only in dispatch, and a `const fn`'s `T` result not adapted through it (`g2`, `g7`) | step 2 | found 2026-12-18 and 19; what comes out is adapted, parameters stay plain (`x3`, `x4`); moved from step 1 on 2026-12-19, since it needs `Shared<const T>` |
 | a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
 | the immutable-replacement rule (its decision 3), derived from a handle's `Sendable` clause | step 2 | built in `0.9.1428`, derived from the clause as ruled (*Done in a twelfth session*) |
+| S1, a handle's read-only form's constructor takes R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); put once the prototype probes it |
+| S2, what a host sees for a read-only view | step 3's rename | found 2026-12-23 (*Step 3, prepared*); put with S1 |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
@@ -5109,9 +5111,148 @@ waiting programs, its whole gate green.
    session*), and the head replayed onto origin's `1c348964` passed the matrix, the generator and the native suite.
    Its whole gate was left running: record it.
 2. Step 3, the fold: `ConstView<T>` into `View<const T>`. It closes KR-545's window half, `l0`, `l1` and the `view.*`
-   cells, and with step 4 deletes the eleven launder casts in std's by-value iterators. Prepare it as step 2 was: map the spike's
-   hunks onto `dev`, then put what needs a ruling, probed first. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
+   cells, and with step 4 deletes the eleven launder casts in std's by-value iterators. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
+   **Prepared** (*Step 3, prepared*, below): two defects of the held arc come first, as its commits 1 and 2; S1 and S2
+   are put once the prototype has probed them.
+
+**Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
+probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
+`head.kama` with each `pNN.body` and runs it; `headx.kama` and `heady.kama` add an iterator and a container).
+- **No spike to map.** The spike's branches name `ConstView` only in stand-ins marked "until step 3". So the map is
+  `dev`'s own machinery against step 2's general mechanism, probed with a user `@handleFor(T) type view` over an
+  `UnsafePtr<T>`, the shape `View` takes.
+- **What already holds for such a view,** built by step 2:
+  - Narrowing at the four sinks (`p03`: 6), and nothing back (`p04`).
+  - `when [T: nonconst]` on a member (`p05`, `p06`) and the escape rules (`p07`).
+  - The deep spelling is one type (`p14`: 3).
+  - A `const` binding reads and refuses a write, for std's `View` too (`p19`, `p20`, `p22`, `p23`).
+  - Inference through the narrowing for `Shared<const T>` (`p09`: 4).
+  - KR-545's window half, by construction: `l0` and `l1` refused (`p11`, `p13`); a by-value `foreach` and the iterator
+    taken by hand yield read-only handles (`p25`; `p27`'s iterator is itself a `MyIter<Shared<const Pane>>`); the reads
+    build (`p12`: 5, `p26`: 4).
+- **Two defects of the held arc, none on origin** (origin has no `const` type argument):
+  1. *A read-only form's member signatures bind `T` plain where R5 substitutes it.*
+     - What comes out: a place or a pointer that writes.
+       - `fn void poke(MyView<const int32> v) { v[0] = 5; }`, in safe code, writes the caller's element (`p02b`: 5).
+       - So does `bump(x: ref v[0])` (`p02d`: 2).
+       - `fn UnsafePtr<T> raw()` hands back a writable pointer with no cast (`p33`: 8).
+       - So does std's own `Owned<const P3>`'s `release()` (`ow9`: 9; the control through `UnsafePtr<const P3>` reads
+         4).
+     - What goes in: the form's constructor takes the plain `UnsafePtr<int32>` (`p16`), and so does a member taking
+       `UnsafePtr<T>` (`p18`). So a `const fn` cannot mint a `View<const T>` from the read-only pointer it has.
+
+     `Shared`'s and `Owned`'s place results are `const ref T deref()` and `derefMut() when [T: nonconst]`, which is
+     why no step 2 instrument met this. `View`'s ungated `ref T operator[]` would be the first.
+  2. *A non-copyable handle's read-only form, named first by a generic instance, has no members.* `registerReadOnlyForm`
+     makes a handle's form beside its plain record only for a copyable one.
+     - `fn int32 rk<T: Ranked>(Owned<const T> s) { return s.rank(); }` handed an `Owned<P3>` is told "`Owned<const P3>`
+       has no method `rank`" (`ow4`).
+     - The same program builds and answers 4 when a plain function naming `Owned<const P3>` is declared first (`ow7`),
+       or when the caller holds one (`ow8`).
+     - The user view behaves the same: `p08`, `p08c` and `p08e` are refused, and `p08d` answers 9.
+     - After the fold, std's seven sort and search generics over `View<const T>` would meet it at every writable caller.
+- **Decision 7's second part is step 3's mechanism, as the record had it** (point h's decision 7, ruled 2026-12-19:
+  "the second in step 3"). Through a type parameter the two forms are never one type.
+  - `dev` today: `deepConstArg` also deepens a `const` argument that came in through a type parameter. So a member of
+    `Lst<Shared<Pane>>` taking `IView<const T>` reads its elements as `Shared<const Pane>`, and the instance does not
+    compile, called or not (`p32`; `p30` and `p31` fail with the same refusal).
+  - Built as ruled: in `DynamicArray<Shared<Pane>>`, `View<const T>` holds writable handles in read-only slots, as
+    Javari's `readonly T` is its own type. It takes a writable caller's view and refuses a deep read-only one. That is
+    how `addAll` and `copyFrom` close KR-545's `srcaddall` and `srccopyfrom` by typing.
+  - Std's three such members (`DynamicArray.addAll`, `InlineDynamicArray.addAll`, `View.copyFrom`) copy through
+    `copyElements`. Folded without the second part, their bodies would build and launder.
+- **Two points to put,** each probed on the prototype first:
+  - **S1. A handle's read-only form's constructor takes its parameters as R5 substitutes them:**
+    `View<const X>.over(at: UnsafePtr<const X>, …)`.
+    - *Problem.* Defect 1's "what goes in" half. F keeps a form's parameters plain, and the representation's record
+      holds plain parameters. But std's six `ConstView` mints (`DynamicArray`, `FixedArray`, `InlineDynamicArray`,
+      `View`) are `const fn`s holding only a read-only pointer.
+    - *Recommended.* A constructor of a handle's read-only form is exempt from F. F protects an object built over
+      writable handles from being handed read-only ones. A constructor's object is new and is built as the form, so
+      there is nothing to protect. Members keep F (`p18` stays refused).
+    - *Against.* A second rule beside F, for constructors only.
+    - *Alternatives.*
+      - Mint the writable view through a cast and narrow it at the `return`. It fails the escape check (`p21`: a cast
+        hides what a view borrows, from a field and from `addr(of:)` alike), and it adds a launder to every mint.
+      - A second constructor taking `UnsafePtr<const T>`: it would build a writable `View<X>` from a read-only
+        pointer, unless a clause `when [T: const]` were added to the language.
+    - *Prior art.* Every system builds the read-only window from the read-only pointer:
+      - C++: `std::span<const T>(const T*, size_t)`.
+      - Rust: `slice::from_raw_parts(*const T, usize) -> &[T]`.
+      - Swift: `UnsafeBufferPointer(start: UnsafePointer<T>?, count:)`.
+      - Zig: `ptr[0..n]` on a `[*]const T` gives `[]const T`.
+  - **S2. What a host sees for a read-only view.**
+    - *Problem.* Today a host header writes two structs (the `expose_host_header.d` fixture):
+      - `std_collections_View_int32 { int32_t* data; ptrdiff_t len; }`
+      - `std_collections_ConstView_int32 { int32_t const* data; ptrdiff_t len; }`
+
+      A form's C is its plain C, so after the fold an exposed `View<const int32>` would reach the host as the
+      writable struct, and the `const` on the pointee would be gone.
+    - *Recommended.* The host header writes a read-only form as a struct of its own, laid out as the plain one with
+      the pointee `const`: `std_collections_View_const_int32 { int32_t const* data; ptrdiff_t len; }`. That is
+      already what `UnsafePtr<const T>` gives a host (`T const*`).
+    - *Cost.* Hosts respell `ConstView_` as `View_const_`. Of the twelve packages none names it in C; the fixture's
+      `host.c` does.
+    - *Alternatives.*
+      - The plain struct: the `const` is lost at the boundary, and a host with a `const` buffer casts.
+      - Keep the name `ConstView_int32`: it names a type kama no longer has.
+    - *Prior art.*
+      - cbindgen writes `*const T` as `const T*`.
+      - C++'s `span<const T>` and `span<T>` are two types.
+      - Swift's `UnsafeBufferPointer` and `UnsafeMutableBufferPointer` are two types.
+      - Zig's `[]const T` and `[]T` are two types.
+- **Not rulings:**
+  - `ViewHalves` takes `const` through `@handleFor(T)` on an enum. It is refused today (`p10`), and decision 7's
+    fold list names the type.
+  - `View.narrow()` goes. It is the compiler's own, and the narrowing is free, since a form's C is its plain C.
+  - `View.view()` stays, as `Viewable<View<const T>>`'s member: it is the one way to ask anything for a read-only
+    window.
+  - `ConstView.dataPtr()` moves to `View`.
+- **The emitter's sites, by what replaces each:**
+  - The narrowing becomes R2's general one: `constViewOf`, `narrowViewValue` at the four sinks, and inference's
+    `viewPair`.
+  - "A read-only view" by kind becomes one predicate, a `View` whose marked argument is `const`. Today that is
+    `isConstViewCType`'s 12 uses: writes, escape, frozen reads, `parfor` chunks, `foreach (ref …)` and a scope's
+    children.
+  - The byte and intrinsic views take `View`'s template key with a `const` argument: `string.bytes()`, the
+    `BytesViewable` and `Blittable` keys, `registerIntrinsicViews` and the "import `ConstView`" messages.
+  - The names move over: the two `templateKey` compares, `hostTypeName` (S2), the lldb printer and `@disjoint`'s
+    text.
+- **What it touches,** counted at `0.9.1442`:
+
+  | where | `ConstView` mentions |
+  |---|---|
+  | `lib/` | 193 in 35 files |
+  | `src/` | 114 in 3 files |
+  | `tests/` | 518 in 184 files |
+  | `docs/` | 153 in 7 files |
+  | `bench/` | 8 |
+  | `prelude/` | 5 |
+  | `include/kama_lldb.py` | 2 |
+  | `agents/` | 1 (embedded, so the rename bumps VERSION) |
+  | `tools/` | 10 |
+  | the twelve packages | 263, with 2 grants and no mint of their own |
+
+  The matrix spells the window `{{ConstView|View}}<…>` in 6 lines, the generator's steps in 7. Neither changes what
+  it tests.
+- **The commits, in order,** each green alone:
+  1. *R5 in a read-only form's member signatures* (defect 1): what comes out first, then S1 once ruled. Its cells: a
+     user view's place and pointer results, and `Owned`'s `release()`.
+  2. *A form registered whatever names it first* (defect 2): `ow4`'s and `p08`'s shapes as fixtures.
+  3. *Decision 7's second part.* `p32`'s instance builds, and the `addAll` and `copyFrom` shapes become fixtures and
+     `xfail`s.
+  4. *`View` takes `@handleFor(T)`,* with the four R5 clauses and point g's; `ViewHalves` takes it on an enum. Both
+     spellings live side by side.
+  5. *The rename.*
+     - `tools/respell-const.sh` gains `ConstView<` → `View<const ` and `ConstViewHalves<` → `ViewHalves<const `, and
+       runs over `lib/`, `tests/`, `bench/`, `prelude/`, `agents/` and the docs.
+     - `ConstView` and `ConstViewHalves` are deleted.
+     - The emitter's sites move over, with S2.
+     - KR-545's lines come out of `expected.txt` and `holes.txt`.
+  6. *Delete what the general rule subsumes,* each where every instrument answers the same without it: `constViewOf`,
+     `narrowViewValue`, `viewPair`, and the own-`T` ordering constraint. Then close the step: the whole gate, the
+     generator at 3 moves, `kama check` CPU, and the packages respelled.
 
 **Increment 3, prepared (2026-12-22, evening).** Nothing in it waits on a ruling: the mechanism is point h's decision
 1 as ruled on 2026-12-19, and the maintainer took it as the prototype builds it on 2026-12-22.
