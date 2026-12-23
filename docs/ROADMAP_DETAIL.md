@@ -4637,7 +4637,7 @@ compares a view being stored with the view it is stored into. Three routes reach
 The call-site rule wants every pair of view-bearing arguments the callee could store one into the other, and a contract
 value bound to a view wants the view's depth. **Size:** M.
 
-### Found by the third review of the place rules and the review of the operator rules, 2026-12-19 (KR-614..616)
+### Found by the third review of the place rules and the review of the operator rules, 2026-12-19 (KR-615, KR-616)
 
 The third adversarial review of `0.9.1240`–`0.9.1242` (the `?:`, compound-assignment and `match` place rules) and the
 review of the operator rules' first build ran every probe on the build under review, `0.9.1239` and `0.9.1228`. What they found
@@ -4747,42 +4747,7 @@ check (`ternaryJoin`) wants that narrowing as it has a base and a derived class:
 sub-expression that is borrowed, and an arm of an owning `?:` in a returned place is refused so ("`give`/`copy` mark a
 value being handed off"). A whole returned place wants the same refusal. **Size:** S.
 
-### Found by the second review of the move rule, 2026-12-20 (KR-624)
-
-The adversarial review of the second build of the rule that refuses a move of a place something still to run uses
-(`0.9.1250`) ran about 110 probes on it and on `0.9.1249`. What it found among the rule's own positions was fixed before
-the commit: a compound store into a field, a bare field of `this` and a store through a `ref` method as store targets, a
-consumed field receiver, a variant's view payload, a `string` method's arguments, a `Split`'s separator, a store into a
-payload binding, and a `give` in a `match` arm that returns first. Three were older. Two are fixed: a contract local that
-did not hold its object against a move (`0.9.1299`), and a payload binding of a `match` on a place a call hands back,
-which lost its subject (`0.9.1300`). `0.9.1249` shows the third, quoted with the review's probe name.
-
-### Found by the third review of the move rule, 2026-12-20
-
-The third adversarial review of the same rule (`0.9.1250`, after the second review's fixes) ran about 130 probes on it
-and on `0.9.1249`. What it found in the rule was fixed before the commit: a move in a `match` arm that breaks out of a
-loop inside the construct, the receiver of `.split()` and of a call through a handle or a contract value, and a
-false refusal of a move in an arm that breaks out of a loop around the construct. Three were older, and `0.9.1249`
-shows each. All three are fixed: a `give` of a handle over a contract that was not recorded as a move (`0.9.1301`),
-a place held outside a call's arguments that was not judged against a write (`0.9.1302`), and a `Simd` lane read
-(`0.9.1261`). By then the operator, index and value-first rules had closed all of the second's shapes but a variant's
-view payload, and the run-time hold trapped the box shapes.
-
-### Found by the fourth and fifth reviews of the move rule, 2026-12-20 (KR-631)
-
-The fourth review (`0.9.1250` with the third's fixes) ran 103 probes on it and on `0.9.1249`. What it found in the rule
-was fixed before the commit: a region that leaves was taken to come back to the use when a loop inside the region broke
-or continued; a consumed receiver that an argument moved on only some paths ran on what the move took; and a call
-through a `BindableFunctionPtr` local was not held against a move of the local. Also fixed there, for one mistake, one
-diagnostic: a receiver moved before its consuming call is no longer also said to be "moved by one of its arguments".
-The fifth review (83 probes on the region rules) found that a move set aside kept only the first place it took, so
-passed out to an enclosing region it forgot a place held again inside that region (two calls holding `x`, one in the
-other's arm, with a `break` to a loop inside the inner call: the inner call read the freed array); fixed before the
-commit too. The one below is older, and `0.9.1249` shows it. Three more shipped: a jump in a loop's header in
-`0.9.1282`, a store whose right side moves its target on some paths in `0.9.1303`, and a `break` in a `match`
-expression unseen by the return rule in `0.9.1304`.
-
-### Found by the reviews of the run-time hold, 2026-12-20 (KR-634..637, KR-639..641, KR-643, KR-650..654)
+### Found by the reviews of the run-time hold, 2026-12-20 (KR-634, KR-636, KR-640, KR-650)
 
 The adversarial review of the run-time hold on a place reached through a `Shared` (`0.9.1253`) ran 98 probes on the build under review and on `0.9.1249`. What
 it found in the hold was fixed before the commit: clang refused a hold an operand that runs only sometimes or a long
@@ -4795,8 +4760,9 @@ found five more in the hold, fixed too: a free function's `ref` argument naming 
 a view a free function makes, were not held; neither were the arms of a `?:` argument or receiver; a call through a
 `fnptr` inside a hold was missed by the park rule; and a place reached through a method of a second object along the
 path was not held. KR-634 is older, and `0.9.1249` shows it, through a window as well as through the hold (its
-twin through a contract shipped in `0.9.1306`); KR-636..637 are older defects outside the hold that the probes met on the way (a fourth, a `ref` virtual slot's
-C type, was fixed in `0.9.1262`). A user operator that writes its operand, which neither the hold nor the static rules
+twin through a contract shipped in `0.9.1306`); KR-636 is an older defect outside the hold that the probes met on the way,
+and three more were fixed: a resource's compound operator that dropped nothing (`0.9.1289`), a `ref` of a handle a call
+returns (`0.9.1267`) and a `ref` virtual slot's C type (`0.9.1262`). A user operator that writes its operand, which neither the hold nor the static rules
 saw, was refused in `0.9.1283`. A third review (210 probes) found six more,
 fixed too: in a method entered clean, a write through `this` while a place reached through a handle to the same object
 was held skipped its check, since the fast body counted only `borrow` windows; a place nine objects down was held in
@@ -4807,9 +4773,9 @@ own compounds, with no hold and their operands unsequenced. A fourth review (161
 three, fixed too: a place or a view a method of a local object hands back from its own argument, a view a view's method
 hands back, a value `match`'s arms and a generic forwarder's view argument were held in nothing; a compound on a member
 of a `@packed` type took the member's misaligned address for the new bitwise and user-operator forms; and a hold span
-turned a clean body's unchecked call into a checked one with no hold emitted, 17% slower in a tight loop. KR-640..641
-(and the forwarder a call's own access missed, since `0.9.1309`) are older, or a refusal, and `0.9.1249` shows each but the `InlineArray` view's refusal (fixed in `0.9.1281`); a fourth, a
-`Simd` compound, was fixed in `0.9.1261`.
+turned a clean body's unchecked call into a checked one with no hold emitted, 17% slower in a tight loop. KR-640 is
+older, and `0.9.1249` shows it; three more were fixed: the forwarder a call's own access missed (`0.9.1309`), an
+`InlineArray` view's refusal (`0.9.1281`) and a `Simd` compound (`0.9.1261`).
 A fifth (176 probes) found three, fixed too: an element of a view (`a.vm()[0] += b.grow()`) and a block arm's `:=` value
 stood in nothing, held or judged, so with one handle or
 none they built and read freed storage, and the new bitwise forms did where C's had run the right side first; and a
@@ -4833,7 +4799,9 @@ holds stopped the walk for the box, so it was held, checked and judged by nothin
 that only a box check spans, and lost a hold's close when the compound's right side held a compound of its own. A box
 replaced while its old object lives on elsewhere traps too, since the check sees the replacement and not what it freed;
 `0.9.1249` built those. A field through an `InlineArray` element that is a handle, older, was fixed in `0.9.1260`. An eighth (241 probes, and the seventh's 229 again) found nothing in the
-hold or the check; KR-652..654 are older (so was a contract argument's call, held since `0.9.1307`), and so is a box replaced by an index, which the run-time hold traps (probed on `0.9.1301`).
+hold or the check. The four older defects it met are fixed: a contract argument's call (`0.9.1307`), `++` on an
+`InlineArray` element (`0.9.1260`), a static method's bare field name (`0.9.1270`) and a collection of handles over a
+contract (`0.9.1311`). A box replaced by an index is older too, and the run-time hold traps it (probed on `0.9.1301`).
 
 <a id="s2-place-other-object"></a>
 
