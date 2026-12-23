@@ -4974,6 +4974,11 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
 
+**A whole gate left running for the next session (2026-12-22, 22:13):** `./dev matrix` at `0.9.1440` (`d9f92c75`) in
+the detached worktree `../kama-gate`, tree-sitter's `node_modules` copied in and emsdk sourced, under `systemd-run
+--user` (unit `kama-gate-1295`), its log `.scratch/gate-0.9.1440.log` on this box, ending `GATE-EXIT <n>`. Read it
+first, record its answer here, and remove the worktree.
+
 **Nothing in the order waits on the maintainer.** Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
 decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-const-audit) 2 and 3 (the call-result defect closes
