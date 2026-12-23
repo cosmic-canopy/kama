@@ -1,0 +1,31 @@
+// KR-532's option (a): a copy of a read-only form that is not a handle's, out of a `const` place, is held `const`, and
+// a read-only handle is held as any value is. Each of these builds: the list of read-only handles copied whole into a
+// `const` local and into a `const` parameter, and built element by element into a writable list, whose elements a
+// by-value `foreach` binds as read-only handles; nothing is written through any of them. Returns 42.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource Leaf {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 sumConst(const DynamicArray<Shared<const Leaf>> xs) {
+    int32 s = 0;
+    foreach (Shared<const Leaf> x in xs) { s = s + x.get(); }
+    return s;
+}
+fn int32 keep(const ref DynamicArray<Shared<Leaf>> ro) {
+    const DynamicArray<Shared<const Leaf>> whole = copy ro;
+    DynamicArray<Shared<const Leaf>> mine = DynamicArray.empty();
+    foreach (Shared<const Leaf> h in ro) { mine.add(item: h); }
+    mine.add(item: ro[0]);
+    return whole[1].get() + sumConst(xs: copy ro) + cast<int32>(mine.length()) * mine[2].get();
+}
+fn uint8 main() {
+    DynamicArray<Shared<Leaf>> d = DynamicArray.empty();
+    d.add(item: new Leaf.make(n: 10));
+    d.add(item: new Leaf.make(n: 4));
+    int32 r = keep(ro: d);       // 4 + 14 + 3 * 10 = 48
+    d[1].bump();                 // the list is still the caller's to write: 5
+    return cast<uint8>(r - d[1].get() - 1);   // 48 - 5 - 1 = 42
+}

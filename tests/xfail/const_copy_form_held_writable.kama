@@ -1,0 +1,34 @@
+// KR-532's option (a): only a handle's read-only form is held writable. A copyable `Sink` shares the consumer it was
+// built over; a copy of it out of a `const` place is typed `Sink<Shared<const Pane>>`, which takes a read-only handle
+// and gives it to that consumer, which writes. Held writable, as it was from point b until this rule, it ran and
+// `p.rank()` answered 2 where the pane was built 1, lent only `const`. Held `const`, `c.send` is not `const` and is
+// refused there instead.
+import { std::memory::Shared };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Taker<T> for resource { const fn void take(T x); }
+type resource Bumper implements Taker<Shared<Pane>> {
+    public ctor make() { }
+    public const fn void take(Shared<Pane> x) { x.raise(); }
+}
+type resource Sink<T> implements Copyable<This>(bare: give) {
+    Shared<Taker<T>> t;
+    public ctor to(Shared<Taker<T>> t) { this.t = t; }
+    public ctor copy(ref Sink<T> source) { return Sink::<T>.to(t: copy source.t); }
+    public fn void send(T x) { this.t.take(x: x); }
+}
+fn void leak(const ref Sink<Shared<Pane>> s, Shared<const Pane> ro) {
+    Sink<Shared<const Pane>> c = copy s;   // REJECT
+    c.send(x: ro);
+}
+fn uint8 main() {
+    Shared<Taker<Shared<Pane>>> b = new Bumper.make();
+    Sink<Shared<Pane>> s = Sink::<Shared<Pane>>.to(t: b);
+    Shared<Pane> p = new Pane.make(order: 1);
+    leak(s: s, ro: p);
+    return cast<uint8>(p.rank());
+}

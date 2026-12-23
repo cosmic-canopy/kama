@@ -4988,10 +4988,32 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   grammar pin set again each time. `0.9.1436` builds under origin's new `-Werror` rule.
 - **The instruments on the replayed head,** before the fix: the matrix 1,259 cells, the generator 19,075 chains and
   438 minimal findings, as at session 17's close.
+- **Increment 3's commit 1, option (a) (`0.9.1438`).** Only a handle's read-only form is held writable: a copy of any
+  other out of a `const` place is held `const` (`checkConstCopy`), and a by-value `foreach` binds a read-only handle
+  as R6 types it (`checkConstForeachCopy`). The prototype's arm reported beside typing wherever the destination was the
+  plain type, not only at the boxed return: at a local, an argument, an assignment and a generic enum's payload, each
+  a second error at typing's position, which `DIAGNOSTIC_LINES` cannot see. So a destination carries its C type
+  (`ConstCopyDest::type`, set at each site from what it already holds; a payload's from its field, a generic enum's
+  case in the instance its destination picks, `variantPayloadCType`), and (a) stands down where the destination is
+  the plain type, whose widening typing refuses and names. The bind site, which refuses every read-only form itself,
+  no longer hands it to the copy rule as well. SPEC says it.
+  - **Closed:** `x2` (`pointh.copy.taker`, and the generator's `*.tsend` line): run on the head before, it wrote the
+    pane (exit 2). The generator: 564 chains change the object where 1,401 did, 395 minimal findings where 438 were.
+  - **Cost, as ruled:** `y1` (`pointh.copy.list`) is refused, listed `right:`; `const_generic_form_ok` holds a map's
+    `Optional<Shared<const Pane>>` `const`. Accepted now: `pointh.copy.list.each`, the list built element by element.
+    `u4` stays refused until commit 2, its first error now the plain twin's.
+  - **Tests:** `xfail/const_copy_form_held_writable` (the sink, run: exit 2 on the head before), `xfail/
+    const_copy_form_plain_dest` (five sites, one report each; its `.msg` pins the count), `const_copy_form_held_const`
+    (refused on the head before at its two `foreach`es).
+  - **Measured against the head before:** `kama check` over every fixture answers the same but
+    `const_generic_form_ok` (respelled) and the new ones; the corpus C is byte-identical; the twelve packages answer
+    byte for byte the same (graphics' 21 and tls' 14 errors are there on `0.9.1422` too); the native suite passed
+    4,307, none failing; the matrix 1,267 cells.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increments 1 and 2 (`0.9.1421` to
-`0.9.1436`), and the fix for a derived type's writes to its base's `const` field (`0.9.1437`). The last full gate ran at increment 2's head on 2026-12-22, green: native 4,259, the sanitizers 4,260,
+`0.9.1436`), the fix for a derived type's writes to its base's `const` field (`0.9.1437`), and increment 3's
+commit 1, option (a) (`0.9.1438`). The last full gate ran at increment 2's head on 2026-12-22, green: native 4,259, the sanitizers 4,260,
 wasm 4,111, and 138 guards, with none failing (2 h 00 min; `check-treesitter` parsed 4,761 files). macOS and Windows
 were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
@@ -5097,7 +5119,7 @@ waiting programs, its whole gate green.
 - **The commits, in order,** each green alone, its version one past origin's at its fetch:
   1. *Option (a).* Its two arms, its message, one report where typing refuses. Closes `x2` (`pointh.copy.taker` and the
      `*.tsend` line); `y1` is listed `right:` and `const_generic_form_ok` respelled; `pointh.copy.list.each` and `u4`'s
-     first error go.
+     first error go. **Built** (`0.9.1438`, *Done in an eighteenth session*).
   2. *Point h's two walks:* the rest of the mechanism with items 1 to 3. Closes `g1` and `nf1` to `nf3` (their cells and
      the `*.gconstref.*` line), `s2`, and KR-551's and KR-578's generic forms (`sink.return.constfield.generic`,
      `*.pin.mutref.*`, `*.rawfirst.*`), whose rows become held deletions; accepts `u4` and `n3`

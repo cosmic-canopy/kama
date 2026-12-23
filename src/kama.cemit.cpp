@@ -8330,7 +8330,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         if (v->token == EQ) rejectConstPtrWiden(lvalueCType(v->unaryExpression), v->expression, "this assignment", v->line);
         if (v->token == EQ && _storeChecked != v) {   // KR-531, for a store the statement path did not judge
             ConstCopyDest cd;
-            cd.what = "`" + unparseExpr(v->unaryExpression) + "`";
+            cd.what = "`" + unparseExpr(v->unaryExpression) + "`"; cd.type = lvalueCType(v->unaryExpression);
             cd.remedy = "keep it in a `const` local, or take the place it is read through mutably";
             checkConstCopy(v->expression, cd, v->line);
         }
@@ -14507,7 +14507,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     noteHandoffValue(v);
                     const std::string vn = d->name && d->name->value ? *d->name->value : std::string("x");
                     ConstCopyDest cd;   // KR-531
-                    cd.what = "the local `" + vn + "`"; cd.accepted = isConstDecl;
+                    cd.what = "the local `" + vn + "`"; cd.accepted = isConstDecl; cd.type = cType(declType);
                     cd.remedy = "declare it `const " + (declType ? kamaTypeText(declType) : std::string("T")) + " " + vn + "`";
                     // A contract local over a place borrows it, which the declaration judges below (KR-534).
                     std::vector<SharedExpression> borrowed;
@@ -15366,7 +15366,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (retExpr && !_returnIsPlace) {   // KR-531: a `const fn` hands back what it reads through `this`; its caller judges that
             ConstCopyDest cd;
             // An operator's caller holds its result as it holds any value, never as `const` (KR-579): no exemption.
-            cd.what = "this `return`"; cd.constFnReturn = _constLocals.count("this") != 0 && !_operatorReadsThisBody;
+            cd.what = "this `return`"; cd.constFnReturn = _constLocals.count("this") != 0 && !_operatorReadsThisBody; cd.type = _currentReturnCType;
             cd.remedy = cd.constFnReturn
                 ? (_resultSpelledHandle
                    ? "a `const fn` hands back what its return type says, and a handle read through `this` is read-only: "
@@ -16205,7 +16205,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             if (auto* h = nodeCast<HandoffNode*>(rhs.get())) rhs = h->value;   // judge on the value
             noteHandoffValue(rhs);   // a store consumes its value
             ConstCopyDest cd;   // KR-531: a field, an element or a local that is not `const`
-            cd.what = "`" + unparseExpr(as->unaryExpression) + "`";
+            cd.what = "`" + unparseExpr(as->unaryExpression) + "`"; cd.type = typeOfExpr(as->unaryExpression);
             cd.remedy = "keep it in a `const` local, or take the place it is read through mutably";
             checkConstCopy(rhs, cd, n->line);
             rejectValueKindMismatch(typeOfExpr(as->unaryExpression), rhs, "an assignment", n->line);
@@ -42432,7 +42432,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // KR-531: a by-value parameter keeps what it is handed; a `const` one keeps it read-only.
         if (!p.byRef && !p.isOut && !p.className.empty() && !isInterface(p.className) && !_genericContracts.count(p.className)) {
             ConstCopyDest cd;
-            cd.what = "the " + argWord(p.name); cd.accepted = p.isConst;
+            cd.what = "the " + argWord(p.name); cd.accepted = p.isConst; cd.type = p.className;
             cd.remedy = "declare the " + paramWord(p.name) + " `const`, or take the place it is read through mutably";
             checkConstCopy(argExpr, cd, srcLine);
         }
@@ -42443,7 +42443,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             contractBorrowPlaces(argExpr, borrowed);
             if (borrowed.empty()) {
                 ConstCopyDest cd;
-                cd.what = "the " + argWord(p.name); cd.accepted = p.isConst;
+                cd.what = "the " + argWord(p.name); cd.accepted = p.isConst; cd.type = p.className;
                 cd.remedy = "declare the " + paramWord(p.name) + " `const`";
                 checkConstCopy(argExpr, cd, srcLine);
             }
@@ -48548,11 +48548,12 @@ void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
 }
 
 // `Union::Variant(args)` — a construction, whose payloads are the hand-offs, not a call.
-bool CEmitter::isVariantConstruction(InvocationNode* inv)
+// The case `inv` constructs (`Oops::Held(…)`), and in `owner` the enum it is a case of; null when it constructs none.
+const VariantCase* CEmitter::variantCaseOf(InvocationNode* inv, ClassInfo** owner)
 {
-    if (!inv || !inv->identifier || !inv->identifier->value) return false;
+    if (!inv || !inv->identifier || !inv->identifier->value) return nullptr;
     SharedStringList qual = inv->identifier->qualifier;
-    if (!qual || qual->empty()) return false;
+    if (!qual || qual->empty()) return nullptr;
     auto tq = std::make_shared<StringList>();
     for (size_t i = 0; i + 1 < qual->size(); ++i) tq->push_back((*qual)[i]);
     const std::string q = resolveUserName(*qual->back(), tq);
@@ -48561,8 +48562,28 @@ bool CEmitter::isVariantConstruction(InvocationNode* inv)
         auto g = _genericTypes.find(q);
         if (g != _genericTypes.end() && g->second.isVariant) vt = &g->second;
     }
-    if (vt) for (auto& v : vt->variants) if (v.name == *inv->identifier->value) return true;
-    return false;
+    if (vt) for (auto& v : vt->variants) if (v.name == *inv->identifier->value) { if (owner) *owner = vt; return &v; }
+    return nullptr;
+}
+bool CEmitter::isVariantConstruction(InvocationNode* inv) { return variantCaseOf(inv) != nullptr; }
+
+// The C type of the payload `field` that `inv` constructs, typed as the payload site types it: a generic enum's case
+// in the instance its destination `dstC` names, as the destination picks it (`_variantTargetType`). "" when unknown.
+std::string CEmitter::variantPayloadCType(InvocationNode* inv, const std::string& field, const std::string& dstC)
+{
+    ClassInfo* owner = nullptr;
+    const VariantCase* vc = variantCaseOf(inv, &owner);
+    if (!vc || !owner) return "";
+    auto inst = _genericTypeInstOf.find(dstC);
+    if (_genericTypes.count(owner->name) && inst != _genericTypeInstOf.end() && inst->second == owner->name
+        && _classes.count(dstC)) {
+        owner = &_classes[dstC];
+        vc = nullptr;
+        for (auto& v : owner->variants) if (v.name == *inv->identifier->value) vc = &v;
+        if (!vc) return "";
+    }
+    for (auto& f : vc->payload) if (f.name == field) return fieldCType(owner->name, f);
+    return "";
 }
 
 // One hand-off of `v` into `d`. A ternary hands off each arm, a variant construction each payload (the payload site
@@ -48582,7 +48603,9 @@ void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int li
                 SharedExpression pv = a->expression;
                 if (auto* h = dynamic_cast<HandoffNode*>(pv.get())) pv = h->value;
                 _constCopyJudged.insert(pv.get());
-                checkConstCopy(pv, d, line);
+                ConstCopyDest pd = d;   // held where the whole value goes, typed by its own payload field
+                pd.type = a->name && a->name->value ? variantPayloadCType(inv, *a->name->value, d.type) : std::string();
+                checkConstCopy(pv, pd, line);
             }
             return;
         }
@@ -48594,13 +48617,24 @@ void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int li
     // R6 (KR-532's step 2): a handle R3 typed read-only is checked as types are wherever it goes. What is left to this
     // rule is what R3 does not type: a value whose type has no read-only form (a `Wrap` holding a `Shared`), a handle
     // held inside another value, and, until point h, a value of the generic body's own type parameter.
-    if (_constInstOf.count(exprClass(v))) return;
+    //
+    // Option (a) (KR-532's decision 2): only a HANDLE's read-only form is held writable. A copy of any other type's
+    // read-only form out of a `const` place (`Sink<Shared<const Pane>>`, `DynamicArray<Shared<const Pane>>`) is held
+    // only `const`: the type may hold something that takes what it holds, as a sink sharing a consumer that writes
+    // takes the read-only handles it is given. Where the destination is the plain type, typing refuses the widening and
+    // says so, so this rule says nothing there.
+    const std::string vcls = exprClass(v);
+    const bool form = _constInstOf.count(vcls) != 0;
+    if (form && (handleInstance(vcls) || (!d.type.empty() && d.type != vcls && allConst(d.type) == vcls))) return;
     bool viaThis = false, viaOther = false;
     constSources(v, viaThis, viaOther);
     if (!viaThis && !viaOther) return;
     if (d.accepted) return;
     std::set<std::string> seen;
-    const std::string reason = regionInputReason(typeOfExpr(v), unparseExpr(v), seen, /*definite=*/true);
+    const std::string reason = form
+        ? "a copy of " + aOrAn(demangleForDisplay(vcls)) + " out of a `const` place is held only `const`: only a handle's "
+          "read-only form is held writable, and this type may hold something that takes what it holds"
+        : regionInputReason(typeOfExpr(v), unparseExpr(v), seen, /*definite=*/true);
     if (reason.empty()) return;
     // A `const fn` hands back what it reads through `this`, and its caller holds the result as `const` as the receiver
     // it called it on — judged by the result's TYPE, so only where that type shows the handle. Boxed into an
@@ -48638,6 +48672,7 @@ void CEmitter::checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy,
 {
     if (!fe || fe->isRef || _probingTemplate || !constDerived(fe->expression)) return;
     if (constOnlyViaCopySource(fe->expression)) return;   // a copy constructor copies its source's handles (KR-677)
+    if (_constInstOf.count(elemTy) && handleInstance(elemTy)) return;   // a read-only handle, typed so (R6)
     const std::string nm = (fe->name && fe->name->value) ? *fe->name->value : "x";
     // KR-532's R3: a typed raw pointer read through a `const` place is the read-only pointer, so its copy binds `const`,
     // as a `match` over such a subject does; the deep write rule and R3 then judge what is done with it.
@@ -51919,7 +51954,7 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
                      "`BindableFunctionPtr` keeps the object it binds and calls through it, so the handle stays read-only "
                      "only on a `const fnptr` signature, to which only a `const fn` binds. Bind it onto one, or take the "
                      "writable handle where the object is held mutably").c_str(), ln);
-    {
+    else {
         ConstCopyDest cd;
         cd.what = "the `BindableFunctionPtr` that binds it"; cd.accepted = _sigs.at(sigCName).isConst;
         cd.remedy = "bind it onto a `const fnptr` signature, to which only a `const fn` binds";
@@ -52196,6 +52231,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
         ConstCopyDest cd;
         if (dd != _constCopyDeferred.end()) cd = dd->second;
         else { cd.what = "a `match` arm"; cd.remedy = "bind the `match`'s value to a `const` local"; }
+        cd.type = dstCType;
         checkConstCopy(v, cd, line);
         // A `match` is typed by where its value goes, so each arm is a value going there: a read-only pointer arm of a
         // writable `match` passed `kama check` through 0.9.1425, whatever arm came first.
@@ -54134,7 +54170,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
             // temporary (a receiver, a discarded value) keeps the payload where nothing holds it `const`.
             if (!_constCopyJudged.count(argExpr.get())) {
                 ConstCopyDest cd;
-                cd.what = "the payload `" + f.name + "`";
+                cd.what = "the payload `" + f.name + "`"; cd.type = fcls;
                 cd.remedy = "hand the whole value to a `const` local or parameter, or take the place it is read through mutably";
                 checkConstCopy(argExpr, cd, srcLine);
             }

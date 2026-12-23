@@ -1,0 +1,26 @@
+// A copy of a read-only form out of a `const` place into a destination of the PLAIN type is one mistake, and typing
+// says it: the plain type would hand out writable handles. Option (a) (KR-532: only a handle's read-only form is held
+// writable) judges only where typing accepts the form, so each of these five sites reports once; its prototype
+// reported a second error beside typing's at each.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn int32 bump() { this.n = this.n + 1; return this.n; }
+}
+type enum Held { Of(DynamicArray<Shared<Leaf>> items), Empty; }
+fn void takePlain(DynamicArray<Shared<Leaf>> x) { }
+fn void go(const ref DynamicArray<Shared<Leaf>> ro) {
+    DynamicArray<Shared<Leaf>> a = copy ro;                                  // REJECT: a local
+    takePlain(x: copy ro);                                                   // REJECT: an argument
+    DynamicArray<Shared<Leaf>> b = DynamicArray.empty();
+    b = copy ro;                                                             // REJECT: an assignment
+    Optional<DynamicArray<Shared<Leaf>>> o = Optional::Some(value: copy ro); // REJECT: a generic enum's payload
+    Held h = Held::Of(items: copy ro);                                       // REJECT: a payload
+}
+fn uint8 main() {
+    DynamicArray<Shared<Leaf>> d = DynamicArray.empty();
+    d.add(item: new Leaf.make());
+    go(ro: d);
+    return 0;
+}

@@ -22,9 +22,10 @@ fn int32 both(const ref DynamicArray<Shared<Pane>> xs) { return sumRo(xs: xs) + 
 fn int32 back(const ref DynamicArray<Shared<const Pane>> ys) { return sumPlain(xs: ys); }
 // an element read through `const` is a read-only handle, kept as one
 fn int32 first(const ref DynamicArray<Shared<Pane>> xs) { Shared<const Pane> p = copy xs[0]; return p.rank(); }
-// a map's value read through `const` is `Optional<Shared<const Pane>>`
+// a map's value read through `const` is `Optional<Shared<const Pane>>`, a copy held `const` (only a handle's
+// read-only form is held writable: KR-532's option (a))
 fn int32 look(const ref Map<int32, Shared<Pane>> m) {
-    Optional<Shared<const Pane>> o = m.get(key: 1);
+    const Optional<Shared<const Pane>> o = m.get(key: 1);
     return match (o) { case Some(value: p): p.rank(); case None: -1; };
 }
 // a generic holder's `T` read through `const` is the read-only form's: here a `Weak<const Pane>`

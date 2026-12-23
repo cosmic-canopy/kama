@@ -4898,6 +4898,12 @@ private:
     std::string allConst(const std::string& cls) const { auto f = _constFormOf.find(cls); return f == _constFormOf.end() ? cls : f->second; }
     std::string constFormIfReadOnly(const std::string& cls, SharedExpression e);
     bool isOwnTypeParamValue(const std::string& cls) const;
+    // A handle's instance (`Shared<…>`, `Weak<…>`, `Owned<…>`, `HeapOwner<…>`, read-only forms too): its template marks a
+    // parameter `@handleFor`.
+    bool handleInstance(const std::string& cls) const {
+        auto g = _genericTypeInstOf.find(cls);
+        return g != _genericTypeInstOf.end() && _handleParams.count(g->second);
+    }
     std::string readOnlyFormText(const std::string& cls);
     // R4 (KR-532's step 2): a `const fn` hands back what its return type says. Where that is a handle written out (not a
     // bare type parameter), the `return` is checked as types are and no caller judges the result.
@@ -6509,11 +6515,14 @@ private:
         std::string remedy;             // what to write instead
         bool accepted = false;          // a `const` local or parameter: the copy stays read-only there
         bool constFnReturn = false;     // the `return` of a `const fn`: a value read only through `this` is the caller's to judge
+        std::string type;               // the destination's C type, where it is known: typing judges the value against it
     };
     void        constSources(SharedExpression e, bool& viaThis, bool& viaOther);
     bool        constDerived(SharedExpression e) { bool t = false, o = false; constSources(e, t, o); return t || o; }
     bool        constOnlyViaCopySource(SharedExpression e);   // read-only through a copy ctor's source alone (KR-677)
     bool        isVariantConstruction(InvocationNode* inv);
+    const VariantCase* variantCaseOf(InvocationNode* inv, ClassInfo** owner = nullptr);
+    std::string variantPayloadCType(InvocationNode* inv, const std::string& field, const std::string& dstC);
     void        checkConstCopy(SharedExpression v, const ConstCopyDest& d, int line);
     void        checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy, int line);
     std::set<const ASTNode*>                 _constCopyJudged;      // a variant payload the hand-off around it judged

@@ -19,10 +19,8 @@ userhandle.field accepted KR-543
 # KR-551: a generic's `const fn` hands back a copy of the `T` its object holds in a `const` field (point h)
 sink.return.constfield.generic accepted KR-551
 # KR-532: what increment 3 (point h as ruled) closes, found mapping it (2026-12-22): the held arc's own writes, not
-#   origin's. A copy of a generic type's read-only form out of a `const` place held writable (R6 skips every form);
-#   a generic body's own `T` or `S` kept plain (the ordering constraint), in a generic function and where the instance
-#   has no read-only form
-pointh.copy.taker accepted KR-532 R6 skips every read-only form, so `Sink<Shared<const Leaf>> c = copy s` out of a `const ref` sink is writable and hands a read-only handle to a consumer that writes (`x2`; option (a) skips a handle's form alone)
+#   origin's. A generic body's own `T` or `S` kept plain (the ordering constraint), in a generic function and where the
+#   instance has no read-only form
 pointh.bound.constref accepted KR-532 a generic function lent its own `S` `const ref` reads `S` plain (the own-`T` exemption), and the copy rule does not judge a call made on a result (`g1`)
 pointh.noform.body accepted KR-532 a `const fn` of an instance with no read-only form (its bound fails for the form's arguments) reads its own `S` plain and writes through what `S`'s `const fn` hands back (`nf1`)
 pointh.noform.result accepted KR-532 the same at the caller: a `const fn`'s `S` result through a `const ref`, with no form to type it, is plain (`nf2`)
@@ -60,11 +58,11 @@ return.const refused right: `const` is not written here today (a parse error)
 module.const refused right: `const` is not written here today (a parse error)
 foreach.constvalue refused right: `const` is not written here today (a parse error)
 match.constbinding refused right: `const` is not written here today (a parse error)
+pointh.copy.list refused right: option (a) as ruled (`y1`): a copy of a list of read-only handles out of a `const` place is held only `const`, since a type that is not a handle may hold something that takes what it holds; the list built element by element (`pointh.copy.list.each`) is accepted
 
-# KR-532: what point h accepts, refused today: a by-value `foreach` out of a `const` place into a read-only handle,
-#   which the copy rule calls writable (its `foreach` arm lacks R6's)
-pointh.functor.written refused KR-532 SPEC's lent functor with `T` written `Shared<const Leaf>` (`u4`): `foreach (T x in xs)` is called a writable copy, and its plain twin is checked too
-pointh.copy.list.each refused KR-532 the element-by-element spelling of `y1`, `foreach (Shared<const Leaf> h in ro)`: the same `foreach` arm
+# KR-532: what point h accepts, refused today: a body's own `T` checked plain, in the plain twin of an instance made
+#   over a read-only form
+pointh.functor.written refused KR-532 SPEC's lent functor with `T` written `Shared<const Leaf>` (`u4`): the plain twin checks `foreach (T x in xs)` with `T` plain, a writable copy out of a `const` place
 # KR-532: after point h, `genbody.newlist.read` stays refused by design and moves to `right:`: it borrows each
 #   element `const ref` and copies it on, which a caller holding the bag mutably may not have back writable (Javari's
 #   `romaybe`); `genbody.newlist.byvalue.read` is accepted then.

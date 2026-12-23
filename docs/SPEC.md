@@ -7545,10 +7545,14 @@ handle so, and takes it: `const Shared<Leaf> mine = this.leaf;`.
 `Optional<Shared<const Leaf>>`. So what comes out of it is read-only: an element, a by-value `foreach` binding, an
 iterator's `next()`, a window and what it lends, `Map.get()`, a generic holder's `const fn T get()`. It is kept as that
 type, and a destination that wants the plain one is refused: `DynamicArray<Shared<Leaf>> mine = copy xs;` from a `const <!-- xfail: const_generic_form_launder, const_copy_foreach -->
-ref` list. A `const` binding of the plain type reads it so, and takes it: a `const ref DynamicArray<Shared<Leaf>>`
-parameter takes a list of read-only handles, and a `foreach (const ref …)` binds either. What a read-only handle points at
-is read through it, so `Shared<const Box<Shared<Leaf>>>` reaches a `Box<Shared<const Leaf>>`. A type whose bounds its
-read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) has none. An `Owned` has none, since it never leaves
+ref` list. Only a handle's read-only form is held writable: a copy of any other out of a `const` place is held `const`, <!-- xfail: const_copy_form_held_writable -->
+in a `const` local or by-value parameter, since the type may hold something that takes what it holds, as a copyable
+sink that shares a consumer that writes takes each read-only handle given to it. A list of read-only handles built <!-- test: const_copy_form_held_const -->
+element by element is the program's own, and writable. A `const` binding of the plain type reads it so, and takes
+it: a `const ref DynamicArray<Shared<Leaf>>` parameter takes a list of read-only handles, and a `foreach (const ref …)`
+binds either. What a read-only handle points at is read through it, so `Shared<const Box<Shared<Leaf>>>` reaches a
+`Box<Shared<const Leaf>>`. A type whose bounds its read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`)
+has none. An `Owned` has none, since it never leaves
 a `const` place, so what a call through a `const` one reaches is read through that place: a generic's `const fn` called <!-- xfail: const_owned_reach -->
 through a `const Owned<Box<Shared<Leaf>>>` hands back a `Shared<const Leaf>`. A generic contract over handles has one as <!-- test: const_owned_read -->
 well: borrowed `const ref`, held `const`, or reached through a read-only handle, a `Source<Shared<Leaf>>` is a
