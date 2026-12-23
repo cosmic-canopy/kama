@@ -1818,7 +1818,10 @@ reaches its pointee's `const fn`s, and a type implementing only `Deref<T>` forwa
 write or a non-const call through it. Resolution is recursive, so deref chains. Both places root at <!-- xfail: deref_readonly_call, deref_readonly_write -->
 `this`, so they are bound by the same second-class-borrow rules as `ref T operator[]` (no lifetimes
 needed). This is how a smart pointer is written as an ordinary `resource` (RAII + move-only come free)
-rather than a compiler intrinsic; `Owned`/`Shared` implement both halves.
+rather than a compiler intrinsic; `Owned`/`Shared` implement both halves. A field of the wrapper that the <!-- test: handle_pointee_field_name -->
+site may not name is not found there: `s.c` on a `Shared<Inner>` is `Inner`'s `c`, though `Shared` keeps a
+private `c` of its own, which its own methods still reach. Where the pointee has no field of the name, the
+wrapper's is refused as private, as Rust's field lookup does. <!-- xfail: handle_private_field -->
 
 ```kama
 type value Point { public int32 x; public int32 y; public const fn int32 sum() { return this.x + this.y; }

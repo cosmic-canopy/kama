@@ -1,0 +1,9 @@
+// A handle's own private field stays private where the object it holds has no field of that name (KR-614): a lookup
+// steps past a field the site may not name only to a field further on, as rustc's does (tests/handle_pointee_field_name).
+import { std::memory::Shared };
+type value Cell { public int32 n; public ctor make() { this.n = 42; } }
+fn uint8 main() {
+    Shared<Cell> s = new Cell.make();
+    GlobalAllocator a = s.alloc;   // ERROR: `Cell` has no `alloc`, and `Shared`'s is private
+    return cast<uint8>(s.n);
+}

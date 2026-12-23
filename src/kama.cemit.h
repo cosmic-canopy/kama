@@ -4625,6 +4625,7 @@ private:
     std::string ptrLocalElemType(SharedExpression e);  // if `e` is `buf[i]` on a local/param/static UnsafePtr<T>, the element C-type; else "" (never a store's class)
     std::string exprClass(SharedExpression e);          // class name of expr, "" if unknown/primitive
     std::string memberFieldClass(std::string recv, MemberAccessNode* ma);   // the class of field `ma` off a `recv` receiver (auto-deref), ""
+    bool fieldOnWrapper(const std::string& cls, const std::string& field);   // a handle's own field here, not its pointee's (KR-614)
     std::string receiverClass(SharedExpression e);      // exprClass, widened for a place reached THROUGH a raw element — see the definition
     std::string callReceiverClass(SharedExpression e);  // the class a method call's receiver names: emitMethodCall's rule, and callReturnTypeRaw's
     std::string conformanceReturnType(const std::string& implTy, const std::string& contract, const std::string& member);  // a contract-first member's declared return

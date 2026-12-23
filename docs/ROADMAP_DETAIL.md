@@ -4228,14 +4228,6 @@ a type whose `public ref int32 operator[](isize i)` matches it is refused as not
 operator[]` does not parse. So a generic over "something indexable" cannot be written with the operator. Probe `d17`.
 **Size:** S.
 
-<a id="s2-pointee-field-shadowed"></a>
-
-#### A pointee field named like a handle's private field is unreachable (KR-614)
-
-`s.c` on a `Shared<Inner>` whose `Inner` declares `c` resolves to `Shared`'s own private `UnsafePtr<Ctrl> c` and is
-refused as private, so `Inner`'s `c` is reachable only by renaming it. Privacy holds, so nothing leaks; the lookup should
-skip a member the site may not name before it stops. Probes `z01`, `z03`. **Size:** S.
-
 <a id="s2-operator-diagnostics"></a>
 
 #### An operator's diagnostics name it wrong, and two `operator[]`s cannot differ by index type (KR-615)
@@ -4804,6 +4796,25 @@ Both refused on `0.9.1249` and `0.9.1253` (probes `c3_33` of the run-time hold's
 the same program over a class, `DynamicArray<Shared<HS>>`, builds. The first message is wrong on its face: the store
 puts a value into the element and takes none out. `foreach (ref Shared<Src> s in scs)` builds (`c3_34`). An `InlineArray`
 literal of `give`n contract handles is refused the same way. **Size:** S.
+
+<a id="s2-pointee-method-shadowed"></a>
+
+### A wrapper's private method hides its pointee's method of the same name (KR-663)
+
+```kama fragment
+type value Counter { public int32 n; public const fn int32 peek() { return this.n; } … }
+type resource Box<T> implements Deref<T>, DerefMut<T>, HeapOwner<T> { UnsafePtr<T> p; fn int32 peek() { return 0; } … }
+Box<Counter> c = new Counter.make(start: 42);
+c.peek();   // "'peek' is private in 'Box<Counter>'"
+```
+
+The method half of what `0.9.1269` fixed for fields (probe `m_private_method`). A field the site may not name is now
+skipped for the pointee's (`fieldOnWrapper`), as rustc's field lookup does; a method is still looked up on the wrapper
+first, and a private one stops the lookup there. rustc's method probe steps past an inaccessible candidate the same
+way, and reports it as private only when nothing further matches. `Owned` and `Shared` have no private methods, so std
+is unaffected; a user's `Deref` wrapper is. The sites that look a method up on the wrapper before its pointee are
+`callReturnTypeRaw`, `forwardedReturnNode`, `emitDispatch`, `emitMethodCall` and `placeMethodOf`'s `Deref` chain.
+**Size:** S.
 
 <a id="s2-derived-ctor-base-const"></a>
 

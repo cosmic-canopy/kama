@@ -21381,7 +21381,7 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
         if (rc.empty() || !_classes.count(rc)) return nullptr;
         // A field reached through a box (`sp.held`, `sp` a `Shared<Part>` or any `Deref<T>`) is its object's, as
         // emission reads it.
-        if (!findFieldOwner(&_classes[rc], *ma->identifier->value)) {
+        if (!fieldOnWrapper(rc, *ma->identifier->value)) {   // a handle's own field, where it may be named (KR-614)
             const std::string dt = isSmartPtrClass(rc) ? _classes[rc].collElemClass : derefTarget(rc);
             if (dt.empty() || !_classes.count(dt)) return nullptr;
             rc = dt;
@@ -39173,7 +39173,7 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
         // read-only place — whenever the type has no `derefMut()` or the receiver is const.
         if (ma->identifier && ma->identifier->value) {
             std::string cls = exprClass(ma->expression);
-            if (!cls.empty() && _classes.count(cls) && !findFieldOwner(&_classes[cls], *ma->identifier->value)
+            if (!cls.empty() && _classes.count(cls) && !fieldOnWrapper(cls, *ma->identifier->value)
                 && !derefTarget(cls).empty()) {
                 bool ro = false;
                 if (derefAccessor(cls, ma->expression, &ro) && ro) return true;
@@ -39361,7 +39361,7 @@ bool CEmitter::placeCanMove(SharedExpression target, std::vector<std::vector<std
         if (!ma || !ma->expression) break;
         const std::string cls = exprClass(ma->expression);
         if (ma->identifier && ma->identifier->value && !cls.empty() && _classes.count(cls)
-            && !findFieldOwner(&_classes[cls], *ma->identifier->value) && !derefTarget(cls).empty()) { bx = ma->expression; break; }
+            && !fieldOnWrapper(cls, *ma->identifier->value) && !derefTarget(cls).empty()) { bx = ma->expression; break; }
         n = ma->expression.get();
     }
     if (handsPointee) bx = target;
@@ -55954,8 +55954,7 @@ std::string CEmitter::lvalueCType(SharedExpression e)
         // while the parameter, correctly, answered the box's own `GlobalAllocator`. `typeOfExpr`
         // consults this resolver FIRST, which is how a wrong answer here blinded the class-identity rule
         // to every generic body until it was found.
-        bool memberOnWrapper = !recv.empty() && ma->identifier && ma->identifier->value
-                            && _classes.count(recv) && findFieldOwner(&_classes[recv], *ma->identifier->value);
+        bool memberOnWrapper = ma->identifier && ma->identifier->value && fieldOnWrapper(recv, *ma->identifier->value);
         if (!memberOnWrapper) {
             if (isSmartPtrClass(recv)) recv = _classes[recv].collElemClass;
             else { std::string dt = derefTarget(recv); if (!dt.empty()) recv = dt; }
@@ -56819,15 +56818,34 @@ bool CEmitter::rejectDotOnTypeRead(MemberAccessNode* ma, IdentifierNode* head, c
     return true;
 }
 
+// Is `field` a field of `cls` itself at this site, or one of the object a handle `cls` holds (a smart pointer, or a
+// `Deref<T>` type such as `Shared`)? The handle's own field, where this site may name it: `this.alloc` inside
+// `Owned<T, A>` is the box's allocator. Where it may not, and the object has a field of that name, the name is the
+// object's: `s.c` on a `Shared<Inner>` whose `Inner` declares `c` named `Shared`'s private `UnsafePtr<Ctrl> c` and was
+// refused as private through 0.9.1268, and `o.p` on an `Owned<V>` was typed as the box's pointer, so `Inner`'s `c`
+// could be reached only by renaming it (KR-614). rustc's field lookup steps past an inaccessible field to the next
+// autoderef target the same way, and reports the field private only when nothing further has the name — as here.
+bool CEmitter::fieldOnWrapper(const std::string& cls, const std::string& field)
+{
+    auto c = _classes.find(cls);
+    ClassInfo* owner = c == _classes.end() ? nullptr : findFieldOwner(&c->second, field);
+    if (!owner) return false;
+    const std::string dt = isSmartPtrClass(cls) ? c->second.collElemClass : derefTarget(cls);
+    auto t = _classes.find(dt);
+    if (dt.empty() || t == _classes.end() || !findFieldOwner(&t->second, field)) return true;
+    for (const FieldInfo& f : owner->fields)
+        if (f.name == field) return accessAllowed(owner, f.visibility, field);
+    return true;
+}
+
 // The class of field `ma` read off a receiver of class `recv`, or "". Shared by exprClass and receiverClass,
 // which differ only in how they type the RECEIVER.
 std::string CEmitter::memberFieldClass(std::string recv, MemberAccessNode* ma)
 {
     // Auto-deref a smart-pointer / `Deref<T>` receiver to its pointee T — but ONLY when the member is
-    // not a field of the wrapper itself. A smart pointer's OWN field (e.g. `Owned<T,A>.alloc`, accessed
-    // as `this.alloc` inside its dtor) must resolve on the wrapper, not be forwarded to the pointee.
-    bool memberOnWrapper = !recv.empty() && ma->identifier && ma->identifier->value
-                        && _classes.count(recv) && findFieldOwner(&_classes[recv], *ma->identifier->value);
+    // a field of the wrapper itself here (fieldOnWrapper). A smart pointer's OWN field (e.g. `Owned<T,A>.alloc`,
+    // accessed as `this.alloc` inside its dtor) must resolve on the wrapper, not be forwarded to the pointee.
+    bool memberOnWrapper = ma->identifier && ma->identifier->value && fieldOnWrapper(recv, *ma->identifier->value);
     if (!memberOnWrapper) {
         if (isSmartPtrClass(recv)) recv = _classes[recv].collElemClass;   // auto-deref: look up on T
         else { std::string dt = derefTarget(recv); if (!dt.empty()) recv = dt; }   // user Deref<T> auto-deref
@@ -56980,11 +56998,11 @@ std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
     // which is the kama-owned default; an extern type always resolves, so a miss here is a clang error.
     ClassInfo* fieldOwner = nullptr;
     if (!cls.empty() && _classes.count(cls)) {
-        ClassInfo* owner = findFieldOwner(&_classes[cls], field);
+        ClassInfo* owner = fieldOnWrapper(cls, field) ? findFieldOwner(&_classes[cls], field) : nullptr;   // KR-614
         if (owner) { basePath = basePathTo(&_classes[cls], owner); checkFieldAccess(owner, field, ma->line);
                      recordFieldRef(owner, field, ma->identifier.get()); fieldOwner = owner; }
         else {
-            // the field is NOT on the wrapper itself — auto-deref via a `Deref<T>` contract to the
+            // the field is NOT on the wrapper itself, here — auto-deref via a `Deref<T>` contract to the
             // pointee: `w.field` -> `Cls__deref(&(w))->[base]field` (a T*). (Only when not on `cls`.)
             std::string dtgt = derefTarget(cls);
             ClassInfo* fo = dtgt.empty() || !_classes.count(dtgt) ? nullptr : findFieldOwner(&_classes[dtgt], field);
@@ -59084,7 +59102,8 @@ std::string CEmitter::receiverScalarCType(SharedExpression e)
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
         std::string recv = exprClass(ma->expression);
         if (!recv.empty() && ma->identifier && ma->identifier->value && _classes.count(recv)) {
-            ClassInfo* owner = findFieldOwner(&_classes[recv], *ma->identifier->value);
+            ClassInfo* owner = fieldOnWrapper(recv, *ma->identifier->value)   // else the pointee's: not answered here (KR-614)
+                             ? findFieldOwner(&_classes[recv], *ma->identifier->value) : nullptr;
             if (owner)
                 for (auto& f : owner->fields)
                     if (f.name == *ma->identifier->value && f.type)
