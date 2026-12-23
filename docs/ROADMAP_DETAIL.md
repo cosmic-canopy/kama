@@ -4770,6 +4770,11 @@ emitMemberAccess spells one `deref()` call; fieldOnWrapper and methodPastWrapper
 sequence: the C is one `deref()`/`derefMut()` call per step, each judged for `const` as one step is today
 (`derefAccessor`), and each step a member access through which the access and hold rules see the write. The sites are
 the seven of the field half (`fieldOnWrapper`'s callers) and the nineteen of the method half (`methodPastWrapper`'s).
+
+Deref coercion stops at one step as well (`0.9.1274`): `bumpIt(c: ref a)` into a `ref Counter`, `readIt(c: a)` into a
+`const ref Counter` and `usePeek(p: a)` into a contract `Counter` implements are each "unrelated types", where the
+same calls with a one-step `B` build. Rust's deref coercion follows the chain as its member lookup does, so the walk
+answers them too: the widening check, the contract box over the pointee, and the `ref`/`const ref T` argument.
 **Size:** M.
 
 <a id="s2-derived-ctor-base-const"></a>
