@@ -48409,6 +48409,22 @@ static bool namesTypeParamIn(const SharedIdentifier& t, const std::vector<std::s
     if (t->genericArgs) for (auto& a : *t->genericArgs) if (namesTypeParamIn(a, ps)) return true;
     return false;
 }
+// Down `from`'s deref chain to `to`, is a step read-only: a read-only handle, or a type that hands out only `deref()`?
+// What lies past it is then reached through `const` (KR-664's `readOnlySoFar`, which the C reaches it with), whether or
+// not the types on the way have a read-only form to say it: `Shared<const Out>`, `Out: Deref<In>`, `In: Deref<Bag<T>>`.
+bool CEmitter::readOnlyStepTo(const std::string& from, const std::string& to)
+{
+    std::set<std::string> seen;
+    for (std::string c = from; !c.empty() && c != to && seen.size() < 8 && seen.insert(c).second; c = derefStep(c)) {
+        if (isReadOnlyHandle(c)) return true;
+        auto it = _classes.find(c);
+        if (it == _classes.end()) return false;
+        ClassInfo* o = nullptr;
+        if (!isSmartPtrClass(c) && !derefTarget(c).empty() && !findMethod(&it->second, "derefMut", &o)) return true;
+    }
+    return false;
+}
+
 // R3 for what a `const fn` hands back through a `const` place when its declared result names a parameter of its type:
 // it is read-only, whether or not the instance has a read-only form to type it (an instance whose bound fails for the
 // form's arguments has none). On a `const` receiver, or on `this` in the read-only caller's view.
@@ -48420,16 +48436,17 @@ bool CEmitter::constFnTypeParamResult(InvocationNode* inv)
     bool ro = false;
     if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
         if (!ma->identifier || !ma->identifier->value) return false;
-        std::string rcls = exprClass(ma->expression);
+        const std::string recv = exprClass(ma->expression);
+        std::string rcls = recv;
         if (isSmartPtrClass(rcls)) rcls = _classes[rcls].collElemClass;
         if (rcls.empty() || !_classes.count(rcls)) return false;
-        mi = findMethod(&_classes[rcls], *ma->identifier->value, &oc);
-        if (!mi) {
-            const std::string dt = derefTarget(rcls);
-            if (!dt.empty() && _classes.count(dt)) mi = findMethod(&_classes[dt], *ma->identifier->value, &oc);
-        }
+        // The method's own type, on the receiver or as far down its `Deref` chain as the call reaches (KR-664).
+        const std::string h = memberHolder(rcls, *ma->identifier->value, /*field=*/false);
+        if (h.empty() || !_classes.count(h)) return false;
+        mi = findMethod(&_classes[h], *ma->identifier->value, &oc);
         if (!mi) return false;
-        ro = isConstReceiver(ma->expression) && (_readView || !dynamic_cast<ThisAccessNode*>(ma->expression.get()));
+        ro = (isConstReceiver(ma->expression) || readOnlyStepTo(recv, h))
+          && (_readView || !dynamic_cast<ThisAccessNode*>(ma->expression.get()));
     } else if (inv->identifier && inv->identifier->value && (!inv->identifier->qualifier || inv->identifier->qualifier->empty())
                && _currentClass && !callsThroughLocal(inv)) {
         mi = findMethod(_currentClass, *inv->identifier->value, &oc);

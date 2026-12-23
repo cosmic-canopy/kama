@@ -4876,17 +4876,30 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   message; the native suite passed 4,303, and `fs_root_race` failed once under the suite's load (exit 7: its reader
   never read before the 300 swaps ended) and passed alone three times on both compilers; the matrix 1,267 cells,
   the generator as before.
-- **Replayed twice, renumbered.** Origin moved 14 commits before the session's first replay (`7409531b` and the
-  claim) and 5 more before the second (`5a8efb0f`, the Windows box's next claim), issuing `0.9.1259` to `0.9.1272`
-  and three row ids, so the held fixes were renumbered past its head twice, by ten and then by four, each in one
-  descending pass (a gate's record keeps the number its binary reported): they are `0.9.1421` to `0.9.1436`. Each
-  time the held diff over origin is the same as over the old base, sorted line for line, but VERSION's base line, and
-  the first time one merge: origin's fix for a `when` bound naming no contract (`0.9.1263`) made
+- **Replayed three times, renumbered.** Origin moved 14 commits before the session's first replay (`7409531b` and
+  the claim), 5 more before the second (`5a8efb0f`, the Windows box's next claim) and 6 before the third (`03b4c4e4`,
+  its `Deref` chains), issuing `0.9.1259` to `0.9.1275` and four row ids, so the held fixes were renumbered past its
+  head three times, by ten, four and three, each in one descending pass (a gate's record keeps the number its binary
+  reported): they are `0.9.1421` to `0.9.1436`. Each time the held diff over origin is the same as over the old base,
+  sorted line for line, but VERSION's base line and the merges. The third replay's: origin's `memberHolder` reaches a
+  method down a chain of `Deref`s and says a read-only step's refusal once, and the held commits' `viaDeref` flag,
+  their message for a gated handle and the R3 line on a `Deref` target are carried onto it. The first's: origin's fix for a `when` bound naming no contract (`0.9.1263`) made
   `isStructuralWhenBound` the one list of the gates that name no contract, and `nonconst` joins it in the commit that
   adds the gate (`0.9.1428`), its comments with it. Row hunks resolved by row id, `DIAGNOSTIC_LINES` by its rows; the
   grammar pin set again each time. `0.9.1436` builds under origin's new `-Werror` rule.
 - **The instruments on the replayed head,** before the fix: the matrix 1,259 cells, the generator 19,075 chains and
   438 minimal findings, as at session 17's close.
+- **Point h down a `Deref` chain (`0.9.1440`), found by the third replay.** Commit 2 deleted the user-`Deref` arm of
+  R3 through a handle as answering nothing of its own, and so it was, one step down. Origin's chains reach further,
+  and two holes opened on the replayed head, each run: `o.first().bump()` two steps from `Bag<Shared<Leaf>>` through a
+  `const ref Out` wrote the leaf, and so did `s.first().bump()` through a read-only handle `Shared<const Out>` (exit 1
+  where it was built 0), the read-only step lost past `Out`, which has no read-only form. The result rule now finds
+  the method as the call does (`memberHolder`, the whole chain) and asks whether any step to it is read-only, a
+  read-only handle or a type with no `derefMut()` (`readOnlyStepTo`, origin's `readOnlySoFar` at the type level), so
+  the arm stays deleted. Tests: `xfail/const_generic_deref_chain` and the matrix's `derefchain` group (two steps
+  called and copied, the read-only handle, a `Deref`-only step, a read); each write cell's control accepted, and on
+  the head before the chains (`0.9.1438`) none reaches `first` at all. SPEC says it. Generator, point h probes and
+  every `xfail`'s positions as at commit 2; the matrix 1,272 cells; the native suite passed 4,322, none failing.
 - **Increment 3's commit 1, option (a) (`0.9.1438`).** Only a handle's read-only form is held writable: a copy of any
   other out of a `const` place is held `const` (`checkConstCopy`), and a by-value `foreach` binds a read-only handle
   as R6 types it (`checkConstForeachCopy`). The prototype's arm reported beside typing wherever the destination was the
@@ -4946,7 +4959,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increments 1 and 2 (`0.9.1421` to
 `0.9.1436`), the fix for a derived type's writes to its base's `const` field (`0.9.1437`), and increment 3's
-commits 1 and 2, option (a) and point h's two walks (`0.9.1438`, `0.9.1439`). The last full gate ran at increment 2's head on 2026-12-22, green: native 4,259, the sanitizers 4,260,
+commits 1 and 2, option (a) and point h's two walks, and point h down a `Deref` chain (`0.9.1438` to `0.9.1440`). The last full gate ran at increment 2's head on 2026-12-22, green: native 4,259, the sanitizers 4,260,
 wasm 4,111, and 138 guards, with none failing (2 h 00 min; `check-treesitter` parsed 4,761 files). macOS and Windows
 were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.

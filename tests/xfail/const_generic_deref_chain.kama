@@ -1,0 +1,36 @@
+// KR-532's point h down a `Deref` chain (KR-664's): what a generic's `const fn` hands back is read-only when the call
+// reaches it through a read-only step, however far down. Here the read-only handle `Shared<const Out>` is two steps from
+// `Bag`, through `Out` and `In`, neither of which has a read-only form to say it. Replaying the arc onto the chains, this
+// built and wrote the leaf (`main` answered 1 where the leaf was built 0): the result rule looked one step down, and a
+// read-only handle's step was lost past a type with no form.
+import { std::memory::Shared };
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn int32 bump() { this.n = this.n + 1; return this.n; }
+    public const fn int32 get() { return this.n; }
+}
+type resource Bag<T: Copyable<T>> {
+    T item;
+    public ctor make(T item) { this.item = item; }
+    public const fn T first() { return copy this.item; }
+}
+type resource In implements Deref<Bag<Shared<Leaf>>>, DerefMut<Bag<Shared<Leaf>>> {
+    Bag<Shared<Leaf>> b;
+    public ctor make(Bag<Shared<Leaf>> b) { this.b = give b; }
+    public const fn const ref Bag<Shared<Leaf>> deref() { return this.b; }
+    public fn ref Bag<Shared<Leaf>> derefMut() { return this.b; }
+}
+type resource Out implements Deref<In>, DerefMut<In> {
+    In i;
+    public ctor make(In i) { this.i = give i; }
+    public const fn const ref In deref() { return this.i; }
+    public fn ref In derefMut() { return this.i; }
+}
+fn int32 poke(Shared<const Out> s) { return s.first().bump(); }   // REJECT
+fn uint8 main() {
+    Shared<Leaf> l = new Leaf.make();
+    Shared<Out> s = new Out.make(i: In.make(b: Bag::<Shared<Leaf>>.make(item: copy l)));
+    int32 r = poke(s: s);
+    return cast<uint8>(l.get());
+}

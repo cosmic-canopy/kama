@@ -4901,6 +4901,7 @@ private:
     bool _emittingMutView = false;   // point h: ...and as its writable caller sees it, its C dropped
     bool pointHApplies(const ClassInfo& owner, bool isConstMethod, bool isStatic);
     bool constFnTypeParamResult(InvocationNode* inv);
+    bool readOnlyStepTo(const std::string& from, const std::string& to);
     // A handle's instance (`Shared<…>`, `Weak<…>`, `Owned<…>`, `HeapOwner<…>`, read-only forms too): its template marks a
     // parameter `@handleFor`.
     bool handleInstance(const std::string& cls) const {

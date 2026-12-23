@@ -7591,7 +7591,8 @@ sees it, each type parameter plain. So one `const fn T first()` hands a `Shared<
 of a list it was lent `const`, or out of a `const` field. A body's own `T` is read through `const` as any value is <!-- xfail: const_generic_bound_constref, const_generic_read_view -->
 (a generic function lent its `S` `const ref` has a read-only handle back from `S`'s `const fn`), and what a `const fn`
 hands back through a `const` place, when its declared type names a parameter of its type, is read-only whether or not
-the instance has a read-only form: one whose bound the form's arguments would not meet has none. <!-- xfail: const_generic_noform_result -->
+the instance has a read-only form: one whose bound the form's arguments would not meet has none. So is what it hands <!-- xfail: const_generic_noform_result -->
+back down a `Deref` chain past a read-only step, a read-only handle or a type with no `derefMut()`, however far. <!-- xfail: const_generic_deref_chain -->
 
 ```kama fragment
 type resource Holder {
