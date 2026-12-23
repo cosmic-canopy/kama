@@ -4143,7 +4143,7 @@ member's parameters in a read-only form).
 | a read-only handle over a contract: not read-only in dispatch, and a `const fn`'s `T` result not adapted through it (`g2`, `g7`) | step 2 | found 2026-12-18 and 19; what comes out is adapted, parameters stay plain (`x3`, `x4`); moved from step 1 on 2026-12-19, since it needs `Shared<const T>` |
 | a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
 | the immutable-replacement rule (its decision 3), derived from a handle's `Sendable` clause | step 2 | built in `0.9.1428`, derived from the clause as ruled (*Done in a twelfth session*) |
-| S1, a handle's read-only form's constructor takes R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); put once the prototype probes it |
+| S1, F does not reach a handle's own template: its form's members take R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); probed and built in `0.9.1444`, since R5 requires it; put to the maintainer as built |
 | S2, what a host sees for a read-only view | step 3's rename | found 2026-12-23 (*Step 3, prepared*); put with S1 |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
@@ -4862,6 +4862,50 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a twentieth session (2026-12-23).**
+- **The whole gate on the head replayed onto origin's `1c348964` (`0.9.1442`)** (left running by session 19): native
+  4,340, the sanitizers 4,341, wasm 4,192, none failing, and 137 of 138 guards, in 2 h 03 min with the box loaded.
+  The red one, `check-kama-lane` (five emitter lines join `err_obj`/`err_vtbl` by hand), fails on origin's own tree
+  from `582fdbf8` on and passes at its parent: origin's, not this arc's. Not filed: it is not about `const`, so it waits
+  on the maintainer's word.
+- **Step 3 mapped and prepared** (*Step 3, prepared*, below). The fold had no spike, so `dev`'s own `ConstView` machinery
+  was mapped against step 2's mechanism and probed with a program's own `@handleFor(T)` view. It found two defects of
+  the held arc, both fixed this session as step 3's first two commits, and showed that S1 follows from R5.
+- **Commit 1: a generic function's instance registers the types its signature names (`0.9.1443`).** The instance walked
+  its body and never its signature, so a parameter typed otherwise than its argument named a form nothing had made:
+  `rk<T: Ranked>(Owned<const T> s)` handed an `Owned<P3>` was refused unless something else named `Owned<const P3>`
+  first. A copyable handle escaped it, since its form is made beside its plain record.
+  - *Test:* `const_form_generic_param_ok` (an `Owned<const T>` generic and a generic over a program's own read-only
+    view), refused on the replayed head.
+  - *Measured:* the native suite 4,341 passed, none failing.
+- **Commit 2: R5 for a handle's own template (`0.9.1444`).** Two edits and one line of std:
+  - In `cTypeSpelled`, `UnsafePtr<T>` is the read-only pointer where `T` is bound to a `const` argument
+    (`boundToConst`), and an instance marks a `ref T` result read-only on the same test.
+  - Because a form's bodies are already checked under its binding, a member that writes through `T` without `when [T:
+    nonconst]` is now refused in its own body. Decision 3's clause is asked for, with no new mechanism.
+  - *S1 followed:* a form's parameters take R5's substitution, and the argument is cast to the plain function's C at the
+    call (`cArgCast`, in `byValueArg` and the sequencing temporary). Kept plain, as F's text says, std's own `Shared`
+    could not hand its read-only `this.p` to its own constructor in `copy()`, and every `Shared<X>` refused (built and
+    run: an error at every prologue). F's check already stopped at a handle's template (`rejectFormParams`).
+  - *`Shared.intoInner()`:* its form's body moved the value out through a read-only pointer. `when [T: nonconst]` was
+    tried and is wrong: `nonconst` fails for an immutable `T`, and the last of several isolates takes its immutable value
+    back so (`shared_into_inner_race`). The helper `moveOut` now takes `UnsafePtr<const T>`, as it only reads, and says
+    the move's launder itself (`cast<UnsafePtr<T>>`, inside a generic function where `T` is never `const`).
+  - *Tests:* `xfail/const_form_place_written` (`v[0] = 5` and a `ref` argument), `xfail/const_form_pointer_writable` (a
+    member's `UnsafePtr<T>` result and `Owned<const T>.release()`), `xfail/const_form_unclaused_writer`, and
+    `const_form_read_ok` (what still builds, `Shared<const T>.intoInner()` on the last handle among it). Six matrix
+    cells, `ownhandle.*`: each of the five writes is accepted on commit 1's head and refused here. SPEC says it.
+  - *Measured against the replayed head:*
+    - the spike's point h probes and the prototype's answer the same;
+    - the matrix has 1,283 cells, its six new ones answering right and none else moved;
+    - the generator's verdicts are identical chain for chain (19,075; 407 changing the object, 364 minimal);
+    - `kama check` over every fixture answers the same but the new ones;
+    - the twelve packages answer byte for byte the same;
+    - the native suite passed 4,345, none failing.
+
+    Commits 1 and 2 were first built together on a prototype (`proto/kr532-step3`), whose instruments answered the
+    same.
+
 **Done in a nineteenth session (2026-12-23).**
 - **The whole gate at point h down a `Deref` chain (`0.9.1440`), green** (left running by session 18): native 4,322,
   the sanitizers 4,323, wasm 4,174 and 138 guards, none failing, in 1 h 44 min.
@@ -5075,9 +5119,12 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increments 1 and 2 (`0.9.1421` to
 `0.9.1436`), the fix for a derived type's writes to its base's `const` field (`0.9.1437`), and increment 3's
 commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, commit 3, decision 7's deep form,
-and commit 4, decision 5 (`0.9.1438` to `0.9.1442`). The last full gate ran at commit 4's head (`0.9.1442`) on
-2026-12-23, before the replay onto origin's `1c348964`, green: native 4,336, the sanitizers 4,337, wasm 4,188, and 138
-guards, with none failing (1 h 44 min; `check-treesitter` parsed 4,840 files). macOS and Windows were not run.
+and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), and step 3's commits 1 and 2 (`0.9.1443`, `0.9.1444`). The last
+full gate ran on the head replayed onto origin's `1c348964` (`0.9.1442`) on 2026-12-23: native 4,340, the sanitizers
+4,341, wasm 4,192, none failing, and 137 of 138 guards (2 h 03 min, the box loaded; `check-treesitter` parsed 4,844
+files). The one red guard, `check-kama-lane`, is origin's: it fails on origin's own tree from `582fdbf8` on (a graph
+read's failure reported as a by-value read's, `0.9.1276`), and passes at its parent. Step 3's two commits have had no
+whole gate. macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
@@ -5089,12 +5136,6 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    5 min 19 s at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
-
-**A whole gate left running for the next session (2026-12-23, 10:38):** `./dev matrix` at the head replayed onto
-origin's `1c348964` (`0.9.1442`; the commit that records this) in the detached worktree `../kama-gate`, tree-sitter's
-`node_modules` copied in and emsdk sourced, under `systemd-run --user` (unit `kama-gate-s19r`), its log
-`.scratch/gate-s19-replay.log` on this box, ending `GATE-EXIT <n>`. Read it first, record its answer here, and remove
-the worktree.
 
 **Nothing in the order waits on the maintainer.** Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
@@ -5109,12 +5150,12 @@ waiting programs, its whole gate green.
 1. Increment 3, *generic bodies*: **built** (commits 1 to 4, `0.9.1438`, `0.9.1439`, `0.9.1441`, `0.9.1442`, and point
    h down a `Deref` chain, `0.9.1440`). Commit 5's instruments and its whole gate ran green (*Done in a nineteenth
    session*), and the head replayed onto origin's `1c348964` passed the matrix, the generator and the native suite.
-   Its whole gate was left running: record it.
+   Its whole gate ran on 2026-12-23: every leg green, one guard red, and that one origin's (*How the session opens*).
 2. Step 3, the fold: `ConstView<T>` into `View<const T>`. It closes KR-545's window half, `l0`, `l1` and the `view.*`
    cells, and with step 4 deletes the eleven launder casts in std's by-value iterators. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
-   **Prepared** (*Step 3, prepared*, below): two defects of the held arc come first, as its commits 1 and 2; S1 and S2
-   are put once the prototype has probed them.
+   **Prepared** (*Step 3, prepared*, below), and its commits 1 and 2 are built (`0.9.1443`, `0.9.1444`): the two
+   defects of the held arc its map found, with S1. Next: commit 3, decision 7's second part. S2 is put with the rename.
 
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
@@ -5142,8 +5183,19 @@ probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (
      - What goes in: the form's constructor takes the plain `UnsafePtr<int32>` (`p16`), and so does a member taking
        `UnsafePtr<T>` (`p18`). So a `const fn` cannot mint a `View<const T>` from the read-only pointer it has.
 
+     - What a member does: a member that writes through its pointer without `when [T: nonconst]` is callable on the
+       read-only form, and writes (`p34`: 6). R5 says "a parameter that may be `const` promises no write", but no
+       member of a handle's template is checked as its form, so decision 3's clause is never asked for.
+       `pointHApplies` leaves a handle's template out of point h's walks.
+     - The cause, in both halves: in `cTypeSpelled`, a raw pointer keeps `const` only where its argument is spelled
+       `const …` (`isConstRawPtrName`). A form's `UnsafePtr<T>` reaches it with a bare `T` bound to `const X`, which
+       the by-value arm turns into `X`. A `ref T` result loses it the same way. The compiler's own words: `o.release()`
+       is "an `UnsafePtr<P3>`", `v.raw()` and `addr(of: v[0])` "an `UnsafePtr<int32>`" (`ty.kama`, `ty2.kama`).
+
      `Shared`'s and `Owned`'s place results are `const ref T deref()` and `derefMut() when [T: nonconst]`, which is
-     why no step 2 instrument met this. `View`'s ungated `ref T operator[]` would be the first.
+     why no step 2 instrument met this. `View`'s ungated `ref T operator[]` would be the first. Its four writers
+     (`swap`, `copyFrom`, `copyWithin`, `reverse`) are what the missing body check would leave unguarded if one lost
+     its clause.
   2. *A non-copyable handle's read-only form, named first by a generic instance, has no members.* `registerReadOnlyForm`
      makes a handle's form beside its plain record only for a copyable one.
      - `fn int32 rk<T: Ranked>(Owned<const T> s) { return s.rank(); }` handed an `Owned<P3>` is told "`Owned<const P3>`
@@ -5163,15 +5215,28 @@ probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (
   - Std's three such members (`DynamicArray.addAll`, `InlineDynamicArray.addAll`, `View.copyFrom`) copy through
     `copyElements`. Folded without the second part, their bodies would build and launder.
 - **Two points to put,** each probed on the prototype first:
-  - **S1. A handle's read-only form's constructor takes its parameters as R5 substitutes them:**
-    `View<const X>.over(at: UnsafePtr<const X>, …)`.
-    - *Problem.* Defect 1's "what goes in" half. F keeps a form's parameters plain, and the representation's record
-      holds plain parameters. But std's six `ConstView` mints (`DynamicArray`, `FixedArray`, `InlineDynamicArray`,
-      `View`) are `const fn`s holding only a read-only pointer.
-    - *Recommended.* A constructor of a handle's read-only form is exempt from F. F protects an object built over
-      writable handles from being handed read-only ones. A constructor's object is new and is built as the form, so
-      there is nothing to protect. Members keep F (`p18` stays refused).
-    - *Against.* A second rule beside F, for constructors only.
+  - **S1. F does not reach a handle's own template: its form's members take their parameters as R5 substitutes
+    them,** so `View<const X>.over(at: UnsafePtr<const X>, …)`. **Probed and built with commit 2 (`0.9.1444`), since
+    R5 requires it:** with what comes out typed by R5, a form's own body holds a read-only `this.p`. Kept plain, the
+    parameters refuse it at its own constructor: std's `Shared` in `copy()`, and every `Shared<X>` refused (built
+    and run, an error at every program's prologue). So the only way to keep F's text whole would be to drop the
+    body check, which leaves `p34`'s write open. F's text is amended to say what its check (`rejectFormParams`)
+    already did. Put to the maintainer on 2026-12-23 as built, not to rule before it: nothing of it is pushed.
+    - *How the C is kept:* a form emits no C and calls its plain instance's function, so a parameter R5 types
+      otherwise records the plain binding's C (`ParamSig::cArgCast`, set in `paramSigsOf`), and the argument and its
+      sequencing temporary are cast to it. `p16` (a `const fn` minting a read-only view from its read-only pointer)
+      answers 6 and `p18` 1.
+    - *Problem.* Defect 1's "what goes in" half. F's text says every read-only form keeps its members' parameters
+      plain, and so does the representation's record, while F's check (`rejectFormParams`) already leaves a
+      handle's template out. Std's six `ConstView` mints (`DynamicArray`, `FixedArray`, `InlineDynamicArray`,
+      `View`) are `const fn`s holding only a read-only pointer, and need the form's constructor to take one.
+    - *Recommended.* As stated, together with defect 1's body check. F protects an object built over writable
+      handles from being handed read-only ones that something it holds then writes. A handle's form holds only the
+      handle: its object can be written only through `T`, which the body check refuses without the clause. A
+      constructor's object is new, and is built as the form.
+    - *Narrower alternative.* Constructors only, so members keep plain parameters and `p18` stays refused. It is a
+      second rule beside F, and it guards nothing the body check does not.
+    - *Against.* F's text changes, to say what it already does.
     - *Alternatives.*
       - Mint the writable view through a cast and narrow it at the `return`. It fails the escape check (`p21`: a cast
         hides what a view borrows, from a field and from `addr(of:)` alike), and it adds a launder to every mint.
@@ -5237,11 +5302,21 @@ probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (
   The matrix spells the window `{{ConstView|View}}<…>` in 6 lines, the generator's steps in 7. Neither changes what
   it tests.
 - **The commits, in order,** each green alone:
-  1. *R5 in a read-only form's member signatures* (defect 1): what comes out first, then S1 once ruled. Its cells: a
-     user view's place and pointer results, and `Owned`'s `release()`.
-  2. *A form registered whatever names it first* (defect 2): `ow4`'s and `p08`'s shapes as fixtures.
+  1. *A form registered whatever names it first* (defect 2). **Built** (`0.9.1443`, *Done in a twentieth session*).
+  2. *R5 for a handle's template* (defect 1), in three parts. **Built** (`0.9.1444`, *Done in a twentieth session*):
+     - what comes out (`boundToConst` in `cTypeSpelled`, and a `ref T` result marked read-only on the same test);
+     - each member's body checked as the form's, which a form's bodies already were, so a write through `T` is
+       refused without `when [T: nonconst]`;
+     - S1's parameters, as R5 requires (S1 above).
+
+     Its cells, `ownhandle.*`: a user view's place and pointer results, an unclaused writer, and `Owned`'s
+     `release()`. Not in it: a field that reaches `T` through an unmarked type (`UnsafePtr<Node<T>>`), which is
+     KR-543's general half (step 5).
   3. *Decision 7's second part.* `p32`'s instance builds, and the `addAll` and `copyFrom` shapes become fixtures and
-     `xfail`s.
+     `xfail`s. Where: `concretizeGenericArgs`' handle arm (`deepConstArg`) deepens every `const` argument, one spelled
+     over a bare type parameter (`View<const T>` with `T` bound to `Shared<Pane>`) included. Deepen only one spelled
+     over a type, so the other keeps its binding's own type, named apart from the deep form by where the mark sits.
+     Then check that the narrowing goes plain to either form and the deep one to neither.
   4. *`View` takes `@handleFor(T)`,* with the four R5 clauses and point g's; `ViewHalves` takes it on an enum. Both
      spellings live side by side.
   5. *The rename.*
@@ -5425,7 +5500,10 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   step 3 two, step 4 one, steps 5 and 6 one to two, the push one). **Again on 2026-12-22, step 2's increment 2 done:**
   six to eight more (increment 3 one to two, step 3 two, step 4 one, steps 5 and 6 one to two, the push one). **Again
   on 2026-12-23, increment 3 done in one (its gate green):** five to six more (step 3 two, step 4 one, steps 5
-  and 6 one to two, the push one).
+  and 6 one to two, the push one). **Again on 2026-12-23, session 20:** step 3's map found two defects of the held
+  arc, which became its first two commits, so the fold itself has not started. Four to six more: step 3 one to two
+  (decision 7's second part, the `View` marker, the rename, the deletions and its gate), step 4 one, steps 5 and 6
+  one to two, the push one.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
