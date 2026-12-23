@@ -9726,7 +9726,8 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
                                  && ma->identifier && ma->identifier->value;
                 std::vector<std::string> hp = box ? placePath(ma->expression) : std::vector<std::string>();
                 if (hp.empty()) { if (recvWrites) wrote(ma->expression, ln); }
-                else if (MethodInfo* own = findMethod(&_classes[rc], *ma->identifier->value, nullptr)) {
+                else if (MethodInfo* own = methodPastWrapper(rc, *ma->identifier->value) ? nullptr
+                                           : findMethod(&_classes[rc], *ma->identifier->value, nullptr)) {
                     if (isConsumingMethod(own)) wrote(ma->expression, ln);
                 } else { hp.push_back("*"); fn(hp, ln); }
                 E(ma->expression, ln);
@@ -9877,7 +9878,8 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
                 if (!ma || !ma->expression || !ma->identifier || !ma->identifier->value) continue;
                 const std::string cls = exprClass(ma->expression);
-                MethodInfo* mi = (!cls.empty() && _classes.count(cls)) ? findMethod(&_classes[cls], *ma->identifier->value, nullptr) : nullptr;
+                MethodInfo* mi = (!cls.empty() && _classes.count(cls) && !methodPastWrapper(cls, *ma->identifier->value))
+                               ? findMethod(&_classes[cls], *ma->identifier->value, nullptr) : nullptr;
                 pres.push_back(Pre{ inv, ma->expression, mi, cls, *b->alias->value, unparseExpr(b->host), bare });
             }
         if (pres.size() >= 2) {
@@ -10011,7 +10013,8 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             const std::string mint = (cma && cma->identifier && cma->identifier->value) ? *cma->identifier->value : "?";
             SharedExpression mrecv = cma ? cma->expression : nullptr;
             const std::string mcls = mrecv ? exprClass(mrecv) : std::string();
-            MethodInfo* mmi = (!mcls.empty() && _classes.count(mcls)) ? findMethod(&_classes[mcls], mint, nullptr) : nullptr;
+            MethodInfo* mmi = (!mcls.empty() && _classes.count(mcls) && !methodPastWrapper(mcls, mint))
+                            ? findMethod(&_classes[mcls], mint, nullptr) : nullptr;
             if (cm->args && !cm->args->empty()) {
                 unsupported(("a mint takes no arguments, so `" + mint + "(…)` cannot open a window — mint it bare and "
                              "reach the place through it").c_str(), bn);
@@ -10332,7 +10335,8 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             } else {           // a mint: the writable one is opened as a mutation would be
                 auto* mm = hinv ? dynamic_cast<MemberAccessNode*>(hinv->expression.get()) : nullptr;
                 const std::string rc = mm ? exprClass(mm->expression) : std::string();
-                MethodInfo* vmi = (mm && mm->identifier && mm->identifier->value && _classes.count(rc))
+                MethodInfo* vmi = (mm && mm->identifier && mm->identifier->value && _classes.count(rc)
+                                   && !methodPastWrapper(rc, *mm->identifier->value))
                                 ? findMethod(&_classes[rc], *mm->identifier->value, nullptr) : nullptr;
                 enterAccess(b->host, !(vmi && vmi->isConst), "", "", depth + 1, bn->line);
             }
@@ -10701,7 +10705,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
                 std::string recvCls = exprClass(ma->expression);
                 std::string mname = (ma->identifier && ma->identifier->value) ? *ma->identifier->value : "";
                 if (!recvCls.empty() && _classes.count(recvCls) && !mname.empty()) {
-                    MethodInfo* mi = findMethod(&_classes[recvCls], mname, nullptr);
+                    MethodInfo* mi = methodPastWrapper(recvCls, mname) ? nullptr : findMethod(&_classes[recvCls], mname, nullptr);
                     if (mi && !mi->isConst) { std::string r = rootBinding(ma->expression); if (!r.empty()) noteUse(r, true); }
                 }
             }
@@ -21546,7 +21550,7 @@ SharedIdentifier CEmitter::forwardedReturnNode(std::string cls, const std::strin
         auto mit = _classes[cls].methods.find(method);
         if (mit != _classes[cls].methods.end()) return mit->second.returnType;
         cls = _classes[cls].collElemClass;
-    } else if (_classes.count(cls) && !findMethod(&_classes[cls], method, nullptr)) {
+    } else if (_classes.count(cls) && (!findMethod(&_classes[cls], method, nullptr) || methodPastWrapper(cls, method))) {
         const std::string dt = derefTarget(cls);
         if (!dt.empty()) cls = dt;
     }
@@ -21618,7 +21622,7 @@ SharedIdentifier CEmitter::mintReturnTypeNode(SharedExpression host,
         return forwardedReturnNode(cType(recvTy), mint);   // a contract value (`n.part()`)
     }
     ClassInfo* owner = nullptr;
-    MethodInfo* mi = findMethod(shape, mint, &owner);
+    MethodInfo* mi = methodPastWrapper(cType(recvTy), mint) ? nullptr : findMethod(shape, mint, &owner);
     if (!mi || !mi->returnType) return forwardedReturnNode(cType(recvTy), mint);   // through a box, or `Deref<T>`
     // A non-generic host has nothing to substitute, but its file still spells the type (KR-477), as below for a generic.
     if (!tps) return declaredTypeAtHome(owner ? owner->name : base, mi->returnType);
@@ -37382,7 +37386,7 @@ bool CEmitter::foreachClosingMintOK(InvocationNode* inv, ForEachNode* fe, Method
     const std::string shown = demangleForDisplay(callReturnTypeRaw(inv));
     const std::string mint = (ma && ma->identifier && ma->identifier->value) ? *ma->identifier->value : std::string();
     const std::string cls = (ma && ma->expression) ? exprClass(ma->expression) : std::string();
-    mi = (!cls.empty() && _classes.count(cls)) ? findMethod(&_classes[cls], mint, nullptr) : nullptr;
+    mi = (!cls.empty() && _classes.count(cls) && !methodPastWrapper(cls, mint)) ? findMethod(&_classes[cls], mint, nullptr) : nullptr;
     if (!mi || mi->isCtor || !grantedMint(_classes[cls], mint)) {
         unsupported(("a `" + shown + "` closes its window when it is dropped, so a `foreach` makes one only from its "
                      "host's granted mint — `foreach (… in <host>.<mint>())`, a member of a `@viewable` contract the "
@@ -37716,7 +37720,7 @@ bool CEmitter::callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, boo
         if (!ma->identifier || !ma->identifier->value || !ma->expression) return false;
         const std::string& m = *ma->identifier->value;
         std::string rcls = receiverClass(ma->expression);
-        MethodInfo* mi = !rcls.empty() && _classes.count(rcls) ? findMethod(&_classes[rcls], m, nullptr) : nullptr;
+        MethodInfo* mi = !rcls.empty() && _classes.count(rcls) && !methodPastWrapper(rcls, m) ? findMethod(&_classes[rcls], m, nullptr) : nullptr;
         if (!mi && !rcls.empty() && _classes.count(rcls)) {   // the pointee's, reached by auto-deref (`Owned`, `Shared`)
             const std::string pc = isSmartPtrClass(rcls) ? _classes[rcls].collElemClass : derefTarget(rcls);
             if (!pc.empty()) {
@@ -37795,7 +37799,8 @@ std::set<std::string> CEmitter::byRefArgNames(InvocationNode* inv)
     if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
         std::string rcls = ma->expression ? receiverClass(ma->expression) : std::string();
         if (isSmartPtrClass(rcls)) rcls = _classes[rcls].collElemClass;
-        if (!rcls.empty() && _classes.count(rcls) && ma->identifier && ma->identifier->value)
+        if (!rcls.empty() && _classes.count(rcls) && ma->identifier && ma->identifier->value
+            && !methodPastWrapper(rcls, *ma->identifier->value))
             if (MethodInfo* mi = findMethod(&_classes[rcls], *ma->identifier->value, nullptr)) { ps = mi->params; known = true; }
     } else if (inv->identifier && inv->identifier->value) {
         const std::string k = resolveFunc(*inv->identifier->value, inv->identifier->qualifier);
@@ -44056,7 +44061,8 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                                         std::string rcls = receiverClass(sma->expression);
                                         if (isSmartPtrClass(rcls)) rcls = _classes[rcls].collElemClass;
                                         const std::string& mn = *sma->identifier->value;
-                                        MethodInfo* smi = _classes.count(rcls) ? findMethod(&_classes[rcls], mn, nullptr) : nullptr;
+                                        MethodInfo* smi = _classes.count(rcls) && !methodPastWrapper(rcls, mn)
+                                                        ? findMethod(&_classes[rcls], mn, nullptr) : nullptr;
                                         if (!smi) {   // through a handle's auto-deref (`Shared<Shelf>`): the pointee's method
                                             const std::string pt = derefTarget(rcls);
                                             if (!pt.empty() && _classes.count(pt)) smi = findMethod(&_classes[pt], mn, nullptr);
@@ -48015,7 +48021,7 @@ std::string CEmitter::placeCallee(InvocationNode* ci)
     if (auto* ma = dynamic_cast<MemberAccessNode*>(ci->expression.get())) {
         if (!ma->identifier || !ma->identifier->value) return "";
         auto c = _classes.find(exprClass(ma->expression));
-        if (c == _classes.end()) return "";
+        if (c == _classes.end() || methodPastWrapper(c->first, *ma->identifier->value)) return "";
         ClassInfo* owner = nullptr;
         MethodInfo* mi = findMethod(&c->second, *ma->identifier->value, &owner);
         return mi ? mi->cName : std::string();
@@ -56086,7 +56092,7 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
         }
         if (!cls.empty() && _classes.count(cls)) {
             ClassInfo* owner = nullptr;
-            MethodInfo* mi = findMethod(&_classes[cls], method, &owner);
+            MethodInfo* mi = methodPastWrapper(cls, method) ? nullptr : findMethod(&_classes[cls], method, &owner);
             // auto-deref via a user Deref<T> contract: the method may live on the pointee T.
             if (!mi) { std::string dt = derefTarget(cls);
                        if (!dt.empty() && _classes.count(dt)) mi = findMethod(&_classes[dt], method, &owner); }
@@ -56876,6 +56882,25 @@ bool CEmitter::fieldOnWrapper(const std::string& cls, const std::string& field)
     return true;
 }
 
+// Does a call of `method` on a `cls` receiver go past the handle's own method of that name to the object's? The method
+// half of fieldOnWrapper: it does when this site may not call the handle's, and the object it auto-derefs to has a
+// method of the name; where the object has none, the handle's is the call's and is refused as private, as before.
+// A user `Box<T> implements Deref<T>` with a private `peek` stopped `c.peek()` there through 0.9.1272, refused as
+// private where `T`'s public `peek` was meant (KR-663). rustc's method probe steps past an inaccessible candidate the
+// same way. Every site that takes the handle's own method for `recv.m()` asks this first, so each treats a method it
+// steps past as one the handle does not have.
+bool CEmitter::methodPastWrapper(const std::string& cls, const std::string& method)
+{
+    auto c = _classes.find(cls);
+    if (c == _classes.end()) return false;
+    ClassInfo* owner = nullptr;
+    MethodInfo* mi = findMethod(&c->second, method, &owner);
+    if (!mi || mi->isIntrinsic || accessAllowed(owner, mi->visibility, method)) return false;
+    const std::string dt = isSmartPtrClass(cls) ? c->second.collElemClass : derefTarget(cls);
+    auto t = dt.empty() ? _classes.end() : _classes.find(dt);
+    return t != _classes.end() && findMethod(&t->second, method, nullptr) != nullptr;
+}
+
 // The class of field `ma` read off a receiver of class `recv`, or "". Shared by exprClass and receiverClass,
 // which differ only in how they type the RECEIVER.
 std::string CEmitter::memberFieldClass(std::string recv, MemberAccessNode* ma)
@@ -57158,7 +57183,10 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
     }
     ClassInfo* owner = nullptr;
     MethodInfo* mi;
-    { ScopedBool _cr(_concreteReceiver, concreteRecv); mi = findMethod(&_classes[clsName], method, &owner); }
+    {   // a handle's own method this site may not call is passed for its object's of the name (KR-663)
+        ScopedBool _cr(_concreteReceiver, concreteRecv);
+        mi = methodPastWrapper(clsName, method) ? nullptr : findMethod(&_classes[clsName], method, &owner);
+    }
     // Two of the receiver's bounds declare it (`T: A + B`, each with `code()`), so the bare call names neither (KR-370).
     if (mi && !mi->alsoDeclaredBy.empty()) {
         unsupported(boundAmbiguity(method, clsName, mi->fromContract, mi->alsoDeclaredBy, false).c_str(), srcLine);
@@ -59384,7 +59412,8 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         auto recvShown = [&] { return unparseExpr(receiver); };
         auto shown = [&] { return recvShown() + "." + method + "()"; };
         ClassInfo* cowner = nullptr;
-        MethodInfo* cmi = (_classes.count(cls) && !isSmartPtrClass(cls)) ? findMethod(&_classes[cls], method, &cowner) : nullptr;
+        MethodInfo* cmi = (_classes.count(cls) && !isSmartPtrClass(cls) && !methodPastWrapper(cls, method))
+                        ? findMethod(&_classes[cls], method, &cowner) : nullptr;
         // Reached through a handle, a contract value or `Deref<T>`, a consuming method is never callable: a contract
         // value is a borrow, and a handle's pointee is not the caller's to consume.
         const char* via = nullptr;
@@ -59432,7 +59461,8 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     {
         auto rc = _classes.find(cls);
         ClassInfo* wowner = nullptr;
-        MethodInfo* wmi = rc != _classes.end() && !isSmartPtrClass(cls) ? findMethod(&rc->second, method, &wowner) : nullptr;
+        MethodInfo* wmi = rc != _classes.end() && !isSmartPtrClass(cls) && !methodPastWrapper(cls, method)
+                        ? findMethod(&rc->second, method, &wowner) : nullptr;
         if (wmi && !wmi->isStatic && !wmi->isCtor && !wmi->isConst) recordStaticWrite(receiver);
     }
     // a non-const method may not be called on a const receiver (deep const).
@@ -59452,7 +59482,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     if (isConstReceiver(receiver)) {
         std::string mcls = isSmartPtrClass(cls) ? _classes[cls].collElemClass : cls;
         ClassInfo* owner = nullptr;
-        MethodInfo* mi = _classes.count(mcls) ? findMethod(&_classes[mcls], method, &owner) : nullptr;
+        MethodInfo* mi = _classes.count(mcls) && !methodPastWrapper(mcls, method) ? findMethod(&_classes[mcls], method, &owner) : nullptr;
         if (mi && !mi->isConst && !isConsumingMethod(mi))   // a consuming call's own refusal says it, once (KR-261)
             if (!rejectCaptureWrite(receiver, call->line) && !refuseTernaryWrite(receiver, call->line))
                 unsupported(("cannot call non-const method `" + method + "` on a const receiver "
@@ -59499,7 +59529,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         const long recvSaid = _diagAttempts;   // what the receiver rules below say, which the later-write rule does not repeat
         std::string mcls = isSmartPtrClass(cls) ? _classes[cls].collElemClass : cls;
         ClassInfo* rowner = nullptr;
-        MethodInfo* rmi = _classes.count(mcls) ? findMethod(&_classes[mcls], method, &rowner) : nullptr;
+        MethodInfo* rmi = _classes.count(mcls) && !methodPastWrapper(mcls, method) ? findMethod(&_classes[mcls], method, &rowner) : nullptr;
         if (!rmi && _classes.count(mcls)) {   // std's `Owned`/`Shared`: the pointee's method, reached by auto-deref
             const std::string dt = derefTarget(mcls);
             if (!dt.empty() && _classes.count(dt)) { mcls = dt; rmi = findMethod(&_classes[mcls], method, &rowner); }
@@ -60174,7 +60204,7 @@ MethodInfo* CEmitter::placeMethodOf(const std::string& cls, const std::string& m
     std::string c = cls;
     for (int hops = 0; hops < 8 && !c.empty() && _classes.count(c); ++hops) {
         ClassInfo* owner = nullptr;
-        if (MethodInfo* mi = findMethod(&_classes[c], method, &owner)) return mi;
+        if (MethodInfo* mi = methodPastWrapper(c, method) ? nullptr : findMethod(&_classes[c], method, &owner)) return mi;
         c = derefTarget(c);
     }
     return nullptr;

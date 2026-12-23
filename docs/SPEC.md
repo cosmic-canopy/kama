@@ -1818,10 +1818,12 @@ reaches its pointee's `const fn`s, and a type implementing only `Deref<T>` forwa
 write or a non-const call through it. Resolution is recursive, so deref chains. Both places root at <!-- xfail: deref_readonly_call, deref_readonly_write -->
 `this`, so they are bound by the same second-class-borrow rules as `ref T operator[]` (no lifetimes
 needed). This is how a smart pointer is written as an ordinary `resource` (RAII + move-only come free)
-rather than a compiler intrinsic; `Owned`/`Shared` implement both halves. A field of the wrapper that the <!-- test: handle_pointee_field_name -->
-site may not name is not found there: `s.c` on a `Shared<Inner>` is `Inner`'s `c`, though `Shared` keeps a
-private `c` of its own, which its own methods still reach. Where the pointee has no field of the name, the
-wrapper's is refused as private, as Rust's field lookup does. <!-- xfail: handle_private_field -->
+rather than a compiler intrinsic; `Owned`/`Shared` implement both halves. A field or method of the wrapper <!-- test: handle_pointee_field_name, deref_pointee_method_name -->
+that the site may not name is not found there: `s.c` on a `Shared<Inner>` is `Inner`'s `c`, though `Shared`
+keeps a private `c` of its own, which its own methods still reach, and `w.peek()` on a wrapper with a private
+`peek` calls the pointee's. Where the pointee has no member of the name, the wrapper's is refused as private, <!-- xfail: handle_private_field, deref_private_method -->
+as Rust's field lookup and method probe do. A rule that judges the call (what it writes, what it holds) reads <!-- xfail: deref_pointee_method_write -->
+the pointee's method too.
 
 ```kama
 type value Point { public int32 x; public int32 y; public const fn int32 sum() { return this.x + this.y; }

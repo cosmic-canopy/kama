@@ -1,0 +1,14 @@
+// A `Deref<T>` handle's own private method stays private where the object it holds has no method of that name
+// (KR-663): a call steps past a method the site may not call only to a method further on, as rustc's method probe
+// does (tests/deref_pointee_method_name).
+type value Counter { public int32 n; public ctor make(int32 start) { this.n = start; } }
+type value Wrap implements Deref<Counter> {
+    Counter inner;
+    public ctor make(Counter c) { this.inner = c; }
+    public const fn const ref Counter deref() { return this.inner; }
+    const fn int32 secret() { return 7; }
+}
+fn uint8 main() {
+    Wrap w = Wrap.make(c: Counter.make(start: 42));
+    return cast<uint8>(w.secret());   // ERROR: `Counter` has no `secret`, and `Wrap`'s is private
+}

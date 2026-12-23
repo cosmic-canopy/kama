@@ -4748,24 +4748,29 @@ the same program over a class, `DynamicArray<Shared<HS>>`, builds. The first mes
 puts a value into the element and takes none out. `foreach (ref Shared<Src> s in scs)` builds (`c3_34`). An `InlineArray`
 literal of `give`n contract handles is refused the same way. **Size:** S.
 
-<a id="s2-pointee-method-shadowed"></a>
+<a id="s2-deref-chain"></a>
 
-### A wrapper's private method hides its pointee's method of the same name (KR-663)
+### A member two `Deref` steps away is not found (KR-664)
 
 ```kama fragment
-type value Counter { public int32 n; public const fn int32 peek() { return this.n; } … }
-type resource Box<T> implements Deref<T>, DerefMut<T>, HeapOwner<T> { UnsafePtr<T> p; fn int32 peek() { return 0; } … }
-Box<Counter> c = new Counter.make(start: 42);
-c.peek();   // "'peek' is private in 'Box<Counter>'"
+type value B implements Deref<Counter> { Counter inner; … }   // `Counter` has `n` and `peek()`
+type value A implements Deref<B> { B inner; … }
+A a = A.make(b: B.make(c: Counter.make(start: 42)));
+a.peek();   // "`A` has no method `peek`"
+a.n;        // "`A` has no field `n`"
 ```
 
-The method half of what `0.9.1269` fixed for fields (probe `m_private_method`). A field the site may not name is now
-skipped for the pointee's (`fieldOnWrapper`), as rustc's field lookup does; a method is still looked up on the wrapper
-first, and a private one stops the lookup there. rustc's method probe steps past an inaccessible candidate the same
-way, and reports it as private only when nothing further matches. `Owned` and `Shared` have no private methods, so std
-is unaffected; a user's `Deref` wrapper is. The sites that look a method up on the wrapper before its pointee are
-`callReturnTypeRaw`, `forwardedReturnNode`, `emitDispatch`, `emitMethodCall` and `placeMethodOf`'s `Deref` chain.
-**Size:** S.
+SPEC § *Auto-deref* says "Resolution is recursive, so deref chains", and no fixture ever held it to that: both forms fail
+on `0.9.1272` and `0.9.1273` (probes `p12_chain`, `p18_chain_field_plain`), and so does a private member of `A` that
+should be stepped past to `Counter`'s (`p13`, `p15`). Every lookup asks the receiver's type and then its one
+`Deref` target: emitDispatch's fallback finds the method on `B` or gives up, and recurses only once it has found it;
+emitMemberAccess spells one `deref()` call; fieldOnWrapper and methodPastWrapper look one step on. Only
+`placeMethodOf` walks the chain. Rust's autoderef steps as far as the chain goes, and so do C++'s `operator->` chains
+(which apply `->` until a raw pointer). The fix walks the chain in one place and gives every resolver the step
+sequence: the C is one `deref()`/`derefMut()` call per step, each judged for `const` as one step is today
+(`derefAccessor`), and each step a member access through which the access and hold rules see the write. The sites are
+the seven of the field half (`fieldOnWrapper`'s callers) and the nineteen of the method half (`methodPastWrapper`'s).
+**Size:** M.
 
 <a id="s2-derived-ctor-base-const"></a>
 

@@ -1,0 +1,23 @@
+// A call that goes past a `Deref<T>` handle's private method to its object's (KR-663) is judged as the object's method
+// by every rule, not only by the call itself. Here `Wrap`'s private `grow` is a `const fn` and `Bag`'s grows the array
+// `at` hands a place into, so `w.at(i: 0) += w.grow()` must be refused as it is without `Wrap`'s `grow`: a rule that
+// still read the handle's `grow` would see no write and let the store land in freed storage.
+import { std::collections::DynamicArray };
+type resource Bag {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 1); }
+    public fn ref int32 at(int32 i) { return this.xs[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.xs.add(item: 2); } return 1; }
+}
+type resource Wrap implements Deref<Bag>, DerefMut<Bag> {
+    Bag inner;
+    public ctor make() { this.inner = Bag.make(); }
+    public const fn const ref Bag deref() { return this.inner; }
+    public fn ref Bag derefMut() { return this.inner; }
+    const fn int32 grow() { return 0; }
+}
+fn uint8 main() {
+    Wrap w = Wrap.make();
+    w.at(i: 0) += w.grow();   // ERROR: the right side writes `w`, which the place on the left is in
+    return cast<uint8>(w.at(i: 0));
+}

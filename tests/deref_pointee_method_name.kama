@@ -1,0 +1,59 @@
+// A method of the object a `Deref<T>` handle holds is reached through the handle even when the handle has a method of
+// the same name that this site may not call (KR-663), the method half of tests/handle_pointee_field_name. Through
+// 0.9.1272 `w.peek()` named `Wrap`'s private `peek` and was refused as private, a `const` receiver was refused because
+// that private `peek` is not a `const fn`, and `w.slot() = 20` took `Wrap`'s private value-returning `slot`, so it was
+// "not a place". Inside `Wrap` its own methods are still the ones called, a public method of the handle still wins over
+// the object's, and where the object has no method of the name the handle's stays private
+// (tests/xfail/deref_private_method). Returns 42.
+import { std::memory::Shared };
+
+type value Counter {
+    public int32 n;
+    public ctor make(int32 start) { this.n = start; }
+    public const fn int32 peek() { return this.n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public fn ref int32 slot() { return this.n; }
+}
+
+type value Wrap implements Deref<Counter>, DerefMut<Counter> {
+    Counter inner;
+    int32 k;
+    public ctor make(Counter c) { this.inner = c; this.k = 0; }
+    public const fn const ref Counter deref() { return this.inner; }
+    public fn ref Counter derefMut() { return this.inner; }
+    fn int32 peek() { this.k = this.k + 1; return 0; }   // private, not `const`, named like `Counter`'s
+    const fn void bump() { }                             // private, and `const` where `Counter`'s writes
+    fn int32 slot() { return 0; }                        // private, and no place
+    public fn int32 own() { return this.peek(); }        // inside `Wrap`: its own `peek`
+}
+
+type value Plain implements Deref<Counter> {
+    Counter inner;
+    public ctor make(Counter c) { this.inner = c; }
+    public const fn const ref Counter deref() { return this.inner; }
+    public const fn int32 peek() { return 7; }           // public: the handle's own is the call's
+}
+
+fn T same<T>(T a) { return a; }
+fn int32 viaConst(const ref Wrap w) { return w.peek(); }
+
+fn int32 run() {
+    Wrap w = Wrap.make(c: Counter.make(start: 10));
+    if (w.peek() != 10) { return 1; }
+    w.bump();                                       // `Counter`'s: it writes
+    if (w.n != 11) { return 2; }
+    w.slot() = 20;                                  // `Counter`'s place
+    if (w.peek() + 1 != 21) { return 3; }
+    if (same(a: w.peek()) != 20) { return 4; }      // inferred from `Counter`'s return
+    if (viaConst(w: w) != 20) { return 5; }
+    const Wrap cw = Wrap.make(c: Counter.make(start: 5));
+    if (cw.peek() != 5) { return 6; }               // through `deref()`, a `const fn`
+    if (w.own() != 0) { return 7; }
+    Shared<Wrap> s = new Wrap.make(c: Counter.make(start: 3));
+    if (s.peek() != 3) { return 8; }                // through `Shared`, then `Wrap`
+    Plain p = Plain.make(c: Counter.make(start: 1));
+    if (p.peek() != 7) { return 9; }
+    return w.peek() + s.peek() + p.peek() + 12;     // 20 + 3 + 7 + 12
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

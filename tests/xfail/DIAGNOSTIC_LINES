@@ -651,6 +651,8 @@ default_positional_after_named	default_positional_after_named.kama:3:0 default_p
 default_too_many_args	default_too_many_args.kama:3:0 default_too_many_args.kama:3:49
 dep_parse_error_once	b.kama:1:26
 deref_missing	deref_missing.kama:16:11
+deref_pointee_method_write	deref_pointee_method_write.kama:21:4
+deref_private_method	deref_private_method.kama:13:23
 deref_readonly_call	deref_readonly_call.kama:17:4
 deref_readonly_write	deref_readonly_write.kama:14:4
 derived_implements_contract	derived_implements_contract.kama:17:0 derived_implements_contract.kama:21:0
