@@ -1,0 +1,1 @@
+a scalar is not splatted implicitly; write its splat, `[2; 4]`

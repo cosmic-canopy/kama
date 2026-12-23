@@ -1,0 +1,10 @@
+// A `Simd` operator takes two batches of one type, as Rust's `std::simd` does (KR-661): a scalar operand is refused, and
+// the message names its splat, written inline. Through 0.9.1271 `a * 2`, `5 - a` and `a += 1` built, each scalar
+// broadcast by C in silence. A shift may still count by one scalar of the lane type (`a >>= 1`, tests/simd_compound).
+fn uint8 main() {
+    Simd<int32>#(4) a = [8, 10, 2, 2];
+    Simd<int32>#(4) b = a * 2;   // ERROR: the splat is `[2; 4]`
+    Simd<int32>#(4) c = 5 - a;
+    a += 1;
+    return 42;
+}

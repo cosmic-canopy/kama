@@ -2,7 +2,8 @@
 // way. Through 0.9.1260 `a += b` reached the place operators' `_Generic`, which has no vector, and clang refused it; a
 // lane's `/`, `%` and shifts were C's bare vector operators, so a zero divisor faulted and a count past the lane width
 // shifted by whatever the CPU masked it to. The values below are each a scalar's answer, so a wrong lowering is a
-// wrong number here, not only a build failure.
+// wrong number here, not only a build failure. A scalar is no operand (KR-661): its splat is written inline, `[5; 4]`, and
+// only a shift may count by one scalar for every lane.
 fn uint8 main() {
     Simd<int32>#(4) a = [8, 10, 2, 2];
     Simd<int32>#(4) b = [32, 1, 1, 1];
@@ -12,10 +13,10 @@ fn uint8 main() {
     a *= two;                                     // [76, 18, 2, 2]
     if (a.lane(index: 0) != 76 || a.lane(index: 1) != 18) { return 1; }
     a /= two;                                     // [38, 9, 1, 1]
-    a %= 5;                                       // a scalar of the lane type is splatted: [3, 4, 1, 1]
+    a %= [5; 4];                                  // an inline splat, typed by the batch: [3, 4, 1, 1]
     if (a.lane(index: 0) != 3 || a.lane(index: 1) != 4) { return 2; }
     a <<= two;                                    // [12, 16, 4, 4]
-    a >>= 1;                                      // [6, 8, 2, 2]
+    a >>= 1;                                      // one count for every lane: [6, 8, 2, 2]
     if (a.lane(index: 0) != 6 || a.lane(index: 1) != 8) { return 3; }
     a &= b;                                       // [0, 0, 0, 0]
     a |= two;                                     // [2, 2, 2, 2]
@@ -32,24 +33,26 @@ fn uint8 main() {
     Simd<int32>#(4) z = lo % m1;
     if (z.lane(index: 0) != 0) { return 6; }
 
-    // A signed left shift into the sign bit is defined, and a scalar operand may stand on either side.
+    // A signed left shift into the sign bit is defined, and an inline splat may stand on either side.
     Simd<int32>#(4) one = [1; 4];
     Simd<int32>#(4) top = one << 31;
-    Simd<int32>#(4) back = 5 - one;
+    Simd<int32>#(4) back = [5; 4] - one;
     if (top.lane(index: 0) != -2147483648 || back.lane(index: 0) != 4) { return 7; }
 
     // A nested operand is a batch too, so the outer operator is typed and checked as one.
     Simd<int32>#(4) x = [8; 4];
     Simd<int32>#(4) y = [32; 4];
-    Simd<int32>#(4) nest = -(x + y) * 2 + 5;
+    Simd<int32>#(4) nest = -(x + y) * [2; 4] + [5; 4];
     if (nest.lane(index: 0) != -75) { return 12; }
+    Simd<int32>#(4) w = x * [1, 2, 3, 4];         // lanes written out beside a batch: [8, 16, 24, 32]
+    if (w.lane(index: 3) != 32) { return 13; }
 
-    // Float lanes: IEEE division, and a float literal splatted into the lane type.
+    // Float lanes: IEEE division, and a fill literal of the batch beside it.
     Simd<float32>#(4) f = [3.0f32; 4];
     Simd<float32>#(4) g = [2.0f32; 4];
     f += g;
     f /= g;
-    f *= 4.0;
+    f *= [4.0; 4];
     f -= g;
     if (f.lane(index: 0) != 8.0f32) { return 8; }
     Simd<float32>#(4) n = -f;
@@ -61,7 +64,7 @@ fn uint8 main() {
     u += v;
     if (u.lane(index: 0) != 4ui8) { return 10; }
     u <<= 5ui8;                                   // 4 << 5 is 128
-    u /= 3ui8;
+    u /= [3ui8; 16];
     if (u.lane(index: 0) != 42ui8) { return 11; }
     return 42;
 }

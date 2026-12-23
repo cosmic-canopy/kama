@@ -5754,11 +5754,12 @@ fn uint8 main() {
   Unsigned lanes wrap at every width, as unsigned scalars do (`tests/simd_int_lanes`).
 - **An operator's operands are typed as a scalar's are.** Both batches are one `Simd<T>#(N)`, and a batch of
   another lane type or count is refused, where C would read one batch's bits as the other's lanes. <!-- xfail: simd_mixed_lanes -->
-  A scalar beside a batch is a `T`, or a literal of its kind, splatted (`a * 2`, `f + 0.5`), and an `int64`
-  beside `int32` lanes is refused. <!-- xfail: simd_mixed_lanes -->
+  A scalar is no operand, as in Rust, Zig and Go: its splat is written inline, `a * [2; 4]`. <!-- xfail: simd_scalar_operand -->
+  An array literal beside a batch is typed by it (`[5; 4] - a`, `x * [1, 2, 3, 4]`). <!-- test: simd_compound -->
+  A shift alone may count by one scalar of the lane type (`a << 3`), and an `int64` count is refused. <!-- xfail: simd_shift_count_kind -->
   A float lane has no `%` (a float's remainder is `fmod`), no shifts and no `& | ^ ~`. <!-- xfail: simd_float_bits -->
   A compound is its operator and a store (`a += b`, `a <<= 1`), and `++`/`--` are refused: <!-- test: simd_compound -->
-  a batch is not a counter, and a compound with a splat says by how much. <!-- xfail: simd_increment -->
+  a batch is not a counter, and a compound with a splat says by how much (`a += [1; 4]`). <!-- xfail: simd_increment -->
   A comparison is a method (`equals`, `notEquals`, `lessThan`, `greaterThan`, `atMost`, `atLeast`), because a
   lane-wise answer is a `Mask`; `a == b` is refused, naming it. <!-- xfail: simd_compare -->
 - **`sizeof(T) * N` must be exactly 16**, and the element must be a **numeric primitive**. 128 bits is the

@@ -1,0 +1,1 @@
+counts by a `Simd<int32>#(4)` or an `int32`, and the right is an `int64`

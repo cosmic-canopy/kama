@@ -1,0 +1,8 @@
+// A shift may count by one scalar for every lane, of the lane type (KR-661): kama has no implicit conversion, so an
+// `int64` count beside `int32` lanes is refused, as a batch of `int64` counts would be.
+fn uint8 main() {
+    Simd<int32>#(4) a = [8, 10, 2, 2];
+    int64 k = 2i64;
+    Simd<int32>#(4) r = a << k;   // ERROR: the count is an `int64`
+    return cast<uint8>(r.lane(index: 0));
+}

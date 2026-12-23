@@ -5219,8 +5219,11 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
     if (auto* v = dynamic_cast<UInt32Node*>(n))  return std::to_string(v->value);
     if (auto* v = dynamic_cast<UInt64Node*>(n))  return std::to_string((unsigned long long)v->value);
     if (auto* v = dynamic_cast<CharNode*>(n))    return std::to_string(v->value);
-    if (auto* v = dynamic_cast<Float64Node*>(n)) { char b[64]; std::snprintf(b, sizeof b, "%g", v->value); return b; }
-    if (auto* v = dynamic_cast<Float32Node*>(n)) { char b[64]; std::snprintf(b, sizeof b, "%g", (double)v->value); return b; }
+    // A float keeps its point, so a whole one reads back as a float: `4.0` printed `4`, an integer literal (KR-661).
+    auto flt = [](double d) { char b[64]; std::snprintf(b, sizeof b, "%g", d); std::string s = b;
+                              return s.find_first_of(".eni") == std::string::npos ? s + ".0" : s; };
+    if (auto* v = dynamic_cast<Float64Node*>(n)) return flt(v->value);
+    if (auto* v = dynamic_cast<Float32Node*>(n)) return flt((double)v->value);
     if (auto* v = dynamic_cast<StringNode*>(n))  return "\"" + (v->value ? *v->value : std::string()) + "\"";
 
     // `sizeof(T)` / `alignof(T)` — the operand is a TYPE, not an expression, so nothing else here reaches
@@ -5978,8 +5981,11 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
             // release. Nothing in the toolchain supplies that — `-fsanitize=signed-integer-overflow`
             // does NOT instrument vector arithmetic (measured: the scalar add trapped and the lane add
             // wrapped, same build, same flags) — so the emitted C carries the check.
-            const bool lVec = isSimdColl(lc), rVec = isSimdColl(rc);
-            const std::string& sc = lVec ? lc : rc;
+            // An array literal beside a batch is a batch of its type, as `Simd::splat`'s is in Rust (KR-661): `a + [1; 4]`
+            // and `[3; 4] - a`, which through 0.9.1271 were refused for want of a type or wrapped in a splat C refused.
+            auto arrLit = [](const SharedExpression& e) { return dynamic_cast<ArrayLiteralNode*>(e.get()) != nullptr; };
+            const bool lVec = isSimdColl(lc) || arrLit(lhs), rVec = isSimdColl(rc) || arrLit(rhs);
+            const std::string& sc = isSimdColl(lc) ? lc : rc;
             const CollectionInfo& ci2 = _collections[sc];
             const std::string opS = binaryOperator(token);
             const std::string sName = "Simd<" + ci2.elemMangle + ">#(" + std::to_string(ci2.constValue) + ")";
@@ -5999,20 +6005,33 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
                              "write `a." + cmp->second + "(rhs: b)`, then `allTrue()` or `anyTrue()` for one `bool`").c_str(), line);
                 return "0";
             }
-            if (lVec != rVec) {   // a scalar beside the batch: its lane type, or a literal of that kind
+            if (lVec != rVec) {
+                // Not a batch: a scalar operand, which the operators do not take (KR-661, Rust's rule, as Zig's and Go's).
+                // Its splat is written beside it, `[2; 4]`; C would broadcast it in silence. One count for every lane is
+                // the common shift, so a shift's count may be a scalar of the lane type, as Rust's `Shl<T>` takes.
                 const SharedExpression& s = lVec ? rhs : lhs;
                 const std::string st = typeOfExpr(s), other = lVec ? rc : lc;
                 const bool numLit = isLiteralExpr(s.get()) && cNumBits(st);
-                const bool ok = other.empty() && (st.empty() || (numLit ? floatLane || !cNumFloat(st) : st == ci2.elemCType));
-                if (!ok) {
-                    unsupported(("`" + opS + "` beside a `" + sName + "` takes a `" + sName + "` or " + aOrAn(ci2.elemMangle)
-                                 + ", and the " + (lVec ? "right" : "left") + " is "
-                                 + (!other.empty() ? std::string("neither") : numLit ? aOrAn(primKeyOfCType(st)) + " literal"
-                                    : "`" + primKeyOfCType(st) + "`")
-                                 + " — kama has no implicit numeric conversion").c_str(), line);
+                const bool laneKind = other.empty() && (st.empty() || (numLit ? floatLane || !cNumFloat(st) : st == ci2.elemCType));
+                const std::string side = lVec ? "right" : "left";
+                const std::string what = !other.empty() ? "`" + other + "`" : st.empty() ? std::string("a scalar")
+                                       : numLit && laneKind ? "the scalar `" + unparseExpr(s) + "`"
+                                       : aOrAn(primKeyOfCType(st)) + (numLit ? " literal" : "");
+                if (shift && lVec) {
+                    if (!laneKind) {
+                        unsupported(("`" + opS + "` beside a `" + sName + "` counts by a `" + sName + "` or "
+                                     + aOrAn(ci2.elemMangle) + ", and the right is " + what
+                                     + " — kama has no implicit numeric conversion").c_str(), line);
+                        return "0";
+                    }
+                } else {
+                    unsupported(("`" + opS + "` on a `" + sName + "` takes another `" + sName + "`, and the " + side + " is " + what
+                                 + (laneKind ? " — a scalar is not splatted implicitly; write its splat, `[" + unparseExpr(s)
+                                               + "; " + std::to_string(ci2.constValue) + "]`"
+                                             : other.empty() ? " — kama has no implicit conversion, and splats no scalar" : "")).c_str(), line);
                     return "0";
                 }
-            } else if (lc != rc) {
+            } else if (isSimdColl(lc) && isSimdColl(rc) && lc != rc) {
                 const CollectionInfo& o = _collections[rc];
                 unsupported(("`" + opS + "` needs both operands to have the same type, and the left is `" + sName
                              + "` while the right is `Simd<" + o.elemMangle + ">#(" + std::to_string(o.constValue)
@@ -6026,8 +6045,10 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
                     : "`" + opS + "` works on an integer's bits, and these lanes are `" + ci2.elemMangle + "`").c_str(), line);
                 return "0";
             }
-            // A scalar operand is splatted by name, so every helper below takes two batches of the one type.
+            // A shift's scalar count is splatted by name, so every helper below takes two batches of the one type. An array
+            // literal is emitted as the batch beside it.
             auto operand = [&](const SharedExpression& e, bool vec) {
+                if (arrLit(e)) { ScopedStr tm(_matchTargetCType, sc), tv(_variantTargetType, sc); return "(" + emitExpression(e) + ")"; }
                 return vec ? emitOperandByValue(e) : sc + "__splat(" + emitExpression(e) + ")";
             };
             const std::string a = operand(lhs, lVec), b = operand(rhs, rVec);
@@ -39435,9 +39456,8 @@ bool CEmitter::refuseStepKind(SharedExpression target, int token, int line)
         const CollectionInfo& ci = _collections[cls];
         const std::string one = cNumFloat(ci.elemCType) ? (ci.elemCType == "float" ? "1.0f32" : "1.0") : "1";
         unsupported(("`" + op + "` is not defined on a `Simd` — a lane batch is not a counter. Step every lane with a "
-                     "splat: `Simd<" + ci.elemMangle + ">#(" + std::to_string(ci.constValue) + ") one = [" + one + "; "
-                     + std::to_string(ci.constValue) + "];` then `" + unparseExpr(target) + (op == "++" ? " += " : " -= ")
-                     + "one;`").c_str(), line);
+                     "splat: `" + unparseExpr(target) + (op == "++" ? " += [" : " -= [") + one + "; "
+                     + std::to_string(ci.constValue) + "];`").c_str(), line);
         return true;
     }
     return false;

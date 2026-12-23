@@ -2002,6 +2002,8 @@ simd_index	simd_index.kama:6:8 simd_index.kama:7:4
 simd_int_sqrt	simd_int_sqrt.kama:6:24
 simd_mask_arith	simd_mask_arith.kama:10:26
 simd_mixed_lanes	simd_mixed_lanes.kama:10:24 simd_mixed_lanes.kama:11:24 simd_mixed_lanes.kama:9:24
+simd_scalar_operand	simd_scalar_operand.kama:6:24 simd_scalar_operand.kama:7:24 simd_scalar_operand.kama:8:4
+simd_shift_count_kind	simd_shift_count_kind.kama:6:24
 simd_shuffle_oob	simd_shuffle_oob.kama:5:26
 simd_shuffle_runtime	simd_shuffle_runtime.kama:9:26
 sizeof_label	sizeof_label.kama:2:53
