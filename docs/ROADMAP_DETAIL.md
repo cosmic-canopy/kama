@@ -3806,18 +3806,23 @@ hand-written body is the one place user code still meets an unwired edge.
   inside `readObject` therefore sees the object partly built, with its later fields still `null`. `registerValidation`
   callbacks run only once the whole graph has been read.
 - **.NET.** `DataContractSerializer` (`IsReference`) registers objects the same way, and `[OnDeserialized]` runs after
-  the graph is read. **System.Text.Json** `ReferenceHandler.Preserve` requires a `$ref` to name an `$id` already read;
-  a forward reference is a `JsonException`.
+  the graph is read. **System.Text.Json** writes each object's `$id` at its first mention and a later mention as a
+  `$ref` (`ReferenceHandler.Preserve`), or writes a cycle-closing reference as `null` (`IgnoreCycles`: "silent loss of
+  data"). Its page (checked 2026-12-23) says nothing on a `$ref` that names a later `$id`, or on a cycle written under
+  the default options.
 - **Boost.Serialization and cereal** write a pointee inline at its first mention, so a later pointer names a complete
   object (except inside a cycle). cereal's `load_and_construct` skips the destructor when construction never finished.
-- **Rust.** serde has no graph form (its `rc` feature duplicates). `Rc::new_cyclic` hands its closure a `Weak` whose
-  `upgrade` returns `None` until construction completes.
+- **Rust.** serde has no graph form: its `rc` feature writes a copy of the pointee at every pointer, and each read
+  pointer has a strong count of 1 (checked 2026-12-23; the page does not mention cycles). `Rc::new_cyclic` hands its
+  closure a `Weak` whose `upgrade` returns `None` until construction completes.
 - **Others.** rkyv refuses cyclic shared pointers. Fory resolves forward references with fix-up callbacks.
 
 The garbage-collected systems can show user code a partly built object because a `null` field is a checked value.
 kama has no `null`: a zero `Shared` is not a value. Exposing a half-built node therefore moves this crash one hop
-along. The production answers that fit a language without `null` are System.Text.Json's (a reference names something
-already read) and Rust's (a weak handle to something unbuilt upgrades to nothing).
+along. No system has kama's shape: reference-counted, with no `null` and no collector, reading untrusted data into a
+table. (A) below is built from two production pieces. The first is the format Boost, cereal and System.Text.Json write,
+where an object is defined at its first mention, so a later reference names something already read. The second is
+Rust's rule that a weak handle to something unbuilt upgrades to nothing.
 
 **Options.**
 - **(A) REC. A strong edge names an earlier entry.**
