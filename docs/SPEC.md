@@ -7581,10 +7581,17 @@ variant holds writable ones is refused. A generic type's member called through a
 hands back its read-only form's result: on a `const ref Map<int32, Shared<Leaf>>`, `get()` is an <!-- xfail: const_copy_map_get -->
 `Optional<Shared<const Leaf>>`. What goes in is the plain form's to say: a by-value parameter keeps the type its plain <!-- test: const_form_param_control -->
 form declares, since the object may pass what it is handed on to something that writes, and a `ref` one, which goes <!-- xfail: const_form_param_plain, const_form_param_plain_handle -->
-both ways, is refused. A contract's member takes the contract the object was built as, the one a handle over it was <!-- xfail: const_contract_form_param -->
-made over. Inside a generic's body, a value of its own type parameter (`const fn T get()`'s `T`) keeps its <!-- xfail: const_form_param_ref -->
-plain type, and is judged as a copy out of the receiver it was read through — Rust's `get(&self) -> &V` — until
-KR-532's point h types it.
+both ways, is refused. A contract's member takes the contract the object was built as, the one a handle over it was <!-- xfail: const_form_param_ref, const_contract_form_param -->
+made over.
+
+**A generic's `const fn` is checked as each of its callers sees it,** as Javari's `romaybe` is: once as a caller that <!-- test: const_generic_two_views -->
+holds the object read-only sees it, each type parameter its read-only form, and once as a caller that holds it writable
+sees it, each type parameter plain. So one `const fn T first()` hands a `Shared<const Leaf>` to the first and a
+`Shared<Leaf>` to the second, and its body may hand back as a `T` only what it reads through `this`: not one copied out <!-- xfail: const_generic_launder_lent, const_generic_launder_field -->
+of a list it was lent `const`, or out of a `const` field. A body's own `T` is read through `const` as any value is <!-- xfail: const_generic_bound_constref, const_generic_read_view -->
+(a generic function lent its `S` `const ref` has a read-only handle back from `S`'s `const fn`), and what a `const fn`
+hands back through a `const` place, when its declared type names a parameter of its type, is read-only whether or not
+the instance has a read-only form: one whose bound the form's arguments would not meet has none. <!-- xfail: const_generic_noform_result -->
 
 ```kama fragment
 type resource Holder {

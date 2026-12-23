@@ -1,0 +1,50 @@
+// KR-532's point h: a generic `const fn` is checked as each of its callers sees it (Javari's `romaybe`). Its read-only
+// caller has what it hands back read-only, and its writable caller has it plain: one `get()` serves both. A `const fn`
+// that builds a new list of its elements, taken by value, builds and is read; and SPEC's lent functor runs with `T`
+// written as the read-only handle. Each was refused before point h, whoever called it. Returns 42.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Bag<T: Copyable<T>> {
+    DynamicArray<T> items;
+    public ctor make() { this.items = DynamicArray.empty(); }
+    public fn void add(T x) { this.items.add(item: x); }
+    public const fn T first() { return copy this.items[0]; }
+    public const fn DynamicArray<T> all() {
+        DynamicArray<T> out = DynamicArray.empty();
+        foreach (T x in this.items) { out.add(item: x); }
+        return out;
+    }
+}
+type contract Visit<T> for resource { fn void see(T x); }
+type resource Summer implements Visit<Shared<const Pane>> {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public const fn int32 total() { return this.n; }
+    public fn void see(Shared<const Pane> x) { this.n = this.n + x.rank(); }
+}
+fn void each<T: Copyable<T>, V: Visit<T>>(const ref DynamicArray<T> xs, ref V v) { foreach (T x in xs) { v.see(x: x); } }
+fn int32 readAll(const ref Bag<Shared<Pane>> b) {
+    int32 r = b.first().rank();                                  // read-only: a `Shared<const Pane>`
+    foreach (const ref Shared<const Pane> h in b.all()) { r = r + h.rank(); }
+    return r;
+}
+fn int32 look(const ref DynamicArray<Shared<Pane>> l) {
+    Summer s = Summer.make();
+    each::<Shared<const Pane>, Summer>(xs: l, v: ref s);
+    return s.total();
+}
+fn uint8 main() {
+    Bag<Shared<Pane>> b = Bag::<Shared<Pane>>.make();
+    b.add(x: new Pane.make(order: 10));
+    b.add(x: new Pane.make(order: 4));
+    int32 r = readAll(b: b);                                     // 10 + 10 + 4 = 24
+    Shared<Pane> w = b.first();                                  // writable: the caller holds the bag writable
+    w.raise();                                                   // 11
+    DynamicArray<Shared<Pane>> l = b.all();
+    return cast<uint8>(r + look(l: l) + b.first().rank() - 8);  // 24 + 15 + 11 - 8 = 42
+}

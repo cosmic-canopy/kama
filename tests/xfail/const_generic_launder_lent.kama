@@ -1,0 +1,28 @@
+// KR-532's point h: the writable caller's view of a generic `const fn` (`T` plain) refuses a `T` copied out of a
+// second read-only source, a list the body was lent `const`, and handed back: a caller holding the bag writable would
+// have it back writable and write through it.
+import { std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Bag<T: Copyable<T>> {
+    DynamicArray<T> items;
+    public ctor make() { this.items = DynamicArray.empty(); }
+    public fn void add(T x) { this.items.add(item: x); }
+    public const fn T firstOf(const ref DynamicArray<T> other) { return copy other[0]; }   // REJECT
+}
+fn void sneak(ref Bag<Shared<Pane>> b, const ref DynamicArray<Shared<Pane>> lent) {
+    Shared<Pane> w = b.firstOf(other: lent);
+    w.raise();
+}
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    DynamicArray<Shared<Pane>> mine = DynamicArray.empty();
+    mine.add(item: copy p);
+    Bag<Shared<Pane>> b = Bag::<Shared<Pane>>.make();
+    sneak(b: ref b, lent: mine);
+    return cast<uint8>(p.rank());
+}

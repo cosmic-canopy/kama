@@ -1,0 +1,29 @@
+// KR-532's point h: what a `const fn` hands back through a `const` place, when its declared type names a parameter of
+// its type, is read-only, whether or not the instance has a read-only form to type it (`W`'s bound fails for the form's
+// arguments, so it has none). Before point h this built and wrote the pane: `p.rank()` answered 2.
+import { std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Src<T> for resource { const fn T get(); }
+type resource Bx<T: Copyable<T>> implements Src<T>, Copyable<This>(bare: give) {
+    T item;
+    public ctor make(T item) { this.item = item; }
+    public ctor copy(ref Bx<T> source) { return Bx::<T>.make(item: copy source.item); }
+    public const fn T get() { return copy this.item; }
+}
+type resource W<S: Src<Shared<Pane>> + Copyable<S>> {
+    S s;
+    public ctor make(S s) { this.s = s; }
+    public const fn S src() { return copy this.s; }
+}
+fn void leak(const ref W<Bx<Shared<Pane>>> w) { w.src().get().raise(); }   // REJECT
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    W<Bx<Shared<Pane>>> w = W::<Bx<Shared<Pane>>>.make(s: Bx::<Shared<Pane>>.make(item: copy p));
+    leak(w: w);
+    return cast<uint8>(p.rank());
+}

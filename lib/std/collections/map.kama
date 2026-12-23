@@ -81,7 +81,8 @@ type view MapKeyIter<K: Copyable<K>> implements Iterator<K> {
         if (this.modsp[0] != this.modsAt) { panic(msg: "a map or set was modified during iteration"); }
         while (this.pos < this.cap) {
             isize p = this.pos; this.pos = this.pos + 1;
-            if (isLive(tag: this.state[p])) { return Optional::Some(value: copy this.keys[p]); }
+            // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
+            if (isLive(tag: this.state[p])) { UnsafePtr<K> ks = cast<UnsafePtr<K>>(this.keys); return Optional::Some(value: copy ks[p]); }
         }
         return Optional::None;
     }
@@ -99,7 +100,8 @@ type view MapValueIter<V: Copyable<V>> implements Iterator<V> {
         if (this.modsp[0] != this.modsAt) { panic(msg: "a map or set was modified during iteration"); }
         while (this.pos < this.cap) {
             isize p = this.pos; this.pos = this.pos + 1;
-            if (isLive(tag: this.state[p])) { return Optional::Some(value: copy this.vals[p]); }
+            // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
+            if (isLive(tag: this.state[p])) { UnsafePtr<V> vs = cast<UnsafePtr<V>>(this.vals); return Optional::Some(value: copy vs[p]); }
         }
         return Optional::None;
     }
@@ -208,8 +210,10 @@ type view MapEntryIter<K: Copyable<K>, V: Copyable<V>> implements Iterator<Entry
         while (this.pos < this.cap) {
             isize p = this.pos; this.pos = this.pos + 1;
             if (isLive(tag: this.state[p])) {
-                return Optional::Some(value: Entry.make(key: copy this.keys[p],
-                                                        value: copy this.vals[p]));
+                // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
+                UnsafePtr<K> ks = cast<UnsafePtr<K>>(this.keys); UnsafePtr<V> vs = cast<UnsafePtr<V>>(this.vals);
+                return Optional::Some(value: Entry.make(key: copy ks[p],
+                                                        value: copy vs[p]));
             }
         }
         return Optional::None;

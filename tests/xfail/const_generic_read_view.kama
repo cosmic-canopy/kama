@@ -1,0 +1,17 @@
+// KR-532's point h: a generic `const fn` is checked as a caller that holds its object read-only sees it, each type
+// parameter its read-only form: `x` is a `Shared<const Leaf>` there, and `bump` writes. The message is spelled in the
+// read-only form the source does not write, so it says which view found it. Before point h this was two errors, the
+// copy into `x` and the call, for one mistake.
+import { std::memory::Shared };
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn int32 bump() { this.n = this.n + 1; return this.n; }
+}
+type resource Bag<T: Copyable<T>> {
+    T item;
+    public ctor make(T item) { this.item = item; }
+    public const fn int32 poke() { T x = copy this.item; return x.bump(); }   // REJECT
+}
+fn int32 use(const ref Bag<Shared<Leaf>> b) { return b.poke(); }
+fn uint8 main() { Bag<Shared<Leaf>> b = Bag::<Shared<Leaf>>.make(item: new Leaf.make()); return cast<uint8>(use(b: b)); }

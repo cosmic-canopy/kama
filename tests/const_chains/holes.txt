@@ -14,18 +14,7 @@
 #   copied whole out of a `const` place (`copy`, `pass`, `passval` of a list), its general half (decision 9, step 5);
 #   and a window's by-value `foreach` (`view.veach`), KR-545's mechanism (step 3)
 ptr.* hole KR-543
-# KR-551: a `const fn` hands back a writable copy of a handle its object holds in a `const` field (a `pin` lent
-#   mutably, whose field is the only `const` on the way)
-*.pin.mutref.* hole KR-551
-# KR-578: a handle copied out through a read-only raw pointer: the generic `rawfirst` reads `dataPtr()[0]` of a list it
-#   was lent `const ref`, where the copy rule's reader stops at the raw pointer step (`first`, through `xs[0]`, is refused)
-*.rawfirst.* hole KR-578
 # KR-545: a std member copies a handle out of a window lent as a `ConstView` (the `view` bound), read-only by its type
 #   and not read through a `const` place, which point b types: a by-value `foreach` over it, `addAll` from it (step 3)
 *.view.veach.* hole KR-545
 *.view.vaddall.* hole KR-545
-# KR-532: the held arc's own hole, found mapping increment 3 (2026-12-22), which point h's two walks close: a generic
-#   function lent its own `S` `const ref` calls a `const fn` of `S`'s contract and writes through what it hands back
-#   (the own-`T` exemption keeps `S` plain, `g1`). Its sibling, a copy of a generic type's read-only form out of a
-#   `const` place held writable (`x2`, the `tsend` sink), closed with option (a)
-*.gconstref.* hole KR-532

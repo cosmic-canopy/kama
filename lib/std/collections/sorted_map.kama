@@ -265,7 +265,9 @@ type view SortedMapValueIter<K: Comparable<K>, V: Copyable<V>, A: Allocator = Gl
         if (this.walk.done()) { return Optional::None; }
         BTreeConstFrame<K,V,A> at = this.walk.step();
         UnsafePtr<const BTreeNode<K,V,A>> n = at.node;
-        return Optional::Some(value: copy n[0].valsPtr()[at.i]);
+        // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
+        UnsafePtr<V> vs = cast<UnsafePtr<V>>(n[0].valsPtr());
+        return Optional::Some(value: copy vs[at.i]);
     }
 }
 
@@ -281,7 +283,9 @@ type view SortedMapEntryIter<K: Comparable<K> + Copyable<K>, V: Copyable<V>, A: 
         if (this.walk.done()) { return Optional::None; }
         BTreeConstFrame<K,V,A> at = this.walk.step();
         UnsafePtr<const BTreeNode<K,V,A>> n = at.node;
-        return Optional::Some(value: Entry.make(key: copy n[0].keyConst(at: at.i), value: copy n[0].valsPtr()[at.i]));
+        // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
+        UnsafePtr<V> vs = cast<UnsafePtr<V>>(n[0].valsPtr());
+        return Optional::Some(value: Entry.make(key: copy n[0].keyConst(at: at.i), value: copy vs[at.i]));
     }
 }
 

@@ -471,8 +471,13 @@ const_fnptr_bind_writing_method	const_fnptr_bind_writing_method.kama:13:4
 const_form_param_plain	const_form_param_plain.kama:21:72
 const_form_param_plain_handle	const_form_param_plain_handle.kama:21:76
 const_form_param_ref	const_form_param_ref.kama:15:86
+const_generic_bound_constref	const_generic_bound_constref.kama:17:55
 const_generic_form_launder	const_generic_form_launder.kama:15:54 const_generic_form_launder.kama:16:51 const_generic_form_launder.kama:17:43 const_generic_form_launder.kama:18:45
+const_generic_launder_field	const_generic_launder_field.kama:15:30
+const_generic_launder_lent	const_generic_launder_lent.kama:15:65
+const_generic_noform_result	const_generic_noform_result.kama:23:48
 const_generic_qualified_private_local	main.kama:4:29 main.kama:4:4
+const_generic_read_view	const_generic_read_view.kama:14:64
 const_give	const_give.kama:7:4
 const_handle_bind_plain	const_handle_bind_plain.kama:10:36 const_handle_bind_plain.kama:11:36
 const_handle_immutable_spelled	const_handle_immutable_spelled.kama:7:27

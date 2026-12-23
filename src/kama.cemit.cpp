@@ -706,6 +706,13 @@ void CEmitter::unsupportedAt(const char* rawWhat, int srcLine, int column, int e
         return;
     }
     ++_unsupported;
+    // Point h: what the read-only caller's view of a generic `const fn` finds is spelled in the read-only forms its source
+    // does not write, so it says which view found it. After the dedup, so what the writable view found first stays one.
+    if (_readView) {
+        display += " (found checking this `const fn` as a caller that holds its object read-only sees it: each type "
+                   "parameter is its read-only form there)";
+        what = display.c_str();
+    }
     // The ONE record of this defect. It is NOT printed here: `unsupported` is a hard error at the driver
     // (unsupported > 0 fails the build), and a stderr line printed from inside the walk could only ever be
     // a second, differently-worded rendering of what this struct already says — which is exactly what it
@@ -3360,6 +3367,9 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
         // ...and so, through what it holds by value (point b): a `const ref DynamicArray<Shared<Pane>>` reads its handles
         // read-only, so it takes the list read through a `const` place, and a list of read-only handles.
         if (_constSink && src != dstCType && allConst(src) == allConst(dstCType)) return;
+        // ...and a `const fn` checked as its read-only caller sees it (point h) returns its result's read-only form, which
+        // a body written in the plain one hands back as is: the C is one struct, and the writable caller's view judges it.
+        if (_readView && std::string(what) == "a return value" && src != dstCType && allConst(src) == allConst(dstCType)) return;
         if (rejectConstWiden(dstCType, src, what, line)) return;  // ...and never back
         if (constViewOf(dstCType, src)) return;
         if (constViewOf(src, dstCType)) {
@@ -9782,7 +9792,7 @@ void CEmitter::closeLandSpan(int id, int depth, bool check)
 // A body's land checks' bytes (F5), declared ahead of it as a file-scope helper is, and defined at the unit's end.
 void CEmitter::declareLandBytes(const std::string& body, int sp)
 {
-    if (sp <= 0) return;
+    if (sp <= 0 || _discarding) return;   // a body whose C is dropped has no bytes
     _landSize[body] = sp;
     addFileScopeHelper("landsp:" + body, "static KAMA_UNUSED unsigned char kama__sp_" + body + "[" + std::to_string(sp) + "];\n", "");
 }
@@ -23494,8 +23504,9 @@ void CEmitter::ensurePlainFnTwins()
         if (!hasConstMark(kv.first) || _genericInsts.count(eraseConstMark(kv.first))) continue;
         GenericInst p = kv.second;
         p.mangledName = eraseConstMark(kv.first);
-        for (auto& a : p.typeArgs) a = plainTypeOf(a);
-        add.push_back(p);
+        add.push_back(p);   // with the form's arguments: its bodies are the form's, checked as point h checks them
+        // ...and so its bounds are the form's: one whose bound failed has said so, and its twin says nothing more
+        if (_boundFailedInsts.count(kv.first)) _boundFailedInsts.insert(p.mangledName);
     }
     for (auto& p : add) _genericInsts[p.mangledName] = p;
 }
@@ -29297,6 +29308,8 @@ std::string CEmitter::placeAddress(const SharedExpression& e, const std::string&
         }
         const std::string at = typeOfExpr(e), ac = exprClass(e);
         if (at.empty() || bareC(at) == bareC(elemT)) return a;   // an untyped place has said why elsewhere
+        // Through a read-only pointer `const` is deep (decision 7): a place of `X` and of `X` read through `const` are one.
+        if (isConstRawCType(ptrT) && eraseConstMark(bareC(at)) == eraseConstMark(bareC(elemT))) return a;
         if (!ac.empty() && isBaseOf(elemT, ac)) return "(" + ptrT + ")" + a;
         const std::string shownT = aOrAn(ac.empty() ? showT(at) : demangleForDisplay(ac));
         // A place is the storage itself, so it is never converted: `fn const ref uint32 f(const ref int32 a) { return a; }`
@@ -31999,6 +32012,7 @@ void CEmitter::leavesToJoin(size_t from)
 // a `parallel_for` or a `bind` in a generic body passed `kama check` and then failed in clang.
 void CEmitter::addFileScopeHelper(const std::string& key_, const std::string& ahead, const std::string& def)
 {
+    if (_discarding) return;   // a body whose C is dropped needs none: the body emitted requests its own
     const std::string key = eraseConstMark(key_);   // a read-only form's helper is its plain form's (KR-532)
     if (_headerHelperKeys.count(key)) return;   // every TU has it already
     if (_inHeaderPass) {
@@ -48374,6 +48388,61 @@ bool CEmitter::readThroughConst(SharedExpression e)
                  || chainThroughConstPlace(e) || rootsInComptimeConst(e));
 }
 
+// Point h (KR-532's decision 1, Javari's `romaybe`): a `const` member of a generic instance made over something with a
+// read-only form is checked twice, as each caller sees it. Not a static member or a constructor, not one checked while
+// probing a template, and not a handle's own (its form is the handle's read-only type) or a borrow type's.
+bool CEmitter::pointHApplies(const ClassInfo& owner, bool isConstMethod, bool isStatic)
+{
+    if (!isConstMethod || isStatic || _inNamedCtorBody || _probingTemplate || _typeSubst.empty() || owner.isBorrow) return false;
+    auto g = _genericTypeInstOf.find(owner.name);
+    if (g == _genericTypeInstOf.end() || _handleParams.count(g->second)) return false;
+    for (auto& kv : _typeSubst) if (kv.second && constFormType(kv.second) != kv.second) return true;
+    return false;
+}
+// Does the type `t` name one of the parameters `ps` (`T`, `Optional<T>`, `DynamicArray<T>`)?
+static bool namesTypeParamIn(const SharedIdentifier& t, const std::vector<std::string>& ps)
+{
+    if (!t) return false;
+    if (t->value && !t->genericArg && (!t->genericArgs || t->genericArgs->empty()))
+        for (auto& p : ps) if (p == *t->value) return true;
+    if (t->genericArg && namesTypeParamIn(t->genericArg, ps)) return true;
+    if (t->genericArgs) for (auto& a : *t->genericArgs) if (namesTypeParamIn(a, ps)) return true;
+    return false;
+}
+// R3 for what a `const fn` hands back through a `const` place when its declared result names a parameter of its type:
+// it is read-only, whether or not the instance has a read-only form to type it (an instance whose bound fails for the
+// form's arguments has none). On a `const` receiver, or on `this` in the read-only caller's view.
+bool CEmitter::constFnTypeParamResult(InvocationNode* inv)
+{
+    if (!inv) return false;
+    ClassInfo* oc = nullptr;
+    MethodInfo* mi = nullptr;
+    bool ro = false;
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
+        if (!ma->identifier || !ma->identifier->value) return false;
+        std::string rcls = exprClass(ma->expression);
+        if (isSmartPtrClass(rcls)) rcls = _classes[rcls].collElemClass;
+        if (rcls.empty() || !_classes.count(rcls)) return false;
+        mi = findMethod(&_classes[rcls], *ma->identifier->value, &oc);
+        if (!mi) {
+            const std::string dt = derefTarget(rcls);
+            if (!dt.empty() && _classes.count(dt)) mi = findMethod(&_classes[dt], *ma->identifier->value, &oc);
+        }
+        if (!mi) return false;
+        ro = isConstReceiver(ma->expression) && (_readView || !dynamic_cast<ThisAccessNode*>(ma->expression.get()));
+    } else if (inv->identifier && inv->identifier->value && (!inv->identifier->qualifier || inv->identifier->qualifier->empty())
+               && _currentClass && !callsThroughLocal(inv)) {
+        mi = findMethod(_currentClass, *inv->identifier->value, &oc);
+        ro = _readView && _constLocals.count("this") != 0;
+    }
+    if (!ro || !mi || !mi->isConst || mi->isStatic || !mi->node || !mi->node->returnType) return false;
+    const std::string on = oc ? oc->name : std::string();
+    auto io = _genericTypeInstOf.find(eraseConstMark(on));
+    if (io == _genericTypeInstOf.end()) return false;
+    auto ps = _genericTypeParams.find(io->second);
+    return ps != _genericTypeParams.end() && namesTypeParamIn(mi->node->returnType, ps->second);
+}
+
 // R3 (KR-532's step 2): a handle read through a `const` place has the type `H<const T>`, so what may be done with it, and
 // with every copy of it, is ordinary type checking: a write through it, a call that is not `const`, a copy kept writable.
 // A `const` field is such a place outside its constructor. What a call hands back by value is a new value, typed as the
@@ -48385,10 +48454,10 @@ std::string CEmitter::constFormIfReadOnly(const std::string& cls, SharedExpressi
     auto cf = _constFormOf.find(cls);
     if (cf == _constFormOf.end()) return cls;
     ASTNode* n = e.get();
-    if (dynamic_cast<ThisAccessNode*>(n) || isOwnTypeParamValue(cls)) return cls;
+    if (dynamic_cast<ThisAccessNode*>(n)) return cls;
     if (!_r3Busy.insert(n).second) return cls;
     bool ro;
-    if (auto* inv = dynamic_cast<InvocationNode*>(n)) ro = invocationIsConstPlace(inv);
+    if (auto* inv = dynamic_cast<InvocationNode*>(n)) ro = invocationIsConstPlace(inv) || constFnTypeParamResult(inv);
     else ro = readThroughConst(e) || !constFieldStep(n).empty() || !constFieldInChain(e).empty();
     _r3Busy.erase(n);
     return ro ? cf->second : cls;
@@ -48399,21 +48468,6 @@ std::string CEmitter::readOnlyFormText(const std::string& cls)
 {
     auto cf = _constFormOf.find(cls);
     return demangleForDisplay(cf != _constFormOf.end() ? cf->second : cls);
-}
-
-// Is `cls` what one of the generic body's own type parameters is bound to, or a type that holds one by value (point b:
-// `DynamicArray<V>` in a body over `V` would otherwise read its elements as their read-only form before point h)?
-bool CEmitter::isOwnTypeParamValue(const std::string& cls) const
-{
-    if (_typeSubst.empty() || cls.empty()) return false;
-    CEmitter* self = const_cast<CEmitter*>(this);
-    for (auto& kv : _typeSubst)
-        if (kv.second && !isConstTypeArg(kv.second) && self->cType(kv.second) == cls) return true;
-    auto gi = _genericTypeInsts.find(cls);
-    if (gi == _genericTypeInsts.end() || _handleParams.count(gi->second.templateKey)) return false;
-    for (auto& a : gi->second.typeArgs)
-        if (a && !isConstTypeArg(a) && isOwnTypeParamValue(self->cType(a))) return true;
-    return false;
 }
 
 // R4 (KR-532's step 2): what a `const fn` hands back is what its return type says. A handle written out there (`Shared<Leaf>`,
@@ -48859,6 +48913,7 @@ bool CEmitter::rejectValueAsRawPtr(const std::string& dstCType, SharedExpression
         bool sro = false;
         const std::string have = rawPointee(pt, sro);
         if (have == want || have == "void" || want == "void") return false;
+        if (dro && allConst(have) == allConst(want)) return false;   // through a read-only pointer `const` is deep (decision 7)
         if (!knownPointee(have) || !knownPointee(want)) return false;   // a type parameter not bound here: its instance judges it
         unsupported((std::string(what) + " expects " + aOrAn(rawPtrText(dstCType)) + ", and `" + name + "` is "
                      + aOrAn(rawPtrText(pt)) + " — a pointer to one type is not a pointer to another; an `unsafe fn` "
@@ -60859,6 +60914,16 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
                              memberName, attrs);
         _currentClass = &owner;
     }
+    // Point h: the writable caller's view of a generic `const fn` (`T` plain, `this` `const`), checked and its C dropped.
+    // The read-only caller's view, below, is the one emitted.
+    if (!_emittingCheckedTwin && pointHApplies(owner, isConstMethod, isStatic)) {
+        ScopedBool _mv(_emittingMutView, true);
+        ScopedBool _tw(_emittingCheckedTwin, true);
+        DiscardC _drop(*this, true);
+        emitMethodOrCtorBody(cName + "__kama_mutview", retType, params, body, owner, false, isStatic, isUnsafe,
+                             memberName, attrs);
+        _currentClass = &owner;
+    }
     ScopedNoHeap _nh(_noHeapActive, hasNoHeapAttr(attrs));
     _currentClass = &owner;
     _currentFunc  = cName;   // a method may be a `Class::method` friend accessor
@@ -61115,6 +61180,37 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
             if (!paramByRef(p.get()) && (isSmartPtrClass(pty) || ownsByValue(pty))) recordDestructibleLocal(pn, pty, /*userName=*/true);
             if (!paramByRef(p.get()) && isViewCType(pty)) _viewParams.insert(pn);   // valid root for a view return
             if (paramByRef(p.get()) && closesWindowCType(pty)) _viewRefParams.insert(pn);   // the one view a `ref` may take
+        }
+    }
+    // Point h: the read-only caller's view. Once the parameters are typed (what goes in keeps the plain form's type), each
+    // `T` is its read-only form, and the result is the declared return under that binding, written in the type's own
+    // parameters, whether or not the whole has a registered form (an `Owned` on the way has none). A form's C is its
+    // plain C, so the C is the same.
+    struct ViewScope {
+        CEmitter& e; std::map<std::string, SharedIdentifier> saved; std::string savedRet, savedElem; bool on; bool savedRv;
+        ~ViewScope() {
+            if (on) { e._typeSubst = saved; e._currentReturnCType = savedRet; e._placeElemCType = savedElem; e._readView = savedRv; }
+        }
+    } _view{ *this, _typeSubst, _currentReturnCType, _placeElemCType, false, _readView };
+    if (!_emittingMutView && pointHApplies(owner, isConstMethod, isStatic)) {
+        for (auto& kv : _typeSubst) {
+            if (!kv.second) continue;
+            SharedIdentifier f = constFormType(kv.second);
+            if (f == kv.second) continue;
+            (void)cType(f);
+            kv.second = f; _view.on = true;
+        }
+        if (_view.on) {
+            // An operator is emitted with no member name, and is found under its key (`kama_op_index__const`): a `const ref
+            // T operator[]` reads `this` as `const`, and its result is its declared `T` under this binding, as a method's is.
+            const std::string key = memberName ? std::string(memberName)
+                                  : opAt != std::string::npos ? cName.substr(opAt) : std::string();
+            auto mit = !key.empty() ? owner.methods.find(key) : owner.methods.end();
+            const SharedIdentifier& rt = mit != owner.methods.end() ? mit->second.returnType : SharedIdentifier();
+            const std::string viewRet = rt ? cType(rt) : allConst(_currentReturnCType);
+            if (_returnIsPlace) _placeElemCType = viewRet;
+            else if (!viewRet.empty() && std::string(retType) != "void") _currentReturnCType = viewRet;
+            _readView = true;
         }
     }
 
@@ -66492,17 +66588,14 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
             }
             cls = _classes[cls].collElemClass;   // else auto-deref to the pointee's method
             // ...read through `const` when the handle is (R3 through the handle, KR-532), an `Owned`'s too.
-            if (!_r3Off && !isOwnTypeParamValue(cls) && isConstReceiver(ma->expression)) cls = allConst(cls);
+            if (!_r3Off && isConstReceiver(ma->expression)) cls = allConst(cls);
         }
         if (!cls.empty() && _classes.count(cls)) {
             ClassInfo* owner = nullptr;
             MethodInfo* mi = methodPastWrapper(cls, method) ? nullptr : findMethod(&_classes[cls], method, &owner);
             // auto-deref via a user Deref<T> contract: the method may live on the pointee T, or further down (KR-664).
-            if (!mi) { std::string h = memberHolder(cls, method, /*field=*/false);
-                       // R3 through the handle (KR-532): a pointee reached from a `const` place is read through it, as its
-                       // read-only form, an `Owned`'s too, which has no form of its own (finding 9).
-                       if (!h.empty() && h != cls && !_r3Off && !isOwnTypeParamValue(h) && isConstReceiver(ma->expression)) h = allConst(h);
-                       if (!h.empty() && h != cls && _classes.count(h)) mi = findMethod(&_classes[h], method, &owner); }
+            if (!mi) { const std::string h = memberHolder(cls, method, /*field=*/false);
+                       if (!h.empty() && h != cls) mi = findMethod(&_classes[h], method, &owner); }
             // A FIELD of `fnptr` type, called: `reg.handler(x: 1)` — its signature's type. After the method
             // lookup, in the emitter's order, so a field can never shadow a method here either.
             if (!mi)
@@ -69726,14 +69819,14 @@ std::string CEmitter::emitDotOnTypeCtorCall(InvocationNode* call, MemberAccessNo
     // The diagnostic replaces canAccess's generic "'make' is private in 'View'", which would be true and
     // useless — it names an access-control fact and leaves the reader to rediscover the whole model.
     if (stci->isBorrow && mi->visibility != Visibility::Public && _currentClass != owner
-        && _mintGrant != tn) {
+        && eraseConstMark(_mintGrant) != eraseConstMark(tn)) {   // a read-only form's grant is its plain form's
         unsupported(("`" + disp + "` is a `view`, so only the type it views may mint one — and `"
                      + (_currentClass ? _currentClass->name : std::string("this function"))
                      + "` has not declared that it does. Implement a `@viewable` contract whose member "
                        "returns `" + disp + "`, and mint it from that member's body").c_str(), call);
         return "0";
     }
-    if (!stci->isBorrow || _mintGrant != tn)
+    if (!stci->isBorrow || eraseConstMark(_mintGrant) != eraseConstMark(tn))
         canAccess(owner, mi->visibility, method, call->line);
     recordNodeRef(recv->identifier.get(), mi->node);   // M6 B3a: `Type.name(...)` references the ctor
     // The site's own value, and a ctor that builds into storage: build it where the site keeps it (KR-120). The

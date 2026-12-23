@@ -1,0 +1,23 @@
+// KR-532's point h: a generic `const fn` is checked as each caller sees it. Its writable caller (here `b`, held
+// writable) has its `T` back plain, so the body may hand back as a `T` only what it reads through `this`, and a `const`
+// field is read-only once its object is built. Before point h this built and `p.rank()` answered 2, the pane written
+// through the copy of a handle the bag holds `const`.
+import { std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Bag<T: Copyable<T>> {
+    const T pinned;
+    public ctor make(T first) { this.pinned = give first; }
+    public const fn T get() { return copy this.pinned; }   // REJECT
+}
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Bag<Shared<Pane>> b = Bag::<Shared<Pane>>.make(first: copy p);
+    Shared<Pane> w = b.get();
+    w.raise();
+    return cast<uint8>(p.rank());
+}

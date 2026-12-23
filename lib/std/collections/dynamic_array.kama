@@ -20,7 +20,9 @@ type view DynamicArrayIter<T: Copyable<T>> implements Iterator<T> {
         if (this.modsp[0] != this.modsAt) { panic(msg: "DynamicArray modified during iteration"); }
         if (this.pos >= this.len) { return Optional::None; }
         isize p = this.pos; this.pos = this.pos + 1;
-        return Optional::Some(value: copy this.data[p]);   // yield a COPY (the list keeps its element)
+        // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
+        UnsafePtr<T> d = cast<UnsafePtr<T>>(this.data);
+        return Optional::Some(value: copy d[p]);   // yield a COPY (the list keeps its element)
     }
 }
 

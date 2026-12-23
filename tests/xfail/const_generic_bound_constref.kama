@@ -1,0 +1,23 @@
+// KR-532's point h: a generic function lent its own `S` `const ref` reads it through `const`, so what a `const fn` of
+// `S`'s contract hands back is read-only. Before point h the body's own type parameter kept its plain type there (the
+// ordering constraint), and this built and wrote the pane: `p.rank()` answered 2.
+import { std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Source<T> for resource { const fn T get(); }
+type resource Box<T: Copyable<T>> implements Source<T> {
+    T item;
+    public ctor make(T item) { this.item = item; }
+    public const fn T get() { return copy this.item; }
+}
+fn void leak<S: Source<Shared<Pane>>>(const ref S s) { s.get().raise(); }   // REJECT
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Box<Shared<Pane>> b = Box::<Shared<Pane>>.make(item: copy p);
+    leak(s: b);
+    return cast<uint8>(p.rank());
+}

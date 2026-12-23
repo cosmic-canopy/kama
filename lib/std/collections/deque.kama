@@ -19,7 +19,9 @@ type view DequeIter<T: Copyable<T>> implements Iterator<T> {
         if (this.modsp[0] != this.modsAt) { panic(msg: "Deque modified during iteration"); }
         if (this.pos >= this.len) { return Optional::None; }
         isize idx = (this.head + this.pos) % this.cap; this.pos = this.pos + 1;
-        return Optional::Some(value: copy this.data[idx]);   // yield a COPY (the deque keeps its element)
+        // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
+        UnsafePtr<T> d = cast<UnsafePtr<T>>(this.data);
+        return Optional::Some(value: copy d[idx]);   // yield a COPY (the deque keeps its element)
     }
 }
 

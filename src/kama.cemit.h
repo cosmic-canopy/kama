@@ -4897,7 +4897,10 @@ private:
     bool _r3Off = false;   // F: classify a value as it was built, before a `const` place or a read-only handle adapted it
     std::string allConst(const std::string& cls) const { auto f = _constFormOf.find(cls); return f == _constFormOf.end() ? cls : f->second; }
     std::string constFormIfReadOnly(const std::string& cls, SharedExpression e);
-    bool isOwnTypeParamValue(const std::string& cls) const;
+    bool _readView = false;          // point h: a generic `const fn` checked as its read-only caller sees it (emitted)
+    bool _emittingMutView = false;   // point h: ...and as its writable caller sees it, its C dropped
+    bool pointHApplies(const ClassInfo& owner, bool isConstMethod, bool isStatic);
+    bool constFnTypeParamResult(InvocationNode* inv);
     // A handle's instance (`Shared<…>`, `Weak<…>`, `Owned<…>`, `HeapOwner<…>`, read-only forms too): its template marks a
     // parameter `@handleFor`.
     bool handleInstance(const std::string& cls) const {
@@ -4915,14 +4918,17 @@ private:
     SharedIdentifier constArgOf(SharedIdentifier x);
     SharedIdentifier plainTypeOf(SharedIdentifier t);
     void ensurePlainFnTwins();
+    int _discarding = 0;   // how many `DiscardC`s are on: what is written now is checked and dropped
     struct DiscardC {   // while alive and `on`, what the emitter writes goes nowhere: a read-only form is checked only
-        // ...and the ids its discarded bodies took are given back, so the C of every other body is numbered as it was
+        // ...and the ids its discarded bodies took are given back, so the C of every other body is numbered as it was, and
+        // it registers nothing at file scope (`_discarding`): a helper or a body's land bytes would outlive its C
         CEmitter& e; std::ostream* saved = nullptr; std::ostringstream sink; size_t spans = 0; int temps = 0;
         DiscardC(CEmitter& em, bool on) : e(em) {
-            if (on) { saved = e._out; e._out = &sink; spans = e._landSpans.size(); temps = e._tempCounter; }
+            if (on) { saved = e._out; e._out = &sink; spans = e._landSpans.size(); temps = e._tempCounter; ++e._discarding; }
         }
         ~DiscardC() {
             if (!saved) return;
+            --e._discarding;
             e._out = saved;
             e._tempCounter = temps;
             if (e._landSpans.size() > spans) e._landSpans.erase(e._landSpans.begin() + (std::ptrdiff_t)spans, e._landSpans.end());

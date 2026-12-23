@@ -59,7 +59,8 @@ type view SlotMapValueIter<V: Copyable<V>> implements Iterator<V> {
         while (this.pos < this.slotCount) {
             isize p = this.pos; this.pos = this.pos + 1;
             uint32 g = this.gens[p];
-            if ((g & 1ui32) == 1ui32) { return Optional::Some(value: copy this.values[p]); }
+            // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
+            if ((g & 1ui32) == 1ui32) { UnsafePtr<V> vs = cast<UnsafePtr<V>>(this.values); return Optional::Some(value: copy vs[p]); }
         }
         return Optional::None;
     }
