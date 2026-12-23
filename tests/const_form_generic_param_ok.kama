@@ -1,0 +1,47 @@
+// A generic function whose parameter names a handle's read-only form is handed the writable handle: the argument
+// narrows to the form, and the instance's signature registers the form it names, as a non-generic function's signature
+// does (KR-532). Before, a generic function's instance registered only what its body named, and a parameter typed
+// otherwise than its argument named a form nothing had made. `rk` below was refused ("`Owned<const P3>` has no method
+// `rank`") unless a plain function naming `Owned<const P3>` was declared before it, and `first` could not index a
+// program's own read-only view: two programs that differ by declaration order answered differently.
+import { std::memory::Owned, std::collections::DynamicArray };
+
+type contract Ranked for resource { const fn int32 rank(); }
+type resource P3 implements Ranked {
+    int32 o;
+    public ctor make(int32 o) { this.o = o; }
+    public const fn int32 rank() { return this.o; }
+}
+fn int32 rk<T: Ranked>(Owned<const T> s) { return s.rank(); }
+
+// A program's own window, marked as what it points at: `Win<const T>` is its read-only form.
+@viewable type contract WindowedMut<W> for resource { fn W winMut(); }
+@handleFor(T) type view Win<T> {
+    UnsafePtr<T> data; isize len;
+    unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; }
+    public const fn isize length() { return this.len; }
+    public unsafe ref T operator[](isize i) {
+        if (i < 0 || i >= this.len) { panic(msg: "Win index out of bounds"); }
+        return this.data[i];
+    }
+}
+type resource Ints implements WindowedMut<Win<int32>> {
+    DynamicArray<int32> a;
+    public ctor empty() { this.a = DynamicArray.empty(); }
+    public fn void add(int32 v) { this.a.add(item: v); }
+    public unsafe fn Win<int32> winMut() { return Win::<int32>.over(at: addr(of: this.a[0]), count: this.a.length()); }
+}
+fn T first<T: Copyable<T>>(Win<const T> v) { return copy v[0]; }
+fn isize winLength<T>(Win<const T> v) { return v.length(); }
+
+fn uint8 main() {
+    Owned<P3> p = new P3.make(o: 4);
+    int32 a = rk(s: give p);                                              // 4
+    Ints xs = Ints.empty();
+    xs.add(v: 9);
+    xs.add(v: 1);
+    int32 b = 0;
+    isize n = 0;
+    borrow xs.winMut() as w { b = first(v: w); n = winLength(v: w); }    // 9, 2
+    return cast<uint8>(a + b + cast<int32>(n));                          // 15
+}

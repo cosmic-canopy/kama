@@ -27185,6 +27185,11 @@ void CEmitter::registerInstGenerics()
             // this body that passes one (`ident(x: F)`) cannot infer the callee's type parameter from it.
             bindInstParams(tmpl->typeParams, tmpl->constTypes, gi.typeArgs);
             const int before = _unsupported;
+            // ...and the types its signature names, under that binding, as a non-generic function's are. A parameter
+            // may name one no argument has: a read-only form the argument narrows to (`Owned<const T>` handed an
+            // `Owned<P3>`), which nothing else registers (KR-532).
+            if (tmpl->parameters) for (auto& p : *tmpl->parameters) if (p) scanTypeForGenericTypes(p->type);
+            scanTypeForGenericTypes(tmpl->returnType);
             scanFnInst(tmpl);
             if (_unsupported > before) _templatesFaultedInInstance.insert(gi.templateKey);   // said: the probe need not
         }
