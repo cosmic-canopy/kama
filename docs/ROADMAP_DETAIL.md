@@ -452,7 +452,8 @@ ConnectOptions)`.**
 decision 15 designs that pool: it grows on demand to a cap (512 on 64-bit), and idle threads exit. The ruling of
 2026-11-04 already puts KR-202 inside step 7.
 - **The boundary** (recut 2026-12-13, at the maintainer's question whether the claim made it obvious):
-  - The Windows box holds the brief, the Windows arm and the shared API.
+  - The Windows box held the brief and the Windows arm, and built both. It released the shared API on 2026-12-23:
+    that step waits on the POSIX arm, so it goes to whichever box builds that arm, or to any box after it.
   - The Mac holds the POSIX arm, which is `getaddrinfo` handed to the pool, as the pool's first client beside the file
     calls.
   - Windows needs no pool of kama's either way.
@@ -499,9 +500,9 @@ decision 15 designs that pool: it grows on demand to a cap (512 on 64-bit), and 
      `kama_wait`.
    - A request record whose state the waiter and the worker settle with one compare-and-swap decides who frees the
      answer.
-3. **The shared API (the Windows box), once both arms honour a deadline:** `resolveWith`, `ResolveOptions` and
-   `connectHostWith`. Before then, a deadline on POSIX could only be ignored. On Windows a thread waits on the event
-   with the time left.
+3. **The shared API (unclaimed since 2026-12-23), once both arms honour a deadline:** `resolveWith`, `ResolveOptions`
+   and `connectHostWith`. Before then, a deadline on POSIX could only be ignored. On Windows a thread waits on the
+   event with the time left.
 4. **The proof wants a lookup that is slow on purpose.** No fixture may depend on a network, and `localhost` answers
    at once from the hosts file. Go uses a test hook (`testHookLookupIP`). How kama's harness makes one is the first
    question of step 1. It must not be a test-only switch compiled into every program. Measure that, then decide;
@@ -9411,7 +9412,10 @@ fixture half cannot do that:
    - (b) a fifth variable naming the program's project folder;
    - (c) a keyed object in the program's manifest that the platform's step reads.
 4. **A CI proof of the real package** through the GDK's NuGet packages (no install, "BWOI"). **Deferred** until the
-   package exists: it is proven on this box first, where the GDK is installed.
+   package existed, and it has since 2026-12-10, proven first on the Windows box, where the GDK is installed.
+   **Claimed by the Windows box on 2026-12-23** (the row's "E4"). A brief comes before any build, and it must say:
+   - what the CI leg installs, and from where;
+   - what the leg proves that check-win32-games' stub `XBOX` target does not.
 
 **Ruled 2026-12-09: decisions 1 and 2.** (1) As recommended: the proof is check-win32-games' stub `XBOX` target,
 which gains a `platformInclude` and a `step`, so the console's triple is built, packaged and run through every hook
