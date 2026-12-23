@@ -3707,6 +3707,11 @@ not be truncated first; not yet probed on wasm32). Option 1 buys no safety over 
 `cast<isize>(…)` at every index held in another width. A float, a `bool` and a `char` are refused (the corpus has not
 been counted for them). An argument keeps the strict rule. **Size:** S.
 
+**Ruled 2026-12-23: answer 2, as recommended.** Any integer type indexes an `operator[]` whose parameter is an
+integer, the built-in collections', std's and a program's own, checked at the index's own width. A float, a `bool` and
+a `char` are refused. An argument keeps the strict rule.
+
+
 <a id="s2-store-order"></a>
 
 ### A plain `=` runs its value first through an operator, a method or a field, and its place first into a built-in collection (KR-676)
@@ -3941,6 +3946,12 @@ Swift.
 
 **Recommendation: 2.** It closes every probe and keeps the writable base borrow. It is the guideline C++ cannot
 enforce, made a rule. **Size:** M.
+
+**Ruled 2026-12-23: option 2.** Through a `ref` or `out` of a `virtual` or `abstract` type, and a binding made from
+one, a whole-value write is refused (`s = …`, a compound whose operator returns the base, `swap` and `replace`, an
+`out B` naming a `D`'s slot); method calls and field writes stay. A whole-value write through a handle over a derived
+object is probed when this is built and held to the same rule.
+
 
 <a id="s2-contract-hold-routes"></a>
 
@@ -4477,6 +4488,9 @@ text key; they differ on a miss, which is what std's `Map` names with `getRef`.
 **Options.** (a) Keep the refusal for `[]` too, with a message that says why for an index. (b) Let `operator[]` alone
 take a `string` key, since the 2026-11-14 reason is about building text; `+`, `==` and the rest keep the refusal.
 Recommendation: (b), because the refusal then has one reason everywhere it applies. **Size:** S.
+
+**Ruled 2026-12-23: (b).** `operator[]` alone takes a `string` key; every other operator keeps the refusal.
+
 
 <a id="s2-raw-element-untyped"></a>
 
