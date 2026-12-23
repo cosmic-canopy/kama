@@ -64,9 +64,9 @@ wrap opt Optional<{X}> optOf{N}(x: {E})
   decl fn Optional<T> optOf{N}<T: Copyable<T>>(T x) { return Optional::Some(value: give x); }
 wrap fixed FixedArray<{X}> FixedArray::<{X}>.filled(size: 1, value: {E})
 wrap hold Hold{N}<{X}> Hold{N}::<{X}>.make(item: {E})
-  decl type resource Hold{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public const fn const ref T at() { return this.item; } }
+  decl type resource Hold{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public const fn const ref T at() { return this.item; } {{|public fn ref T atMut() { return this.item; } }}}
 wrap pin Pin{N}<{X}> Pin{N}::<{X}>.make(item: {E})
-  decl type resource Pin{N}<T: Copyable<T>> { {{const }}T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public const fn const ref T at() { return this.item; } }
+  decl type resource Pin{N}<T: Copyable<T>> { {{const }}T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public const fn const ref T at() { return this.item; } {{|public fn ref T atMut() { return this.item; } }}}
 
 # A handle over a carrier: what a `const fn` hands back through a `const` handle must be as read-only as through the
 # object itself. Added 2026-12-19, the axis no carrier had (a `shared const fn` and a contract reached through a handle).
@@ -81,6 +81,11 @@ wrap ownhold Owned<OBox{N}<{X}>> ownOf{N}(x: {E})
   decl type resource OBox{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } } fn Owned<OBox{N}<T>> ownOf{N}<T: Copyable<T>>(T x) { Owned<OBox{N}<T>> o = new OBox{N}::<T>.make(item: give x); return o; }
 wrap src Shared<Src{N}<{X}>> Bs{N}::<{X}>::wrap(x: {E})
   decl type contract Src{N}<T> for resource { const fn T get(); } type resource Bs{N}<T: Copyable<T>> implements Src{N}<T> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public static fn Shared<Src{N}<T>> wrap(T x) { Shared<Src{N}<T>> s = new Bs{N}::<T>.make(item: give x); return s; } }
+# A by-value object of a generic type over a contract (2026-12-22, increment 3's mapping): lent to a generic function
+# under that contract by the `gconstref` bound, whose body reads the function's own type parameter, which the own-`T`
+# exemption keeps plain (`g1`). No carrier had one: the contract carrier above is reached through a handle.
+wrap vsrc Bv{N}<{X}> Bv{N}::<{X}>.make(item: {E})
+  decl type contract VSrc{N}<T> for resource { const fn T get(); } type resource Bv{N}<T: Copyable<T>> implements VSrc{N}<T> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } }
 # ---- where the one `const` is
 bound constref
   chain {UNSAFE}fn void chain{N}({{const ref|ref}} {C} lent) { {BODY} }
@@ -112,6 +117,14 @@ bound view
   chain {UNSAFE}fn void chain{N}({{ConstView|View}}<{X}> lent) { {BODY} }
   call  borrow w{N}.{{view|viewMut}}() as v{N} { chain{N}(lent: v{N}); }
   entry lent
+# A generic function lent its own `S` (bound by the carrier's contract) `const ref`: the bound is the function's own type
+# parameter, not a type the chain names.
+bound gconstref
+  when  Bv{N}<{X}>
+  as    VSrc{N}<{X}>
+  chain {UNSAFE}fn void chain{N}<S: VSrc{N}<{X}>>({{const ref|ref}} S lent) { {BODY} }
+  call  chain{N}(lent: {{|ref }}w{N});
+  entry lent
 # Lent mutably: the one `const` is the field of the `pin` it takes, so only a `pin` outside everything else
 bound rohandle
   when  Shared<{X}>
@@ -134,18 +147,19 @@ move idx DynamicArray<{X}> {X} {E}[0]
 move fidx FixedArray<{X}> {X} {E}[0]
 move vidx ConstView<{X}> {X} {E}[0]
 move get Hold{N}<{X}> {X} {E}.get()
-move at Hold{N}<{X}> {X} {E}.at()
+move at Hold{N}<{X}> {X} {E}.{{at|atMut}}()
 move pget Pin{N}<{X}> {X} {E}.get()
-move pat Pin{N}<{X}> {X} {E}.at()
+move pat Pin{N}<{X}> {X} {E}.{{at|atMut}}()
 move some Optional<{X}> {X} match ({E}) { case Some(value: {V}): { {REST} } case None: { } };
 move hget Shared<Box{N}<{X}>> {X} {E}.get()
 move hhead Shared<Box{N}<{X}>> {X} {E}.head()
 move sget Shared<Src{N}<{X}>> {X} {E}.get()
 move oget Owned<OBox{N}<{X}>> {X} {E}.get()
+move vget VSrc{N}<{X}> {X} {E}.get()
 move upgrade Weak<{X}> Shared<{X}> match ({E}.tryUpgrade()) { case Some(value: {V}): { {REST} } case None: { } };
 move each DynamicArray<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
 move eachref DynamicArray<{X}> {X} foreach (ref {X} {V} in {E}) { {REST} }
-move eachcref DynamicArray<{X}> {X} foreach (const ref {X} {V} in {E}) { {REST} }
+move eachcref DynamicArray<{X}> {X} foreach ({{const ref|ref}} {X} {V} in {E}) { {REST} }
 move feach FixedArray<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
 move veach ConstView<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
 move view DynamicArray<{X}> ConstView<{X}> borrow {E}.view() as {V} { {REST} }
@@ -170,10 +184,15 @@ move relist {X} DynamicArray<{X}> {T} k{V} = copy {E}; DynamicArray<{T}> {V} = D
 move addall DynamicArray<{X}> DynamicArray<{X}> DynamicArray<{X}> {V} = DynamicArray.empty(); {V}.addAll(items: {E}.view()); {REST}
 move vaddall ConstView<{X}> DynamicArray<{X}> DynamicArray<{X}> {V} = DynamicArray.empty(); {V}.addAll(items: {E}); {REST}
 move rehold {X} Hold{N}<{X}> Hold{N}::<{T}>.make(item: copy {E})
-  decl type resource Hold{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public const fn const ref T at() { return this.item; } }
+  decl type resource Hold{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public const fn const ref T at() { return this.item; } {{|public fn ref T atMut() { return this.item; } }}}
 
 # ---- what may change the target
 sink bump Shared<Leaf> {E}.bump();
 sink derefmut Shared<Leaf> {E}.derefMut().bump();
 sink ptrbump UnsafePtr<Pt> {E}[0].bump();
 sink ptrput UnsafePtr<Pt> {E}[0] = Pt.make(); {E}[0].x = 7;
+# Handed to a copy of a taker made out of a `const` place (2026-12-22, `x2`): the copy, typed by R3 as its read-only form
+# `Tk<Shared<const Leaf>>`, takes a read-only handle and gives it to the consumer it shares, which writes. Every other
+# sink writes through the chain's own handle; this one writes through what a carrier holds.
+sink tsend Shared<Leaf> Tk{N}<Shared<Leaf>> s{N} = Tk{N}::<Shared<Leaf>>.over(t: bm{N}()); sendVia{N}(s: ref s{N}, x: {E});
+  decl type contract Taker{N}<T> for resource { const fn void take(T x); } type resource Bm{N} implements Taker{N}<Shared<Leaf>> { public ctor make() { } public const fn void take(Shared<Leaf> x) { x.bump(); } } fn Shared<Taker{N}<Shared<Leaf>>> bm{N}() { Shared<Taker{N}<Shared<Leaf>>> b = new Bm{N}.make(); return b; } type resource Tk{N}<T> implements Copyable<This>(bare: give) { Shared<Taker{N}<T>> t; public ctor over(Shared<Taker{N}<T>> t) { this.t = t; } public ctor copy(ref Tk{N}<T> source) { return Tk{N}::<T>.over(t: copy source.t); } public fn void send(T x) { this.t.take(x: x); } } fn void sendVia{N}({{const ref|ref}} Tk{N}<Shared<Leaf>> s, Shared<{{const }}Leaf> x) { Tk{N}<Shared<{{const }}Leaf>> c = copy s; c.send(x: x); }

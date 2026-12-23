@@ -24,3 +24,10 @@ ptr.* hole KR-543
 #   and not read through a `const` place, which point b types: a by-value `foreach` over it, `addAll` from it (step 3)
 *.view.veach.* hole KR-545
 *.view.vaddall.* hole KR-545
+# KR-532: the held arc's own two holes, found mapping increment 3 (2026-12-22); point h as ruled closes both. A copy of a
+#   generic type's read-only form out of a `const` place is held writable (R6 skips every read-only form, and decision
+#   2's option (a) skips a handle's alone), takes a read-only handle and gives it to the consumer it shares, which
+#   writes (`x2`); and a generic function lent its own `S` `const ref` calls a `const fn` of `S`'s contract and writes
+#   through what it hands back (the own-`T` exemption keeps `S` plain, `g1`)
+*.tsend hole KR-532
+*.gconstref.* hole KR-532

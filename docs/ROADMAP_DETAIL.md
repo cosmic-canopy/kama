@@ -4936,6 +4936,31 @@ programs).
   loaded (14 to 19): 562 to 570 s of CPU on `0.9.1436`, 567 to 580 s on `0.9.1435`, 562 to 572 s on `0.9.1434`. Neither
   commit has a cost the noise shows.
 
+**Done in a seventeenth session (2026-12-22, evening).** Increment 3 mapped onto `dev` at `0.9.1436`, built as a
+prototype, measured, and its instruments added (tests only: the compiler is unchanged). The map, the mechanism taken,
+what the prototype measured and the commits it needs are *Increment 3, prepared*, below.
+- **Five writes no row explained, all the held arc's own** (`x2`, `g1`, `nf1` to `nf3`), each built and run on
+  `0.9.1436` writing the pane: matrix cells and two generator lines, listed under KR-532.
+- **The matrix,** 1,259 cells where there were 1,246, each new one's first error read on both sides, on `0.9.1436` and
+  on the prototype: the five writes; the same consumers as `genbody.held.boxed` and `genbody.passed` handed each element
+  by value or by index (refused by the copy rule today, and by type on the prototype, so the direction the first plan
+  left untried is closed); `u4`; and option (a)'s cost, `y1` (accepted today) beside its element-by-element spelling,
+  which `0.9.1436` refuses: `foreach (Shared<const Leaf> h in ro)` over a `const ref` list is called a writable copy,
+  `u4`'s first error (`checkConstForeachCopy` has no arm for a read-only form).
+- **The generator,** 19,075 chains where there were 15,046: a by-value object of a generic type over a contract
+  (`vsrc`), a bound that lends a generic function its own `S` `const ref` (`gconstref`) with its move (`vget`), and a
+  sink that hands the handle to a taker copied out of a `const` place (`tsend`). 438 minimal findings where 390 were,
+  each of the 48 new ones through the new steps and matched by KR-532's two new lines (`*.tsend`, `*.gconstref.*`);
+  16 of them an older line counts first (KR-543's `ptr.*`, and KR-545's, KR-551's and KR-578's patterns, ending in
+  `tsend`). And three moves that would have tested nothing: the controls of `at`, `pat` and `eachcref`
+  were refused on `0.9.1436` too (a `const ref` place is read-only by its type), and each was kept by a hole point h
+  closes. Their controls take `atMut()` and `foreach (ref …)` now; the `const` programs are the same byte for byte.
+- **What the prototype answers with them:** the matrix fails only on the lines steps 2 and 3 delete (its nine) and on
+  `y1`, which (a) refuses as ruled; the generator turns 1,010 chains from hole to refused and opens none, and four
+  lines explain nothing: KR-551's `*.pin.mutref.*`, KR-578's `*.rawfirst.*` and the two new.
+- **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
+  ids: the next session opens with a renumbering replay.
+
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, and step 2's increments 1 and 2 (`0.9.1421` to
 `0.9.1436`). The last full gate ran at increment 2's head on 2026-12-22, green: native 4,259, the sanitizers 4,260,
@@ -4946,6 +4971,10 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
    (`editor/zed/extension.toml`, `editor/helix/languages.toml`, `docs/editors.md`) to `git log -1 --format=%H --
    tree-sitter-kama`, committed on top; `check-editors` fails until then.
+   **Origin moved on 2026-12-22 evening** (`7409531b`, ten numbers issued past `0.9.1258`, the held arc's whole
+   range): the replay renumbers every held number. Origin's KR-658 refuses a `when` bound that names no contract where
+   it is written, so `nonconst` joins `isStructuralWhenBound` in the replay, as origin's note in this section says;
+   until it does, every `when [T: nonconst]` in std is refused as an unknown contract.
 2. `./dev build`, and `kama --version` names the new head. A gate worktree gets `tree-sitter-kama/node_modules` copied
    from the main tree (a copy, not a link: the ignore rule matches a directory), or `check-treesitter` passes unrun.
 3. `sh tools/check-const-matrix.sh` (50 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (100 s;
@@ -4963,12 +4992,100 @@ with step 2, KR-543's first half with step 1).
 immutable-replacement rule (`0.9.1428`) and the read-only handle with decisions A, B and D (`0.9.1429`); *depth is the
 type* on 2026-12-21 and 22 (`0.9.1431` to `0.9.1436`, *Done in a thirteenth* to *sixteenth session*), with the two
 waiting programs, its whole gate green.
-1. Increment 3, *generic bodies*: point h as ruled, decision 7's deep form with F's plain parameters, privacy as the
-   spike built it (`99894a88`, `d1a325de`), `u4`, `x2` as a matrix cell, and a generator carrier that *takes* a `T`
-   (every carrier today only holds one, which is why the generator never met `x1` or `x2`). It lifts the ordering
-   constraint that a generic body's own `T` keeps its plain type, which `0.9.1436` honours too, and KR-578's and
-   KR-551's generic forms close with it. It is not mapped onto `dev` yet: map the spike's hunks against `0.9.1436`
-   first, as *Step 2, prepared* did for the handle half, and plan from that.
+1. Increment 3, *generic bodies*: **prepared** (*Increment 3, prepared*, below), after the replay. Build its five
+   commits in order. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
+   `0.9.1436` honours too, and KR-578's and KR-551's generic forms close with it.
+
+**Increment 3, prepared (2026-12-22, evening).** Nothing in it waits on a ruling: the mechanism is point h's decision
+1 as ruled on 2026-12-19, and the maintainer took it as the prototype builds it on 2026-12-22.
+- **What the map found.** Of the spike's hunks, privacy through the plain form (`d1a325de`) and `downgrade` and
+  `tryUpgrade` as `const fn` (`07929d83`) are on `dev`, and the by-value narrowing the spike removed `dev` never had; the
+  rest is the increment. The first plan read point b's form walk as the read-only caller's check, needing only the
+  own-`T` exemption narrowed. It is not one: an instance whose bound fails for the form's arguments (a contract over
+  the plain handle, `DerefMut<Leaf>`) has no form, so no walk, and three programs of that shape write (`nf1` to
+  `nf3`). So the mechanism is the spike's, one body walked twice.
+- **Five writes no row explained, all the held arc's, not origin's,** each built and run on `0.9.1436` (exit 2, a pane
+  written; ASan, UBSan and the leak checker silent):
+  1. `x2`: `Sink<Shared<const Pane>> c = copy s;` out of a `const ref` sink, then `c.send(x: ro)` to the consumer it
+     shares, which writes. Accepted from point b on (`0.9.1434`), refused by `0.9.1433`. R6 (`checkConstCopy`) skips
+     the copy rule for every read-only form; decision 2's option (a) skips it for a handle's form alone.
+  2. `g1`: `fn void leak<S: Source<Shared<Pane>>>(const ref S s) { s.get().raise(); }`. Accepted from increment 1's
+     head (`0.9.1430`); `0.9.1421` refused it. The own-`T` exemption (`isOwnTypeParamValue`) keeps `s` plain, and the
+     copy rule never judges a call made on a result: the held deletion of the call-result defect left this carrier
+     open, as session 16 found for `Owned`.
+  3. `nf1` to `nf3`: a call on what a `const fn` hands back where the instance has no form, in a member's body
+     (`this.s.get().raise()`), at the caller (`w.src().get().raise()`), and over a `DerefMut` bound
+     (`h.first().raise()`). Accepted from `0.9.1430` too.
+
+  The bisects ran each version's binary over today's std (a binary reads the `lib/` beside it), so they date the
+  compiler alone.
+- **The mechanism: Javari's `romaybe` (decision 1).** A `const` member of a generic instance whose `T` has a read-only
+  form (`pointHApplies`: not static, not a constructor, not in a handle's template, a view or a borrow type) is walked
+  twice. *The read-only caller's view* emits the C: once the parameters are typed, each `T` is bound to its form
+  (`constFormType`), the return's C type is the declared return's under that binding, and `_readView` is set; a
+  form's C is its plain C, so the C does not change. *The writable caller's view*, `T` plain and `this` `const`, is
+  walked under `DiscardC` as `<name>__kama_mutview`. With it:
+  - R3 for a body's own `T`: the exemption leaves `constFormIfReadOnly` and `callReturnTypeRaw`'s two arms.
+  - What a `const fn` hands back, when its declared type names a parameter of its owner's template and the call is on
+    a `const` place, is read-only, with a form or without one (`constFnTypeParamResult`). It closes `nf2` and `nf3`,
+    and it is new, not the spike's.
+  - Option (a) in `checkConstCopy` and `checkConstForeachCopy` (`handleInstance`), in its own words: a copy of a type
+    that is not a handle out of a `const` place is held only `const`, since it may hold something that takes what it
+    holds.
+  - A plain twin keeps the form's arguments (`ensurePlainFnTwins`). A form and its plain type are one type in three
+    places under a `const` path: a return value in the read-only view (`rejectClassIdentityMismatch`), a read-only raw
+    pointer's element (`rejectValueAsRawPtr`, `placeAddress`: decision 7's deep `const`), and the mint grant.
+  - **Not ported:** the spike's raw-pointer carve-out (`23a4a3b8`), the path KR-578's `rawfirst` takes. Std's by-value
+    iterators that read a plain `T` through `UnsafePtr<const T>` (`ViewIter`, `DynamicArrayIter`, `FixedArray`'s,
+    `InlineDynamicArray`'s, `Deque`'s, `Map`'s three, `SlotMap`'s values, `SortedMap`'s values and entries: eleven
+    reads) say the launder with `cast<UnsafePtr<T>>` in their `unsafe fn`, as `0.9.1433` did. Steps 3 and 4 delete the
+    casts.
+- **Measured on the prototype** (local branch `proto/kr532-inc3`, `d9a21099`, worktree `../kama-proto`; 128 lines
+  added and 21 removed over ten files, with the probes and scripts in `probes/inc3/`). Its compiler is that tree's
+  `out/Linux-x86_64/kama`, never a copy: a binary reads the `lib/` beside it.
+  - The spike's 101 probes: every `bad` one refused, `x2`, `g1`, `s2` and `nf1` to `nf3` among them; `u4` builds and
+    answers 1. The rest as recorded: `l0` and `l1` wait on step 3, `n2` and `u3` are refused by design, `y1` is (a)'s
+    cost, `y2` is accepted, which is sound.
+  - `kama check` over every fixture answers the same but `const_generic_form_ok`, refused at `Optional<Shared<const
+    Pane>> o = m.get(key: 1);`: (a)'s cost, respelled `const`. The native suite: 4,256 passed, and 3 failed, that one
+    and two `xfail`s whose diagnostics moved, each a second report of one mistake (below).
+  - The matrix and the generator: as *Done in a seventeenth session* says.
+  - The corpus C: 800 files the same, 750 differing only by the launders and std's line numbers, three by a leak
+    (below). The twelve packages answer as on `0.9.1436`. `kama check` CPU over the 3,710 fixtures: 925 and 940 s,
+    against 928 and 942 s.
+  - Not run: the sanitizer and wasm legs, gcc, the generator at 3 moves, the whole gate, macOS and Windows.
+- **What the commits need that the prototype lacks:**
+  1. *The dropped walk registers nothing.* It leaks safepoint ids into three `onpanic` fixtures' C (`static
+     KAMA_UNUSED unsigned char kama__sp_…__kama_mutview[2];`). Audit every table `emitMethodOrCtorBody` writes under
+     `DiscardC`: a form's discarded bodies already register none.
+  2. *One mistake, one message.* A twin carries the form's arguments, but `_boundFailedInsts` holds the marked name
+     only, so `xfail/const_contract_bound_mixed` reports a second error (11:28): the twin inherits its bound failure.
+     (a)'s arm reports beside the type error in `xfail/const_copy_boxed_return` (17:43 by 17:50): it judges only where
+     typing accepts. A refusal raised in the read-only view speaks in the form's types and does not say it is the
+     read-only caller's view: it says so.
+  3. *Delete what the general rule subsumes.* With `constFnTypeParamResult`, `0.9.1436`'s `Owned` arm in
+     `callReturnTypeRaw` and `derefTarget`'s point-b arm likely answer nothing of their own: delete each where every
+     instrument answers the same. The form walk stays: it still checks an object declared as the form.
+  4. *Reasoned, not proven,* and resting on the matrix, the generator and the probes alone: the result rule for an
+     instance with no form; and a form and its plain type as one type through a read-only pointer or a `const ref`
+     place (R3 reads every handle through such a place as read-only, so the two cannot be told apart there; no
+     published system covers it).
+- **The commits, in order,** each green alone, its version one past origin's at its fetch:
+  1. *Option (a).* Its two arms, its message, one report where typing refuses. Closes `x2` (`pointh.copy.taker` and the
+     `*.tsend` line); `y1` is listed `right:` and `const_generic_form_ok` respelled; `pointh.copy.list.each` and `u4`'s
+     first error go.
+  2. *Point h's two walks:* the rest of the mechanism with items 1 to 3. Closes `g1` and `nf1` to `nf3` (their cells and
+     the `*.gconstref.*` line), `s2`, and KR-551's and KR-578's generic forms (`sink.return.constfield.generic`,
+     `*.pin.mutref.*`, `*.rawfirst.*`), whose rows become held deletions; accepts `u4` and `n3`
+     (`genbody.newlist.byvalue.read`).
+  3. *Decision 7's deep form by construction* (`deepConstArg`, `99894a88`): `derefTarget`'s arm deleted if every
+     answer stays the same, and a cell for `Shared<const Bag<Shared<Pane>>>` as one type with its deep spelling.
+  4. *Decision 5: a `ref` may name a handle.* The refusal in `paramListC`, `xfail/ref_handle` and its
+     `DIAGNOSTIC_LINES` row go; SPEC's two sentences say it one way; the `r5` probes become fixtures (`q03`, `q05`,
+     `q06`, `q08`, `q14`, `q18`, under ASan, UBSan and leak checks) and `xfail`s (`q02`, `q09`, `q12`, `q20`, `q22`).
+     After commit 2: alone it opens 66 chains.
+  5. *Close the increment:* the whole gate under `systemd-run --user`, the generator at 3 moves, `kama check` CPU, the
+     packages; the record, and the memory note.
 
 **Step 2, prepared (2026-12-20, late).** Nothing in it waits on a ruling. The spike's handle half was mapped hunk by
 hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be23`, `085dfd04`, `b11c8133`,
@@ -5005,7 +5122,7 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
      KR-551 and the contract-result defect close here, and KR-578's plain form (its generic one with increment 3).
      **Built** (`0.9.1431` to `0.9.1436`); KR-551's generic form waits on increment 3 with KR-578's.
   3. *Generic bodies.* Point h as ruled, decision 7's deep form, `u4`, the `x2` cell and a generator carrier that takes
-     a `T`.
+     a `T`. **Prepared** (*Increment 3, prepared*); the `x2` cell and the carriers are in.
 
 **Step 1, prepared for the next session (2026-12-19).** Nothing in it waits on a ruling.
 - **What it is.** `UnsafePtr<const T>` replaces `UnsafeConstPtr<T>`: the grammar takes `const` as a type argument, and
