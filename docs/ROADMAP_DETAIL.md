@@ -4861,8 +4861,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   ids: the next session opens with a renumbering replay.
 
 **Done in a nineteenth session (2026-12-23).**
-- **The whole gate at `0.9.1440`, green** (left running by session 18): native 4,322, the sanitizers 4,323, wasm 4,174
-  and 138 guards, none failing, in 1 h 44 min.
+- **The whole gate at point h down a `Deref` chain (`0.9.1440`), green** (left running by session 18): native 4,322,
+  the sanitizers 4,323, wasm 4,174 and 138 guards, none failing, in 1 h 44 min.
 - **Increment 3's commit 3, decision 7's deep form (`0.9.1441`), mapped and built.** The spike's four hunks are in
   (`deepConstArg` in `concretizeGenericArgs` and `mangleTypeArg`, `constNarrows` taking the source's form). The port's
   two failures had a cause each, and neither was the binding the brief suspected.
@@ -4955,10 +4955,23 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   - `kama check` over the corpus, three rounds, the compilers taken in turn: 877 to 883 s of CPU on `0.9.1440` and
     876 to 886 s on `0.9.1442`, which checks 18 more fixtures.
   - The twelve packages answered the same at each commit.
-  - The whole gate was left running (below).
-- **Seen, not filed, not about `const`:**
-  - A `kama transpile -o d/x.c` that fails leaves `x.gen.h` and `x__u*.c.tmp` in `d`.
-  - A `give` out of a `ref` parameter is refused as "out of a field/element".
+  - The whole gate at commit 4's head (`0.9.1442`), green: native 4,336, the sanitizers 4,337, wasm 4,188 and 138
+    guards, none failing, in 1 h 44 min (`check-treesitter` parsed 4,840 files).
+- **Filed, not about `const`, on the maintainer's word:** pushed alone and unclaimed (`1c348964`), each reproduced on
+  origin's `0.9.1275` and `0.9.1277`. KR-665: a failed `kama transpile` leaves its output, one unit's whole `.c` over
+  any good one, or many units' header and unit temps beside the last good `.c`. KR-666: a `give` out of a `ref`
+  parameter is refused, rightly, as a move "out of a field/element", and a `const ref` one is told that and its own
+  sentence at one position.
+- **Replayed once, renumbered by two.** Origin moved 4 commits while the filing was made (`3574855b`: a graph read's
+  failure reported as a by-value read's, and a `@skip` field with no value to keep refused, `0.9.1276` and `0.9.1277`,
+  and KR-559 and KR-561 briefed), so the filing went onto its head and the held fixes were renumbered past it in one
+  descending pass: they are `0.9.1421` to `0.9.1442`. The held diff over origin is the same as over the old base,
+  sorted line for line, but VERSION's base line. One hunk by hand: the commit that fixes a derived type's writes to
+  its base's `const` field deletes that defect's section, beside which the filing had put KR-666's. The grammar pin
+  set again.
+- **The instruments on the replayed head:** the matrix 1,277 cells, as before it; the generator 19,075 chains, 407
+  changing the object and 364 minimal findings, the same as at commit 4; the native suite 4,340 passed, none failing
+  (origin's four new fixtures among them).
 
 **Done in an eighteenth session (2026-12-22, late).**
 - **A derived type's writes to its base's `const` field: claimed, pushed alone (`2cf9086d`) and fixed (`0.9.1437`).**
@@ -5060,9 +5073,9 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increments 1 and 2 (`0.9.1421` to
 `0.9.1436`), the fix for a derived type's writes to its base's `const` field (`0.9.1437`), and increment 3's
 commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, commit 3, decision 7's deep form,
-and commit 4, decision 5 (`0.9.1438` to `0.9.1442`). The last full gate ran at `0.9.1440` on 2026-12-22, green: native 4,322, the sanitizers 4,323,
-wasm 4,174, and 138 guards, with none failing (1 h 44 min; `check-treesitter` parsed 4,826 files). macOS and Windows
-were not run.
+and commit 4, decision 5 (`0.9.1438` to `0.9.1442`). The last full gate ran at commit 4's head (`0.9.1442`) on
+2026-12-23, before the replay onto origin's `1c348964`, green: native 4,336, the sanitizers 4,337, wasm 4,188, and 138
+guards, with none failing (1 h 44 min; `check-treesitter` parsed 4,840 files). macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
@@ -5075,10 +5088,11 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
 
-**A whole gate left running for the next session (2026-12-23, 02:27):** `./dev matrix` at `0.9.1442` (`50430354`) in
-the detached worktree `../kama-gate`, tree-sitter's `node_modules` copied in and emsdk sourced, under `systemd-run
---user` (unit `kama-gate-1297`), its log `.scratch/gate-0.9.1442.log` on this box, ending `GATE-EXIT <n>`. Read it
-first, record its answer here, and remove the worktree.
+**A whole gate left running for the next session (2026-12-23, 10:38):** `./dev matrix` at the head replayed onto
+origin's `1c348964` (`0.9.1442`; the commit that records this) in the detached worktree `../kama-gate`, tree-sitter's
+`node_modules` copied in and emsdk sourced, under `systemd-run --user` (unit `kama-gate-s19r`), its log
+`.scratch/gate-s19-replay.log` on this box, ending `GATE-EXIT <n>`. Read it first, record its answer here, and remove
+the worktree.
 
 **Nothing in the order waits on the maintainer.** Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
@@ -5091,8 +5105,9 @@ immutable-replacement rule (`0.9.1428`) and the read-only handle with decisions 
 type* on 2026-12-21 and 22 (`0.9.1431` to `0.9.1436`, *Done in a thirteenth* to *sixteenth session*), with the two
 waiting programs, its whole gate green.
 1. Increment 3, *generic bodies*: **built** (commits 1 to 4, `0.9.1438`, `0.9.1439`, `0.9.1441`, `0.9.1442`, and point
-   h down a `Deref` chain, `0.9.1440`). Commit 5's instruments ran (*Done in a nineteenth session*). Its gate was left
-   running: record it.
+   h down a `Deref` chain, `0.9.1440`). Commit 5's instruments and its whole gate ran green (*Done in a nineteenth
+   session*), and the head replayed onto origin's `1c348964` passed the matrix, the generator and the native suite.
+   Its whole gate was left running: record it.
 2. Step 3, the fold: `ConstView<T>` into `View<const T>`. It closes KR-545's window half, `l0`, `l1` and the `view.*`
    cells, and with step 4 deletes the eleven launder casts in std's by-value iterators. Prepare it as step 2 was: map the spike's
    hunks onto `dev`, then put what needs a ruling, probed first. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
@@ -5268,7 +5283,7 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   that went back for a ruling. **Again on 2026-12-20, step 1 done in three:** eight to ten more (step 2 three to four,
   step 3 two, step 4 one, steps 5 and 6 one to two, the push one). **Again on 2026-12-22, step 2's increment 2 done:**
   six to eight more (increment 3 one to two, step 3 two, step 4 one, steps 5 and 6 one to two, the push one). **Again
-  on 2026-12-23, increment 3 done in one (its gate left running):** five to six more (step 3 two, step 4 one, steps 5
+  on 2026-12-23, increment 3 done in one (its gate green):** five to six more (step 3 two, step 4 one, steps 5
   and 6 one to two, the push one).
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
