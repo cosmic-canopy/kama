@@ -4863,11 +4863,11 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   ids: the next session opens with a renumbering replay.
 
 **Done in a twentieth session (2026-12-23).**
-- **The whole gate on the head replayed onto origin's `1c348964` (`0.9.1442`)** (left running by session 19): native
+- **The whole gate on increment 3's head replayed onto origin's `1c348964`** (left running by session 19): native
   4,340, the sanitizers 4,341, wasm 4,192, none failing, and 137 of 138 guards, in 2 h 03 min with the box loaded.
   The red one, `check-kama-lane` (five emitter lines join `err_obj`/`err_vtbl` by hand), fails on origin's own tree
-  from `582fdbf8` on and passes at its parent: origin's, not this arc's. Not filed: it is not about `const`, so it waits
-  on the maintainer's word.
+  from `582fdbf8` on and passes at its parent: origin's, not this arc's. Origin fixed it in `ee551308` the same hour,
+  before anything was filed.
 - **Step 3 mapped and prepared** (*Step 3, prepared*, below). The fold had no spike, so `dev`'s own `ConstView` machinery
   was mapped against step 2's mechanism and probed with a program's own `@handleFor(T)` view. It found two defects of
   the held arc, both fixed this session as step 3's first two commits, and showed that S1 follows from R5.
@@ -4905,6 +4905,14 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 
     Commits 1 and 2 were first built together on a prototype (`proto/kr532-step3`), whose instruments answered the
     same.
+- **Replayed once, renumbered by two.** Origin moved 4 commits at the session's end (`ee551308`, a graph read's kept
+  error held as the handle it is, which turns `check-kama-lane` green again, `0.9.1278`; `e1768c89`, a graph's strong
+  edges naming earlier entries, `0.9.1279`; and their two rows ruled and shipped). The held fixes were renumbered past
+  them in one descending pass: they are `0.9.1421` to `0.9.1444`. The held diff over origin is the same as over the
+  old base, sorted line for line, but VERSION's base line. No hunk by hand: the loop resolved VERSION and the rows
+  alone. The grammar pin set again. On the replayed head: the matrix 1,283 cells, the generator 19,075 chains (407
+  changing the object, 364 minimal), both as at commit 2; the native suite 4,346 passed, none failing (origin's new
+  fixture among them).
 
 **Done in a nineteenth session (2026-12-23).**
 - **The whole gate at point h down a `Deref` chain (`0.9.1440`), green** (left running by session 18): native 4,322,
@@ -5010,7 +5018,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   sentence at one position.
 - **Replayed once, renumbered by two.** Origin moved 4 commits while the filing was made (`3574855b`: a graph read's
   failure reported as a by-value read's, and a `@skip` field with no value to keep refused, `0.9.1276` and `0.9.1277`,
-  and KR-559 and KR-561 briefed), so the filing went onto its head and the held fixes were renumbered past it in one
+  and two rows briefed that origin has since shipped), so the filing went onto its head and the held fixes were renumbered past it in one
   descending pass: they are `0.9.1421` to `0.9.1442`. The held diff over origin is the same as over the old base,
   sorted line for line, but VERSION's base line. One hunk by hand: the commit that fixes a derived type's writes to
   its base's `const` field deletes that defect's section, beside which the filing had put KR-666's. The grammar pin
@@ -5120,11 +5128,11 @@ briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's inc
 `0.9.1436`), the fix for a derived type's writes to its base's `const` field (`0.9.1437`), and increment 3's
 commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, commit 3, decision 7's deep form,
 and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), and step 3's commits 1 and 2 (`0.9.1443`, `0.9.1444`). The last
-full gate ran on the head replayed onto origin's `1c348964` (`0.9.1442`) on 2026-12-23: native 4,340, the sanitizers
+full gate ran on increment 3's head replayed onto origin's `1c348964` on 2026-12-23: native 4,340, the sanitizers
 4,341, wasm 4,192, none failing, and 137 of 138 guards (2 h 03 min, the box loaded; `check-treesitter` parsed 4,844
-files). The one red guard, `check-kama-lane`, is origin's: it fails on origin's own tree from `582fdbf8` on (a graph
-read's failure reported as a by-value read's, `0.9.1276`), and passes at its parent. Step 3's two commits have had no
-whole gate. macOS and Windows were not run.
+files). The one red guard, `check-kama-lane`, was origin's: it failed on origin's own tree from `582fdbf8` on, and
+origin fixed it in `ee551308`, onto which the arc is now replayed. Step 3's two commits, and the head replayed onto
+origin's `e1768c89`, have had no whole gate. macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
