@@ -7550,8 +7550,8 @@ in a `const` local or by-value parameter, since the type may hold something that
 sink that shares a consumer that writes takes each read-only handle given to it. A list of read-only handles built <!-- test: const_copy_form_held_const -->
 element by element is the program's own, and writable. A `const` binding of the plain type reads it so, and takes
 it: a `const ref DynamicArray<Shared<Leaf>>` parameter takes a list of read-only handles, and a `foreach (const ref …)`
-binds either. What a read-only handle points at is read through it, so `Shared<const Box<Shared<Leaf>>>` reaches a
-`Box<Shared<const Leaf>>`. A type whose bounds its read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`)
+binds either. `const` at a handle's argument is deep, so `Shared<const Box<Shared<Leaf>>>` is <!-- test: const_deep_form_ok -->
+`Shared<const Box<Shared<const Leaf>>>`, one type written either way, and reaches a `Box<Shared<const Leaf>>`. A type whose bounds its read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`)
 has none. An `Owned` has none, since it never leaves
 a `const` place, so what a call through a `const` one reaches is read through that place: a generic's `const fn` called <!-- xfail: const_owned_reach -->
 through a `const Owned<Box<Shared<Leaf>>>` hands back a `Shared<const Leaf>`. A generic contract over handles has one as <!-- test: const_owned_read -->
@@ -7582,7 +7582,10 @@ hands back its read-only form's result: on a `const ref Map<int32, Shared<Leaf>>
 `Optional<Shared<const Leaf>>`. What goes in is the plain form's to say: a by-value parameter keeps the type its plain <!-- test: const_form_param_control -->
 form declares, since the object may pass what it is handed on to something that writes, and a `ref` one, which goes <!-- xfail: const_form_param_plain, const_form_param_plain_handle -->
 both ways, is refused. A contract's member takes the contract the object was built as, the one a handle over it was <!-- xfail: const_form_param_ref, const_contract_form_param -->
-made over.
+made over. Where the type cannot say what it was built as, through a reference or a read-only handle, the object is <!-- xfail: const_form_param_formref, const_form_param_rohandle_deep -->
+taken as built over writable handles, since its form is one type with that one: a `const ref Holder<Shared<const Leaf>>`
+may be a holder built over writable ones, and so takes no read-only one. Held in its own storage, or through a
+writable handle, an object built over read-only handles takes one.
 
 **A generic's `const fn` is checked as each of its callers sees it,** as Javari's `romaybe` is: once as a caller that <!-- test: const_generic_two_views -->
 holds the object read-only sees it, each type parameter its read-only form, and once as a caller that holds it writable

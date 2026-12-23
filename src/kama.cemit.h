@@ -4917,6 +4917,7 @@ private:
     // point c), so its declared `H<X>` takes an `H<const X>`: set while such a binding's value is checked.
     bool _constSink = false;
     SharedIdentifier constArgOf(SharedIdentifier x);
+    SharedIdentifier deepConstArg(const SharedIdentifier& a);   // decision 7: `const X` at a handle's argument as `const` of X's form
     SharedIdentifier plainTypeOf(SharedIdentifier t);
     void ensurePlainFnTwins();
     int _discarding = 0;   // how many `DiscardC`s are on: what is written now is checked and dropped

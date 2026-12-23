@@ -468,9 +468,11 @@ const_field_write_through	const_field_write_through.kama:29:29
 const_fn_handle_direct_call	const_fn_handle_direct_call.kama:17:29 const_fn_handle_direct_call.kama:18:37 const_fn_handle_direct_call.kama:19:23
 const_fn_result_spelled	const_fn_result_spelled.kama:19:44 const_fn_result_spelled.kama:20:42 const_fn_result_spelled.kama:21:35 const_fn_result_spelled.kama:22:48
 const_fnptr_bind_writing_method	const_fnptr_bind_writing_method.kama:13:4
+const_form_param_formref	const_form_param_formref.kama:23:78
 const_form_param_plain	const_form_param_plain.kama:21:72
 const_form_param_plain_handle	const_form_param_plain_handle.kama:21:76
 const_form_param_ref	const_form_param_ref.kama:15:86
+const_form_param_rohandle_deep	const_form_param_rohandle_deep.kama:23:82 const_form_param_rohandle_deep.kama:24:84
 const_generic_bound_constref	const_generic_bound_constref.kama:17:55
 const_generic_deref_chain	const_generic_deref_chain.kama:30:44
 const_generic_form_launder	const_generic_form_launder.kama:15:54 const_generic_form_launder.kama:16:51 const_generic_form_launder.kama:17:43 const_generic_form_launder.kama:18:45

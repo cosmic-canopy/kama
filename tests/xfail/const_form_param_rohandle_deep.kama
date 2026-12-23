@@ -1,0 +1,33 @@
+// KR-532's decision F through a read-only handle spelled deep. `const` at a handle's argument is deep (decision 7), so
+// `Shared<const Holder<Shared<const Pane>>>` is one type with `Shared<const Holder<Shared<Pane>>>`, and a writable handle
+// to a holder built over writable panes narrows to it. What goes in is still the plain form's: `fire`'s `T` is
+// `Shared<Pane>`, and so is the contract's, so a read-only pane cannot be handed through either to the sink that writes
+// it. Ported as the spike's hunks, the deep form judged the parameters by the pointee's own type and both were accepted.
+import { std::memory::Shared };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Sink<T> for resource { const fn void take(T x); }
+type resource Raiser implements Sink<Shared<Pane>> {
+    public ctor make() { }
+    public const fn void take(Shared<Pane> x) { x.raise(); }
+}
+type resource Holder<T> {
+    Shared<Sink<T>> sink;
+    public ctor make(Shared<Sink<T>> sink) { this.sink = sink; }
+    public const fn void fire(T x) { this.sink.take(x: x); }
+}
+fn void leak(Shared<const Holder<Shared<const Pane>>> h, Shared<const Pane> rp) { h.fire(x: rp); }   // -> REJECT
+fn void leakSink(Shared<const Sink<Shared<const Pane>>> s, Shared<const Pane> rp) { s.take(x: rp); }   // -> REJECT
+fn Shared<const Pane> ro(Shared<Pane> p) { return p; }
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Shared<Sink<Shared<Pane>>> s = new Raiser.make();
+    Shared<Holder<Shared<Pane>>> h = new Holder<Shared<Pane>>.make(sink: copy s);
+    leak(h: h, rp: ro(p: copy p));
+    leakSink(s: s, rp: ro(p: copy p));
+    return cast<uint8>(p.rank());
+}

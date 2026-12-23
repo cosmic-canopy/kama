@@ -52,6 +52,7 @@ match.constbinding refused right: `const` is not written here today (a parse err
 pointh.copy.list refused right: option (a) as ruled (`y1`): a copy of a list of read-only handles out of a `const` place is held only `const`, since a type that is not a handle may hold something that takes what it holds; the list built element by element (`pointh.copy.list.each`) is accepted
 
 genbody.newlist.read refused right: point h as ruled (Javari's `romaybe`): the body borrows each element `const ref` and copies it on into the `T` list it hands back, which a caller holding the bag writable may not have back writable; taken by value (`genbody.newlist.byvalue.read`), it is accepted
+form.param.declared refused right: point b as amended (2026-12-16) and F: under a `const` path a form is one type with the plain type it is the form of, so a `const ref Bag<Shared<const Leaf>>` may hold a bag built over writable handles (`form.param.formref`), and what goes in takes the writable form; held `ref`, the bag built over read-only handles takes one
 
 # ==== no control
 # R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the

@@ -2,8 +2,9 @@
 // made by `new`, narrowed from a writable one (by `Shared.from` too), copied, downgraded and upgraded, and only `const fn`s
 // are reached through it. A generic contract over handles reads as its read-only form through a `const` place or such a
 // handle: a list of contract handles lent `const ref`, and a contract borrowed `const ref`, hand out read-only panes. What
-// goes in is the contract the object was built as (F): a writable pane goes in through either, and an object built over
-// read-only panes takes one. Nothing is written through any of them.
+// goes in is the plain contract's (F): a writable pane goes in through either. An object built over read-only panes takes
+// one through a writable handle; through a read-only one it is one type with an object built over writable panes
+// (decision 7), and takes what that one would. Nothing is written through any of them.
 import { std::memory::Shared, std::memory::Weak, std::memory::Owned, std::collections::DynamicArray };
 type resource Pane {
     int32 order;
@@ -55,7 +56,7 @@ fn int32 viaHandle(Shared<const Both<Shared<Pane>>> b, Shared<Pane> p) {
     b.take(x: p);
     return b.get().rank();
 }
-fn int32 builtReadOnly(Shared<const Both<Shared<const Pane>>> b, Shared<const Pane> ro) {
+fn int32 builtReadOnly(Shared<Both<Shared<const Pane>>> b, Shared<const Pane> ro) {
     b.take(x: ro);
     return b.get().rank();
 }

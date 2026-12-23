@@ -3327,7 +3327,8 @@ bool CEmitter::constNarrows(const std::string& dst, const std::string& src)
         if (!da[i] || !sa[i]) return false;
         const bool dc = isConstTypeArg(da[i]) && handleParam(tk, i), sc = isConstTypeArg(sa[i]);
         if (dc && !sc) {
-            if (mangleElem(da[i]->genericArg) != mangleElem(sa[i])) return false;
+            // ...and `const` at a handle's argument is deep (decision 7), so what it adds is the source's read-only form
+            if (mangleElem(da[i]->genericArg) != mangleElem(constFormType(sa[i]))) return false;
             added = true;
         } else if (mangleTypeArg(tk, i, da[i]) != mangleTypeArg(tk, i, sa[i])) return false;
     }
@@ -4471,6 +4472,16 @@ SharedIdentifier CEmitter::synthId(const std::string& name, int builtInVal)
     auto n = std::make_shared<IdentifierNode>(*_synthCtx, std::make_shared<std::string>(name), builtInVal);
     n->synthesized = true;
     return n;
+}
+
+// Decision 7 (KR-532): `const` at a handle's argument is deep, by construction. `Shared<const Bag<Shared<Pane>>>` IS
+// `Shared<const Bag<Shared<const Pane>>>`: one name and one record, and what the handle points at is the read-only form,
+// so every path that reaches through it (a call, `deref()`, a field) meets the form's types and no site adapts them.
+SharedIdentifier CEmitter::deepConstArg(const SharedIdentifier& a)
+{
+    if (!isConstTypeArg(a)) return a;
+    SharedIdentifier in = deepSubstType(a->genericArg), f = constFormType(in);
+    return f == a->genericArg ? a : constArgOf(f);
 }
 
 // The type argument `const X` (KR-532), as the grammar builds it.
@@ -21343,7 +21354,7 @@ std::string CEmitter::mangleTypeArg(const std::string& tmpl, size_t i, SharedIde
         auto t = _typeSubst.find(*b->value);
         if (t != _typeSubst.end() && t->second) b = t->second;
     }
-    if (isConstTypeArg(b) && handleParam(tmpl, i)) return std::string(1, kConstMark) + mangleElem(b->genericArg);
+    if (isConstTypeArg(b) && handleParam(tmpl, i)) return std::string(1, kConstMark) + mangleElem(deepConstArg(b)->genericArg);
     // ...and an unmarked parameter of a generic type or contract holds it by value (R5), as dropConstArgs registers it:
     // `Deref<T>` inside `Shared<const X>` names `Deref<X>`. A raw pointer, a builtin, keeps its `const<X>` (step 1).
     if (isConstTypeArg(b) && (_genericTypeParams.count(tmpl) || _genericContractParams.count(tmpl))) return mangleElem(b->genericArg);
@@ -22710,6 +22721,9 @@ bool CEmitter::argCarriesUnboundParam(const SharedIdentifier& a, bool contractAr
     // A contract instance keeps `This` standing (`Copyable<This>`) until its implementer's vtable resolves it.
     if (v == "This") return !contractArg;
     if (isRawPtrName(v)) return false;
+    // A read-only form's C name, which only the compiler writes (the mark is a byte no source has): it names an instance
+    // over bound arguments, whose plain record exists, even while the form's own waits for that record (KR-532).
+    if (hasConstMark(v)) return false;
     std::string r = resolveUserName(v, a->qualifier);
     return !_classes.count(r) && !_enums.count(r) && !_genericTypes.count(r)
         && !_interfaces.count(r) && !_genericContracts.count(r) && !_sigs.count(r)
@@ -22756,6 +22770,8 @@ std::vector<SharedIdentifier> CEmitter::concretizeGenericArgs(const std::string&
             }
     }
     dropConstArgs(tmpl, concrete);
+    for (size_t i = 0; i < concrete.size(); ++i)   // decision 7: a handle's `const` argument is its read-only form
+        if (handleParam(tmpl, i)) concrete[i] = deepConstArg(concrete[i]);
     return concrete;
 }
 
@@ -23476,11 +23492,17 @@ bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mang
 // A type argument's read-only form (point b): the instance it names, with readOnlyFormArgs' arguments, or itself.
 SharedIdentifier CEmitter::constFormType(SharedIdentifier t)
 {
-    if (!t || isConstTypeArg(t) || (!t->genericArg && (!t->genericArgs || t->genericArgs->empty()))) return t;
-    const std::string mangled = cType(t);
+    if (!t || isConstTypeArg(t)) return t;
+    // A compiler-written leaf names an instance by its C name alone (a `shared fn`'s handle names its type so), and its
+    // form is named the same way. It is the instance's own arguments that decide it, never whether the form's record is
+    // made yet: a handle is often named from inside the registration of what it points at, before that one's form.
+    const bool leaf = !t->genericArg && (!t->genericArgs || t->genericArgs->empty());
+    if (leaf && !t->value) return t;
+    const std::string mangled = leaf ? *t->value : cType(t);
     std::string tmpl;
     std::vector<SharedIdentifier> form;
     if (!instanceArgs(mangled, tmpl, form) || !readOnlyFormArgs(tmpl, mangled, form)) return t;
+    if (leaf) return synthId(instanceOf(tmpl, form));
     // Spelled as the type was: a defaulted argument the type did not write (`DynamicArray<T>`'s allocator) is never one
     // a form changes, and written out it no longer matches a parameter spelled without it (`const ref DynamicArray<T>`).
     size_t n = form.size();
@@ -38551,9 +38573,9 @@ std::string CEmitter::derefTarget(const std::string& cls)
         if (!mi || !mi->returnType) return "";
         std::string t = cTypeInInstance(cls, mi->returnType);   // resolves `ref T` under a generic wrapper's subst
         if (!isClass(t)) return "";
-        // Point b: what a read-only handle points at is read through `const`, so it reads as its read-only form, as a
-        // `const` place does (`Shared<const Box<Shared<Leaf>>>` reaches a `Box<Shared<const Leaf>>`).
-        return isReadOnlyHandle(cls) && !_r3Off ? allConst(t) : t;
+        // What a read-only handle points at is its argument's read-only form by the handle's own name (decision 7):
+        // `Shared<const Box<Shared<Leaf>>>` is `Shared<const Box<Shared<const Leaf>>>`, and reaches a `Box<Shared<const Leaf>>`.
+        return t;
     }
     return "";
 }
@@ -38644,8 +38666,9 @@ bool CEmitter::contractAllConst(const std::string& contract, std::string* writer
 // F (KR-532's step 2): read through a `const` place or a read-only handle, a generic type reads as its read-only form for
 // what comes OUT. What goes IN is the type the object was built as to say: built over writable handles, it may pass what
 // it is handed on to something that writes (a sink it holds). So a by-value parameter takes that type's parameter, and a
-// `ref` one, which goes both ways, is refused. An object built as the read-only form (`Bag<Shared<const Pane>>`) was not
-// adapted, and takes what its own type says. A generic contract is such a type too: `mi` is null for one, and its
+// `ref` one, which goes both ways, is refused. An object built as the read-only form (`Bag<Shared<const Pane>>`) and held
+// in its own storage was not adapted, and takes what its own type says; reached through a reference or a read-only
+// handle, it cannot be told from a plain one adapted, and takes the plain form's. A generic contract is such a type too: `mi` is null for one, and its
 // member's parameters are read off the contract the object was built as, the one a handle over it was made over.
 void CEmitter::rejectFormParams(const std::string& form, const MethodInfo* mi, InvocationNode* call, const std::string& method,
                                 SharedExpression receiver, bool viaDeref)
@@ -38661,6 +38684,23 @@ void CEmitter::rejectFormParams(const std::string& form, const MethodInfo* mi, I
         built = exprClass(receiver);
         if (viaDeref) built = derefTarget(built);
         else if (contract && isSmartPtrClass(built)) built = _collections[built].elemClass;
+    }
+    // ...except where the object's type cannot say it. Through a reference (which may have been lent from a plain place)
+    // or a read-only handle (deep, so one type with every form below it), a form and the plain type it is the form of are
+    // one type (point b), and the object is judged as built over the plain types, whose parameters are the narrowest: what
+    // goes in takes the writable form. The object's own storage (a local, a by-value parameter, a field of one, a contract
+    // value, the body's own `this`) still has the type it was built as.
+    {
+        bool roHandle = false;
+        {
+            ScopedBool off(_r3Off, true);
+            std::set<std::string> seen;
+            for (std::string c = exprClass(receiver); !c.empty() && c != form && seen.size() < 8 && seen.insert(c).second; c = derefStep(c))
+                if (isReadOnlyHandle(c)) { roHandle = true; break; }
+        }
+        const std::string root = rootBinding(receiver);
+        const bool viaRef = root.empty() || (root != "this" && _refParams.count(root));
+        if (roHandle || ((viaDeref || isConstReceiver(receiver)) && viaRef)) built = eraseConstMark(form);
     }
     if (built.empty() || built == form) return;
     auto memberParams = [&](const std::string& c, std::vector<ParamSig>& out) {

@@ -4860,6 +4860,61 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a nineteenth session (2026-12-23).**
+- **The whole gate at `0.9.1440`, green** (left running by session 18): native 4,322, the sanitizers 4,323, wasm 4,174
+  and 138 guards, none failing, in 1 h 44 min.
+- **Increment 3's commit 3, decision 7's deep form (`0.9.1441`), mapped and built.** The spike's four hunks are in
+  (`deepConstArg` in `concretizeGenericArgs` and `mangleTypeArg`, `constNarrows` taking the source's form). The port's
+  two failures had a cause each, and neither was the binding the brief suspected.
+  - *A handle's own body stopped checking because one type had two names.* A `shared fn`'s handle names its type by
+    its C name alone, a leaf, and `constFormType` answered a leaf with itself. So a read-only handle named from inside
+    the registration of what it points at (`Bag<Shared<Pane>>` registering its `shared fn`'s handle) was named shallow,
+    while its body's `Shared<T, A>` was deep, and `copy` no longer met `Copyable`. The spike's fallback read
+    `_constFormOf`, filled only once the pointee's registration ends. Now `constFormType` answers a leaf through the
+    instance its C name names, which holds at any point of registration, and a name carrying the mark is never taken
+    for an unbound parameter (`argCarriesUnboundParam`). Without that, the form's record was dropped in silence while
+    its plain one was unfinished, and `m1`'s first error became "no method `head`".
+  - *The two holes, and a third that `0.9.1440` had already.* Decision F took the type it read for the type the
+    object was built as. Through a reference that is no evidence either. Under a `const` path a form is one type with
+    its plain type (point b), so a `const ref Holder<Shared<const Pane>>` is lent a holder built over writable panes,
+    and `fire(x: ro)` wrote the pane (run on `0.9.1440`: exit 2). A handle over a contract narrowed deep there too
+    (`contract.form.param.rohandle.deep`, accepted on `0.9.1440`).
+    - The rule now: through a reference or a read-only handle, the object is judged as built over writable handles,
+      whose parameters are the narrowest. What goes in takes the writable form, as point b's amended ruling
+      (2026-12-16) and F say.
+    - The object's own storage keeps the type it was built as: a local, a by-value parameter, a field of one, a
+      contract value, or the body's own `this`. That is what lets a generic's body hand its `T` to a `const` contract
+      parameter. Judging every `const` place the first way refused `genbody.passed`'s controls.
+  - **The cost, by those rulings:** through a window, an object built over read-only handles takes no read-only one.
+    - `form.param.declared` (`const ref Bag<Shared<const Leaf>>`, then `b.same(x: ro)`) is listed `right:`.
+    - `const_contract_handle_ok`'s `builtReadOnly` now holds its `Shared<Both<Shared<const Pane>>>` writable.
+    - Held `ref` or writable, such an object takes one.
+
+    What is given up was the implementation's refinement of F, not the ruling, and it held only where nothing had been
+    narrowed.
+  - *Point b's arm in `derefTarget` is deleted.* The deep name already makes what a read-only handle points at the
+    form, and every instrument answers the same without the arm, `roform.holder.getkept` and `getcall` included.
+  - **Tests:**
+    - `xfail/const_form_param_formref`.
+    - `xfail/const_form_param_rohandle_deep`: the deep spelling, through the generic type and through the contract.
+    - `const_deep_form_ok`, refused on `0.9.1440`: either spelling assigned to the other and passed to a parameter
+      spelled the other way; a `shared const fn` through either handle; a writable pane in through the read-only one;
+      a read-only one into an object built over them, held writable.
+    - `const_contract_handle_ok`, respelled.
+    - Five matrix cells, each failing on `0.9.1440`: `form.param.rohandle.deep`, `contract.form.param.rohandle.deep`,
+      `form.param.formref`, `deepform.spelled.assign` and `deepform.spelled.param`.
+    - SPEC says it.
+  - **Measured against `0.9.1440`:**
+    - The generator's verdicts are identical chain for chain: 391 chains change the object, 348 minimal. The port's
+      389 was two forms its registration dropped.
+    - The spike's point h probes and the prototype's answer the same.
+    - `kama check` over every fixture answers the same but the new ones and the respelled one.
+    - The corpus C is byte-identical over the 1,564 fixtures both builds share, except the respelled one.
+    - The twelve packages answer byte for byte the same.
+    - The matrix has 1,277 cells. The native suite passed 4,325, none failing.
+- **Seen, not filed, not about `const`:** a `kama transpile -o d/x.c` that fails leaves `x.gen.h` and `x__u*.c.tmp`
+  in `d`.
+
 **Done in an eighteenth session (2026-12-22, late).**
 - **A derived type's writes to its base's `const` field: claimed, pushed alone (`2cf9086d`) and fixed (`0.9.1437`).**
   Filed by the Windows box beside this arc, and wider than filed. A constructor's exemption covered every field rooted
@@ -4959,7 +5014,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increments 1 and 2 (`0.9.1421` to
 `0.9.1436`), the fix for a derived type's writes to its base's `const` field (`0.9.1437`), and increment 3's
-commits 1 and 2, option (a) and point h's two walks, and point h down a `Deref` chain (`0.9.1438` to `0.9.1440`). The last full gate ran at `0.9.1440` on 2026-12-22, green: native 4,322, the sanitizers 4,323,
+commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, and commit 3, decision 7's deep form
+(`0.9.1438` to `0.9.1441`). The last full gate ran at `0.9.1440` on 2026-12-22, green: native 4,322, the sanitizers 4,323,
 wasm 4,174, and 138 guards, with none failing (1 h 44 min; `check-treesitter` parsed 4,826 files). macOS and Windows
 were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
@@ -4984,9 +5040,8 @@ with step 2, KR-543's first half with step 1).
 immutable-replacement rule (`0.9.1428`) and the read-only handle with decisions A, B and D (`0.9.1429`); *depth is the
 type* on 2026-12-21 and 22 (`0.9.1431` to `0.9.1436`, *Done in a thirteenth* to *sixteenth session*), with the two
 waiting programs, its whole gate green.
-1. Increment 3, *generic bodies*: commits 1 and 2 **built** (`0.9.1438`, `0.9.1439`), and point h down a `Deref`
-   chain (`0.9.1440`). Next is commit 3, which needs mapping first (*Increment 3, prepared*: a port of the spike's
-   hunks failed), then 4 and 5. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
+1. Increment 3, *generic bodies*: commits 1 to 3 **built** (`0.9.1438`, `0.9.1439`, `0.9.1441`), and point h down a
+   `Deref` chain (`0.9.1440`). Next are commits 4 and 5 (*Increment 3, prepared*). It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
 
 **Increment 3, prepared (2026-12-22, evening).** Nothing in it waits on a ruling: the mechanism is point h's decision
@@ -5087,6 +5142,8 @@ waiting programs, its whole gate green.
        isReadOnlyHandle(mcls)`, the pointee, and the read-only step is now the handle itself (`readOnlyStepTo` asks it).
      - What the generator and the point h probes answered (they ran first): the generator 389 chains changing the object
        where 391 did, nothing opened; the probes the same but `m2`.
+     - **Mapped and built** (`0.9.1441`, *Done in a nineteenth session*): both failures had a cause of their own, and
+       `derefTarget`'s arm is deleted.
   4. *Decision 5: a `ref` may name a handle.* The refusal in `paramListC`, `xfail/ref_handle` and its
      `DIAGNOSTIC_LINES` row go; SPEC's two sentences say it one way; the `r5` probes become fixtures (`q03`, `q05`,
      `q06`, `q08`, `q14`, `q18`, under ASan, UBSan and leak checks) and `xfail`s (`q02`, `q09`, `q12`, `q20`, `q22`).

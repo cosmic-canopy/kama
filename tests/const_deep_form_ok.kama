@@ -1,0 +1,61 @@
+// KR-532's decision 7: `const` at a handle's argument is deep, by construction. `Shared<const Bag<Shared<Pane>>>` is
+// `Shared<const Bag<Shared<const Pane>>>`, one type with either spelling: each is assigned to the other and handed to a
+// parameter spelled the other way, and what the bag hands back through either is a read-only pane. A `shared const fn`
+// is reached through the read-only handle and through a writable one, and the handle's own body (its `copy`, its
+// `Weak`) checks as it did. What goes in through the read-only handle is the plain form's to say (F): a writable pane
+// goes in, and an object built over read-only panes, held writable, takes a read-only one.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Bag<T: Copyable<T>> {
+    DynamicArray<T> items;
+    public ctor make() { this.items = DynamicArray.empty(); }
+    public fn void add(T x) { this.items.add(item: x); }
+    public const fn T first() { return copy this.items[0]; }
+    public shared const fn T head() { return copy this.items[0]; }
+    public const fn int32 same(T x) { return 1; }
+}
+type contract Sink<T> for resource { const fn void take(T x); }
+type resource Raiser implements Sink<Shared<Pane>> {
+    public ctor make() { }
+    public const fn void take(Shared<Pane> x) { x.raise(); }
+}
+type resource Holder<T> {
+    Shared<Sink<T>> sink;
+    public ctor make(Shared<Sink<T>> sink) { this.sink = sink; }
+    public const fn void fire(T x) { this.sink.take(x: x); }
+}
+
+fn int32 viaDeep(Shared<const Bag<Shared<const Pane>>> b) {
+    Shared<const Pane> f = b.first();
+    return f.rank() + b.head().rank();
+}
+fn int32 viaShallow(Shared<const Bag<Shared<Pane>>> b) {
+    Shared<const Bag<Shared<const Pane>>> d = b;
+    Shared<const Bag<Shared<Pane>>> s = d;
+    Shared<const Pane> h = s.head();
+    return viaDeep(b: s) + h.rank();
+}
+fn void raiseHead(Shared<Bag<Shared<Pane>>> s) { s.head().raise(); }   // writable: the caller may write the pane
+fn void fireWritable(Shared<const Holder<Shared<const Pane>>> h, Shared<Pane> p) { h.fire(x: p); }
+fn int32 heldWritable(Shared<Bag<Shared<const Pane>>> b, Shared<const Pane> rp) { return b.same(x: rp); }
+
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Shared<Bag<Shared<Pane>>> s = new Bag::<Shared<Pane>>.make();
+    s.add(x: copy p);
+    raiseHead(s: copy s);                                    // order 2
+    int32 total = viaShallow(b: copy s);                     // 2 + 2 + 2 = 6
+    Shared<Sink<Shared<Pane>>> k = new Raiser.make();
+    Shared<Holder<Shared<Pane>>> h = new Holder<Shared<Pane>>.make(sink: k);
+    fireWritable(h: h, p: copy p);                           // order 3
+    Shared<const Pane> rp = p;
+    Shared<Bag<Shared<const Pane>>> rb = new Bag::<Shared<const Pane>>.make();
+    rb.add(x: copy rp);
+    total = total + heldWritable(b: rb, rp: copy rp);        // + 1 = 7
+    return cast<uint8>(total * 10 + p.rank());               // 73
+}
