@@ -1535,8 +1535,8 @@ private:
     // A bare type-param receiver resolves through its contract BOUND — the only thing that can answer.
     std::string boundOfTypeParam(const QueryCtx& qc, const SharedIdentifier& t, const std::string& fallback);
     // One path segment: `cls`'s member `name` plus the `()` / `[]` suffixes that segment carried.
-    std::string stepMemberType(const std::string& cls, const std::string& name, const std::string& suffix);
-    std::string memberTypeOf(const std::string& cls, const std::string& name, bool preferMethod);
+    std::string stepMemberType(const QueryCtx& qc, const std::string& cls, const std::string& name, const std::string& suffix);
+    std::string memberTypeOf(const QueryCtx& qc, const std::string& cls, const std::string& name, bool preferMethod);
     std::string elementTypeOf(const std::string& cls);   // `coll[i]`
     // The pointee of a smart pointer or a user `Deref<T>` — derefTarget's cType-free counterpart.
     std::string derefTargetForQuery(const std::string& cls);

@@ -1,0 +1,23 @@
+// `kama query` over a `Deref<T>` wrapper whose private members are named like its object's (check-query.sh, KR-663):
+// a chain's type, completion and signature help answer the object's member, as the compiler calls it.
+type value Other { public int32 z; public ctor make() { this.z = 1; } }
+type value Leaf { public int32 y; public ctor make() { this.y = 2; } }
+type value Counter {
+    public int32 n;
+    public Leaf o;
+    public ctor make(int32 start) { this.n = start; this.o = Leaf.make(); }
+    public const fn Counter twin(int32 by) { return Counter.make(start: this.n + by); }
+}
+type value Wrap implements Deref<Counter> {
+    Counter inner;
+    Other o;
+    public ctor make(Counter c) { this.inner = c; this.o = Other.make(); }
+    public const fn const ref Counter deref() { return this.inner; }
+    const fn Other twin(int32 a, int32 b) { return Other.make(); }
+    public const fn int32 own() { return this.o.z + this.twin(a: 1, b: 2).z; }
+}
+fn uint8 main() {
+    Wrap w = Wrap.make(c: Counter.make(start: 39));
+    int32 k = w.twin(by: 1).n + w.o.y;
+    return cast<uint8>(k + w.own() - 2);
+}

@@ -3044,12 +3044,12 @@ std::string CEmitter::classOfPath(const QueryCtx& qc, const std::vector<QueryBin
         }
     }
     if (cur.empty()) return "";
-    if (!cur.empty() && sfx < h.suffix.size()) cur = stepMemberType(cur, "", h.suffix.substr(sfx));
+    if (!cur.empty() && sfx < h.suffix.size()) cur = stepMemberType(qc, cur, "", h.suffix.substr(sfx));
 
     // ---- tail ----
     for (size_t i = 1; i < segs.size() && !cur.empty(); ++i) {
         isType = false;                       // only the HEAD can be a type; `Type.member` does not chain
-        cur = stepMemberType(cur, segs[i].name, segs[i].suffix);
+        cur = stepMemberType(qc, cur, segs[i].name, segs[i].suffix);
     }
     return cur;
 }
@@ -3076,13 +3076,14 @@ std::string CEmitter::boundOfTypeParam(const QueryCtx& qc, const SharedIdentifie
 // matters: a type may carry both spellings (std::process::Command has a `args` field AND an `args` method),
 // and `this.args.add(…)` names the field. Auto-derefs a smart pointer or a user `Deref<T>` when the member
 // is not found directly, mirroring emitDispatch's fallback.
-std::string CEmitter::stepMemberType(const std::string& cls, const std::string& name, const std::string& suffix)
+std::string CEmitter::stepMemberType(const QueryCtx& qc, const std::string& cls, const std::string& name,
+                                     const std::string& suffix)
 {
     std::string cur = cls;
     size_t p = 0;
     if (!name.empty()) {
         bool called = suffix.compare(0, 2, "()") == 0;
-        cur = memberTypeOf(cur, name, called);
+        cur = memberTypeOf(qc, cur, name, called);
         if (called) p = 2;                                    // that `()` WAS the call
     }
     // Remaining suffixes. A `()` here applied to no name (`f()()`) leaves the value as it is; only `[]`
@@ -3092,12 +3093,30 @@ std::string CEmitter::stepMemberType(const std::string& cls, const std::string& 
     return cur;
 }
 
-// The type of `cls`'s member `name`. `preferMethod` reflects whether the source called it.
-std::string CEmitter::memberTypeOf(const std::string& cls, const std::string& name, bool preferMethod)
+// The type of `cls`'s member `name`. `preferMethod` reflects whether the source called it. A member of a handle that the
+// site `qc` may not name is passed for the object's of that name, as the compiler passes it (fieldOnWrapper,
+// methodPastWrapper): `w.twin().` on a `Deref` wrapper with a private `twin` completes the object's `twin()` result,
+// and completed the wrapper's through 0.9.1272 (KR-663).
+std::string CEmitter::memberTypeOf(const QueryCtx& qc, const std::string& cls, const std::string& name, bool preferMethod)
 {
     auto ci = _classes.find(cls);
     if (ci == _classes.end()) return "";
     ClassInfo* c = &ci->second;
+    const std::string pointee = derefTargetForQuery(cls);
+    auto pc = pointee.empty() || pointee == cls ? _classes.end() : _classes.find(pointee);
+    if (pc != _classes.end()) {
+        auto fieldOf = [&](ClassInfo* k, ClassInfo*& owner) -> const FieldInfo* {
+            for (ClassInfo* fo = k; fo; fo = fo->base)
+                for (auto& f : fo->fields) if (f.name == name) { owner = fo; return &f; }
+            return nullptr;
+        };
+        ClassInfo* o = nullptr;
+        bool past = false;
+        MethodInfo* m = (preferMethod || !fieldOf(c, o)) ? findMethod(c, name, &o) : nullptr;
+        if (m && o) past = !visibleFrom(o, m->visibility, name, qc) && findMethod(&pc->second, name, nullptr);
+        else if (const FieldInfo* f = fieldOf(c, o)) past = !visibleFrom(o, f->visibility, name, qc) && fieldOf(&pc->second, o);
+        if (past) return memberTypeOf(qc, pointee, name, preferMethod);
+    }
     auto asMethod = [&]() -> std::string {
         ClassInfo* owner = nullptr;
         MethodInfo* mi = findMethod(c, name, &owner);
@@ -3113,8 +3132,7 @@ std::string CEmitter::memberTypeOf(const std::string& cls, const std::string& na
     std::string hit = preferMethod ? asMethod() : asField();
     if (hit.empty()) hit = preferMethod ? asField() : asMethod();
     if (!hit.empty()) return hit;
-    std::string pointee = derefTargetForQuery(cls);
-    return pointee.empty() ? "" : memberTypeOf(pointee, name, preferMethod);
+    return pointee.empty() ? "" : memberTypeOf(qc, pointee, name, preferMethod);
 }
 
 // The element type behind `coll[i]`.
@@ -3591,7 +3609,13 @@ CEmitter::CalleeSig CEmitter::resolveCallee(const QueryCtx& qc, const std::vecto
         auto ci = _classes.find(cls);
         if (ci != _classes.end()) {
             ClassInfo* owner = nullptr;
-            if (MethodInfo* mi = findMethod(&ci->second, name, &owner)) {
+            MethodInfo* mi = findMethod(&ci->second, name, &owner);
+            if (mi && owner && !visibleFrom(owner, mi->visibility, name, qc)) {   // passed for the object's (KR-663)
+                auto pt = _classes.find(derefTargetForQuery(cls));
+                ClassInfo* po = nullptr;
+                if (pt != _classes.end() && pt->first != cls && findMethod(&pt->second, name, &po)) mi = nullptr;
+            }
+            if (mi) {
                 sig.ret = spellTypeIn(owner->name, mi->returnType);
                 fromParamSigs(mi->params, mi->node ? mi->node->params : SharedParameterList(), owner->name);
                 return sig;
