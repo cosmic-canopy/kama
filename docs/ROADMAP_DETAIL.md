@@ -3759,39 +3759,6 @@ the destination is a type parameter another argument has already bound. Rust inf
 Vec::new())`. A missing capability with a spelled workaround (`DynamicArray::<int64>.empty()`), so a feature row, not a
 defect; unscoped — the order in which `inferGenericInst` binds and then types its arguments is the place to look.
 
-<a id="s2-graph-unknown-case"></a>
-
-### A graph read names an enum's unknown case less than a by-value read does (KR-558)
-
-Found 2026-12-14 while writing `ser_graph_failed_read`. Measured on `0.9.1187` (through `0.9.1186` the graph read blamed a
-field that was there, "missing field `l`", because a reader that had failed also reported the fields it never reached):
-
-```kama
-@generate(Serializable, Deserializable) type enum Slot { Full(int32 x), Empty }
-@generate(Serializable, Deserializable) type resource Holder { @field Slot slot; … }
-@generate(Serializable, Deserializable) type resource Node { @field Slot slot; @field Shared<Leaf> l; … }
-// {"slot":{"tag":"Gone","value":{"x":1}}} read as a Holder:  `Gone` is not a `Slot` (at `slot`): expected `Full` or `Empty`
-// the same slot inside a graph's Node:                       unknown case
-// a Slot that holds a `Shared<Leaf>`, so a graph enum node:  malformed input
-```
-
-Two readers disagree on one input. An enum read by value latches `UnknownCase` on the reader and returns
-`DeError.unknownCase(key:, type:, cases:)` (`deUnknownCaseReturn`), which names the value read and every case. A graph's
-boundary builds its error afresh from a kind and a path (`DeError.at`), so the reader's richer error never reaches the
-caller, and the path is lost when only the reader failed. An enum node's own pass 1 (`emitGraphReadIntoVariant`) fails a
-tag it does not know with `k_fail` and `Malformed`.
-
-The fix: the graph keeps the first error a reader built, whole, and the boundary returns it, each enclosing field
-wrapping it as `DeError::inField` does for a by-value read; an enum node's unknown tag builds `unknownCase` as the
-by-value reader does.
-
-A field whose own read answers `Err` and leaves the reader whole (a hand-written `deserialize` that refuses what it read)
-has the same gap: through `0.9.1186` the graph read accepted the node with that field zero; since `0.9.1187` it
-fails, but as `Malformed`, where a by-value read reports the field's own error.
-
-**Size:** S–M: the graph's first-error slot in the runtime, its path wrapping where pass 1 now prefixes `g->at`, and the
-enum node's tag branch.
-
 <a id="s2-graph-hand-body-ids"></a>
 
 ### A hand-written graph type's own `deserialize` can drop a value whose edge holds a wire id (KR-559)

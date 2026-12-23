@@ -193,9 +193,9 @@ unsafe fn uint8 go() {
     // are dropped field by field.
     if (!check(name: "payload stops", src: wire.replace(old: "{\"tag\":17,", with: "{\"tag\":\"x\","),
                want: -4, nodes: 0, leaves: 1, inners: 2)) { return 8; }
-    // A case the slot does not have: no payload is read. (A graph enum node reports it as `Malformed` until KR-558.)
+    // A case the slot does not have: no payload is read, and the read names it, as a by-value read does (`UnknownCase`).
     if (!check(name: "unknown case", src: wire.replace(old: "{\"tag\":\"Full\",\"value\":{\"x\":{\"tag\":16,", with: "{\"tag\":\"Gone\",\"value\":{\"x\":{\"tag\":16,"),
-               want: -2, nodes: 0, leaves: 1, inners: 2)) { return 9; }
+               want: -9, nodes: 0, leaves: 1, inners: 2)) { return 9; }
     // The tail's nested inner stops at its `d`: it holds nothing, and the tail stops with it.
     if (!check(name: "nested stops", src: wire.replace(old: "{\"tag\":14,", with: "{\"tag\":\"x\","),
                want: -4, nodes: 0, leaves: 1, inners: 2)) { return 10; }

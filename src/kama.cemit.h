@@ -2561,6 +2561,7 @@ private:
     void        emitGraphFailNamed(int depth, const std::string& kind, const std::string& variant);
     void        emitGraphRootClose(const std::string& resC, const std::string& fn, const std::string& valueC,
                                    SharedIdentifier partTy = nullptr);
+    void        emitGraphFailureReturn(const std::string& resC, const std::string& cond);   // a failed read's walker error (KR-558)
     std::string _synthKeyClear;   // a framed synthesized body's clear of its key's entry, ahead of each drop of the key
     std::string _synthTnEntry;    // ...the entry a class frame's name takes (emitClassFrameReadOpen)
     std::string _synthKeyEntry;   // ...and the one a class frame's closing key takes (emitClassFrameReadClose)
@@ -3263,6 +3264,7 @@ private:
     std::string serPathChoice(const std::vector<std::pair<std::string, std::string>>& condAndName);
     // A reader's failure as an `Owned<Error>` holding `DeError.at(kind:, field:)` — an expression.
     std::string deUnknownCaseReturn(const ClassInfo& ci, const std::string& resC);
+    std::string deUnknownCaseBox(const ClassInfo& ci);   // ...the error itself, which a graph's enum node keeps (KR-558)
     std::string deErrorBox(const std::string& kindExpr, const std::string& pathExpr);
     // `boxExpr` one level out (`DeError::inField`): a nested read's path gains this field's wire name.
     std::string deErrorInField(const std::string& boxExpr, const std::string& name);
@@ -4210,6 +4212,10 @@ private:
     std::string _graphOk;     // inside a node's pass 1: the flag a read clears when it did not build the field's value
     std::string _graphBuilt;  // ...and what marks the slot held once a node read in place is whole (a frame's program)
     std::string graphFailed() const { return _graphOk.empty() ? std::string() : " " + _graphOk + " = 0;"; }
+    // KR-558: the reader's own failure, outside every field of the node being read, recorded as the graph's (C text).
+    std::string graphReaderFailedText() const {
+        return "if (!g->failed && r.kama_vtbl->k_failed(r.kama_obj)) kama_de_graph_fail(g, (int)r.kama_vtbl->k_errorKind(r.kama_obj));";
+    }
     bool typeHasGraphAdapters(const std::string& cls) const;   // a nested by-value / Owned pointee that is itself a node
     // One field's graph-edge classification (empty kind => not an edge: scalar/string/nested/collection/
     // Owned, which flow through the by-value helpers). kind: Shared/Weak. elemIsContract => the pointee is a

@@ -139,6 +139,7 @@ fn int32 read(const ref string src) {
                 case TypeMismatch: -4;
                 case MissingField: -5;
                 case DuplicateId: -7;
+                case UnknownCase: -9;
                 case _: -21;
             };
             case None: -22;
@@ -197,8 +198,8 @@ unsafe fn uint8 go() {
         wire.replace(old: "allocate 15\"},\"l\":2", with: "allocate 15\"},\"l\":99"),  // the tail's boxed inner dangles
         wire.replace(old: "\"a\":7,\"p\":{\"tag\":12,", with: "\"p\":{\"tag\":12,")      // the tail is missing `a`
     ];
-    // What each gives read whole. (A graph enum node reports a case it does not have as `Malformed` until KR-558.)
-    InlineArray<int32>#(10) want = [sum, -4, -1, -1, -7, -4, -2, -4, -1, -5];
+    // What each gives read whole. A graph enum node names a case it does not have, as a by-value read does (`UnknownCase`).
+    InlineArray<int32>#(10) want = [sum, -4, -1, -1, -7, -4, -9, -4, -1, -5];
     for (int32 i = 0; i < 10; i++) {
         if (!sweep(faultCtor: false, src: ref srcs[i], want: want[i])) { return cast<uint8>(2 + i); }
         if (!sweep(faultCtor: true, src: ref srcs[i], want: want[i])) { return cast<uint8>(12 + i); }

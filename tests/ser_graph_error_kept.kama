@@ -1,0 +1,108 @@
+// A graph read reports a failure as a by-value read of the same data does: the error the failing read built, whole,
+// under the path of the fields that held it. Through 0.9.1275 a graph node's pass 1 dropped every such error and kept
+// only a kind, so the same wire read inside a node said less: an enum's unknown case lost its value, its cases and its
+// path ("unknown case"), an enum that holds an edge (a graph enum node) said "malformed input", a field whose own
+// `deserialize` refused what it read was `Malformed`, and a scalar of the wrong type or a field a nested record left out
+// was named with no path (KR-558). Each case below is one edit made to both wires; the by-value read and the graph
+// read must give the same kind and message. Exit code 42 iff all agree.
+import {
+    core::println,
+    std::memory::Shared,
+    std::serialization::text::json::serializeJsonBuffer,
+    std::serialization::text::json::deserializeJsonBuffer,
+};
+
+@generate(Serializable, Deserializable) type enum Slot { Full(int32 x), Empty }
+@generate(Serializable, Deserializable) type resource Leaf { @field int32 v; public ctor make(int32 v) { this.v = v; } }
+
+// A value whose own read refuses what it read, and leaves the reader whole.
+type value Port implements Serializable, Deserializable<This> {
+    int32 p;
+    public ctor make(int32 p) { this.p = p; }
+    public const fn Result<Unit, Owned<Error>> serialize(ref Serializer w) { w.writeI32(v: this.p); return Result::Ok(value: Unit::Unit); }
+    public ctor Result<Port, Owned<Error>> deserialize(Deserializer r) {
+        int32 p = r.readI32();
+        if (r.failed()) { return Result::Err(error: DeError.make(kind: r.errorKind())); }
+        if (p > 65535) { return Result::Err(error: DeError.make(kind: DeErrorKind::TooMany)); }
+        return Result::Ok(value: Port.make(p: p));
+    }
+}
+
+// The by-value shape...
+@generate(Serializable, Deserializable) type resource Plain { @field int32 y; public ctor make(int32 y) { this.y = y; } }
+@generate(Serializable, Deserializable)
+type resource Holder {
+    @field Slot slot; @field Port port; @field int32 n; @field Plain inner;
+    public ctor make() { this.slot = Slot::Full(x: 1); this.port = Port.make(p: 80); this.n = 5; this.inner = Plain.make(y: 7); }
+}
+// ...and the same fields in a graph node, whose `inner` is a node read in place (it holds an edge).
+@generate(Serializable, Deserializable)
+type resource Inner { @field int32 y; @field Shared<Leaf> l; public ctor make(int32 y, Shared<Leaf> l) { this.y = y; this.l = give l; } }
+@generate(Serializable, Deserializable)
+type resource Node {
+    @field Slot slot; @field Port port; @field int32 n; @field Inner inner;
+    public ctor make(Shared<Leaf> l) { this.slot = Slot::Full(x: 1); this.port = Port.make(p: 80); this.n = 5; this.inner = Inner.make(y: 7, l: give l); }
+}
+// An enum that holds an edge is a graph node of its own, read in place in its holder.
+@generate(Serializable, Deserializable) type enum ESlot { Has(Shared<Leaf> l), Nothing }
+@generate(Serializable, Deserializable) type resource ENode { @field ESlot e; public ctor make(Shared<Leaf> l) { this.e = ESlot::Has(l: give l); } }
+
+fn string said(Owned<Error> e) {
+    return match (e.as<DeError>()) {
+        case Some(value: de): match (de.kind()) {
+            case UnknownCase: "UnknownCase: ".concat(other: de.message());
+            case Malformed: "Malformed: ".concat(other: de.message());
+            case TooMany: "TooMany: ".concat(other: de.message());
+            case TypeMismatch: "TypeMismatch: ".concat(other: de.message());
+            case MissingField: "MissingField: ".concat(other: de.message());
+            case _: "other: ".concat(other: de.message());
+        };
+        case None: "not a DeError";
+    };
+}
+
+fn string byValue(string src) {
+    return match (deserializeJsonBuffer::<Holder>(src: give src, strict: true)) { case Ok(value: v): "accepted"; case Err(error: e): said(e: give e); };
+}
+fn string inGraph(string src) {
+    return match (deserializeJsonBuffer::<Shared<Node>>(src: give src, strict: true)) { case Ok(value: v): "accepted"; case Err(error: e): said(e: give e); };
+}
+
+// Both reads of one edit, against what each must say.
+fn bool agree(string name, string byVal, string graph, const ref string want) {
+    if (byVal == want && graph == want) { return true; }
+    println(s: "${name}: by value `${byVal}`, in a graph `${graph}`; want `${want}`");
+    return false;
+}
+
+fn uint8 main() {
+    Holder h = Holder.make();
+    string hw = match (serializeJsonBuffer(v: h)) { case Ok(value: x): give x; case Err(error: e): { return 1; } };
+    Shared<Node> n = new Node.make(l: new Leaf.make(v: 2));
+    string gw = match (serializeJsonBuffer(v: n)) { case Ok(value: x): give x; case Err(error: e): { return 2; } };
+    if (byValue(src: copy hw) != "accepted" || inGraph(src: copy gw) != "accepted") { return 3; }
+    int32 bad = 0;   // every case is checked, so a failure shows each disagreement
+
+    // An enum's unknown case: the value read, the enum and its cases, and where.
+    if (!agree(name: "unknown case", byVal: byValue(src: hw.replace(old: "Full", with: "Gone")), graph: inGraph(src: gw.replace(old: "Full", with: "Gone")),
+               want: "UnknownCase: `Gone` is not a `Slot` (at `slot`): expected `Full` or `Empty`")) { bad = bad == 0 ? 4 : bad; }
+    // A field's own read refuses what it read: its error, under the field.
+    if (!agree(name: "own error", byVal: byValue(src: hw.replace(old: "\"port\":80", with: "\"port\":70000")),
+               graph: inGraph(src: gw.replace(old: "\"port\":80", with: "\"port\":70000")), want: "TooMany: too many elements at `port`")) { bad = bad == 0 ? 5 : bad; }
+    // A scalar of the wrong type: the reader's failure, at the field it stopped in.
+    if (!agree(name: "scalar", byVal: byValue(src: hw.replace(old: "\"n\":5", with: "\"n\":\"x\"")), graph: inGraph(src: gw.replace(old: "\"n\":5", with: "\"n\":\"x\"")),
+               want: "TypeMismatch: type mismatch at `n`")) { bad = bad == 0 ? 6 : bad; }
+    // A field a nested record left out: under the field that holds it (in the graph, a node read in place).
+    if (!agree(name: "nested missing", byVal: byValue(src: hw.replace(old: "\"y\":7", with: "")), graph: inGraph(src: gw.replace(old: "\"y\":7,", with: "")),
+               want: "MissingField: missing field `inner.y`")) { bad = bad == 0 ? 7 : bad; }
+
+    // A graph enum node's unknown case, named as a by-value enum's is.
+    Shared<ENode> en = new ENode.make(l: new Leaf.make(v: 3));
+    string ew = match (serializeJsonBuffer(v: en)) { case Ok(value: x): give x; case Err(error: e): { return 8; } };
+    string enumNode = match (deserializeJsonBuffer::<Shared<ENode>>(src: ew.replace(old: "\"Has\"", with: "\"Gone\""), strict: true)) {
+        case Ok(value: v): "accepted";
+        case Err(error: e): said(e: give e);
+    };
+    if (enumNode != "UnknownCase: `Gone` is not a `ESlot` (at `e`): expected `Has` or `Nothing`") { println(s: "graph enum node: `${enumNode}`"); bad = bad == 0 ? 9 : bad; }
+    return bad == 0 ? 42 : cast<uint8>(bad);
+}

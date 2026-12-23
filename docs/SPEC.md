@@ -10472,7 +10472,10 @@ pointee identity; a `Weak` is interned only while a strong handle exists. Cycles
 dangling id → `DeErrorKind::UnresolvedReference`; a table id seen twice → `DeErrorKind::DuplicateId`. A polymorphic
 edge — `Shared`/`Weak<Contract>` — reconstructs the concrete type from each entry's `type` tag and re-forms
 the fat handle with that concrete's vtable; a tag naming a type that doesn't implement the contract →
-`DeErrorKind::TypeMismatch`. A node's nested parts are walked inline: a by-value field whose type itself reaches
+`DeErrorKind::TypeMismatch`. Any other failure inside an entry is reported as a by-value read of the same data <!-- test: ser_graph_error_kept -->
+reports it: the error the failing read built, whole — an enum's unknown case naming the value read and the cases, a
+hand-written `deserialize`'s own — under the path of the fields that hold it within the entry (``missing field
+`inner.y` ``). A node's nested parts are walked inline: a by-value field whose type itself reaches
 a `Shared`, or an `Owned` pointee that does, contributes its edges to the OWNER's entry — one table, one id
 per pointee. <!-- test: ser_graph_nested_reach --> An **enum** takes part on the same terms as a type: a
 `Shared`/`Weak` in a variant's payload is an edge (written as an id inside the ordinary `{"tag":…,"value":{…}}`

@@ -2705,7 +2705,12 @@ typedef struct kama_de_graph {
     size_t        kama_len, kama_cap;
     int           failed;  // sticky, walker-side: the reader has its own flag
     int           code;    // a DeErrorKind tag, translated at the boundary by emitted C
-    kama_string   at;      // the field a node was missing — a string LITERAL (owns nothing), "" for none
+    kama_string   at;      // where the walker's failure is — a key it names or a field a node was missing — "" for none
+    // KR-558: the first failure as the `Owned<Error>` a read built for it, returned whole at the boundary — a nested
+    // value's own error, an enum's unknown case — or, once a field names it, the walker's (`code`, `at`) boxed. NULL for
+    // none. Owned by the graph, so the emitted C that reports it or drops it (a failed read's boundary, a recovered panic).
+    void*         err_obj;
+    const void*   err_vtbl;
     // KR-526: what a FAILED read settles, and nothing a read that succeeds touches or allocates.
     int           settling;   // 1 while kama_de_graph_settle collects the edges pass 2 wired
     int           blind;      // 1 in a recovered panic's drop: an edge that holds a node is judged without looking
@@ -2718,14 +2723,15 @@ typedef struct kama_de_graph {
 
 static inline void kama_de_graph_init(kama_de_graph* g) {
     kama_gmap_init(&g->byid); g->boxes = NULL; g->order = NULL; g->kama_len = 0; g->kama_cap = 0;
-    g->failed = 0; g->code = 0; g->at = kama_string_lit("", 0);
+    g->failed = 0; g->code = 0; g->at = kama_string_lit("", 0); g->err_obj = NULL; g->err_vtbl = NULL;
     g->settling = 0; g->blind = 0; g->cur = 0; kama_gmap_init(&g->byctrl); g->esrc = NULL; g->edst = NULL; g->elen = 0; g->ecap = 0;
 }
 // The FIRST failure is the one a read reports: what follows it is fallout (pass 2 wires what pass 1 never read, and finds
 // its edges unresolved). Through 0.9.1006 a later failure overwrote the code, so a forged class inside a node was reported
 // as the `UnresolvedReference` it left behind.
 static inline void kama_de_graph_fail(kama_de_graph* g, int code) { if (!g->failed) { g->failed = 1; g->code = code; } }
-// ...naming the field it is about. `at` is a literal the emitted reader passes, so the graph never frees it.
+// ...naming the field it is about. The graph owns the `at` it takes (a literal, or a key's name the reader copied), so a
+// caller handing it a copy asks first whether it has failed.
 static inline void kama_de_graph_fail_at(kama_de_graph* g, int code, kama_string at) {
     if (!g->failed) { g->failed = 1; g->code = code; g->at = at; }
 }
