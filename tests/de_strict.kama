@@ -91,7 +91,7 @@ fn uint8 main() {
     KbinNumberedDeserializer ku = KbinNumberedDeserializer.make(src: give numbered, strict: true);
     if (narrow(n: Narrow.deserialize(r: ku)) != "unknown field `1`") { return 24; }
     // The graph reader.
-    string j = "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Pair\",\"value\":{\"a\":2}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":1,\"w\":2}}]}";
+    string j = "{\"objects\":[{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":1,\"w\":2}},{\"id\":1,\"type\":\"Pair\",\"value\":{\"a\":2}}],\"root\":1}";
     JsonDeserializer gr = JsonDeserializer.make(src: give j, strict: true);
     Result<Shared<Pair>, Owned<Error>> g = Shared::<Pair>.deserialize(r: gr);
     bool graphRefused = match (g) {

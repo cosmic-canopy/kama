@@ -61,7 +61,7 @@ fn uint8 main() {
     DynamicArray<uint8> bytes = match (give b) { case Ok(value: v): { := give v; } case Err(error: _): { return 30; } };
     if (rect(r: deserializeKbinNamedBuffer::<Shape>(src: give bytes, strict: false)) != 32) { return 31; }
     // The graph reader: `l` before `n`.
-    string j = "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Holder\",\"value\":{\"a\":{\"tag\":\"Pair\",\"value\":{\"l\":2,\"n\":3}}}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":7}}]}";
+    string j = "{\"objects\":[{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":7}},{\"id\":1,\"type\":\"Holder\",\"value\":{\"a\":{\"tag\":\"Pair\",\"value\":{\"l\":2,\"n\":3}}}}],\"root\":1}";
     Result<Shared<Holder>, Owned<Error>> g = deserializeJsonBuffer::<Shared<Holder>>(src: give j, strict: false);
     int32 graph = match (give g) {
         case Ok(value: h): h.sum();

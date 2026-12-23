@@ -84,8 +84,8 @@ fn uint8 main() {
     if (group.area() != 87) { return 1; }
     Result<string, Owned<Error>> w1 = serializeJsonBuffer(v: group);
     string text = match (give w1) { case Ok(value: x): give x; case Err(error: e): "error"; };
-    if (text != "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Group\",\"value\":{\"side\":0,\"parts\":[2,2,3],\"back\":2}},"
-                + "{\"id\":2,\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":41}},{\"id\":3,\"type\":\"Shape\",\"value\":{\"side\":5}}]}") { return 2; }
+    if (text != "{\"objects\":[{\"id\":2,\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":41}},{\"id\":3,\"type\":\"Shape\",\"value\":{\"side\":5}},"
+                + "{\"id\":1,\"type\":\"Group\",\"value\":{\"side\":0,\"parts\":[2,2,3],\"back\":2}}],\"root\":1}") { return 2; }
     Result<Shared<Shape>, Owned<Error>> r1 = deserializeJsonBuffer::<Shared<Shape>>(src: give text, strict: true);
     int32 a1 = match (give r1) { case Ok(value: s): s.area(); case Err(error: e): -1; };
     if (a1 != 87) { return 3; }
@@ -110,8 +110,8 @@ fn uint8 main() {
     if (a3 != 732) { return 7; }
 
     // A `Shared<Shape>` edge naming an entry of another class: a forged wire.
-    string forged = "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Scene\",\"value\":{\"viaLeaf\":2,\"viaRoot\":2,\"held\":3,\"stray\":3}},"
-                  + "{\"id\":2,\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":1}},{\"id\":3,\"type\":\"Stray\",\"value\":{\"r\":1}}]}";
+    string forged = "{\"objects\":[{\"id\":2,\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":1}},{\"id\":3,\"type\":\"Stray\",\"value\":{\"r\":1}},"
+                  + "{\"id\":1,\"type\":\"Scene\",\"value\":{\"viaLeaf\":2,\"viaRoot\":2,\"held\":3,\"stray\":3}}],\"root\":1}";
     Result<Shared<Scene>, Owned<Error>> r4 = deserializeJsonBuffer::<Shared<Scene>>(src: give forged, strict: true);
     string why = match (give r4) { case Ok(value: s): "accepted"; case Err(error: e): kindOf(e: give e); };
     if (why != "TypeMismatch") { return 8; }

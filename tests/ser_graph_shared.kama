@@ -2,7 +2,7 @@
 // leaf ONCE into the id table (deduped by identity), both pointer fields carrying the same id; deserialize
 // rebuilds the graph and hands back the root — the two-pass read re-shares the single leaf (`a` and `b`
 // resolve to one shell), proven by a re-encode that reproduces the exact wire (ASan proves the refcounts
-// balance). The envelope is ordinary tokens: `{root, objects: [{id, type, value}]}`.
+// balance). The envelope is ordinary tokens: `{objects: [{id, type, value}], root}`.
 import { std::serialization::text::json::serializeJsonBuffer, std::serialization::text::json::deserializeJsonBuffer, std::memory::Shared };
 
 @generate(Serializable, Deserializable)
@@ -23,7 +23,7 @@ fn uint8 main() {
     Result<string, Owned<Error>> j_r = serializeJsonBuffer(v: og);
     string j = match (give j_r) { case Ok(value: __ok): give __ok; case Err(error: __e): { return 250; } };
     // root Pair = id 1; a and b share the leaf = id 2 (written once)
-    if (j != "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Pair\",\"value\":{\"a\":2,\"b\":2}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":42}}]}") {
+    if (j != "{\"objects\":[{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":42}},{\"id\":1,\"type\":\"Pair\",\"value\":{\"a\":2,\"b\":2}}],\"root\":1}") {
         return cast<uint8>(j.length());
     }
     // Round-trip: decode into a Shared<Pair>, re-encode, and require the exact same wire (id dedup survived).

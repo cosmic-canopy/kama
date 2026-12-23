@@ -1,0 +1,283 @@
+// A graph's `Shared` edges name earlier entries (KR-559, KR-561). The writer puts each node's entry after every node its
+// `Shared` edges reach, and refuses a cycle of them; the reader resolves a `Shared` as it reads it, to a node it read
+// whole, and a `Weak` once the table is read, until then upgrading to nothing. So no user code meets an edge that holds
+// a wire id — a hand-written body, what it hands the edge to, a destructor that runs when the body drops what it built —
+// and no read builds a strong cycle, so a failed read frees every node it built. Through 0.9.1277 the root's entry was
+// written first, a `Shared` edge held its wire id until pass 2, and a hand-written body that read through one crashed
+// (signal 11); a failed read of a forged strong cycle leaked every node on it.
+//
+// Exit 42, or the number of the check that failed.
+import {
+    core::println,
+    std::concurrent::Atomic,
+    std::memory::Shared,
+    std::memory::Weak,
+    std::serialization::text::json::serializeJsonBuffer,
+    std::serialization::text::json::deserializeJsonBuffer,
+};
+
+// A counting pool: 4 KiB slots, taken back one by one; a slot given back twice is counted and not taken.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(524288) storage;   // 1024 slots of 4 KiB
+    InlineArray<uint8>#(1024) used;
+    Atomic<isize> live;
+    Atomic<isize> twice;
+    public fn isize liveCount() { return this.live.load(); }
+    public fn isize doubleFrees() { return this.twice.load(); }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        if (bytes > 4096) { return Optional::None; }
+        for (isize s = 0; s < 1024; s++) {
+            if (this.used[s] == 0) {
+                this.used[s] = 1;
+                this.live.fetchAdd(delta: 1);
+                UnsafePtr<uint64> p = addr(of: this.storage[0]);
+                return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + cast<usize>(s) * 4096));
+            }
+        }
+        return Optional::None;
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        if (cast<usize>(pointer) == 0) { return; }
+        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        isize s = cast<isize>((cast<usize>(pointer) - cast<usize>(p)) / 4096);
+        if (this.used[s] == 0) { this.twice.fetchAdd(delta: 1); return; }
+        this.used[s] = 0;
+        this.live.fetchSub(delta: 1);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+
+static int32 nDrops = 0;   // each `~N`
+static int32 hDrops = 0;   // each `~H`
+static int32 hSeen = 0;    // what user code read through a `Shared` edge mid-read
+static int32 weakLive = 0; // each `Weak` a body upgraded mid-read
+
+@generate(Serializable, Deserializable)
+type resource N {
+    @field int32 v;
+    @field Optional<Shared<N>> a;
+    @field Optional<Shared<N>> b;
+    @field Optional<Weak<N>> back;
+    public ctor make(int32 v) { this.v = v; this.a = Optional::None; this.b = Optional::None; this.back = Optional::None; }
+    public fn void setA(Shared<N> n) { this.a = Optional::Some(value: give n); }
+    public fn void setB(Shared<N> n) { this.b = Optional::Some(value: give n); }
+    public fn void setBack(Weak<N> w) { this.back = Optional::Some(value: give w); }
+    public fn void clear() { this.a = Optional::None; this.b = Optional::None; }
+    public const fn int32 val() { return this.v; }
+    ~N() { nDrops = nDrops + 1; }
+}
+
+// A hand-written node whose body reads through the edge it just read, hands it to a method, and may refuse after
+// building its value, which then drops through `~H`, which reads through it again.
+type resource H implements Serializable, Deserializable<This> {
+    int32 v;
+    Optional<Shared<H>> next;
+    Optional<Weak<H>> back;
+    public ctor make(int32 v) { this.v = v; this.next = Optional::None; this.back = Optional::None; }
+    public fn void setNext(Shared<H> n) { this.next = Optional::Some(value: give n); }
+    public fn void setBack(Weak<H> w) { this.back = Optional::Some(value: give w); }
+    public const fn int32 val() { return this.v; }
+    public fn bool backLive() {
+        return match (this.back) { case Some(value: w): match (w.tryUpgrade()) { case Some(value: h): true; case None: false; }; case None: false; };
+    }
+    public fn bool tailSeesHead() { return match (this.next) { case Some(value: n): n.backLive(); case None: false; }; }
+    ~H() { hDrops = hDrops + 1; match (this.next) { case Some(value: n): { hSeen = hSeen + n.val(); } case None: { } }; }
+    public const fn Result<Unit, Owned<Error>> serialize(ref Serializer w) {
+        w.beginObject(count: 3);
+        w.field(name: "v", id: 0);
+        w.writeI32(v: this.v);
+        w.field(name: "next", id: 1);
+        match (this.next) {
+            case Some(value: n): {
+                w.writeSome();
+                Result<Unit, Owned<Error>> r = n.serialize(w: w);
+                match (give r) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
+            }
+            case None: { w.writeNull(); }
+        };
+        w.field(name: "back", id: 2);
+        match (this.back) {
+            case Some(value: k): {
+                w.writeSome();
+                Result<Unit, Owned<Error>> r = k.serialize(w: w);
+                match (give r) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
+            }
+            case None: { w.writeNull(); }
+        };
+        w.endObject();
+        return Result::Ok(value: Unit::Unit);
+    }
+    public ctor Result<H, Owned<Error>> deserialize(Deserializer r) {
+        r.beginObject(count: 3);
+        r.moreFields(); { FieldKey k0 = r.field(); }
+        int32 v = r.readI32();
+        H nd = H.make(v: v);
+        r.moreFields(); { FieldKey k1 = r.field(); }
+        if (!r.readNull()) {
+            Result<Shared<H>, Owned<Error>> rn = Shared::<H>.deserialize(r: r);
+            match (give rn) {
+                case Ok(value: n): { hSeen = hSeen + n.val(); nd.setNext(n: give n); }
+                case Err(error: e): { return Result::Err(error: give e); }
+            };
+        }
+        r.moreFields(); { FieldKey k2 = r.field(); }
+        if (!r.readNull()) {
+            Result<Weak<H>, Owned<Error>> rw = Weak::<H>.deserialize(r: r);
+            match (give rw) {
+                case Ok(value: k): {
+                    match (k.tryUpgrade()) { case Some(value: h): { weakLive = weakLive + 1; } case None: { } };
+                    nd.setBack(w: give k);
+                }
+                case Err(error: e): { return Result::Err(error: give e); }
+            };
+        }
+        if (v > 1000) { return Result::Err(error: DeError.make(kind: DeErrorKind::Malformed)); }   // drops `nd`
+        r.moreFields();
+        r.endObject();
+        return Result::Ok(value: give nd);
+    }
+}
+
+// What a read of an `N` graph gave: its root's `v`, or minus the kind of error it reported.
+fn int32 readN(string src) {
+    return match (deserializeJsonBuffer::<Shared<N>>(src: give src, strict: true)) {
+        case Ok(value: h): h.val();
+        case Err(error: e): match (e.as<DeError>()) {
+            case Some(value: de): match (de.kind()) {
+                case UnresolvedReference: -1;
+                case Malformed: -2;
+                case TypeMismatch: -4;
+                case MissingField: -5;
+                case DuplicateId: -7;
+                case _: -21;
+            };
+            case None: -22;
+        };
+    };
+}
+
+// Reads `src` with the count at zero: what it gave, how many `~N` ran, and that the pool holds what it held before.
+unsafe fn bool checkN(string name, string src, int32 want, int32 drops) {
+    nDrops = 0;
+    isize start = global::<Pool>().liveCount();
+    int32 got = readN(src: copy src);   // `src` is held across the count: only the read's own blocks are counted
+    isize now = global::<Pool>().liveCount();
+    bool ok = got == want && nDrops == drops && now == start && global::<Pool>().doubleFrees() == 0;
+    if (!ok) { println(s: "${name}: gave ${got} (want ${want}); ~N ${nDrops} (want ${drops}); blocks ${start} -> ${now}"); }
+    return ok;
+}
+
+// Whether writing `n` was refused as a strong cycle, with the message that says what to do.
+fn bool strongCycle(Shared<N> n) {
+    return match (serializeJsonBuffer(v: n)) {
+        case Ok(value: s): false;
+        case Err(error: e): match (e.as<SerError>()) {
+            case Some(value: se): match (se) {
+                case StrongCycle: e.message() == "a cycle of `Shared` edges cannot be written: make one edge of it a `Weak`";
+                case _: false;
+            };
+            case None: false;
+        };
+    };
+}
+
+unsafe fn uint8 go() {
+    // 1. A DAG: the root's `a` and `b`, and `b`'s `a`, which is the root's `a`. Discovered 1 (the root), 2, 3, and each
+    // written after what its `Shared` edges reach; discovery reversed would put 3, whose `a` names 2, before 2.
+    {
+        Shared<N> x = new N.make(v: 2);
+        Shared<N> y = new N.make(v: 3);
+        Shared<N> r = new N.make(v: 1);
+        y.setA(n: x);
+        r.setA(n: x);
+        r.setB(n: y);
+        string j = match (serializeJsonBuffer(v: r)) { case Ok(value: s): give s; case Err(error: e): { return 1; } };
+        if (j != "{\"objects\":[{\"id\":2,\"type\":\"N\",\"value\":{\"v\":2,\"a\":null,\"b\":null,\"back\":null}},"
+               + "{\"id\":3,\"type\":\"N\",\"value\":{\"v\":3,\"a\":2,\"b\":null,\"back\":null}},"
+               + "{\"id\":1,\"type\":\"N\",\"value\":{\"v\":1,\"a\":2,\"b\":3,\"back\":null}}],\"root\":1}") { println(s: copy j); return 2; }
+        // Read back and written again, byte for byte: the node reached twice came back one node.
+        Shared<N> r2 = match (deserializeJsonBuffer::<Shared<N>>(src: copy j, strict: true)) { case Ok(value: v): give v; case Err(error: e): { return 3; } };
+        string j2 = match (serializeJsonBuffer(v: r2)) { case Ok(value: s): give s; case Err(error: e): { return 4; } };
+        if (j2 != j) { return 5; }
+    }
+    // 2. A cycle of `Shared` edges is refused at write, two nodes or one; with a `Weak` closing it, it is written.
+    {
+        Shared<N> p = new N.make(v: 1);
+        Shared<N> q = new N.make(v: 2);
+        p.setA(n: q);
+        q.setA(n: p);
+        bool two = strongCycle(n: copy p);
+        q.clear();   // the program's own cycle, broken so it does not leak
+        if (!two) { return 6; }
+        Shared<N> s = new N.make(v: 3);
+        Shared<N> s2 = copy s;
+        s.setA(n: give s2);
+        bool one = strongCycle(n: copy s);
+        s.clear();
+        if (!one) { return 7; }
+        q.setBack(w: p.downgrade());
+        if (strongCycle(n: copy p)) { return 8; }
+        match (serializeJsonBuffer(v: p)) { case Ok(value: j): { } case Err(error: e): { return 9; } };
+    }
+    // 3. A hand-written body reads through the `Shared` it just read, and the tail's body upgrades its `Weak`: the first
+    // holds the tail, read whole before it; the second names the head, not yet read, and upgrades to nothing. Once the
+    // read is over the tail's `back` holds the head.
+    {
+        Shared<H> a = new H.make(v: 20);
+        Shared<H> b = new H.make(v: 2);
+        a.setNext(n: b);
+        b.setBack(w: a.downgrade());
+        string j = match (serializeJsonBuffer(v: a)) { case Ok(value: s): give s; case Err(error: e): { return 10; } };
+        if (j != "{\"objects\":[{\"id\":2,\"type\":\"H\",\"value\":{\"v\":2,\"next\":null,\"back\":1}},"
+               + "{\"id\":1,\"type\":\"H\",\"value\":{\"v\":20,\"next\":2,\"back\":null}}],\"root\":1}") { println(s: copy j); return 11; }
+        hSeen = 0; weakLive = 0;
+        Shared<H> a2 = match (deserializeJsonBuffer::<Shared<H>>(src: copy j, strict: false)) { case Ok(value: x): give x; case Err(error: e): { return 12; } };
+        if (hSeen != 2 || weakLive != 0) { println(s: "read through: ${hSeen}, upgraded: ${weakLive}"); return 13; }
+        if (!a2.tailSeesHead()) { return 14; }
+    }
+    // 4. A hand-written body refuses after building its value: `~H` runs over it and reads through its edge, which holds
+    // the tail; the tail goes when the read lets it go, and the pool is as it was.
+    {
+        Shared<H> a = new H.make(v: 2000);
+        Shared<H> b = new H.make(v: 2);
+        a.setNext(n: b);
+        string j = match (serializeJsonBuffer(v: a)) { case Ok(value: s): give s; case Err(error: e): { return 15; } };
+        hSeen = 0; hDrops = 0;
+        isize start = global::<Pool>().liveCount();
+        bool refused = match (deserializeJsonBuffer::<Shared<H>>(src: copy j, strict: false)) { case Ok(value: x): false; case Err(error: e): true; };
+        isize now = global::<Pool>().liveCount();
+        if (!refused || hSeen != 4 || hDrops != 2 || now != start) {
+            println(s: "refused ${refused}; read through ${hSeen}; ~H ${hDrops}; blocks ${start} -> ${now}");
+            return 16;
+        }
+    }
+    // 5. Forged wires. A `Shared` that names a later entry is unresolved where it is read; the node naming it holds
+    // nothing, and the one it names was read whole and goes.
+    if (!checkN(name: "forward", src: "{\"objects\":[{\"id\":1,\"type\":\"N\",\"value\":{\"v\":1,\"a\":2,\"b\":null,\"back\":null}},"
+                                    + "{\"id\":2,\"type\":\"N\",\"value\":{\"v\":2,\"a\":null,\"b\":null,\"back\":null}}],\"root\":1}",
+                want: -1, drops: 1)) { return 17; }
+    // ...one that names its own entry, which is not read yet...
+    if (!checkN(name: "self", src: "{\"objects\":[{\"id\":1,\"type\":\"N\",\"value\":{\"v\":1,\"a\":1,\"b\":null,\"back\":null}}],\"root\":1}",
+                want: -1, drops: 0)) { return 18; }
+    // ...and a strong cycle of two: the first names the second, later, and the second the first, which holds nothing.
+    if (!checkN(name: "cycle", src: "{\"objects\":[{\"id\":1,\"type\":\"N\",\"value\":{\"v\":1,\"a\":2,\"b\":null,\"back\":null}},"
+                                  + "{\"id\":2,\"type\":\"N\",\"value\":{\"v\":2,\"a\":1,\"b\":null,\"back\":null}}],\"root\":1}",
+                want: -1, drops: 0)) { return 19; }
+    // 6. A failed read frees every node it read whole (KR-561): the root dangles, and a `Weak` closes a cycle.
+    if (!checkN(name: "root dangles", src: "{\"objects\":[{\"id\":2,\"type\":\"N\",\"value\":{\"v\":2,\"a\":null,\"b\":null,\"back\":1}},"
+                                         + "{\"id\":1,\"type\":\"N\",\"value\":{\"v\":1,\"a\":2,\"b\":null,\"back\":null}}],\"root\":7}",
+                want: -1, drops: 2)) { return 20; }
+    // 7. The order is the envelope's: a graph written root first, as through 0.9.1277, is refused, not misread.
+    if (!checkN(name: "root first", src: "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"N\",\"value\":{\"v\":1,\"a\":null,\"b\":null,\"back\":null}}]}",
+                want: -4, drops: 0)) { return 21; }
+    return 42;
+}
+
+fn uint8 main() { return go(); }

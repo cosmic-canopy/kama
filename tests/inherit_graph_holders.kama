@@ -87,11 +87,11 @@ fn uint8 main() {
 
     Result<string, Owned<Error>> w = serializeJsonBuffer(v: s);
     string text = match (give w) { case Ok(value: x): give x; case Err(error: e): "error"; };
-    if (text != "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Scene\",\"value\":{"
+    if (text != "{\"objects\":[{\"id\":2,\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":11}},{\"id\":3,\"type\":\"Shape\",\"value\":{\"side\":2}},"
+              + "{\"id\":1,\"type\":\"Scene\",\"value\":{"
               + "\"held\":{\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":7}},"
               + "\"group\":{\"type\":\"Group\",\"value\":{\"side\":0,\"parts\":[2,3]}},"
-              + "\"plain\":{\"type\":\"Shape\",\"value\":{\"side\":3}},\"edge\":2}},"
-              + "{\"id\":2,\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":11}},{\"id\":3,\"type\":\"Shape\",\"value\":{\"side\":2}}]}") { return 2; }
+              + "\"plain\":{\"type\":\"Shape\",\"value\":{\"side\":3}},\"edge\":2}}],\"root\":1}") { return 2; }
     if (sigOf(r: deserializeJsonBuffer::<Shared<Scene>>(src: copy text, strict: true)) != want) { return 3; }
 
     Result<DynamicArray<uint8>, Owned<Error>> wn = serializeKbinNamedBuffer(v: s);
@@ -113,16 +113,14 @@ fn uint8 main() {
     if (la != 5) { return 10; }
 
     // A class where it does not fit: a `Circle` by value at `plain`, and a `Scene` behind an `Owned<Shape>`.
-    string head = "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Scene\",\"value\":{\"held\":";
-    string tail = ",\"plain\":{\"type\":\"Shape\",\"value\":{\"side\":3}},\"edge\":2}},"
-                + "{\"id\":2,\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":11}}]}";
+    string head = "{\"objects\":[{\"id\":2,\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":11}},{\"id\":1,\"type\":\"Scene\",\"value\":{\"held\":";
+    string tail = ",\"plain\":{\"type\":\"Shape\",\"value\":{\"side\":3}},\"edge\":2}}],\"root\":1}";
     string grp = ",\"group\":{\"type\":\"Group\",\"value\":{\"side\":0,\"parts\":[]}}";
     if (kindOf(r: deserializeJsonBuffer::<Shared<Scene>>(src: head + "{\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":7}}" + grp + tail, strict: true))
         != "accepted") { return 11; }
     if (kindOf(r: deserializeJsonBuffer::<Shared<Scene>>(src: head + "{\"type\":\"Scene\",\"value\":{}}" + grp + tail, strict: true))
         != "TypeMismatch") { return 12; }
-    string badPlain = ",\"plain\":{\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":3}},\"edge\":2}},"
-                    + "{\"id\":2,\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":11}}]}";
+    string badPlain = ",\"plain\":{\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":3}},\"edge\":2}}],\"root\":1}";
     if (kindOf(r: deserializeJsonBuffer::<Shared<Scene>>(src: head + "{\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":7}}" + grp + badPlain, strict: true))
         != "TypeMismatch") { return 13; }
     return 42;

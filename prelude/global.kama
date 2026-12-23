@@ -478,12 +478,15 @@ type contract Serializer for resource {
 // fallible-`serialize` boundary and is recovered with `err.as<SerError>()`.
 @nonExhaustive
 type enum SerError implements Error, Sendable {
-    NotRepresentable, IoError;
+    // StrongCycle: a graph whose `Shared` edges make a cycle, which no read can rebuild (a strong edge names an entry read
+    // before it) and which reference counting already leaks: one edge of it is a `Weak`.
+    NotRepresentable, IoError, StrongCycle;
 
     public const fn string message() {
         return match (this) {
             case NotRepresentable:  "value not representable in this format";
             case IoError:           "serialization i/o error";
+            case StrongCycle:       "a cycle of `Shared` edges cannot be written: make one edge of it a `Weak`";
         };
     }
 }

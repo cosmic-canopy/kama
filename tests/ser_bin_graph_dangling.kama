@@ -1,5 +1,5 @@
 // KBIN graph decode surfaces a DANGLING reference. We hand-drive a KbinNamedSerializer to craft a graph whose only
-// entry (id 1, a Pair) references id 2 for both fields, but id 2 is never defined — so the two-pass wire can't
+// entry (id 1, a Pair) references id 2 for both fields, but id 2 is never defined — so the read can't
 // resolve it and `deserializeJsonBuffer` returns `DeErrorKind::UnresolvedReference` (the specific code, via failWith), not a crash
 // or the generic Malformed. This is the binary analog of the JSON string-edit dangling test. Returns 0.
 import {
@@ -22,12 +22,11 @@ type resource Pair {
 }
 
 fn uint8 main() {
-    // Craft {root:1, objects:[{id:1, type:Pair, value:{a:2, b:2}}]} through the ordinary token protocol —
+    // Craft {objects:[{id:1, type:Pair, value:{a:2, b:2}}], root:1} through the ordinary token protocol —
     // the envelope IS ordinary tokens now — with id 2 (the Leaf) MISSING from the table.
     KbinNamedSerializer<StringWriter> w = KbinNamedSerializer::<StringWriter>.make(sink: StringWriter.make());
     w.beginObject(count: 2);
-    w.field(name: "root", id: 0ui32); w.writeU64(v: cast<uint64>(1));
-    w.field(name: "objects", id: 1ui32);
+    w.field(name: "objects", id: 0ui32);
     w.beginArray(count: cast<usize>(1));
     w.beginObject(count: 3);
     w.field(name: "id", id: 0ui32); w.writeU64(v: cast<uint64>(1));
@@ -39,6 +38,7 @@ fn uint8 main() {
     w.endObject();
     w.endObject();
     w.endArray();
+    w.field(name: "root", id: 1ui32); w.writeU64(v: cast<uint64>(1));
     w.endObject();
     DynamicArray<uint8> bytes = (give w.intoInner()).takeBytes();
 

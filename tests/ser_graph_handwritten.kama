@@ -63,7 +63,7 @@ fn uint8 main() {
     Result<string, Owned<Error>> jr = serializeJsonBuffer(v: h);
     string j = match (give jr) { case Ok(value: x): give x; case Err(error: e): { return 250; } };
     // ONE table entry, both fields carrying its id — not two inline copies.
-    if (j != "{\"root\":{\"a\":1,\"b\":1},\"objects\":[{\"id\":1,\"type\":\"Leaf\",\"value\":{\"v\":9}}]}") {
+    if (j != "{\"objects\":[{\"id\":1,\"type\":\"Leaf\",\"value\":{\"v\":9}}],\"root\":{\"a\":1,\"b\":1}}") {
         return cast<uint8>(j.length());
     }
     Result<Hand, Owned<Error>> back = deserializeJsonBuffer::<Hand>(src: copy j, strict: false);

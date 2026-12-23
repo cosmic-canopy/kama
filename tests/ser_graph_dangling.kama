@@ -1,5 +1,5 @@
 // Graph deserialize surfaces a DANGLING reference: the objects table references id 2 (the shared leaf) but
-// never defines it, so the two-pass wire can't resolve it and `deserializeJsonBuffer` returns `DeErrorKind::UnresolvedReference`
+// never defines it, so the read can't resolve it and `deserializeJsonBuffer` returns `DeErrorKind::UnresolvedReference`
 // (not the generic `Malformed`) — the reader records the specific error via `failWith`.
 import { std::serialization::text::json::deserializeJsonBuffer, std::memory::Shared };
 
@@ -15,7 +15,7 @@ type resource Pair {
 
 fn uint8 main() {
     // id 2 (the Leaf that `a`/`b` reference) is MISSING from the objects table -> dangling.
-    string j = "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Pair\",\"value\":{\"a\":2,\"b\":2}}]}";
+    string j = "{\"objects\":[{\"id\":1,\"type\":\"Pair\",\"value\":{\"a\":2,\"b\":2}}],\"root\":1}";
     Result<Shared<Pair>, Owned<Error>> res = deserializeJsonBuffer::<Shared<Pair>>(src: give j, strict: false);
     match (res) {
         case Ok(value: sh): { return 1; }                          // must NOT succeed

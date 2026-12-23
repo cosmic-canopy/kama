@@ -1,11 +1,11 @@
 // The parts of a graph read that hold what the wire did not build (KR-526, found by its adversarial review):
 //  - an expired `Weak` is written as id 0 and read back holding no block; it upgrades to nothing. Through 0.9.1186
 //    `tryUpgrade` dereferenced the missing block (signal 11), after a read that succeeded;
-//  - a declared value that holds a live node is that node, complete: pass 2 leaves its edge alone (through 0.9.1186 it
+//  - a declared value that holds a live node is that node, whole: the read leaves its edge alone (through 0.9.1186 it
 //    looked the pointer up as a wire id, failed the read and dropped the edge half-nulled), and when the wire's key
-//    replaces it, or its node does not complete, it goes through its destructor;
+//    replaces it, or its node's read stops, it goes through its destructor;
 //  - a collection the program writes keeps its elements behind a raw pointer, and its elements are not its fields: it is
-//    dropped through its destructor, the one drop that frees them, whether an element holds a complete node or not;
+//    dropped through its destructor, the one drop that frees them;
 //  - the first failure is the one a read reports: an edge to an entry the reader never reached, after it failed, is not.
 //
 // Exit 42, or the number of the case that failed.
@@ -203,23 +203,24 @@ unsafe fn uint8 go() {
     // Read whole: two declared values built (the wire replaces `dflt`, so that one goes through its destructor at once),
     // the list's two leaves and the read's own; each dropped once.
     if (!check(name: "whole", src: ref wire, strict: true, want: 1, lists: 1, nodes: 1, leaves: 5, inners: 3)) { return 6; }
-    // `dflt` left out keeps its declared value, whose edge holds a live leaf from outside the read: pass 2 leaves it be.
+    // `dflt` left out keeps its declared value, whose edge holds a live leaf from outside the read: the read leaves it be.
     string kept = wire.replace(old: "\"dflt\":{\"l\":2},", with: "");
     if (!check(name: "declared value kept", src: ref kept, strict: true, want: 1, lists: 1, nodes: 1, leaves: 5, inners: 2)) { return 7; }
-    // An element dangles: the node is not complete, and is dropped field by field. Its declared values reach live leaves,
-    // so they go through their destructors; so does the list, which frees its elements.
+    // An element dangles: the list's read refuses it and the node's read stops, dropping what it held. Its declared values
+    // reach live leaves, so they go through their destructors; so does the list, which frees its elements.
     string dangles = wire.replace(old: "\"ls\":[3,4]", with: "\"ls\":[3,99]");
     if (!check(name: "element dangles", src: ref dangles, strict: true, want: -1, lists: 1, nodes: 0, leaves: 5, inners: 3)) { return 8; }
     // The list given twice, a lenient read that succeeds: the first copy, its elements not yet wired, goes through its
     // destructor, which frees them.
     string twice = wire.replace(old: "\"ls\":[3,4]", with: "\"ls\":[3,4],\"ls\":[3,4]");
     if (!check(name: "list given twice", src: ref twice, strict: false, want: 1, lists: 2, nodes: 1, leaves: 5, inners: 3)) { return 9; }
-    // The reader fails at entry 2, before it reaches entry 3, which node 1's `next` names: the failure is entry 2's.
-    string n1 = "{\"id\":1,\"type\":\"Node\",\"value\":{\"v\":1,\"dflt\":{\"l\":9},\"next\":3,\"w\":null,\"ls\":[]}}";
+    // The reader fails at entry 2, before it reaches entry 3, which node 1's `w` names: the failure is entry 2's. Node 1
+    // was read whole, so it goes through its destructor.
+    string n1 = "{\"id\":1,\"type\":\"Node\",\"value\":{\"v\":1,\"dflt\":{\"l\":9},\"next\":null,\"w\":3,\"ls\":[]}}";
     string n2 = "{\"id\":2,\"type\":\"Node\",\"value\":{\"v\":\"x\",\"dflt\":{\"l\":9},\"next\":null,\"w\":null,\"ls\":[]}}";
     string n3 = "{\"id\":3,\"type\":\"Node\",\"value\":{\"v\":3,\"dflt\":{\"l\":9},\"next\":null,\"w\":null,\"ls\":[]}}";
-    string first = "{\"root\":1,\"objects\":[${n1},{\"id\":9,\"type\":\"Leaf\",\"value\":{\"v\":1}},${n2},${n3}]}";
-    if (!check(name: "first failure", src: ref first, strict: true, want: -4, lists: 1, nodes: 0, leaves: 5, inners: 5)) { return 10; }
+    string first = "{\"objects\":[{\"id\":9,\"type\":\"Leaf\",\"value\":{\"v\":1}},${n1},${n2},${n3}],\"root\":1}";
+    if (!check(name: "first failure", src: ref first, strict: true, want: -4, lists: 1, nodes: 1, leaves: 5, inners: 5)) { return 10; }
     return 42;
 }
 

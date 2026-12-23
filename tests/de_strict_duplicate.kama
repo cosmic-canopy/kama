@@ -107,7 +107,7 @@ fn uint8 main() {
     DynamicArray<uint8> numbered = match (serializeKbinNumberedBuffer(v: Twice.make())) { case Ok(value: b): { := give b; } case Err(error: _): { return 23; } };
     if (one(n: One.deserialize(r: KbinNumberedDeserializer.make(src: give numbered, strict: true))) != "duplicate key `0`") { return 24; }
     // The graph reader.
-    JsonDeserializer gr = JsonDeserializer.make(src: "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Pair\",\"value\":{\"a\":2}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":1,\"v\":2}}]}", strict: true);
+    JsonDeserializer gr = JsonDeserializer.make(src: "{\"objects\":[{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":1,\"v\":2}},{\"id\":1,\"type\":\"Pair\",\"value\":{\"a\":2}}],\"root\":1}", strict: true);
     Result<Shared<Pair>, Owned<Error>> gl = Shared::<Pair>.deserialize(r: gr);
     bool graphRefused = match (gl) {
         case Ok(value: _): false;

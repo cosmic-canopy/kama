@@ -54,7 +54,7 @@ fn uint8 main() {
     Shared<Bag> bag = new Bag.make(kids: build());
     Result<string, Owned<Error>> jr = serializeJsonBuffer(v: bag);
     string j = match (give jr) { case Ok(value: x): give x; case Err(error: e): { return 250; } };
-    if (j != "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Bag\",\"value\":{\"kids\":[2,3,2]}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":7}},{\"id\":3,\"type\":\"Leaf\",\"value\":{\"v\":11}}]}") {
+    if (j != "{\"objects\":[{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":7}},{\"id\":3,\"type\":\"Leaf\",\"value\":{\"v\":11}},{\"id\":1,\"type\":\"Bag\",\"value\":{\"kids\":[2,3,2]}}],\"root\":1}") {
         return cast<uint8>(j.length());
     }
     Result<Shared<Bag>, Owned<Error>> back = deserializeJsonBuffer::<Shared<Bag>>(src: copy j, strict: false);
@@ -70,7 +70,7 @@ fn uint8 main() {
     DynamicArray<Shared<Leaf>> xs = build();
     Result<string, Owned<Error>> rr = serializeJsonBuffer(v: xs);
     string rj = match (give rr) { case Ok(value: x): give x; case Err(error: e): { return 255; } };
-    if (rj != "{\"root\":[1,2,1],\"objects\":[{\"id\":1,\"type\":\"Leaf\",\"value\":{\"v\":7}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":11}}]}") {
+    if (rj != "{\"objects\":[{\"id\":1,\"type\":\"Leaf\",\"value\":{\"v\":7}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":11}}],\"root\":[1,2,1]}") {
         return cast<uint8>(rj.length());
     }
     Result<DynamicArray<Shared<Leaf>>, Owned<Error>> rback =

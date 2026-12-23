@@ -43,7 +43,7 @@ fn uint8 main() {
     if (load(src: "{\"port\": 1}") != "missing field `host`") { return 2; }
     if (load(src: "{\"host\": \"a\", \"host\": \"b\", \"mode\": \"slow\", \"port\": 2, \"legacy\": 4}") != "b|2|slow|4|7") { return 3; }
     // Graph mode: the Leaf node carries no `v`.
-    string j = "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Pair\",\"value\":{\"a\":2}},{\"id\":2,\"type\":\"Leaf\",\"value\":{}}]}";
+    string j = "{\"objects\":[{\"id\":2,\"type\":\"Leaf\",\"value\":{}},{\"id\":1,\"type\":\"Pair\",\"value\":{\"a\":2}}],\"root\":1}";
     Result<Shared<Pair>, Owned<Error>> g = deserializeJsonBuffer::<Shared<Pair>>(src: give j, strict: false);
     bool graphMissing = match (g) {
         case Ok(value: p): false;

@@ -69,7 +69,7 @@ fn uint8 main() {
     Shared<Holder> h = new Holder.make(l: give leaf);
     Result<string, Owned<Error>> hr = serializeJsonBuffer(v: h);
     string hj = match (give hr) { case Ok(value: s): give s; case Err(error: e): { return 250; } };
-    if (hj != "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Holder\",\"value\":{\"a\":{\"tag\":\"Full\",\"value\":{\"l\":2}},\"b\":{\"tag\":\"Full\",\"value\":{\"l\":2}},\"c\":{\"tag\":\"Maybe\",\"value\":{\"o\":2,\"n\":3}},\"d\":{\"tag\":\"Empty\"}}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":7}}]}") {
+    if (hj != "{\"objects\":[{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":7}},{\"id\":1,\"type\":\"Holder\",\"value\":{\"a\":{\"tag\":\"Full\",\"value\":{\"l\":2}},\"b\":{\"tag\":\"Full\",\"value\":{\"l\":2}},\"c\":{\"tag\":\"Maybe\",\"value\":{\"o\":2,\"n\":3}},\"d\":{\"tag\":\"Empty\"}}}],\"root\":1}") {
         return 1;
     }
     Result<Shared<Holder>, Owned<Error>> hb = deserializeJsonBuffer::<Shared<Holder>>(src: copy hj, strict: false);
@@ -84,7 +84,7 @@ fn uint8 main() {
     root.setDown(t: give kid);
     Result<string, Owned<Error>> tr = serializeJsonBuffer(v: root);
     string tj = match (give tr) { case Ok(value: s): give s; case Err(error: e): { return 251; } };
-    if (tj != "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Tree\",\"value\":{\"id\":1,\"down\":{\"tag\":\"Child\",\"value\":{\"t\":2}},\"up\":{\"tag\":\"Top\"}}},{\"id\":2,\"type\":\"Tree\",\"value\":{\"id\":2,\"down\":{\"tag\":\"Bottom\"},\"up\":{\"tag\":\"Parent\",\"value\":{\"t\":1}}}}]}") {
+    if (tj != "{\"objects\":[{\"id\":2,\"type\":\"Tree\",\"value\":{\"id\":2,\"down\":{\"tag\":\"Bottom\"},\"up\":{\"tag\":\"Parent\",\"value\":{\"t\":1}}}},{\"id\":1,\"type\":\"Tree\",\"value\":{\"id\":1,\"down\":{\"tag\":\"Child\",\"value\":{\"t\":2}},\"up\":{\"tag\":\"Top\"}}}],\"root\":1}") {
         return 5;
     }
     Result<Shared<Tree>, Owned<Error>> tb = deserializeJsonBuffer::<Shared<Tree>>(src: copy tj, strict: false);
@@ -98,7 +98,7 @@ fn uint8 main() {
     Shared<Shapes> sh = new Shapes.make(g: give g, m: give md);
     Result<string, Owned<Error>> sr = serializeJsonBuffer(v: sh);
     string sj = match (give sr) { case Ok(value: s): give s; case Err(error: e): { return 252; } };
-    if (sj != "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Shapes\",\"value\":{\"first\":2,\"again\":2,\"mode\":3}},{\"id\":2,\"type\":\"Geo\",\"value\":{\"tag\":\"Circle\",\"value\":{\"r\":4}}},{\"id\":3,\"type\":\"Mode\",\"value\":\"Slow\"}]}") {
+    if (sj != "{\"objects\":[{\"id\":2,\"type\":\"Geo\",\"value\":{\"tag\":\"Circle\",\"value\":{\"r\":4}}},{\"id\":3,\"type\":\"Mode\",\"value\":\"Slow\"},{\"id\":1,\"type\":\"Shapes\",\"value\":{\"first\":2,\"again\":2,\"mode\":3}}],\"root\":1}") {
         return 9;
     }
     Result<Shared<Shapes>, Owned<Error>> sb = deserializeJsonBuffer::<Shared<Shapes>>(src: copy sj, strict: false);
@@ -112,7 +112,7 @@ fn uint8 main() {
     Shared<Slot> root2 = new Slot::Full(l: give rl);
     Result<string, Owned<Error>> rr = serializeJsonBuffer(v: root2);
     string rj = match (give rr) { case Ok(value: s): give s; case Err(error: e): { return 253; } };
-    if (rj != "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Slot\",\"value\":{\"tag\":\"Full\",\"value\":{\"l\":2}}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":5}}]}") {
+    if (rj != "{\"objects\":[{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":5}},{\"id\":1,\"type\":\"Slot\",\"value\":{\"tag\":\"Full\",\"value\":{\"l\":2}}}],\"root\":1}") {
         return 13;
     }
     Result<Shared<Slot>, Owned<Error>> rb = deserializeJsonBuffer::<Shared<Slot>>(src: copy rj, strict: false);
@@ -122,7 +122,7 @@ fn uint8 main() {
     if (r2j != rj) { return 16; }
 
     // A forged wire naming a variant the enum does not have is an Err, not a half-read shell.
-    Result<Shared<Slot>, Owned<Error>> bad = deserializeJsonBuffer::<Shared<Slot>>(src: "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Slot\",\"value\":{\"tag\":\"Nope\"}}]}", strict: false);
+    Result<Shared<Slot>, Owned<Error>> bad = deserializeJsonBuffer::<Shared<Slot>>(src: "{\"objects\":[{\"id\":1,\"type\":\"Slot\",\"value\":{\"tag\":\"Nope\"}}],\"root\":1}", strict: false);
     match (bad) { case Ok(value: x): { return 17; } case Err(error: e): { } };
     return 0;
 }

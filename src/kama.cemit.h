@@ -2559,8 +2559,9 @@ private:
     void        emitGraphWriteOpen(const std::string& resC, const std::string& T);
     void        emitGraphWriteClose(const std::string& resC, const std::string& T);
     void        emitGraphFailNamed(int depth, const std::string& kind, const std::string& variant);
-    void        emitGraphRootClose(const std::string& resC, const std::string& fn, const std::string& valueC,
-                                   SharedIdentifier partTy = nullptr);
+    void        emitGraphRootClose(const std::string& resC, const std::string& fn, const std::string& valueC);
+    void        emitGraphReadTable();   // the `objects` table, read (KR-559: before the root)
+    void        emitGraphWireTable();   // pass 2 over the table: each held node's `Weak` edges
     void        emitGraphFailureReturn(const std::string& resC, const std::string& cond);   // a failed read's walker error (KR-558)
     std::string _synthKeyClear;   // a framed synthesized body's clear of its key's entry, ahead of each drop of the key
     std::string _synthTnEntry;    // ...the entry a class frame's name takes (emitClassFrameReadOpen)
@@ -4165,7 +4166,7 @@ private:
     void emitGraphTwinProtos(ClassInfo& ci);        // `X__kama_serializeInto` / `X__kama_deserializeFrom` prototypes
     void emitNullSerializer();                      // the discard sink discovery runs a body against
     void emitGraphEdgeHelpers();                    // per edge type: `Shared_X__kama_serializeEdge` (an expression)
-    void emitGraphWorklistLoop(int depth);          // the discovery switch over the growing worklist
+    void emitGraphWorklistLoop(int depth, const std::string& resC);          // the discovery switch over the growing worklist
     void emitGraphObjectTable(int depth);           // `objects: [{id, type, value}]`
     void emitGraphDriverTail(const std::string& resC);   // free the worklist, sticky flag -> fallible Result
     void emitGraphRootDriver(ClassInfo& ci);        // a participant's `X__serialize`: open the graph, frame it
@@ -4199,11 +4200,6 @@ private:
     void emitGraphFieldVisit(SharedIdentifier ty, const std::string& access, int depth);   // visitEdges: one field
     void emitGraphFieldRead(SharedIdentifier ty, const std::string& dst, int depth);       // readInto: one field
     void emitGraphFieldWire(SharedIdentifier ty, const std::string& dst, int depth);       // wireEdges: one field
-    // KR-526: a failed read follows the constructor rule, an edge counted as a field (kama_de_graph_settle).
-    void emitGraphFieldReach(SharedIdentifier ty, const std::string& dst, int depth);      // reachEdges: one field
-    void emitGraphPartDrop(SharedIdentifier ty, const std::string& dst, int depth);        // unbuild: one field it holds
-    bool graphPartIsNode(SharedIdentifier ty);      // a field read through its own body whose type is a node
-    void emitGraphReachUnbuild(ClassInfo& ci);      // `K__kama_reachEdges` / `K__kama_unbuild`
     void emitGraphUnreadHelpers();                  // the program's shells, dropped after a failed read
     std::string graphHeldDrop(ClassInfo& ci, const std::vector<DerivedField>& rf,
                               const std::set<const FieldInfo*>& filled, const std::string& self, const std::string& reading);
@@ -4221,6 +4217,9 @@ private:
     // Owned, which flow through the by-value helpers). kind: Shared/Weak. elemIsContract => the pointee is a
     // contract (fat {obj,vtbl,ctrl} edge, resolved to a concrete conformance vtable at both endpoints).
     struct GraphEdge { std::string kind; std::string elemC; bool optional = false; bool elemIsContract = false; };
+    // KR-559: one edge's id resolved into its handle (pass 1 for a `Shared`, pass 2 for a `Weak`); `fail(kind)` is a refusal's C.
+    void emitGraphEdgeResolve(const GraphEdge& e, const std::string& dst, const std::string& rid, int depth,
+                              const std::function<std::string(const std::string&)>& fail);
     GraphEdge graphEdgeOf(SharedIdentifier ty);
     // Edge-handle class (`Shared_Leaf`) -> its edge, for every one that needs a `__kama_serializeEdge` helper.
     // Populated by planGraphTwins once the node set is final; empty when nothing needs a twin.

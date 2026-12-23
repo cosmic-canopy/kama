@@ -2577,7 +2577,7 @@ static inline void kama_waker_release(void* w) { kama_waker_call_release(w); }
 // The id table / worklist behind the compiler's object-graph walker (a `@generate` type that transitively
 // reaches a `Shared`/`Weak` — see `reachesPointer`). Pure C on purpose: the compiler's own graph machinery
 // cannot lean on `std::collections`, because a collection is itself serializable and the dependency would
-// be circular. The ENVELOPE is not here — the walker frames `{root, objects: [{id, type, value}]}` in the
+// be circular. The ENVELOPE is not here — the walker frames `{objects: [{id, type, value}], root}` in the
 // ordinary `Serializer`/`Deserializer` token vocabulary, so every backend carries a graph. This holds only
 // the two things tokens cannot: identity dedup, and a heterogeneous node list in id order.
 //
@@ -2653,19 +2653,33 @@ static inline int kama_gmap_get(const kama_gmap* m, uint64_t k, uint64_t* out) {
 // WRITE side. Objects are BORROWED — the caller's root handle keeps the live graph alive across a read-only
 // traversal, so this owns nothing but its own arrays. `intern` is called during pass 1 (discovery, which
 // grows the list under the loop) and again during pass 2 (write), where every address is already present.
+#define KAMA_SER_GRAPH_NONE ((size_t)-1)
 typedef struct kama_ser_graph {
     kama_gmap ids;      // pointee address -> id (1-based)
     void**    objs;     // node object pointers, in id order
     uint32_t* types;    // parallel: each node's compile-time type id
     size_t    kama_len, kama_cap;
+    // KR-559: the table is written in an order where every node comes after each node its `Shared` edges reach, so a
+    // reader resolves a strong edge as it reads it, to a node it has read whole. Discovery records each strong edge of
+    // the node it is visiting (`cur`, KAMA_SER_GRAPH_NONE outside a visit); kama_ser_graph_order turns them into `ord`.
+    size_t    cur;
+    size_t*   esrc;     // the strong edges, by node index: esrc[i] reaches edst[i]
+    size_t*   edst;
+    size_t    elen, ecap;
+    size_t*   ord;      // the write order, by node index, once made
+    size_t    ocap;
 } kama_ser_graph;
 
 static inline void kama_ser_graph_init(kama_ser_graph* g) {
     kama_gmap_init(&g->ids); g->objs = NULL; g->types = NULL; g->kama_len = 0; g->kama_cap = 0;
+    g->cur = KAMA_SER_GRAPH_NONE; g->esrc = NULL; g->edst = NULL; g->elen = 0; g->ecap = 0; g->ord = NULL; g->ocap = 0;
 }
 static inline void kama_ser_graph_free(kama_ser_graph* g) {
-    kama_gmap_free(&g->ids); kama_free(g->objs, g->kama_cap * sizeof(void*), _Alignof(void*)); kama_free(g->types, g->kama_cap * sizeof(uint32_t), _Alignof(uint32_t));
+    kama_gmap_free(&g->ids); kama_free(g->ord, g->ocap * sizeof(size_t), _Alignof(size_t)); g->ocap = 0;
+    kama_free(g->objs, g->kama_cap * sizeof(void*), _Alignof(void*)); kama_free(g->types, g->kama_cap * sizeof(uint32_t), _Alignof(uint32_t));
+    kama_free(g->esrc, g->ecap * sizeof(size_t), _Alignof(size_t)); kama_free(g->edst, g->ecap * sizeof(size_t), _Alignof(size_t));
     g->objs = NULL; g->types = NULL; g->kama_len = 0; g->kama_cap = 0;
+    g->esrc = NULL; g->edst = NULL; g->elen = 0; g->ecap = 0; g->ord = NULL; g->cur = KAMA_SER_GRAPH_NONE;
 }
 // Return the existing id for `addr`, or append a new node and return its fresh 1-based id.
 static inline uint64_t kama_ser_graph_intern(kama_ser_graph* g, uint64_t addr, uint32_t type_id) {
@@ -2686,17 +2700,80 @@ static inline uint64_t kama_ser_graph_intern(kama_ser_graph* g, uint64_t addr, u
     kama_gmap_put(&g->ids, addr, id);
     return id;
 }
+// A `Shared` edge: interned as any edge is, and recorded as the visited node's when discovery is visiting one.
+static inline uint64_t kama_ser_graph_intern_strong(kama_ser_graph* g, uint64_t addr, uint32_t type_id) {
+    const uint64_t id = kama_ser_graph_intern(g, addr, type_id);
+    if (g->cur == KAMA_SER_GRAPH_NONE) return id;
+    if (g->elen == g->ecap) {
+        size_t nc = g->ecap ? g->ecap * 2 : 16;
+        size_t* ns = (size_t*)kama_alloc(nc * sizeof(size_t), _Alignof(size_t));
+        if (!ns) kama_panic(kama_string_lit("out of memory", 13));
+        size_t* nd = (size_t*)kama_alloc(nc * sizeof(size_t), _Alignof(size_t));
+        if (!nd) { kama_free(ns, nc * sizeof(size_t), _Alignof(size_t)); kama_panic(kama_string_lit("out of memory", 13)); }
+        for (size_t i = 0; i < g->elen; ++i) { ns[i] = g->esrc[i]; nd[i] = g->edst[i]; }
+        kama_free(g->esrc, g->ecap * sizeof(size_t), _Alignof(size_t)); kama_free(g->edst, g->ecap * sizeof(size_t), _Alignof(size_t));
+        g->esrc = ns; g->edst = nd; g->ecap = nc;
+    }
+    g->esrc[g->elen] = g->cur; g->edst[g->elen] = (size_t)(id - 1); g->elen++;
+    return id;
+}
+// The write order: a depth-first walk over the strong edges, each node written once every node it reaches is. Answers 0
+// when the strong edges make a cycle, which no read can rebuild (each node would have to be read before the other).
+static inline int kama_ser_graph_order(kama_ser_graph* g) {
+    const size_t n = g->kama_len, n1 = n ? n : 1, e1 = g->elen ? g->elen : 1;
+    size_t* ord = (size_t*)kama_alloc(n1 * sizeof(size_t), _Alignof(size_t));
+    if (!ord) kama_panic(kama_string_lit("out of memory", 13));
+    g->ord = ord; g->ocap = n1;   // the table's own from here: kama_ser_graph_free returns it
+    size_t* at  = (size_t*)kama_alloc_zeroed((n + 1) * sizeof(size_t), _Alignof(size_t));   // at[v]..at[v+1]: v's edges in `to`
+    size_t* to  = (size_t*)kama_alloc(e1 * sizeof(size_t), _Alignof(size_t));
+    size_t* stk = (size_t*)kama_alloc(n1 * sizeof(size_t), _Alignof(size_t));   // fill cursors, then the path
+    size_t* nxt = (size_t*)kama_alloc(n1 * sizeof(size_t), _Alignof(size_t));   // each node's next edge
+    uint8_t* st = (uint8_t*)kama_alloc_zeroed(n1, 1);                           // 0 unseen, 1 on the path, 2 written
+    if (!at || !to || !stk || !nxt || !st) {
+        if (at) kama_free(at, (n + 1) * sizeof(size_t), _Alignof(size_t));
+        if (to) kama_free(to, e1 * sizeof(size_t), _Alignof(size_t));
+        if (stk) kama_free(stk, n1 * sizeof(size_t), _Alignof(size_t));
+        if (nxt) kama_free(nxt, n1 * sizeof(size_t), _Alignof(size_t));
+        if (st) kama_free(st, n1, 1);
+        kama_panic(kama_string_lit("out of memory", 13));
+    }
+    for (size_t e = 0; e < g->elen; e++) at[g->esrc[e] + 1]++;
+    for (size_t v = 0; v < n; v++) at[v + 1] += at[v];
+    for (size_t v = 0; v < n; v++) stk[v] = at[v];
+    for (size_t e = 0; e < g->elen; e++) to[stk[g->esrc[e]]++] = g->edst[e];
+    size_t k = 0;
+    int ok = 1;
+    for (size_t s = 0; s < n && ok; s++) {
+        if (st[s]) continue;
+        size_t top = 0;
+        stk[top++] = s; st[s] = 1; nxt[s] = at[s];
+        while (top) {
+            const size_t v = stk[top - 1];
+            if (nxt[v] < at[v + 1]) {
+                const size_t w = to[nxt[v]++];
+                if (st[w] == 1) { ok = 0; break; }   // back on the path: a strong cycle
+                if (st[w] == 0) { st[w] = 1; nxt[w] = at[w]; stk[top++] = w; }
+            } else { st[v] = 2; ord[k++] = v; top--; }
+        }
+    }
+    kama_free(st, n1, 1); kama_free(nxt, n1 * sizeof(size_t), _Alignof(size_t)); kama_free(stk, n1 * sizeof(size_t), _Alignof(size_t));
+    kama_free(to, e1 * sizeof(size_t), _Alignof(size_t)); kama_free(at, (n + 1) * sizeof(size_t), _Alignof(size_t));
+    return ok;
+}
 static inline size_t   kama_ser_graph_count(const kama_ser_graph* g)          { return g->kama_len; }
 static inline void*    kama_ser_graph_obj(const kama_ser_graph* g, size_t i)  { return g->objs[i]; }
 static inline uint32_t kama_ser_graph_type(const kama_ser_graph* g, size_t i) { return g->types[i]; }
 
-// READ side. A SHELL is a node allocated and scalar-filled by pass 1, with every edge id stashed in the
-// handle's own pointer slot and a NULL control block (both handle dtors guard on that), then wired in pass
-// 2. The walker holds each shell with one construction-strong reference and drops it on the way out, so a
-// node no live edge reaches is freed with the walker and a forged wire cannot leak.
-// `held`: its node's pass 1 ended with every field holding a value; a node whose read stopped drops what it held itself
-// and holds nothing. `complete`: what a failed read settles (kama_de_graph_settle), so its destructor may run (KR-526).
-typedef struct kama_de_box { void* ptr; kama_ctrl* kama_ctrl; uint32_t type_id; uint8_t held; uint8_t complete; } kama_de_box;
+// READ side. A SHELL is a node allocated and filled by pass 1. A `Shared` edge names an entry read before it (KR-559),
+// so pass 1 resolves it as it reads it, to a node it holds whole; a `Weak` edge's id is stashed in the handle's own
+// pointer slot with a NULL control block (its dtor, copy and `tryUpgrade` guard on that: it upgrades to nothing until
+// the read ends) and wired in pass 2. The walker holds each shell with one construction-strong reference and drops it on
+// the way out, so a node no live edge reaches is freed with the walker, and since no read builds a strong cycle, a forged
+// wire cannot leak.
+// `held`: its node's pass 1 ended with every field holding a value — a node whose read stopped drops what it held
+// itself and holds nothing. A held node is whole: every `Shared` it holds holds a held node, so its destructor may run
+// when a read fails (the constructor rule, KR-526).
+typedef struct kama_de_box { void* ptr; kama_ctrl* kama_ctrl; uint32_t type_id; uint8_t held; } kama_de_box;
 
 typedef struct kama_de_graph {
     kama_gmap     byid;    // wire id -> slot+1 into `boxes`
@@ -2710,20 +2787,11 @@ typedef struct kama_de_graph {
     // value's own error, an enum's unknown case — or, once a field names it, the walker's (`code`, `at`) boxed. NULL for
     // none. Owned by the graph, so the emitted C that reports it or drops it (a failed read's boundary, a recovered panic).
     struct { void* kama_obj; const void* kama_vtbl; } err;   // an `Owned<Error>`, as its two words
-    // KR-526: what a FAILED read settles, and nothing a read that succeeds touches or allocates.
-    int           settling;   // 1 while kama_de_graph_settle collects the edges pass 2 wired
-    int           blind;      // 1 in a recovered panic's drop: an edge that holds a node is judged without looking
-    size_t        cur;        // the slot whose edges are being collected
-    kama_gmap     byctrl;     // a node's control block -> slot+1, drawn by a settle that is not blind
-    size_t*       esrc;       // the wired edges, by slot: esrc[i] holds edst[i]
-    size_t*       edst;
-    size_t        elen, ecap;
 } kama_de_graph;
 
 static inline void kama_de_graph_init(kama_de_graph* g) {
     kama_gmap_init(&g->byid); g->boxes = NULL; g->order = NULL; g->kama_len = 0; g->kama_cap = 0;
     g->failed = 0; g->code = 0; g->at = kama_string_lit("", 0); g->err.kama_obj = NULL; g->err.kama_vtbl = NULL;
-    g->settling = 0; g->blind = 0; g->cur = 0; kama_gmap_init(&g->byctrl); g->esrc = NULL; g->edst = NULL; g->elen = 0; g->ecap = 0;
 }
 // The FIRST failure is the one a read reports: what follows it is fallout (pass 2 wires what pass 1 never read, and finds
 // its edges unresolved). Through 0.9.1006 a later failure overwrote the code, so a forged class inside a node was reported
@@ -2765,79 +2833,6 @@ static inline kama_de_box*  kama_de_graph_at(const kama_de_graph* g, size_t i)  
 static inline void kama_de_graph_free(kama_de_graph* g) {
     kama_gmap_free(&g->byid); kama_free(g->boxes, g->kama_cap * sizeof(kama_de_box*), _Alignof(kama_de_box*)); kama_free(g->order, g->kama_cap * sizeof(uint64_t), _Alignof(uint64_t));
     g->boxes = NULL; g->order = NULL; g->kama_len = 0; g->kama_cap = 0;
-    kama_gmap_free(&g->byctrl);
-    kama_free(g->esrc, g->ecap * sizeof(size_t), _Alignof(size_t)); kama_free(g->edst, g->ecap * sizeof(size_t), _Alignof(size_t));
-    g->esrc = NULL; g->edst = NULL; g->elen = 0; g->ecap = 0;
-}
-
-// KR-526: a failed read follows the constructor rule, an edge counted as a field. A node is COMPLETE when every field
-// holds a value (`held`) and every edge holds a complete node; a complete node is dropped through its destructor, body and
-// all, and any other drops only what it holds, field by field, since its destructor could read what never arrived — a
-// field never read, an edge pass 2 left null, or one that reaches such a node.
-//
-// One edge of a node: while the read settles, each edge that holds a node of the read is recorded and answers 1; after,
-// it answers whether the node it holds is complete. An edge that holds none is complete only as a `Weak`, which may be
-// empty: a `Shared` never is. One that holds a node from outside the read holds a live one, built by a declared value.
-// `blind` (a recovered panic's drop) answers 0 for an edge that holds a node, allocating nothing.
-static inline int kama_de_graph_reach(kama_de_graph* g, const void* ctrl, int shared) {
-    if (!ctrl) return !shared;
-    if (g->blind) return 0;
-    uint64_t slot;
-    // Not a node of the read: a declared value's, live. (Before the settle draws the map only such a one is met, since
-    // pass 1 leaves every edge it reads without a control block.)
-    if (!kama_gmap_get(&g->byctrl, (uint64_t)(uintptr_t)ctrl, &slot)) return 1;
-    if (!g->settling) return g->boxes[slot - 1]->complete;
-    if (g->elen == g->ecap) {
-        size_t nc = g->ecap ? g->ecap * 2 : 16;
-        size_t* ns = (size_t*)kama_alloc(nc * sizeof(size_t), _Alignof(size_t));
-        if (!ns) kama_panic(kama_string_lit("out of memory", 13));
-        size_t* nd = (size_t*)kama_alloc(nc * sizeof(size_t), _Alignof(size_t));
-        if (!nd) { kama_free(ns, nc * sizeof(size_t), _Alignof(size_t)); kama_panic(kama_string_lit("out of memory", 13)); }
-        for (size_t i = 0; i < g->elen; ++i) { ns[i] = g->esrc[i]; nd[i] = g->edst[i]; }
-        kama_free(g->esrc, g->ecap * sizeof(size_t), _Alignof(size_t)); kama_free(g->edst, g->ecap * sizeof(size_t), _Alignof(size_t));
-        g->esrc = ns; g->edst = nd; g->ecap = nc;
-    }
-    g->esrc[g->elen] = g->cur; g->edst[g->elen] = (size_t)(slot - 1); g->elen++;
-    return 1;
-}
-
-// Which nodes of a failed read are complete. `reach` walks one node's edges through kama_de_graph_reach, which records
-// each wired one; then each incomplete node makes every node with an edge to it incomplete, through the edges reversed,
-// so every node and edge is visited once. `blind`: no edge is followed, so a node with one that holds a node is not complete.
-static inline void kama_de_graph_settle(kama_de_graph* g, int (*reach)(kama_de_box*, kama_de_graph*)) {
-    const size_t n = g->kama_len;
-    if (!g->blind && g->byctrl.kama_cap == 0)
-        for (size_t i = 0; i < n; i++)
-            if (g->boxes[i]->kama_ctrl) kama_gmap_put(&g->byctrl, (uint64_t)(uintptr_t)g->boxes[i]->kama_ctrl, (uint64_t)i + 1);
-    g->settling = !g->blind;
-    for (size_t i = 0; i < n; i++) {
-        kama_de_box* b = g->boxes[i];
-        g->cur = i;
-        b->complete = (uint8_t)(b->held && reach(b, g));   // a node that holds nothing has no edges to walk
-    }
-    g->settling = 0;
-    if (g->elen == 0 || g->blind) return;   // blind: an interrupted settle's edges are not followed
-    size_t* at = (size_t*)kama_alloc_zeroed((n + 1) * sizeof(size_t), _Alignof(size_t));   // at[d]..at[d+1]: the edges into d
-    if (!at) kama_panic(kama_string_lit("out of memory", 13));
-    size_t* from = (size_t*)kama_alloc(g->elen * sizeof(size_t), _Alignof(size_t));
-    if (!from) { kama_free(at, (n + 1) * sizeof(size_t), _Alignof(size_t)); kama_panic(kama_string_lit("out of memory", 13)); }
-    size_t* work = (size_t*)kama_alloc((n ? n : 1) * sizeof(size_t), _Alignof(size_t));   // fill cursors, then the worklist
-    if (!work) { kama_free(from, g->elen * sizeof(size_t), _Alignof(size_t)); kama_free(at, (n + 1) * sizeof(size_t), _Alignof(size_t)); kama_panic(kama_string_lit("out of memory", 13)); }
-    for (size_t e = 0; e < g->elen; e++) at[g->edst[e] + 1]++;
-    for (size_t i = 0; i < n; i++) at[i + 1] += at[i];
-    for (size_t i = 0; i < n; i++) work[i] = at[i];
-    for (size_t e = 0; e < g->elen; e++) from[work[g->edst[e]]++] = g->esrc[e];
-    size_t top = 0;
-    for (size_t i = 0; i < n; i++) if (!g->boxes[i]->complete) work[top++] = i;
-    while (top) {
-        size_t d = work[--top];
-        for (size_t k = at[d]; k < at[d + 1]; k++) {
-            kama_de_box* s = g->boxes[from[k]];
-            if (s->complete) { s->complete = 0; work[top++] = from[k]; }   // each node goes on at most once
-        }
-    }
-    kama_free(work, (n ? n : 1) * sizeof(size_t), _Alignof(size_t)); kama_free(from, g->elen * sizeof(size_t), _Alignof(size_t));
-    kama_free(at, (n + 1) * sizeof(size_t), _Alignof(size_t));
 }
 
 // MERGE (KR-125). A merge into a value the program already holds must leave it untouched when the input turns out to

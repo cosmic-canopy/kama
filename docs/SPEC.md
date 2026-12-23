@@ -10319,7 +10319,7 @@ collection elements and `Owned`/`Optional` payloads alike — and enum variant p
   **There is no wrapper type: what you hand a backend IS the root.** `serializeJsonBuffer(v: root)` on the
   way out, `deserializeJsonBuffer::<Shared<Node>>` on the way in — the read gives back a **handle**, because
   a cycle cannot be returned by value. The wire is the id-table envelope
-  `{"root":1,"objects":[{"id":1,"type":"Node","value":{…}},…]}`, every frame an ordinary token (the table an
+  `{"objects":[…,{"id":1,"type":"Node","value":{…}}],"root":1}`, every frame an ordinary token (the table an
   array, an entry a fixed `{id, type, value}` object with the type as its name, a node's fields its own
   object), which is why the positional and numbered backends carry a graph too. A live pointer field in a
   `value` type is a compile error (pointers need a graph). <!-- xfail: value_owns_resource --> <!-- test: ser_graph_shared -->
@@ -10470,9 +10470,17 @@ collection elements and `Owned`/`Optional` payloads alike — and enum variant p
   `TypeMismatch` at that key (``type mismatch at `ports.80x` ``).
 
 **Graph specifics.** `Shared`/`Weak` fields serialize as `u64` ids into the table (an absent `Optional` edge
-is `null`; an expired `Weak` is `0`), 1-based in discovery order, the root first. `Shared`/`Weak` dedup by
-pointee identity; a `Weak` is interned only while a strong handle exists. Cycles ride `Weak` back-edges; a
-dangling id → `DeErrorKind::UnresolvedReference`; a table id seen twice → `DeErrorKind::DuplicateId`. A polymorphic
+is `null`; an expired `Weak` is `0`), 1-based in discovery order, the root's id 1. `Shared`/`Weak` dedup by
+pointee identity; a `Weak` is interned only while a strong handle exists. **A `Shared` edge names an earlier entry**: <!-- test: ser_graph_strong_order -->
+the table lists each node after every node its `Shared` edges reach, and the `root` follows the table, so a read
+resolves a `Shared` as it reads it, to a node it has read whole. A hand-written `deserialize`, and whatever it hands
+the edge to, holds a live node. A `Weak` may name any entry and is wired once the table is read; until the read
+returns, `tryUpgrade` on one answers `None`, as a `Weak` does in Rust's `Rc::new_cyclic`. Cycles ride `Weak`
+back-edges: a cycle of `Shared` edges is refused at write with `SerError::StrongCycle`, since no read could rebuild <!-- test: ser_graph_strong_order -->
+it and reference counting already leaks it. So no read builds a strong cycle, and a read that fails frees every
+node it built. A graph written by `0.9.1277` or earlier, with the root before the table, no longer reads. A `Shared`
+naming a later entry, its own, one whose read failed or none at all → `DeErrorKind::UnresolvedReference`, as does a
+dangling `Weak`; a table id seen twice → `DeErrorKind::DuplicateId`. A polymorphic
 edge — `Shared`/`Weak<Contract>` — reconstructs the concrete type from each entry's `type` tag and re-forms
 the fat handle with that concrete's vtable; a tag naming a type that doesn't implement the contract →
 `DeErrorKind::TypeMismatch`. Any other failure inside an entry is reported as a by-value read of the same data <!-- test: ser_graph_error_kept -->
@@ -10494,12 +10502,12 @@ the skip of an unknown field, and 128 fits the smallest stack kama runs on. A JS
 grammar, and an integer field takes only an integer that fits it — `1.5`, `1e3` and a value past the range are
 `TypeMismatch`, never a truncation, a wrap or a trap. Its commas are RFC 8259's too: one between each two members or <!-- test: json_comma_rules -->
 elements and nowhere else, so `{"a": 1 "b": 2}`, `[,1]` and `[1,]` are `Malformed`, strict or lenient.
-The write is two passes (discover every pointee, so the table's length is exact before the first entry — a
-positional array carries its length up front; then write), the read two passes with no rewind (allocate each
-shell and stash its edge ids; then wire). An entry's `type` is the node type's NAME on every back end, positional <!-- test: ser_graph_type_name -->
-and numbered too, so a program that gains, loses or reorders graph types reads what an earlier one wrote while each
-type keeps its name. A number would cost fewer bytes, but the only one a type has is its place in the program's set
-of node types, which every new graph type moves.
+The write is two passes (discover every pointee and the order of the table, so its length is exact before the first
+entry — a positional array carries its length up front; then write), the read two passes with no rewind (allocate
+each shell, resolve its `Shared` edges and stash its `Weak` ids; then wire those). An entry's `type` is the node
+type's NAME on every back end, positional and numbered too, so a program that gains, loses or reorders graph types <!-- test: ser_graph_type_name -->
+reads what an earlier one wrote while each type keeps its name. A number would cost fewer bytes, but the only one a
+type has is its place in the program's set of node types, which every new graph type moves.
 
 The `Owned`/`Shared`/`Weak` triad is **prelude / built-in** (always in scope, no `import`) — RAII-over-GC is the
 core model; see [TYPE_MODEL.md](TYPE_MODEL.md).
@@ -10524,7 +10532,7 @@ fn uint8 main() {
     Result<User, Owned<Error>> u = deserializeJsonBuffer::<User>(src: give j, strict: false);                   // by value
 
     Shared<Node> a = new Node.make(id: 1);
-    Result<string, Owned<Error>> w = serializeJsonBuffer(v: a);   // Ok: {"root":1,"objects":[{"id":1,"type":"Node","value":{…}},…]}
+    Result<string, Owned<Error>> w = serializeJsonBuffer(v: a);   // Ok: {"objects":[{"id":1,"type":"Node","value":{…}}],"root":1}
     string wire = match (give w) { case Ok(value: x): give x; case Err(error: e): ""; };
     Result<Shared<Node>, Owned<Error>> g = deserializeJsonBuffer::<Shared<Node>>(src: give wire, strict: false);   // read back as a handle
     // the whole graph is read before anything is usable; a dangling id is DeErrorKind::UnresolvedReference

@@ -3,8 +3,8 @@
 // behind, free none twice, and run no destructor that reads through an edge holding no node.
 //  - A participant read as the root, by value, is held by the read's frame from the moment pass 1 reads it. Through
 //    0.9.1186 the frame dropped it through its destructor, before any edge was wired: `~Hand`, which reads through its
-//    edges, read a wire id as a pointer (signal 11). It is judged as a failed read's root is: blind, a holder whose edge
-//    holds a node is not known complete, so its fields go one by one.
+//    edges, read a wire id as a pointer (signal 11). It is dropped as a failed read's root is, through its destructor:
+//    the table is read before it, so each `Shared` it holds holds a node read whole (KR-559).
 //  - A class frame (`Owned<Contract>`, `Owned<Base>` of an extended class, a by-value extended class) is read whole
 //    before its trailing keys, and a fault in one of those (drawing an unknown key's name) found the slot not yet held,
 //    so the block went back bare and what the implementor held was left to nobody.

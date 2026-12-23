@@ -2,8 +2,8 @@
 // a value nobody built, no block is left behind and none is freed twice. Every allocation of a read is failed in turn
 // inside a region, and every constructor a read runs (the declared values of the fields the data may leave out, and one
 // the wire never carries), over a graph read whole and over the same graph broken in each of the places
-// `ser_graph_failed_read` breaks it. A failed read settles which of its nodes are complete, which allocates: a panic
-// there is the read's frame, which then counts no node that holds an edge to another as complete.
+// `ser_graph_failed_read` breaks it. A panic comes in pass 1 or while a `Weak` is wired; either way a node read whole is
+// whole (KR-559), and the read's frame drops it through its destructor, as a failed read does.
 //
 // Exit 42, or the number of the sweep that failed.
 import {
@@ -191,7 +191,7 @@ unsafe fn uint8 go() {
         wire.replace(old: "{\"tag\":12,", with: "{\"tag\":\"x\","),                    // the tail stops at `p`
         wire.replace(old: "\"l\":2,\"next\":null", with: "\"l\":99,\"next\":null"),  // the tail's `l` dangles
         wire.replace(old: "\"l\":2,\"next\":3", with: "\"l\":99,\"next\":3"),        // the head's, reached weakly
-        wire.replace(old: "]}", with: ",{\"id\":2,\"type\":\"Leaf\",\"value\":{\"d\":{\"tag\":19,\"s\":\"a value's text, long enough to allocate 19\"}}}]}"),
+        wire.replace(old: "],\"root\"", with: ",{\"id\":2,\"type\":\"Leaf\",\"value\":{\"d\":{\"tag\":19,\"s\":\"a value's text, long enough to allocate 19\"}}}],\"root\""),
         wire.replace(old: "{\"tag\":17,", with: "{\"tag\":\"x\","),                    // the tail's slot stops in its payload
         wire.replace(old: "{\"tag\":\"Full\",\"value\":{\"x\":{\"tag\":16,", with: "{\"tag\":\"Gone\",\"value\":{\"x\":{\"tag\":16,"),
         wire.replace(old: "{\"tag\":14,", with: "{\"tag\":\"x\","),                    // the tail's nested inner stops

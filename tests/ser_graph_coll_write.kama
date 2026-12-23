@@ -56,7 +56,7 @@ fn uint8 main() {
     Result<string, Owned<Error>> jr = serializeJsonBuffer(v: bag);
     string j = match (give jr) { case Ok(value: x): give x; case Err(error: e): { return 250; } };
     // Bag is id 1 (the root node); the two distinct leaves are 2 and 3; slot 0 and slot 2 share id 2.
-    if (j != "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Bag\",\"value\":{\"kids\":[2,3,2]}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":7}},{\"id\":3,\"type\":\"Leaf\",\"value\":{\"v\":11}}]}") {
+    if (j != "{\"objects\":[{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":7}},{\"id\":3,\"type\":\"Leaf\",\"value\":{\"v\":11}},{\"id\":1,\"type\":\"Bag\",\"value\":{\"kids\":[2,3,2]}}],\"root\":1}") {
         return cast<uint8>(j.length());
     }
 
@@ -66,7 +66,7 @@ fn uint8 main() {
     Hand h = Hand.make(a: give one, b: give same);
     Result<string, Owned<Error>> hr = serializeJsonBuffer(v: h);
     string hj = match (give hr) { case Ok(value: x): give x; case Err(error: e): { return 251; } };
-    if (hj != "{\"root\":{\"a\":1,\"b\":1},\"objects\":[{\"id\":1,\"type\":\"Leaf\",\"value\":{\"v\":9}}]}") {
+    if (hj != "{\"objects\":[{\"id\":1,\"type\":\"Leaf\",\"value\":{\"v\":9}}],\"root\":{\"a\":1,\"b\":1}}") {
         return cast<uint8>(hj.length());
     }
     return 42;

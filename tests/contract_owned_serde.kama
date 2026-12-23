@@ -195,8 +195,8 @@ fn uint8 main() {
     if (rig.sig() != 64) { return 13; }
     Result<string, Owned<Error>> wg = serializeJsonBuffer(v: rig);
     string graph = match (give wg) { case Ok(value: x): give x; case Err(error: e): "error"; };
-    if (graph != "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Rig\",\"value\":{\"a\":{\"type\":\"Node\",\"value\":{\"l\":2}},"
-               + "\"b\":{\"type\":\"Plain\",\"value\":{\"w\":4}},\"shared\":2}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":6}}]}") { return 14; }
+    if (graph != "{\"objects\":[{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":6}},{\"id\":1,\"type\":\"Rig\",\"value\":{\"a\":{\"type\":\"Node\",\"value\":{\"l\":2}},"
+               + "\"b\":{\"type\":\"Plain\",\"value\":{\"w\":4}},\"shared\":2}}],\"root\":1}") { return 14; }
     if (rigOf(r: deserializeJsonBuffer::<Shared<Rig>>(src: give graph, strict: true)) != 64) { return 15; }
     Result<DynamicArray<uint8>, Owned<Error>> wp = serializeKbinPositionalBuffer(v: rig);
     DynamicArray<uint8> bytes = match (give wp) { case Ok(value: x): give x; case Err(error: e): { return 16; } };

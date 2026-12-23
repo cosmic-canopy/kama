@@ -1,14 +1,14 @@
-// A graph read that fails follows the constructor rule, an edge counted as a field (KR-526): a node is complete when
-// every field holds a value and every edge holds a complete node, and only a complete node is dropped through its
-// destructor; any other drops what it holds, field by field. Through 0.9.1186 a failed read ran `~T` over every node
-// it had drawn: over fields never read (a destructor saw a zeroed value), over an edge pass 2 left null (a destructor
-// reading through it crashed), and over a node whose edge reaches such a node.
+// A graph read that fails follows the constructor rule (KR-526): a node read whole is dropped through its destructor, and
+// one whose read stopped drops what it holds, field by field. What a node read whole holds is whole: each `Shared` edge
+// names a node read whole before it (KR-559), and a `Weak` is wired only to one. Through 0.9.1186 a failed read ran
+// `~T` over every node it had drawn: over fields never read (a destructor saw a zeroed value), over an edge pass 2 left
+// null (a destructor reading through it crashed), and over a node whose edge reaches such a node.
 //
 // Each case reads the same two-node graph, broken in one place, and counts: a destructor that observes a value nobody
 // built (every `D` built has a nonzero tag, so a zero one was never read), each `~Node`, `~Leaf` and `~Inner`, and the
 // blocks a counting pool holds before and after, with any it is given back twice. The head is node 1, the leaf node 2,
-// the tail node 3; the head's `next` reaches the tail, the tail's `back` reaches the head weakly, and every node's
-// edges and parts reach the leaf.
+// the tail node 3, written leaf, tail, head; the head's `next` reaches the tail, the tail's `back` reaches the head
+// weakly, and every node's edges and parts reach the leaf.
 //
 // Exit 42, or the number of the case that failed.
 import {
@@ -173,38 +173,38 @@ unsafe fn uint8 go() {
     // The tail's `c` left out is filled from its declared value: still whole.
     if (!check(name: "filled", src: wire.replace(old: "\"c\":{\"tag\":13,\"s\":\"a value's text, long enough to allocate 13\"},", with: ""),
                want: sum, nodes: 2, leaves: 1, inners: 4)) { return 3; }
-    // The tail stops at `p`, holding `q`: it drops `q` and holds nothing. The head's `next` reaches it, so the head is
-    // not complete either: it is dropped field by field, its inners reaching the leaf, which is complete, through theirs.
+    // The tail stops at `p`, holding `q`: it drops `q` and holds nothing. The reader stops with it, so the head, written
+    // after the tail its `next` names, is never read; the leaf, written first, was read whole.
     if (!check(name: "stops mid-node", src: wire.replace(old: "{\"tag\":12,", with: "{\"tag\":\"x\","),
-               want: -4, nodes: 0, leaves: 1, inners: 2)) { return 4; }
-    // The tail's `l` dangles: pass 2 leaves it null, so the tail is not complete, and nor is the head. Every inner
-    // reaches the leaf, so all four are.
+               want: -4, nodes: 0, leaves: 1, inners: 0)) { return 4; }
+    // The tail's `l` dangles: its read refuses it, so the tail holds nothing, and the head's `next`, which names the tail,
+    // is refused too. Every inner was read whole, reaching the leaf, so all four go through their destructors.
     if (!check(name: "dangling edge", src: wire.replace(old: "\"l\":2,\"next\":null", with: "\"l\":99,\"next\":null"),
                want: -1, nodes: 0, leaves: 1, inners: 4)) { return 5; }
-    // The head's `l` dangles: the tail reaches the head only weakly, and a `Weak` that holds a node not complete leaves
-    // the tail not complete too — its destructor could upgrade it.
+    // The head's `l` dangles: the head holds nothing. The tail, read whole before it, goes through its destructor; its
+    // `back` names the head, so it is never wired, and upgrades to nothing there.
     if (!check(name: "dangling, reached weakly", src: wire.replace(old: "\"l\":2,\"next\":3", with: "\"l\":99,\"next\":3"),
-               want: -1, nodes: 0, leaves: 1, inners: 4)) { return 6; }
-    // The leaf given twice: the copy refused holds every field and no edge, so it is complete and its destructor runs;
-    // so is every node the table kept.
-    if (!check(name: "duplicate id", src: wire.replace(old: "]}", with: ",{\"id\":2,\"type\":\"Leaf\",\"value\":{\"d\":{\"tag\":19,\"s\":\"a value's text, long enough to allocate 19\"}}}]}"),
+               want: -1, nodes: 1, leaves: 1, inners: 4)) { return 6; }
+    // The leaf given twice: the copy refused was read whole, so its destructor runs; so does every node the table kept.
+    if (!check(name: "duplicate id", src: wire.replace(old: "],\"root\"", with: ",{\"id\":2,\"type\":\"Leaf\",\"value\":{\"d\":{\"tag\":19,\"s\":\"a value's text, long enough to allocate 19\"}}}],\"root\""),
                want: -7, nodes: 2, leaves: 2, inners: 4)) { return 7; }
-    // The tail's slot stops in its payload: the tail drops what it read. Its inners' edges were never wired, so they
-    // are dropped field by field.
+    // The tail's slot stops in its payload: the tail drops what it read, its two inners whole. The head is never read.
     if (!check(name: "payload stops", src: wire.replace(old: "{\"tag\":17,", with: "{\"tag\":\"x\","),
                want: -4, nodes: 0, leaves: 1, inners: 2)) { return 8; }
     // A case the slot does not have: no payload is read, and the read names it, as a by-value read does (`UnknownCase`).
     if (!check(name: "unknown case", src: wire.replace(old: "{\"tag\":\"Full\",\"value\":{\"x\":{\"tag\":16,", with: "{\"tag\":\"Gone\",\"value\":{\"x\":{\"tag\":16,"),
                want: -9, nodes: 0, leaves: 1, inners: 2)) { return 9; }
-    // The tail's nested inner stops at its `d`: it holds nothing, and the tail stops with it.
+    // The tail's nested inner stops at its `d`: it holds nothing, the tail stops with it, and the head is never read.
     if (!check(name: "nested stops", src: wire.replace(old: "{\"tag\":14,", with: "{\"tag\":\"x\","),
-               want: -4, nodes: 0, leaves: 1, inners: 2)) { return 10; }
-    // The tail's boxed inner dangles: that inner is not complete and is freed field by field; the tail's other is.
+               want: -4, nodes: 0, leaves: 1, inners: 0)) { return 10; }
+    // The tail's boxed inner dangles: that inner holds nothing and its block goes back; the tail's other inner is whole.
+    // The head's `next` names the tail and is refused, and the head's two inners are whole.
     if (!check(name: "boxed dangling", src: wire.replace(old: "allocate 15\"},\"l\":2", with: "allocate 15\"},\"l\":99"),
                want: -1, nodes: 0, leaves: 1, inners: 3)) { return 11; }
-    // The tail is missing `a`: read to its end, it drops all it holds.
+    // The tail is missing `a`: read to its end, it drops all it holds, its two inners whole; the head's `next` names it
+    // and is refused, and the head drops its own two.
     if (!check(name: "missing field", src: wire.replace(old: "\"a\":7,\"p\":{\"tag\":12,", with: "\"p\":{\"tag\":12,"),
-               want: -5, nodes: 0, leaves: 1, inners: 2)) { return 12; }
+               want: -5, nodes: 0, leaves: 1, inners: 4)) { return 12; }
     return 42;
 }
 

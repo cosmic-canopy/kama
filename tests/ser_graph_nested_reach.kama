@@ -26,7 +26,7 @@ fn uint8 main() {
     Result<string, Owned<Error>> jr = serializeJsonBuffer(v: graph);
     string j = match (give jr) { case Ok(value: x): give x; case Err(error: e): { return 250; } };
     // ONE table: the Pair (its nested parts inline) and the one Leaf both parts share.
-    if (j != "{\"root\":1,\"objects\":[{\"id\":1,\"type\":\"Pair\",\"value\":{\"x\":{\"l\":2},\"y\":{\"l\":2}}},{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":42}}]}") {
+    if (j != "{\"objects\":[{\"id\":2,\"type\":\"Leaf\",\"value\":{\"v\":42}},{\"id\":1,\"type\":\"Pair\",\"value\":{\"x\":{\"l\":2},\"y\":{\"l\":2}}}],\"root\":1}") {
         return cast<uint8>(j.length());
     }
     Result<Shared<Pair>, Owned<Error>> back = deserializeJsonBuffer::<Shared<Pair>>(src: copy j, strict: false);
