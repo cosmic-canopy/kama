@@ -3677,9 +3677,35 @@ conversion" names an argument as a crossing.
    value no `isize` holds traps as an out-of-bounds index does; SPEC gains the exception.
 
 Making the index an argument (`0.9.1284`) left the integer case as it found it (`indexParamIsInteger`) for this
-ruling; a user `operator[]` with any other index type already answers to the argument rules. **Wants:** the corpus measured under
-option 1, and the comparison with other languages read and cited, before the ruling. **Size:** S for the refusal, M
-with the corpus under option 1.
+ruling; a user `operator[]` with any other index type already answers to the argument rules.
+
+**A user `operator[]` with an integer parameter has the same hole (probed 2026-12-23, `0.9.1323`).** Over
+`public const ref int32 operator[](isize i)`, `u[1.7]` and `u[true]` build and read element 1, `u['a']` traps out of
+bounds, and an `int32` or a `uint64` index builds; over `operator[](int32 i)` an `isize`, an `int64` and a `float32`
+index build. So one rule decides the built-in collections, std's and a program's own.
+
+**What other languages do** (read 2026-12-23):
+
+- Rust (Reference, *Array and slice indexing expressions*): "Array and slice-typed values can be indexed by writing a
+  square-bracket-enclosed expression of type `usize` (the index) after them."
+- Java (JLS 21 §15.10.3): "The index expression undergoes unary numeric promotion (§5.6). The promoted type must be
+  int, or a compile-time error occurs."
+- C# (ECMA-334 draft, §12.8.12.2 *Array access*): each index expression shall be "of type `int`, `uint`, `long`, or
+  `ulong`", or "implicitly convertible to one or more of the above types".
+- Go (spec, *Index expressions*): "the index x must be an untyped constant, or its type must be an integer or a type
+  parameter whose type set contains only integer types"; "the index x is in range if 0 <= x < len(a), otherwise it is
+  out of range". Go has no implicit numeric conversion elsewhere, as kama has none.
+
+Each keeps a platform-width size type, as kama's `isize` is: Rust's `usize` has "the same number of bits as the
+platform's pointer type", Go's `len` returns `int` ("either 32 or 64 bits"), and Swift's `Int` "has the same size as
+the current platform’s native word size".
+
+**Recommendation: 2**, for every `operator[]` whose parameter is an integer, built in or a program's own. "No implicit
+numeric conversion" exists so that a value never changes unseen, and an index is range-checked where it is used, so it
+cannot, provided the check runs at the index's own width before any narrowing (a 64-bit index on a 32-bit target must
+not be truncated first; not yet probed on wasm32). Option 1 buys no safety over that check and costs a
+`cast<isize>(…)` at every index held in another width. A float, a `bool` and a `char` are refused (the corpus has not
+been counted for them). An argument keeps the strict rule. **Size:** S.
 
 <a id="s2-store-order"></a>
 
@@ -3750,6 +3776,10 @@ refuses that shape; answer 2 gives up the written order, though it is what `0.9.
 Under 3, `0.9.1285`'s refusal of a value that moves a built-in collection (`store_value_moves_collection`) is lifted for a
 collection reached through names, fields and indexes (`rows[0].ia[1] = growR(a: ref rows)`), and stays for one a method
 hands back (`h.rowAt(i: 0).ia[2] = h.grow()`); the other paths move their index ahead of the value. **Size:** M (the three store paths emit one order; a fixture per form, `--cc gcc` included).
+
+**Ruled 2026-12-23: answer 3.** The index and the value run in the written order, then the place is reached and
+stored into, for every store form.
+
 
 <a id="s2-copy-ctor-const-source"></a>
 
@@ -3870,7 +3900,26 @@ fn void addTo(ref B b) { b += 2; }                  // `B operator+(int32)` stor
   two `Circle`s is "oops, not the whole state is transferred". Its alternative: "If you mean to slice, define an
   explicit operation to do so."
 - cppreference's copy-assignment page does not address assignment through a base reference.
-- The Swift book's inheritance pages did not load, so Swift is not compared here.
+
+**What C#, Swift and Rust say (read 2026-12-23).**
+- C#: "Class types have *reference semantics*. That is, a variable of a class type contains a reference to an instance
+  of the type, not the instance itself", and "A structure type can't inherit from other class or structure type and it
+  can't be the base of a class". So a store through a base-typed variable re-points it and never writes over an
+  object. For a `ref` or `out` parameter (ECMA-334 draft §12.6.4.2) "there is an identity conversion between the type
+  of the argument expression (if any) and the type of the corresponding parameter": a `D` variable is no `ref B`
+  argument.
+- Swift (the Swift book, *Structures and Classes*): "Classes have additional capabilities that structures don’t
+  have", the first being "Inheritance enables one class to inherit the characteristics of another", and "Because
+  classes are reference types, it’s possible for multiple constants and variables to refer to the same single
+  instance of a class". As in C#, a type that inherits is never stored in place.
+- Rust has no inheritance; its nearest form is a `&mut dyn Trait`. A trait object is a dynamically sized type,
+  "Variables, function parameters, const items, and static items must be `Sized`", "Type parameters (except `Self` in
+  traits) are `Sized` by default", and `swap` is `pub const fn swap<T>(x: &mut T, y: &mut T)`. So a method call through
+  the reference builds, and a whole-value store or a `swap` through two of them does not (an inference from those
+  rules, not a sentence of the Reference). That is option 2's line.
+
+kama stores a `virtual` type's object in place, as C++ does, which is why the question arises here and not in C# or
+Swift.
 
 **kama's own rulings.** SPEC promises a virtual type is "never sliced". `0.9.1298` holds that for a by-value slot (a
 `B` slot holds a base alone).
@@ -4220,6 +4269,10 @@ overlap check does; through one handle it stays a compile-time refusal. Refusing
 type matches would also refuse two distinct objects, which `@disjoint` exists to allow. `r73` becomes a fixture that
 traps, beside a twin over two objects that builds and runs. **Size:** S.
 
+**Ruled 2026-12-23: the run-time test, as recommended.** Two different handles of one pointee type whose paths nest
+are tested for holding one object where the `@disjoint` value is built.
+
+
 <a id="s2-viewable-mint-deeper"></a>
 
 ### A program's own `@viewable` mint is judged as a view of its receiver's own storage (KR-706)
@@ -4412,6 +4465,14 @@ also prints the operator as `operator/*?op*/` (KR-615).
 
 std's `Map` declares no `operator[]`, by its own choice: a lookup can miss, and `getRef` names that where `m[k]` would
 hide it (`lib/std/collections/map.kama`). That is std's API, not a language rule.
+
+**What other languages do** (read 2026-12-23): C# (*Indexers*): "Indexers don't require an integer index value; it's
+up to you how to define the specific look-up mechanism." Swift (*Subscripts*): "Subscripts can take any number of input
+parameters, and these input parameters can be of any type", and its `Dictionary` "uses an optional subscript type to
+model the fact that not every key will have a value". Go (spec, *Index expressions*): for a map, "x's type must be
+assignable to the key type of M", and a missing entry reads as "the zero value for the element type of M". C++
+(cppreference, `std::map::operator[]`): "performing an insertion if such key does not already exist". All four take a
+text key; they differ on a miss, which is what std's `Map` names with `getRef`.
 
 **Options.** (a) Keep the refusal for `[]` too, with a message that says why for an index. (b) Let `operator[]` alone
 take a `string` key, since the 2026-11-14 reason is about building text; `+`, `==` and the rest keep the refusal.
@@ -4858,6 +4919,10 @@ names `a`'s object where the place is in `a.inner`'s. `0.9.1306` armed a contrac
 2. **A summary that cannot be known** (a recursive chain of `ref` returns, a virtual method's overrides disagreeing).
    Recommended: a virtual method's summary is the union of its overrides, which kama can list because the hierarchy is
    bounded (`maxDepth`). A recursive chain is refused at the method, naming it, as kama refuses what it cannot judge.
+
+**Ruled 2026-12-23: 1(a) and 2, as recommended.** A place summary per `ref`-returning method arms the run-time access
+on the object the place is in; a virtual method's summary is the union of its overrides; a recursive chain is refused.
+
 
 <a id="s2-trackcaller-local-variant"></a>
 
