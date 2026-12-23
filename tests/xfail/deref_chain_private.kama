@@ -1,0 +1,19 @@
+// A member is passed for one further down a `Deref` chain only where one further down may be named (KR-664): `A`'s
+// `peek` and `Counter`'s, two steps in, are both private here, so the call is refused as private, naming the last
+// type on the chain that has one, as one step did (tests/xfail/deref_private_method).
+type value Counter { int32 n; public ctor make(int32 start) { this.n = start; } const fn int32 peek() { return this.n; } }
+type value B implements Deref<Counter> {
+    Counter inner;
+    public ctor make(Counter c) { this.inner = c; }
+    public const fn const ref Counter deref() { return this.inner; }
+}
+type value A implements Deref<B> {
+    B inner;
+    public ctor make(B b) { this.inner = b; }
+    public const fn const ref B deref() { return this.inner; }
+    const fn int32 peek() { return 0; }
+}
+fn uint8 main() {
+    A a = A.make(b: B.make(c: Counter.make(start: 42)));
+    return cast<uint8>(a.peek());   // ERROR: private in `A` and in `Counter`
+}

@@ -1,0 +1,90 @@
+// A member two or three `Deref` steps away is reached, as SPEC § Auto-deref says ("Resolution is recursive, so deref
+// chains"), and so is a handle handed where the object two steps in is wanted. Through 0.9.1274 every lookup asked the
+// receiver and its one target: `a.peek()` on an `A: Deref<B>`, `B: Deref<Counter>` was "`A` has no method `peek`",
+// `a.n` "`A` has no field `n`", and `bumpIt(c: ref a)` into a `ref Counter` "unrelated types". The C is one accessor
+// per step, `derefMut()` while every step so far is writable (`B__derefMut((B*)A__derefMut(&(a)))->n`), and
+// `deref()` from the first read-only one on (tests/xfail/deref_chain_readonly_call, deref_chain_readonly_write,
+// deref_chain_readonly_borrow). A handle's member this site may not name is passed for one further down, however
+// far (tests/xfail/deref_chain_private). Returns 42.
+import { std::memory::Shared };
+
+type contract Peeker for value { const fn int32 peek(); }
+
+type value Counter implements Peeker {
+    public int32 n;
+    public ctor make(int32 start) { this.n = start; }
+    public const fn int32 peek() { return this.n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public fn ref int32 slot() { return this.n; }
+}
+
+type value B implements Deref<Counter>, DerefMut<Counter> {
+    Counter inner;
+    public ctor make(Counter c) { this.inner = c; }
+    public const fn const ref Counter deref() { return this.inner; }
+    public fn ref Counter derefMut() { return this.inner; }
+}
+
+type value A implements Deref<B>, DerefMut<B> {
+    B inner;
+    public ctor make(B b) { this.inner = b; }
+    public const fn const ref B deref() { return this.inner; }
+    public fn ref B derefMut() { return this.inner; }
+}
+
+type value A3 implements Deref<A>, DerefMut<A> {
+    A inner;
+    public ctor make(A a) { this.inner = a; }
+    public const fn const ref A deref() { return this.inner; }
+    public fn ref A derefMut() { return this.inner; }
+}
+
+// Read-only at its own step: everything below it is reached through `deref()`.
+type value RO implements Deref<B> {
+    B inner;
+    public ctor make(B b) { this.inner = b; }
+    public const fn const ref B deref() { return this.inner; }
+}
+
+// A private `peek` and `n` of its own, named like `Counter`'s two steps in, which are the ones a caller reaches.
+type value Priv implements Deref<B>, DerefMut<B> {
+    B inner;
+    int32 n;
+    public ctor make(B b) { this.inner = b; this.n = 0; }
+    public const fn const ref B deref() { return this.inner; }
+    public fn ref B derefMut() { return this.inner; }
+    const fn int32 peek() { return 0; }
+}
+
+fn void bumpIt(ref Counter c) { c.bump(); }
+fn int32 readIt(const ref Counter c) { return c.n; }
+fn int32 usePeek(Peeker p) { return p.peek(); }
+fn T same<T>(T a) { return a; }
+fn A mkA(int32 v) { return A.make(b: B.make(c: Counter.make(start: v))); }
+fn int32 viaConst(const ref A a) { return a.peek() + a.n; }
+
+fn int32 run() {
+    A a = mkA(v: 1);
+    if (a.peek() != 1 || a.n != 1) { return 1; }                  // two steps: a method, a field
+    A3 x = A3.make(a: mkA(v: 2));
+    if (x.peek() + x.n != 4) { return 2; }                        // three steps
+    Shared<A> s = new A.make(b: B.make(c: Counter.make(start: 3)));
+    if (s.peek() + s.n != 6) { return 3; }                        // a `Shared`, then two `Deref` steps
+    a.n = 7;                                                      // written through `derefMut()` twice
+    a.bump();
+    a.slot() = a.n + 1;
+    if (a.peek() != 9) { return 4; }
+    if (viaConst(a: a) != 18) { return 5; }                       // a `const ref A`: `deref()` all the way
+    RO r = RO.make(b: B.make(c: Counter.make(start: 5)));
+    if (r.peek() + r.n != 10) { return 6; }                       // read through a read-only step
+    Priv p = Priv.make(b: B.make(c: Counter.make(start: 6)));
+    if (p.peek() + p.n != 12) { return 7; }                       // past `Priv`'s private two, to `Counter`'s
+    bumpIt(c: ref a);                                             // coercion two steps in: `ref`, `const ref`, a contract
+    if (readIt(c: a) != 10 || usePeek(p: a) != 10) { return 8; }
+    if (same(a: a.peek()) + same(a: a.n) != 20) { return 9; }     // inferred from `Counter`'s member types
+    const A ca = mkA(v: 4);
+    if (ca.peek() != 4) { return 10; }
+    return a.n + x.peek() + s.n + r.n + p.peek() + ca.n + 12;     // 10 + 2 + 3 + 5 + 6 + 4 + 12
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

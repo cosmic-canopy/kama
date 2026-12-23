@@ -1,0 +1,22 @@
+// A handle handed to a `ref T` parameter is coerced down its `Deref` chain one accessor per step (KR-664), and a step
+// that has only `deref()` makes the place it hands on read-only: `RO` implements only `Deref<B>`, so `ref c` may not
+// borrow the `Counter` behind it for writing. Refused in kama's words; one step left it to the C compiler
+// ("passing `const Counter *` to parameter of type `Counter *`"), and a chain's casts would have hidden it.
+type value Counter { public int32 n; public ctor make(int32 start) { this.n = start; } public fn void bump() { this.n = this.n + 1; } }
+type value B implements Deref<Counter>, DerefMut<Counter> {
+    Counter inner;
+    public ctor make(Counter c) { this.inner = c; }
+    public const fn const ref Counter deref() { return this.inner; }
+    public fn ref Counter derefMut() { return this.inner; }
+}
+type value RO implements Deref<B> {
+    B inner;
+    public ctor make(B b) { this.inner = b; }
+    public const fn const ref B deref() { return this.inner; }
+}
+fn void bumpIt(ref Counter c) { c.bump(); }
+fn uint8 main() {
+    RO r = RO.make(b: B.make(c: Counter.make(start: 1)));
+    bumpIt(c: ref r);   // -> REJECT: a writable borrow through `RO`'s read-only `deref()`
+    return 0;
+}

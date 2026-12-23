@@ -1,0 +1,28 @@
+// `kama query` down a chain of `Deref` handles (check-query.sh, KR-664): a `Wrap` holds a `Mid`, which holds a
+// `Counter`. A chain's type, completion and signature help answer `Counter`'s member two steps in, as the compiler
+// calls it, and `Wrap`'s private members named like `Counter`'s are passed for those.
+type value Other { public int32 z; public ctor make() { this.z = 1; } }
+type value Leaf { public int32 y; public ctor make() { this.y = 2; } }
+type value Counter {
+    public int32 n;
+    public Leaf o;
+    public ctor make(int32 start) { this.n = start; this.o = Leaf.make(); }
+    public const fn Counter twin(int32 by) { return Counter.make(start: this.n + by); }
+}
+type value Mid implements Deref<Counter> {
+    Counter inner;
+    public ctor make(Counter c) { this.inner = c; }
+    public const fn const ref Counter deref() { return this.inner; }
+}
+type value Wrap implements Deref<Mid> {
+    Mid inner;
+    Other o;
+    public ctor make(Mid m) { this.inner = m; this.o = Other.make(); }
+    public const fn const ref Mid deref() { return this.inner; }
+    const fn Other twin(int32 a, int32 b) { return Other.make(); }
+}
+fn uint8 main() {
+    Wrap w = Wrap.make(m: Mid.make(c: Counter.make(start: 39)));
+    int32 k = w.twin(by: 1).n + w.o.y;
+    return cast<uint8>(k);
+}

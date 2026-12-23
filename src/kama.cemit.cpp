@@ -3168,8 +3168,8 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
     // Only a type that DEREFERENCES gets that. This used to pass any generic type whose type argument was the
     // destination, so an `Optional<Box>` where a `Box` was wanted was clean to `kama check` and refused only by clang
     // (`assigning to … from incompatible type 'kama__Optional_…'`), and the registry vets a publish with the check.
-    const std::string pointee = derefTarget(src);
-    if (!pointee.empty() && (pointee == dstCType || isBaseOf(dstCType, pointee))) return;
+    // ...as far down its `Deref` chain as the destination is (KR-664).
+    if (!derefCoercion(src, [&](const std::string& t) { return t == dstCType || isBaseOf(dstCType, t); }).empty()) return;
     // A wrapper that holds the very value wanted says how to take it out, as the number case does.
     if (si != _genericTypeInsts.end() && !si->second.typeArgs.empty() && si->second.typeArgs[0]
         && cType(si->second.typeArgs[0]) == dstCType) {
@@ -21410,9 +21410,8 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
         // A field reached through a box (`sp.held`, `sp` a `Shared<Part>` or any `Deref<T>`) is its object's, as
         // emission reads it.
         if (!fieldOnWrapper(rc, *ma->identifier->value)) {   // a handle's own field, where it may be named (KR-614)
-            const std::string dt = isSmartPtrClass(rc) ? _classes[rc].collElemClass : derefTarget(rc);
-            if (dt.empty() || !_classes.count(dt)) return nullptr;
-            rc = dt;
+            rc = memberHolder(rc, *ma->identifier->value, /*field=*/true);   // else its object's, down the chain (KR-664)
+            if (rc.empty()) return nullptr;
         }
         // Read where the type that declares the field was written: `w.held` is a `Holder<Real>` its file imported
         // `Real` for, and the calling file need not (KR-477).
@@ -21550,9 +21549,10 @@ SharedIdentifier CEmitter::forwardedReturnNode(std::string cls, const std::strin
         auto mit = _classes[cls].methods.find(method);
         if (mit != _classes[cls].methods.end()) return mit->second.returnType;
         cls = _classes[cls].collElemClass;
-    } else if (_classes.count(cls) && (!findMethod(&_classes[cls], method, nullptr) || methodPastWrapper(cls, method))) {
-        const std::string dt = derefTarget(cls);
-        if (!dt.empty()) cls = dt;
+    }
+    if (_classes.count(cls) && (!findMethod(&_classes[cls], method, nullptr) || methodPastWrapper(cls, method))) {
+        const std::string h = memberHolder(cls, method, /*field=*/false);   // the object's, down the chain (KR-664)
+        if (!h.empty()) cls = h;
     }
     if (_classes.count(cls)) {
         ClassInfo* owner = nullptr;
@@ -33472,9 +33472,11 @@ std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpressio
     if (c.empty() && _classes.count(constantTempCType(e))) c = constantTempCType(e);   // `Level::Low` into a contract
     // by value: wrap a concrete object as an interface fat pointer (the borrow);
     // pass an existing interface value straight through.
-    std::string dt = derefTarget(c);   // Owned/Shared<T> pointee via Deref ("" if not, incl. Weak)
-    bool dtImpl = false;
-    if (!dt.empty()) dtImpl = classDeclaresContract(dt, iface);   // or inherits it (KR-406)
+    // Owned/Shared<T> pointee via Deref ("" if not, incl. Weak), or one further down the chain (KR-664) that declares
+    // the contract or inherits it (KR-406).
+    const std::vector<std::string> dchain = derefCoercion(c, [&](const std::string& t) { return classDeclaresContract(t, iface); });
+    const std::string dt = dchain.empty() ? std::string() : derefTarget(dchain.back());
+    const bool dtImpl = !dchain.empty();
     // Both arms below take the argument's ADDRESS, so a call result (`use(g: makeG(k: 4))`) would be
     // `&(rvalue)` — illegal C that `kama check` never saw. Materialize it into a scope-dtor'd temp,
     // the borrow the callee reads, exactly as a `const ref` class rvalue is.
@@ -33498,7 +33500,7 @@ std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpressio
     if (dtImpl) {
         // `encode(v: sharedRoot)`: a `Shared`/`Owned<T>` whose pointee `T` implements the contract
         // — deref to the pointee (`T*`) and wrap THAT as the fat pointer, not the handle struct.
-        return "(" + iface + "){ (void*)" + derefFnName(c, true) + "(&(" + val + ")), &"
+        return "(" + iface + "){ (void*)" + derefCoercionC(dchain, "&(" + val + ")", true) + ", &"
            + kamaMember(dt, "as_" + iface) + " }";
     } else if (!c.empty() && isClass(c)) {
         // `this` already IS the object pointer (`self`), so wrap it without taking its
@@ -33947,14 +33949,15 @@ std::string CEmitter::derefTarget(const std::string& cls)
 // implements `DerefMut<T>` and the receiver is not const (a writable place), else `deref()` (the read-only
 // place a `const ref Owned<T>` may still hand out). A type implementing only `Deref<T>` forwards reads and
 // nothing else — a write or a non-const call through it is refused where the place is used. Null when the
-// type has neither.
-MethodInfo* CEmitter::derefAccessor(const std::string& cls, SharedExpression recv, bool* isConstPlace)
+// type has neither. Down a chain of handles (KR-664), a step after a read-only one is read-only too
+// (`readOnlySoFar`): `A.deref()` hands out a `const B*`, which `B.derefMut()` may not be given.
+MethodInfo* CEmitter::derefAccessor(const std::string& cls, SharedExpression recv, bool* isConstPlace, bool readOnlySoFar)
 {
     if (isConstPlace) *isConstPlace = false;
     if (!_classes.count(cls)) return nullptr;
     ClassInfo* dc = nullptr;
     MethodInfo* mut = findMethod(&_classes[cls], "derefMut", &dc);
-    if (mut && !(recv && isConstReceiver(recv))) return mut;
+    if (mut && !readOnlySoFar && !(recv && isConstReceiver(recv))) return mut;
     MethodInfo* ro = findMethod(&_classes[cls], "deref", &dc);
     if (ro && isConstPlace) *isConstPlace = true;
     return ro ? ro : mut;
@@ -36702,6 +36705,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             // with `ref stackValue`. (Weak can't be borrowed — it may be dead; tryUpgrade.)
             std::string argCls = exprClass(argExpr);
             std::string dt = derefTarget(argCls);   // library Deref<T> pointee ("" if not a Deref type)
+            std::vector<std::string> dchain;        // ...and the handles to the parameter's type, below (KR-664)
             // A class RVALUE (a factory / call result, not a named lvalue) has no address, so the
             // `&(val)` below would be illegal C (`&(makePoint())`). For a `const ref` borrow, materialize
             // a scope-dtor'd temp (read-only borrow, freed at scope end — sound, mirrors the string /
@@ -36746,15 +36750,21 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                     unsupported(("cannot borrow through a `Weak<" + p.className
                                  + ">` (it may be dead) — `tryUpgrade` to a `Shared` first").c_str(), srcLine);
                 s += "(" + val + ").ptr";
-            } else if (!dt.empty() && dt == p.className) {
+            } else if (!(dchain = derefCoercion(argCls, [&](const std::string& t) { return t == p.className; })).empty()) {
                 // a library heap-owner (Owned/Shared) borrows its pointee via the Deref contracts —
                 // `derefMut()` (-> T*) for a `ref` parameter, `deref()` (-> T const*) for a `const ref` one —
-                // uniformly with `ref stackValue`; no `.ptr` field is assumed.
+                // uniformly with `ref stackValue`; no `.ptr` field is assumed. Down a chain of handles, one
+                // accessor per step (KR-664).
                 // `deref()` answers a READ-ONLY place, `T const*`, and a `const ref T` parameter lowers to a plain
                 // `T*` (`const fn` is ABI-neutral): the cast states the ABI, as at every other read-only place.
-                const std::string hp = "&(" + val + ")";
-                s += (p.isConst ? "(" + p.className + "*)" : std::string()) + derefFnName(argCls, !p.isConst)
-                     + "(" + hp + ")";
+                std::string roAt;
+                const std::string place = derefCoercionC(dchain, "&(" + val + ")", !p.isConst, &roAt);
+                if (!roAt.empty() && _diagAttempts == argSaid)
+                    unsupported(("`" + unparseExpr(argExpr) + "` reaches its `" + demangleForDisplay(p.className)
+                                 + "` through `" + demangleForDisplay(roAt) + "`'s `deref()`, a read-only place, so `ref "
+                                 + p.name + "` cannot borrow it for writing — implement `DerefMut<…>` on `"
+                                 + demangleForDisplay(roAt) + "`, or take the parameter `const ref`").c_str(), srcLine);
+                s += (p.isConst ? "(" + p.className + "*)" : std::string()) + place;
             } else if (dynamic_cast<ThisAccessNode*>(argExpr.get()) && !(_currentClass && _currentClass->isScalarRecv)) {
                 // `this` lowers to `self`, which is ALREADY a `T*` (the receiver pointer). Pass it straight
                 // to a `ref T` param — `&(self)` would hand over the address of the param slot (a `T**`), so
@@ -37722,11 +37732,9 @@ bool CEmitter::callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, boo
         std::string rcls = receiverClass(ma->expression);
         MethodInfo* mi = !rcls.empty() && _classes.count(rcls) && !methodPastWrapper(rcls, m) ? findMethod(&_classes[rcls], m, nullptr) : nullptr;
         if (!mi && !rcls.empty() && _classes.count(rcls)) {   // the pointee's, reached by auto-deref (`Owned`, `Shared`)
-            const std::string pc = isSmartPtrClass(rcls) ? _classes[rcls].collElemClass : derefTarget(rcls);
-            if (!pc.empty()) {
-                rcls = pc;
-                mi = _classes.count(rcls) ? findMethod(&_classes[rcls], m, nullptr) : nullptr;
-            }
+            const std::string h = memberHolder(rcls, m, /*field=*/false);   // as far down the chain as it goes (KR-664)
+            if (!h.empty() && h != rcls) { rcls = h; mi = findMethod(&_classes[rcls], m, nullptr); }
+            else { const std::string pc = derefStep(rcls); if (!pc.empty()) rcls = pc; }   // a contract the box holds
         }
         if (mi) {
             ps = mi->params;
@@ -37799,9 +37807,12 @@ std::set<std::string> CEmitter::byRefArgNames(InvocationNode* inv)
     if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
         std::string rcls = ma->expression ? receiverClass(ma->expression) : std::string();
         if (isSmartPtrClass(rcls)) rcls = _classes[rcls].collElemClass;
-        if (!rcls.empty() && _classes.count(rcls) && ma->identifier && ma->identifier->value
-            && !methodPastWrapper(rcls, *ma->identifier->value))
-            if (MethodInfo* mi = findMethod(&_classes[rcls], *ma->identifier->value, nullptr)) { ps = mi->params; known = true; }
+        // The method `recv.m` resolves to: its own, or its object's down a `Deref` chain, which this never followed
+        // (KR-664), so a `ref` parameter of the pointee's method was not one of the call's by-reference arguments.
+        const std::string h = !rcls.empty() && ma->identifier && ma->identifier->value
+                            ? memberHolder(rcls, *ma->identifier->value, /*field=*/false) : std::string();
+        if (!h.empty())
+            if (MethodInfo* mi = findMethod(&_classes[h], *ma->identifier->value, nullptr)) { ps = mi->params; known = true; }
     } else if (inv->identifier && inv->identifier->value) {
         const std::string k = resolveFunc(*inv->identifier->value, inv->identifier->qualifier);
         auto fit = _funcs.find(k);
@@ -39200,10 +39211,13 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
         // read-only place — whenever the type has no `derefMut()` or the receiver is const.
         if (ma->identifier && ma->identifier->value) {
             std::string cls = exprClass(ma->expression);
+            // Down a chain of handles, any step through `deref()` makes the place read-only (KR-664).
+            std::vector<std::string> chain;
             if (!cls.empty() && _classes.count(cls) && !fieldOnWrapper(cls, *ma->identifier->value)
-                && !derefTarget(cls).empty()) {
+                && !derefTarget(cls).empty() && !memberHolder(cls, *ma->identifier->value, /*field=*/true, &chain).empty()) {
                 bool ro = false;
-                if (derefAccessor(cls, ma->expression, &ro) && ro) return true;
+                derefAccessors(chain, ma->expression, &ro);
+                if (ro) return true;
             }
         }
         return chainThroughConstPlace(ma->expression);
@@ -44064,8 +44078,8 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                                         MethodInfo* smi = _classes.count(rcls) && !methodPastWrapper(rcls, mn)
                                                         ? findMethod(&_classes[rcls], mn, nullptr) : nullptr;
                                         if (!smi) {   // through a handle's auto-deref (`Shared<Shelf>`): the pointee's method
-                                            const std::string pt = derefTarget(rcls);
-                                            if (!pt.empty() && _classes.count(pt)) smi = findMethod(&_classes[pt], mn, nullptr);
+                                            const std::string pt = memberHolder(rcls, mn, /*field=*/false);   // down the chain (KR-664)
+                                            if (!pt.empty() && pt != rcls) smi = findMethod(&_classes[pt], mn, nullptr);
                                         }
                                         if (smi) writes = !smi->isConst;
                                     }
@@ -49985,8 +49999,8 @@ bool CEmitter::valueReachesContract(SharedExpression e, const std::string& c, co
     if (classDeclaresContract(c, itf))        return true;
     // `encode(v: sharedRoot)` — a `Shared`/`Owned<T>` whose pointee implements the contract is deref'd
     // and the POINTEE wrapped, so the handle itself never needs the conformance.
-    const std::string dt = derefTarget(c);
-    if (!dt.empty() && (isInterface(dt) || classDeclaresContract(dt, itf))) return true;
+    // ...or one further down its `Deref` chain (KR-664).
+    if (!derefCoercion(c, [&](const std::string& t) { return isInterface(t) || classDeclaresContract(t, itf); }).empty()) return true;
     if (!handleContractOf(c, itf).empty())    return true;         // `Owned<Reader>` to a `Reader`: its {obj, vtbl}
     if (!primWidenKey(e, itf).empty())        return true;         // a primitive that declares it
     // A class the emitter knows nothing about cannot be judged. `isClass` is the test for "this name is a
@@ -55999,10 +56013,7 @@ std::string CEmitter::lvalueCType(SharedExpression e)
         // consults this resolver FIRST, which is how a wrong answer here blinded the class-identity rule
         // to every generic body until it was found.
         bool memberOnWrapper = ma->identifier && ma->identifier->value && fieldOnWrapper(recv, *ma->identifier->value);
-        if (!memberOnWrapper) {
-            if (isSmartPtrClass(recv)) recv = _classes[recv].collElemClass;
-            else { std::string dt = derefTarget(recv); if (!dt.empty()) recv = dt; }
-        }
+        if (!memberOnWrapper) recv = memberHolder(recv, *ma->identifier->value, /*field=*/true);   // down the chain (KR-664)
         if (!recv.empty() && ma->identifier && ma->identifier->value && _classes.count(recv)) {
             ClassInfo* owner = findFieldOwner(&_classes[recv], *ma->identifier->value);
             if (owner)
@@ -56093,9 +56104,9 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
         if (!cls.empty() && _classes.count(cls)) {
             ClassInfo* owner = nullptr;
             MethodInfo* mi = methodPastWrapper(cls, method) ? nullptr : findMethod(&_classes[cls], method, &owner);
-            // auto-deref via a user Deref<T> contract: the method may live on the pointee T.
-            if (!mi) { std::string dt = derefTarget(cls);
-                       if (!dt.empty() && _classes.count(dt)) mi = findMethod(&_classes[dt], method, &owner); }
+            // auto-deref via a user Deref<T> contract: the method may live on the pointee T, or further down (KR-664).
+            if (!mi) { const std::string h = memberHolder(cls, method, /*field=*/false);
+                       if (!h.empty() && h != cls) mi = findMethod(&_classes[h], method, &owner); }
             // A FIELD of `fnptr` type, called: `reg.handler(x: 1)` — its signature's type. After the method
             // lookup, in the emitter's order, so a field can never shadow a method here either.
             if (!mi)
@@ -56874,12 +56885,9 @@ bool CEmitter::fieldOnWrapper(const std::string& cls, const std::string& field)
     auto c = _classes.find(cls);
     ClassInfo* owner = c == _classes.end() ? nullptr : findFieldOwner(&c->second, field);
     if (!owner) return false;
-    const std::string dt = isSmartPtrClass(cls) ? c->second.collElemClass : derefTarget(cls);
-    auto t = _classes.find(dt);
-    if (dt.empty() || t == _classes.end() || !findFieldOwner(&t->second, field)) return true;
     for (const FieldInfo& f : owner->fields)
-        if (f.name == field) return accessAllowed(owner, f.visibility, field);
-    return true;
+        if (f.name == field && accessAllowed(owner, f.visibility, field)) return true;
+    return memberHolder(cls, field, /*field=*/true) == cls;   // nothing further down the chain has it
 }
 
 // Does a call of `method` on a `cls` receiver go past the handle's own method of that name to the object's? The method
@@ -56896,9 +56904,107 @@ bool CEmitter::methodPastWrapper(const std::string& cls, const std::string& meth
     ClassInfo* owner = nullptr;
     MethodInfo* mi = findMethod(&c->second, method, &owner);
     if (!mi || mi->isIntrinsic || accessAllowed(owner, mi->visibility, method)) return false;
-    const std::string dt = isSmartPtrClass(cls) ? c->second.collElemClass : derefTarget(cls);
-    auto t = dt.empty() ? _classes.end() : _classes.find(dt);
-    return t != _classes.end() && findMethod(&t->second, method, nullptr) != nullptr;
+    return memberHolder(cls, method, /*field=*/false) != cls;   // something further down the chain has it
+}
+
+// One step down a handle: the object a smart pointer holds, else the pointee a `Deref<T>` type names. "" at the end of
+// the chain. A `Weak`'s object counts, as it did for fieldOnWrapper: a member reached through one is refused where it is
+// used, saying to upgrade it.
+std::string CEmitter::derefStep(const std::string& cls)
+{
+    auto c = _classes.find(cls);
+    if (c == _classes.end()) return "";
+    return isSmartPtrClass(cls) ? c->second.collElemClass : derefTarget(cls);
+}
+
+// The type on `cls`'s deref chain that `recv.member` names at this site: `cls` itself, or the object a handle holds,
+// or the object THAT one holds, as far as the chain goes. The first that has the member where this site may name it,
+// else the last that has it at all, which is then refused as private where it is used (one step from `cls`, that is
+// the answer fieldOnWrapper and methodPastWrapper gave through 0.9.1274). "" when nothing on the chain has it.
+// `chain` gets the handles passed on the way, outermost first: one accessor call each in the C.
+//
+// SPEC § Auto-deref says resolution "is recursive, so deref chains", and through 0.9.1274 every lookup asked the
+// receiver and its one target: with `A: Deref<B>` and `B: Deref<Counter>`, `a.peek()` was "`A` has no method `peek`"
+// and `a.n` "`A` has no field `n`" (KR-664). rustc's autoderef steps as far as the chain goes, as C++'s `operator->`
+// chains do. Bounded as placeMethodOf was, at 8 steps, and a type met twice ends it.
+std::string CEmitter::memberHolder(const std::string& cls, const std::string& member, bool field,
+                                   std::vector<std::string>* chain)
+{
+    std::string last;
+    std::vector<std::string> passed, toLast;
+    std::set<std::string> seen;
+    for (std::string c = cls; !c.empty() && seen.size() < 8 && seen.insert(c).second; c = derefStep(c)) {
+        auto it = _classes.find(c);
+        if (it == _classes.end()) break;
+        bool has = false, may = false;
+        if (field) {
+            if (ClassInfo* o = findFieldOwner(&it->second, member))
+                for (const FieldInfo& f : o->fields)
+                    if (f.name == member) { has = true; may = accessAllowed(o, f.visibility, member); break; }
+        } else {
+            ClassInfo* o = nullptr;
+            if (MethodInfo* mi = findMethod(&it->second, member, &o)) {
+                has = true;
+                may = mi->isIntrinsic || accessAllowed(o, mi->visibility, member);
+            }
+        }
+        if (has) { last = c; toLast = passed; if (may) break; }
+        passed.push_back(c);
+    }
+    if (chain) *chain = toLast;
+    return last;
+}
+
+// The accessor each handle of `chain` is passed through for the receiver `recv`: `derefMut()` while every step so far
+// is writable and the receiver is not const, else `deref()` (derefAccessor, one step at a time). `*readOnly` says
+// whether any step was `deref()`, so the place it reaches is read-only. A smart pointer's step is its `.ptr` in the C;
+// its entry is still its accessor, which is what decides the step's constness, as it did for one step.
+std::vector<MethodInfo*> CEmitter::derefAccessors(const std::vector<std::string>& chain, SharedExpression recv, bool* readOnly)
+{
+    std::vector<MethodInfo*> out;
+    bool ro = false;
+    for (const std::string& h : chain) {
+        bool step = false;
+        out.push_back(derefAccessor(h, recv, &step, ro));
+        ro = ro || step;
+    }
+    if (readOnly) *readOnly = ro;
+    return out;
+}
+
+// The handles a deref coercion passes through to make a `cls` the type `fits` takes: `cls`'s `Deref` pointee, then
+// ITS pointee, as far as the chain goes, outermost first, so `chain.back()`'s pointee is the type that fits. Empty when
+// none does. Through 0.9.1274 each coercion looked one step on, so an `A: Deref<B>`, `B: Deref<Counter>` handed to a
+// `ref Counter` or to a contract `Counter` implements was "unrelated types" (KR-664); Rust's deref coercion follows the
+// chain as its member lookup does. Bounded as memberHolder is.
+std::vector<std::string> CEmitter::derefCoercion(const std::string& cls, const std::function<bool(const std::string&)>& fits)
+{
+    std::vector<std::string> chain;
+    std::set<std::string> seen;
+    for (std::string c = cls; !c.empty() && seen.size() < 8 && seen.insert(c).second; ) {
+        const std::string t = derefTarget(c);
+        if (t.empty()) break;
+        chain.push_back(c);
+        if (fits(t)) return chain;
+        c = t;
+    }
+    return {};
+}
+
+// The C of a coercion down `chain`: `p`, a pointer to the first handle, through each handle's accessor, the writable
+// half while `wantMut` and every step so far was writable (derefFnName). A step after the first is cast to its handle's
+// own pointer type, as derefChainC's are. Once a step has only `deref()`, every later one is `deref()` too, and
+// `*readOnlyAt` names that step's handle: the caller refuses a writable borrow of it, which one step left to the C
+// compiler ("passing `T const*` to a `T*`") and a chain's casts would have hidden.
+std::string CEmitter::derefCoercionC(const std::vector<std::string>& chain, std::string p, bool wantMut, std::string* readOnlyAt)
+{
+    std::string ro;
+    for (size_t i = 0; i < chain.size(); ++i) {
+        if (wantMut && ro.empty() && _classes.count(chain[i]) && !findMethod(&_classes[chain[i]], "derefMut", nullptr)) ro = chain[i];
+        p = derefFnName(chain[i], wantMut && ro.empty()) + "(" + (i ? "(" + chain[i] + "*)" : std::string()) + p + ")";
+    }
+    if (readOnlyAt) *readOnlyAt = ro;
+    return p;
 }
 
 // The class of field `ma` read off a receiver of class `recv`, or "". Shared by exprClass and receiverClass,
@@ -56909,10 +57015,7 @@ std::string CEmitter::memberFieldClass(std::string recv, MemberAccessNode* ma)
     // a field of the wrapper itself here (fieldOnWrapper). A smart pointer's OWN field (e.g. `Owned<T,A>.alloc`,
     // accessed as `this.alloc` inside its dtor) must resolve on the wrapper, not be forwarded to the pointee.
     bool memberOnWrapper = ma->identifier && ma->identifier->value && fieldOnWrapper(recv, *ma->identifier->value);
-    if (!memberOnWrapper) {
-        if (isSmartPtrClass(recv)) recv = _classes[recv].collElemClass;   // auto-deref: look up on T
-        else { std::string dt = derefTarget(recv); if (!dt.empty()) recv = dt; }   // user Deref<T> auto-deref
-    }
+    if (!memberOnWrapper) recv = memberHolder(recv, *ma->identifier->value, /*field=*/true);   // auto-deref, down the chain (KR-664)
     if (!recv.empty() && ma->identifier && ma->identifier->value && _classes.count(recv)) {
         ClassInfo* owner = findFieldOwner(&_classes[recv], *ma->identifier->value);
         if (owner)
@@ -57020,6 +57123,24 @@ std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
             && rejectDotOnTypeRead(ma, rid, field))
             return "0";
     std::string cls = receiverClass(ma->expression);
+    // The C of a field read down a chain of handles: `p`, a pointer to the first handle of `chain`, becomes one to the
+    // object the last one holds, one step per handle: a smart pointer's `->ptr`, else its accessor (derefAccessors).
+    // A step after the first is handed what the one before answered, a `T const*` from `deref()`, and a `const fn`'s
+    // receiver is a plain `T*` in C (`const fn` is ABI-neutral), so it is cast, as emitDispatch casts its receiver.
+    auto derefChainC = [&](const std::vector<std::string>& chain, std::string& p) {
+        const std::vector<MethodInfo*> acc = derefAccessors(chain, ma->expression, nullptr);
+        for (size_t i = 0; i < chain.size(); ++i) {
+            if (isSmartPtrClass(chain[i])) {
+                if (smartKind(chain[i]) == CollKind::Weak) {
+                    unsupported("cannot access a field through Weak<T>; call .tryUpgrade()", ma);
+                    return false;
+                }
+                p = "(" + p + ")->ptr";
+            } else if (acc[i]) p = acc[i]->cName + "(" + (i ? "(" + chain[i] + "*)" : std::string()) + p + ")";
+            else return false;
+        }
+        return true;
+    };
     // A contract value reaches an object of a type it does not name, through the contract's methods: it has no field,
     // and no constant either — a required one (KR-599) is its type's, read through a bound. `f.bogus` passed
     // `kama check` and reached clang as a member of the fat pointer's struct through 0.9.1231.
@@ -57049,11 +57170,16 @@ std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
         std::string T = _classes[cls].collElemClass;
         std::string basePath;
         ClassInfo* owner = findFieldOwner(&_classes[T], field);
-        if (owner) { basePath = basePathTo(&_classes[T], owner); checkFieldAccess(owner, field, ma->line);
+        // The object's own field, else one further down ITS chain (`Shared<A>`, `A: Deref<B>`, KR-664).
+        std::vector<std::string> chain;
+        const std::string H = memberHolder(T, field, /*field=*/true, &chain);
+        if (!H.empty() && H != T) owner = findFieldOwner(&_classes[H], field);
+        if (owner) { basePath = basePathTo(&_classes[H.empty() ? T : H], owner); checkFieldAccess(owner, field, ma->line);
                      recordFieldRef(owner, field, ma->identifier.get()); }
         else if (_classes.count(T)) { rejectMissingField(&_classes[T], T, ma, field); return "0"; }
-        return asKamaArray(owner, "(" + emitExpression(ma->expression) + ").ptr->" + basePath
-                                  + (owner ? kMember(*owner, field) : kName(field)));
+        std::string p = "(" + emitExpression(ma->expression) + ").ptr";
+        if (!chain.empty() && !derefChainC(chain, p)) return "0";
+        return asKamaArray(owner, p + "->" + basePath + (owner ? kMember(*owner, field) : kName(field)));
     }
     std::string basePath;
     // The type that DECLARES `field` decides its C spelling (KR-67): prefixed, unless that type is an
@@ -57066,10 +57192,12 @@ std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
                      recordFieldRef(owner, field, ma->identifier.get()); fieldOwner = owner; }
         else {
             // the field is NOT on the wrapper itself, here — auto-deref via a `Deref<T>` contract to the
-            // pointee: `w.field` -> `Cls__deref(&(w))->[base]field` (a T*). (Only when not on `cls`.)
-            std::string dtgt = derefTarget(cls);
-            ClassInfo* fo = dtgt.empty() || !_classes.count(dtgt) ? nullptr : findFieldOwner(&_classes[dtgt], field);
-            // Neither the type nor its `Deref<T>` pointee has the field: kama's error, not the C
+            // pointee: `w.field` -> `Cls__deref(&(w))->[base]field` (a T*). (Only when not on `cls`.) Down a
+            // chain, one accessor per handle passed: `B__deref(A__deref(&(a)))->n` (KR-664).
+            std::vector<std::string> chain;
+            const std::string dtgt = memberHolder(cls, field, /*field=*/true, &chain);
+            ClassInfo* fo = dtgt.empty() ? nullptr : findFieldOwner(&_classes[dtgt], field);
+            // Neither the type nor anything down its chain has the field: kama's error, not the C
             // compiler's "no member named 'zz' in 'struct …'" against a struct name nobody wrote.
             if (!fo) { rejectMissingField(&_classes[cls], cls, ma, field); return "0"; }
             if (fo) {
@@ -57082,8 +57210,9 @@ std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
                 recordFieldRef(fo, field, ma->identifier.get());
                 if (dref) {
                     // The handle is reached as a place: an `InlineArray` element's by-value `__get` has no address (KR-649).
-                    const std::string hp = "&(" + emitPlace(ma->expression) + ")";
-                    return dref->cName + "(" + hp + ")->" + bp + kMember(*fo, field);
+                    std::string p = "&(" + emitPlace(ma->expression) + ")";
+                    if (!derefChainC(chain, p)) return "0";
+                    return p + "->" + bp + kMember(*fo, field);
                 }
             }
         }
@@ -57169,6 +57298,8 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
     _concreteReceiver = false;
     const std::string derefFrom = _derefFrom;   // ...and the handle this dispatch was auto-dereferenced from (KR-395)
     _derefFrom.clear();
+    const bool derefRO = _derefReadOnly;        // ...and whether a step to it was `deref()` (KR-664)
+    _derefReadOnly = false;
     if (!_classes.count(clsName)) { unsupported("call on unknown class", srcLine); return "0"; }
     // OBJECT-GRAPH EDGE. Inside a serde twin, `elem.serialize(w)` on a `Shared`/`Weak` to a node writes an
     // ID, not the pointee. It must be decided HERE, before anything else: the triad is method-free, so
@@ -57223,20 +57354,24 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
         // `T*` — as the receiver. Recursive, so `A: Deref<B>, B: Deref<T>` chains transitively.
         std::string tgt = derefTarget(clsName);
         bool roDeref = false;
-        MethodInfo* dref = tgt.empty() ? nullptr : derefAccessor(clsName, recvExpr, &roDeref);
+        MethodInfo* dref = tgt.empty() ? nullptr : derefAccessor(clsName, recvExpr, &roDeref, derefRO);
         if (dref && _classes.count(tgt)) {
             ClassInfo* towner = nullptr;
-            if (MethodInfo* tmi = findMethod(&_classes[tgt], method, &towner)) {
+            // On the pointee, or on the object IT holds, as far as the chain goes: each step recurses here (KR-664).
+            const std::string th = memberHolder(tgt, method, /*field=*/false);
+            if (MethodInfo* tmi = th.empty() ? nullptr : findMethod(&_classes[th], method, &towner)) {
                 // Through the READ-ONLY half (`deref()`: the receiver is const, or the type implements only
                 // `Deref<T>`), the pointee is a const receiver — only its `const fn`s are reachable. Said here
-                // in kama's words; the C backstop (`T const*` into a `T*` self) would otherwise say it.
-                if (roDeref && !tmi->isConst && !tmi->isStatic)
+                // in kama's words; the C backstop (`T const*` into a `T*` self) would otherwise say it. Said
+                // once, at the step that made the place read-only: every later step is read-only through it.
+                if (roDeref && !derefRO && !tmi->isConst && !tmi->isStatic)
                     if (!rejectCaptureWrite(recvExpr, srcLine) && !refuseTernaryWrite(recvExpr, srcLine))
                         unsupported(("cannot call non-const method `" + method + "` through `deref()` — a "
                                  "read-only place. Implement `DerefMut<T>` on `" + clsName + "` (the writable "
                                  "half, `derefMut()`), or hold the handle mutably").c_str(), srcLine);
                 std::string derefed = dref->cName + "((" + clsName + "*)" + recvPtr + ")";
                 _derefFrom = clsName;
+                _derefReadOnly = roDeref;
                 return emitDispatch(tgt, derefed, method, args, srcLine, site, recvExpr);   // the receiver, for its access
             }
         }
@@ -59531,8 +59666,8 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         ClassInfo* rowner = nullptr;
         MethodInfo* rmi = _classes.count(mcls) && !methodPastWrapper(mcls, method) ? findMethod(&_classes[mcls], method, &rowner) : nullptr;
         if (!rmi && _classes.count(mcls)) {   // std's `Owned`/`Shared`: the pointee's method, reached by auto-deref
-            const std::string dt = derefTarget(mcls);
-            if (!dt.empty() && _classes.count(dt)) { mcls = dt; rmi = findMethod(&_classes[mcls], method, &rowner); }
+            const std::string dt = memberHolder(mcls, method, /*field=*/false);   // as far down the chain as it goes (KR-664)
+            if (!dt.empty() && dt != mcls) { mcls = dt; rmi = findMethod(&_classes[mcls], method, &rowner); }
         }
         std::vector<std::string> recvPlace = placePath(receiver);
         // A non-`const fn` borrows its receiver MUTABLY, so calling one on frozen storage is the shape
@@ -59946,9 +60081,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             if (isSmartPtrClass(bc) && smartKind(bc) != CollKind::Weak) bc = _classes[bc].collElemClass;
             const std::string& f = *rma->identifier->value;
             if (bc.empty() || !_classes.count(bc)) continue;   // its own base is unknown: look further in
-            if (findFieldOwner(&_classes[bc], f)) break;        // the field exists, so the miss is not a field's
-            const std::string dt = derefTarget(bc);
-            if (!dt.empty() && _classes.count(dt) && findFieldOwner(&_classes[dt], f)) break;
+            if (!memberHolder(bc, f, /*field=*/true).empty()) break;   // the field exists, on it or down its chain (KR-664)
             rejectMissingField(&_classes[bc], bc, rma, f);
             return "0";
         }
@@ -60201,13 +60334,8 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
 // receiver's own class — the same walk emitDispatch's deref arm makes. Null when nothing resolves.
 MethodInfo* CEmitter::placeMethodOf(const std::string& cls, const std::string& method)
 {
-    std::string c = cls;
-    for (int hops = 0; hops < 8 && !c.empty() && _classes.count(c); ++hops) {
-        ClassInfo* owner = nullptr;
-        if (MethodInfo* mi = methodPastWrapper(c, method) ? nullptr : findMethod(&_classes[c], method, &owner)) return mi;
-        c = derefTarget(c);
-    }
-    return nullptr;
+    const std::string h = memberHolder(cls, method, /*field=*/false);
+    return h.empty() ? nullptr : findMethod(&_classes[h], method, nullptr);
 }
 
 // Nothing is constructible by default (SPEC § Construction). A nameless `Type(...)` / `new Type(...)` names

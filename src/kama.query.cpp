@@ -3113,8 +3113,8 @@ std::string CEmitter::memberTypeOf(const QueryCtx& qc, const std::string& cls, c
         ClassInfo* o = nullptr;
         bool past = false;
         MethodInfo* m = (preferMethod || !fieldOf(c, o)) ? findMethod(c, name, &o) : nullptr;
-        if (m && o) past = !visibleFrom(o, m->visibility, name, qc) && findMethod(&pc->second, name, nullptr);
-        else if (const FieldInfo* f = fieldOf(c, o)) past = !visibleFrom(o, f->visibility, name, qc) && fieldOf(&pc->second, o);
+        if (m && o) past = !visibleFrom(o, m->visibility, name, qc) && queryFurtherHas(cls, name, /*method=*/true);
+        else if (const FieldInfo* f = fieldOf(c, o)) past = !visibleFrom(o, f->visibility, name, qc) && queryFurtherHas(cls, name, false);
         if (past) return memberTypeOf(qc, pointee, name, preferMethod);
     }
     auto asMethod = [&]() -> std::string {
@@ -3147,6 +3147,23 @@ std::string CEmitter::elementTypeOf(const std::string& cls)
     if (op && owner) return classOfTypeNodeIn(owner->name, op->returnType);
     std::string pointee = derefTargetForQuery(cls);
     return pointee.empty() ? "" : elementTypeOf(pointee);
+}
+
+// Does a type past `cls` on its deref chain have a member `name` (a method when `method`), at any visibility? Whether a
+// member of a handle the site may not name is passed for one further on: the compiler's rule (memberHolder). Through
+// 0.9.1274 only the next type was asked, so completion and signature help after `a.` answered `A`'s private `peek`
+// where the program calls `Counter`'s, two steps in (KR-664). Bounded by a visited set, as resolveCallee's walk is.
+bool CEmitter::queryFurtherHas(const std::string& cls, const std::string& name, bool method)
+{
+    std::set<std::string> seen{ cls };
+    for (std::string t = derefTargetForQuery(cls); !t.empty() && seen.insert(t).second; t = derefTargetForQuery(t)) {
+        auto k = _classes.find(t);
+        if (k == _classes.end()) return false;
+        if (method) { if (findMethod(&k->second, name, nullptr)) return true; continue; }
+        for (ClassInfo* fo = &k->second; fo; fo = fo->base)
+            for (auto& f : fo->fields) if (f.name == name) return true;
+    }
+    return false;
 }
 
 // The pointee of a smart pointer or a user `Deref<T>`, "" if `cls` is neither. The cType-free counterpart of
@@ -3610,11 +3627,9 @@ CEmitter::CalleeSig CEmitter::resolveCallee(const QueryCtx& qc, const std::vecto
         if (ci != _classes.end()) {
             ClassInfo* owner = nullptr;
             MethodInfo* mi = findMethod(&ci->second, name, &owner);
-            if (mi && owner && !visibleFrom(owner, mi->visibility, name, qc)) {   // passed for the object's (KR-663)
-                auto pt = _classes.find(derefTargetForQuery(cls));
-                ClassInfo* po = nullptr;
-                if (pt != _classes.end() && pt->first != cls && findMethod(&pt->second, name, &po)) mi = nullptr;
-            }
+            // passed for the object's (KR-663), however far down the chain it is (KR-664)
+            if (mi && owner && !visibleFrom(owner, mi->visibility, name, qc) && queryFurtherHas(cls, name, /*method=*/true))
+                mi = nullptr;
             if (mi) {
                 sig.ret = spellTypeIn(owner->name, mi->returnType);
                 fromParamSigs(mi->params, mi->node ? mi->node->params : SharedParameterList(), owner->name);

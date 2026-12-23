@@ -1,0 +1,1 @@
+'peek' is private in 'Counter'

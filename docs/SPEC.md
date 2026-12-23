@@ -1815,13 +1815,18 @@ When a member isn't found on the wrapper itself, it resolves on the pointee `T` 
 place into the pointee: **`derefMut()`** when the type implements `DerefMut<T>` and the receiver is
 mutable, else **`deref()`**, which is a `const fn` returning a `const ref T` — so a `const ref Owned<T>`
 reaches its pointee's `const fn`s, and a type implementing only `Deref<T>` forwards reads and refuses a
-write or a non-const call through it. Resolution is recursive, so deref chains. Both places root at <!-- xfail: deref_readonly_call, deref_readonly_write -->
+write or a non-const call through it. Resolution is recursive, so deref chains: `a.n` with `A: Deref<B>` and <!-- xfail: deref_readonly_call, deref_readonly_write -->
+`B: Deref<Counter>` is `Counter`'s `n`, one place per step, and a step through `deref()` makes every step after <!-- test: deref_chain -->
+it read-only, a `DerefMut<T>` further down notwithstanding. A handle handed where an object down its chain is <!-- xfail: deref_chain_readonly_call, deref_chain_readonly_write -->
+wanted (a `ref T` or `const ref T` argument, a contract value) is dereferenced the same way, and a writable
+borrow through a read-only step is refused. The places `deref()` and `derefMut()` hand out root at <!-- xfail: deref_chain_readonly_borrow -->
 `this`, so they are bound by the same second-class-borrow rules as `ref T operator[]` (no lifetimes
 needed). This is how a smart pointer is written as an ordinary `resource` (RAII + move-only come free)
 rather than a compiler intrinsic; `Owned`/`Shared` implement both halves. A field or method of the wrapper <!-- test: handle_pointee_field_name, deref_pointee_method_name -->
 that the site may not name is not found there: `s.c` on a `Shared<Inner>` is `Inner`'s `c`, though `Shared`
 keeps a private `c` of its own, which its own methods still reach, and `w.peek()` on a wrapper with a private
-`peek` calls the pointee's. Where the pointee has no member of the name, the wrapper's is refused as private, <!-- xfail: handle_private_field, deref_private_method -->
+`peek` calls the pointee's, or one further down the chain. Where nothing further down has a member of the name <!-- xfail: deref_chain_private -->
+that the site may name, the last one that has it is refused as private, <!-- xfail: handle_private_field, deref_private_method -->
 as Rust's field lookup and method probe do. A rule that judges the call (what it writes, what it holds) reads <!-- xfail: deref_pointee_method_write -->
 the pointee's method too.
 

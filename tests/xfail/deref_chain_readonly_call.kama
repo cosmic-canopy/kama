@@ -1,0 +1,24 @@
+// Down a chain of handles, a step through `deref()` makes every step after it read-only (KR-664): `RO` implements only
+// `Deref<B>`, so `B`'s `derefMut()` is never reached from it, and `Counter`'s non-const `bump` is refused at the step
+// that made the place read-only, once. Through 0.9.1274 `r.bump()` was "`RO` has no method `bump`".
+type value Counter {
+    public int32 n;
+    public ctor make(int32 start) { this.n = start; }
+    public fn void bump() { this.n = this.n + 1; }
+}
+type value B implements Deref<Counter>, DerefMut<Counter> {
+    Counter inner;
+    public ctor make(Counter c) { this.inner = c; }
+    public const fn const ref Counter deref() { return this.inner; }
+    public fn ref Counter derefMut() { return this.inner; }
+}
+type value RO implements Deref<B> {
+    B inner;
+    public ctor make(B b) { this.inner = b; }
+    public const fn const ref B deref() { return this.inner; }
+}
+fn uint8 main() {
+    RO r = RO.make(b: B.make(c: Counter.make(start: 1)));
+    r.bump();   // -> REJECT: through `RO`'s read-only `deref()`
+    return 0;
+}

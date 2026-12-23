@@ -4748,35 +4748,6 @@ the same program over a class, `DynamicArray<Shared<HS>>`, builds. The first mes
 puts a value into the element and takes none out. `foreach (ref Shared<Src> s in scs)` builds (`c3_34`). An `InlineArray`
 literal of `give`n contract handles is refused the same way. **Size:** S.
 
-<a id="s2-deref-chain"></a>
-
-### A member two `Deref` steps away is not found (KR-664)
-
-```kama fragment
-type value B implements Deref<Counter> { Counter inner; … }   // `Counter` has `n` and `peek()`
-type value A implements Deref<B> { B inner; … }
-A a = A.make(b: B.make(c: Counter.make(start: 42)));
-a.peek();   // "`A` has no method `peek`"
-a.n;        // "`A` has no field `n`"
-```
-
-SPEC § *Auto-deref* says "Resolution is recursive, so deref chains", and no fixture ever held it to that: both forms fail
-on `0.9.1272` and `0.9.1273` (probes `p12_chain`, `p18_chain_field_plain`), and so does a private member of `A` that
-should be stepped past to `Counter`'s (`p13`, `p15`). Every lookup asks the receiver's type and then its one
-`Deref` target: emitDispatch's fallback finds the method on `B` or gives up, and recurses only once it has found it;
-emitMemberAccess spells one `deref()` call; fieldOnWrapper and methodPastWrapper look one step on. Only
-`placeMethodOf` walks the chain. Rust's autoderef steps as far as the chain goes, and so do C++'s `operator->` chains
-(which apply `->` until a raw pointer). The fix walks the chain in one place and gives every resolver the step
-sequence: the C is one `deref()`/`derefMut()` call per step, each judged for `const` as one step is today
-(`derefAccessor`), and each step a member access through which the access and hold rules see the write. The sites are
-the seven of the field half (`fieldOnWrapper`'s callers) and the nineteen of the method half (`methodPastWrapper`'s).
-
-Deref coercion stops at one step as well (`0.9.1274`): `bumpIt(c: ref a)` into a `ref Counter`, `readIt(c: a)` into a
-`const ref Counter` and `usePeek(p: a)` into a contract `Counter` implements are each "unrelated types", where the
-same calls with a one-step `B` build. Rust's deref coercion follows the chain as its member lookup does, so the walk
-answers them too: the widening check, the contract box over the pointee, and the `ref`/`const ref T` argument.
-**Size:** M.
-
 <a id="s2-derived-ctor-base-const"></a>
 
 ### A derived constructor writes its base's `const` field (KR-662)

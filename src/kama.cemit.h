@@ -1540,6 +1540,7 @@ private:
     std::string elementTypeOf(const std::string& cls);   // `coll[i]`
     // The pointee of a smart pointer or a user `Deref<T>` — derefTarget's cType-free counterpart.
     std::string derefTargetForQuery(const std::string& cls);
+    bool queryFurtherHas(const std::string& cls, const std::string& name, bool method);   // further down the chain (KR-664)
     // Visibility as a PURE predicate. canAccess is unusable from a query: it calls unsupported() on denial
     // and decides from _currentClass/_currentFunc, both dead after analysis.
     bool visibleFrom(const ClassInfo* owner, Visibility vis, const std::string& member,
@@ -4571,6 +4572,7 @@ private:
     bool               _sharedFnBody = false;
     std::string        _sharedThisC;
     std::string        _derefFrom;
+    bool               _derefReadOnly = false;   // the step that led to this dispatch was `deref()`: later steps are too (KR-664)
     bool               _sharedCallOk = false;
     std::map<std::string, std::string> _sharedFnNames;
     struct UnprovenSharedCall { std::string caller, callee, file; int line; };
@@ -4627,6 +4629,12 @@ private:
     std::string memberFieldClass(std::string recv, MemberAccessNode* ma);   // the class of field `ma` off a `recv` receiver (auto-deref), ""
     bool fieldOnWrapper(const std::string& cls, const std::string& field);   // a handle's own field here, not its pointee's (KR-614)
     bool methodPastWrapper(const std::string& cls, const std::string& method);   // a call goes past a handle's own method it may not call (KR-663)
+    std::string derefStep(const std::string& cls);   // one step down a handle: a smart pointer's object, a `Deref<T>` pointee, ""
+    std::string memberHolder(const std::string& cls, const std::string& member, bool field,
+                             std::vector<std::string>* chain = nullptr);   // the type on `cls`'s deref chain whose member is named (KR-664)
+    std::vector<MethodInfo*> derefAccessors(const std::vector<std::string>& chain, SharedExpression recv, bool* readOnly);
+    std::vector<std::string> derefCoercion(const std::string& cls, const std::function<bool(const std::string&)>& fits);   // KR-664
+    std::string derefCoercionC(const std::vector<std::string>& chain, std::string p, bool wantMut, std::string* readOnlyAt = nullptr);
     std::string receiverClass(SharedExpression e);      // exprClass, widened for a place reached THROUGH a raw element — see the definition
     std::string callReceiverClass(SharedExpression e);  // the class a method call's receiver names: emitMethodCall's rule, and callReturnTypeRaw's
     std::string conformanceReturnType(const std::string& implTy, const std::string& contract, const std::string& member);  // a contract-first member's declared return
@@ -4777,7 +4785,8 @@ private:
     // the global-allocator instance — see the ref-return rule in emitStatement.
     bool rootHasStaticStorage(SharedExpression e) const;
     MethodInfo* placeMethodOf(const std::string& cls, const std::string& method);   // resolve through `Deref<T>`
-    MethodInfo* derefAccessor(const std::string& cls, SharedExpression recv, bool* isConstPlace = nullptr);   // `derefMut` or `deref` for this receiver
+    MethodInfo* derefAccessor(const std::string& cls, SharedExpression recv, bool* isConstPlace = nullptr,
+                              bool readOnlySoFar = false);   // `derefMut` or `deref` for this receiver
     std::string derefFnName(const std::string& cls, bool wantMut);   // the C name of the half a string-built site should call
     // Dispatch a call on a receiver of static class `clsName`, given the C pointer
     // expression `recvPtr` (e.g. "self" or "&(c)"): virtual -> via __vptr; else direct.

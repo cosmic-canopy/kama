@@ -1,0 +1,19 @@
+// The field half of tests/xfail/deref_chain_readonly_call: `r.n` is reached through `RO`'s read-only `deref()` and then
+// `B`'s, so it is a read-only place, though `B` implements `DerefMut<Counter>` (KR-664).
+type value Counter { public int32 n; public ctor make(int32 start) { this.n = start; } }
+type value B implements Deref<Counter>, DerefMut<Counter> {
+    Counter inner;
+    public ctor make(Counter c) { this.inner = c; }
+    public const fn const ref Counter deref() { return this.inner; }
+    public fn ref Counter derefMut() { return this.inner; }
+}
+type value RO implements Deref<B> {
+    B inner;
+    public ctor make(B b) { this.inner = b; }
+    public const fn const ref B deref() { return this.inner; }
+}
+fn uint8 main() {
+    RO r = RO.make(b: B.make(c: Counter.make(start: 1)));
+    r.n = 5;   // -> REJECT: a read-only place
+    return 0;
+}

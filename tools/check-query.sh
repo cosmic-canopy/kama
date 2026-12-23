@@ -1731,6 +1731,21 @@ expect --sighelp  21:21 -- "sig=w.twin(by: int32) -> Counter"
 expect --complete 17:48 -- "field	z	int32"                 # inside `Wrap`: its own `o` and `twin`
 expect --sighelp  17:62 -- "sig=this.twin(a: int32, b: int32) -> Other"
 
+# Down a chain of `Deref` handles, the outer handle's private member is passed for one two steps in, as the compiler passes
+# it (KR-664). Through 0.9.1274 completion after `w.twin(by: 1).` offered `Wrap`'s private `twin()`'s `Other`, after `w.o.`
+# `Other`'s `z`, and signature help `(a:, b:)`, while the program reads `Counter`'s, past `Mid`, which has neither.
+echo "check-query: a handle's private member is passed for one further down its chain"
+FIXTURE="$ROOT/tests/query/deref_chain.kama"
+if [ ! -f "$FIXTURE" ]; then echo "check-query: missing $FIXTURE" >&2; exit 1; fi
+expect --complete 26:28 -- "field	n	int32"                 # `w.twin(by: 1).|`: `Counter`'s result
+reject --complete 26:28 -- "field	z"
+expect --complete 26:36 -- "field	y	int32"                 # `w.o.|`: `Counter`'s field `o`, a `Leaf`
+reject --complete 26:36 -- "field	z"
+expect --complete 26:16 -- "field	n	int32"                 # `w.|`: `Counter`'s members, two steps in
+expect --sighelp  26:21 -- "sig=w.twin(by: int32) -> Counter"
+expect --type     26:28 -- "field n: int32 n"
+expect --def      26:28 -- "deref_chain.kama:7:17"
+
 # An argument naming nothing is one diagnostic, and an indexed one names the name. Counted for KR-103's reason.
 echo "check-query: an unresolved argument is one diagnostic"
 ua=$("$KAMA" query "$ROOT/tests/xfail/unresolved_argument_one_diagnostic.kama" --diagnostics 2>&1 || true)
