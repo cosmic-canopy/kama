@@ -4626,8 +4626,8 @@ below):
   minimal findings, each explained). After the second replay below: 4,215 passed, 0 failed.
 - **Two defects filed and pushed alone, unclaimed, at the maintainer's word** (neither is about `const`), each
   reproduced on origin's `0.9.1256`: KR-657, the matrix's `foreach.opt.matchmut` control refused since `0.9.1251`
-  (bisected), now listed `none` under it; and KR-658, a `when` bound naming no contract accepted, found writing `when
-  [T: nonconst]`, which a misspelling would make silently take `derefMut()` away.
+  (bisected), now listed `none` under it; and a `when` bound naming no contract accepted, found writing `when
+  [T: nonconst]`, which a misspelling would make silently take `derefMut()` away (fixed on origin, `0.9.1263`).
 - **Replayed again, onto the filing (`0.9.1256`).** Origin had issued `0.9.1255` and `0.9.1256` meanwhile, so the held
   fixes are `0.9.1421` to `0.9.1426`. The held change is the same line for line but the `VERSION` base and a rewording of
   the opaque-element row's claim, which origin shipped. Its fix arrived naming the bare `UnsafeConstPtr` that step 1 renamed: its message,
@@ -4961,6 +4961,19 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in an eighteenth session (2026-12-22, late).**
+- **KR-662 claimed and pushed alone** (`2cf9086d`), filed by the Windows box beside this arc: a derived constructor
+  writes its base's `const` field. Reproduced on this box's own build: `this.cf = 3` and `base.cf = 3` in the derived
+  constructor both build and run, the field reading 3 where its own type's constructor built 9.
+- **Replayed onto the claim, renumbered.** Origin had moved 14 commits (`7409531b` and the claim), issuing
+  `0.9.1259` to `0.9.1268` and two row ids, so the held fixes were renumbered, `0.9.1259` to `0.9.1426` becoming
+  `0.9.1421` to `0.9.1436`, in one descending pass (a gate's record keeps the number its binary reported). The held
+  diff over origin is the same as over the old base, sorted line for line, but VERSION's base line and one merge:
+  origin's fix for a `when` bound naming no contract (`0.9.1263`) made `isStructuralWhenBound` the one list of the
+  gates that name no contract, and `nonconst` joins it in the commit that adds the gate (`0.9.1428`), its comments
+  with it. Row hunks resolved by row id: this box's deletions of the conditional raw pointer's row and the two raw-pointer defects' kept, and three rows
+  origin shipped dropped. The grammar pin set again; `0.9.1436` builds under origin's `-Werror` rule.
+
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, and step 2's increments 1 and 2 (`0.9.1421` to
 `0.9.1436`). The last full gate ran at increment 2's head on 2026-12-22, green: native 4,259, the sanitizers 4,260,
@@ -4971,10 +4984,6 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
    (`editor/zed/extension.toml`, `editor/helix/languages.toml`, `docs/editors.md`) to `git log -1 --format=%H --
    tree-sitter-kama`, committed on top; `check-editors` fails until then.
-   **Origin moved on 2026-12-22 evening** (`7409531b`, ten numbers issued past `0.9.1258`, the held arc's whole
-   range): the replay renumbers every held number. Origin's KR-658 refuses a `when` bound that names no contract where
-   it is written, so `nonconst` joins `isStructuralWhenBound` in the replay, as origin's note in this section says;
-   until it does, every `when [T: nonconst]` in std is refused as an unknown contract.
 2. `./dev build`, and `kama --version` names the new head. A gate worktree gets `tree-sitter-kama/node_modules` copied
    from the main tree (a copy, not a link: the ignore rule matches a directory), or `check-treesitter` passes unrun.
 3. `sh tools/check-const-matrix.sh` (50 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (100 s;
@@ -4992,7 +5001,10 @@ with step 2, KR-543's first half with step 1).
 immutable-replacement rule (`0.9.1428`) and the read-only handle with decisions A, B and D (`0.9.1429`); *depth is the
 type* on 2026-12-21 and 22 (`0.9.1431` to `0.9.1436`, *Done in a thirteenth* to *sixteenth session*), with the two
 waiting programs, its whole gate green.
-1. Increment 3, *generic bodies*: **prepared** (*Increment 3, prepared*, below), after the replay. Build its five
+1. KR-662, the defect this box claimed on 2026-12-22, before the feature: a constructor's exemption asks which type
+   declares the field (`constFieldStep`'s two arms, and the destructor's teardown with them), with `xfail`s for
+   `this.cf`, `base.cf` and a bare `cf` and a matrix cell.
+2. Increment 3, *generic bodies*: **prepared** (*Increment 3, prepared*, below). Build its five
    commits in order. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
    `0.9.1436` honours too, and KR-578's and KR-551's generic forms close with it.
 
