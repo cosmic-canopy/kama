@@ -43247,6 +43247,12 @@ InvocationNode* CEmitter::bindableBindCall(const SharedExpression& e)
     return call;
 }
 
+// A bindable has no copy: it owns its bound receiver, and whether that receiver is unique or refcounted is a run-time
+// fact (`kama_ctrl != NULL`), so the compiler cannot know which of the two a duplicate would need. Said by copyCall,
+// where a deep copy is lowered, and by the initializer below, which relocates a bindable and never reaches copyCall.
+static const char* const kBindableNoCopy = "a `BindableFunctionPtr` can't be `copy`d — whether its bound receiver is "
+                                           "unique or shared is only known at run time; use `give` to move it";
+
 // `BindableFunctionPtr<Sig> b = <free fn | another bindable>;` — promote a free
 // function (no object) or MOVE another bindable.
 void CEmitter::emitBindablePromote(const std::string& nm, const std::string& ty,
@@ -43270,11 +43276,11 @@ void CEmitter::emitBindablePromote(const std::string& nm, const std::string& ty,
             // because it shares a branch with the free-function PROMOTE below, which owns nothing and
             // correctly takes no marker. The move inherited the promotion's silence.
             //
-            // `copy` has no sound meaning here. The handle is type-erased, so whether its receiver is
-            // unique or refcounted is a RUNTIME fact (`kama_ctrl != NULL`) — the compiler cannot decide
-            // which of the two a duplicate would need. Refused, the way `Owned` refuses `copy`.
+            // `copy` has no sound meaning here (kBindableNoCopy). This is a relocation, which never reaches copyCall,
+            // so it is refused here: 0.9.1268 through 0.9.1270 built `b = copy a;` and moved `a`.
             if (isBindableClass(exprClass(init))) {
-                if (handoff == 0)   // its `copy` is refused where every copy is lowered, copyCall (KR-631)
+                if (handoff == 2) { unsupported(kBindableNoCopy, init); return; }
+                if (handoff == 0)
                     unsupported("a `BindableFunctionPtr` hand-off must say `give` — it owns its bound "
                                 "receiver, and a bare `=` would leave two handles releasing it", init);
                 std::string src = emitExpression(init);
@@ -43311,6 +43317,20 @@ void CEmitter::emitBindablePromote(const std::string& nm, const std::string& ty,
                         "a free function, or another BindableFunctionPtr", init);
             return;
         }
+    }
+    // A bindable PLACE that is not a name (`this.f`, `d[0]`, `b.at(i: 0)`) is handed off as an `Owned` one is: no `copy`,
+    // and a move judged by moveOnlySource, which refuses one out of a field or an element. Through 0.9.1270 each of
+    // `= this.f`, `= give this.f` and `= copy this.f` took the plain copy below, and two handles released one receiver.
+    if (isNamedValue(init.get()) && isBindableClass(exprClass(init))) {
+        if (handoff == 2) { unsupported(kBindableNoCopy, init); return; }
+        const long said = _diagAttempts;
+        std::string mv = moveOnlySource(init, init->line);
+        if (_diagAttempts != said) return;
+        std::string src = emitExpression(init);
+        indent(depth); *_out << nm << " = " << src << ";\n";
+        indent(depth); *_out << moveNullStmt(ty, src) << "\n";
+        if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
+        return;
     }
     // A bindable-valued rvalue (e.g. a factory call) is already moved out — plain copy.
     std::string src = emitExpression(init);
@@ -46700,14 +46720,11 @@ std::string CEmitter::copyFn(const std::string& cls)
 
 std::string CEmitter::copyCall(const std::string& cls, const std::string& lvalue)
 {
-    // A bindable has no copy: it owns its bound receiver, and whether that receiver is unique or refcounted is a run-time
-    // fact (`kama_ctrl != NULL`), so the compiler cannot know which of the two a duplicate would need. Refused, the way
-    // `Owned` refuses `copy`, here, where every deep copy is lowered: through 0.9.1267 only an initializer and an
-    // assignment said so, and the `copy` of an argument, a `return`, a payload or an `add(item:)` called a
-    // `…__kama_copy` that is never generated, which clang refused (KR-631).
+    // A bindable has no copy (kBindableNoCopy), refused the way `Owned` refuses `copy`: through 0.9.1267 the `copy` of an
+    // argument, a `return`, a payload or an `add(item:)` called a `…__kama_copy` that is never generated, which clang
+    // refused (KR-631). An initializer relocates a bindable without coming here, and says so itself.
     if (isBindableClass(cls)) {
-        unsupported("a `BindableFunctionPtr` can't be `copy`d — whether its bound receiver is unique or shared is only "
-                    "known at run time; use `give` to move it", _curLine);
+        unsupported(kBindableNoCopy, _curLine);
         return lvalue;
     }
     // An INTRINSIC owning collection's `__copy` is a runtime C function, not an emitted kama body, so it

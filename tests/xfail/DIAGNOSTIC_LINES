@@ -144,6 +144,7 @@ bindable_copy_arg	bindable_copy_arg.kama:14:14
 bindable_copy_payload	bindable_copy_payload.kama:14:13
 bindable_copy_refused	bindable_copy_refused.kama:16:38
 bindable_copy_return	bindable_copy_return.kama:11:72
+bindable_field_handoff	bindable_field_handoff.kama:11:8 bindable_field_handoff.kama:12:8 bindable_field_handoff.kama:13:42
 bindable_new	bindable_new.kama:8:4
 bindable_promote_const_param	bindable_promote_const_param.kama:13:36
 bindable_promote_takes_no_marker	bindable_promote_takes_no_marker.kama:7:38

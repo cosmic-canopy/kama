@@ -1,0 +1,22 @@
+// A `BindableFunctionPtr` field is handed off as an `Owned` one is: a move out of a field would leave the owner holding a
+// moved-from handle, and a bindable has no copy. Through 0.9.1270 a local's initializer took each of `= this.f`,
+// `= give this.f` and `= copy this.f` as a plain copy, so two handles released one receiver and the program crashed.
+import { std::memory::Owned };
+fnptr int32 Get(int32 d);
+type value Probe { int32 id; public ctor make(int32 id) { this.id = id; } fn int32 read(int32 d) { return this.id + d; } }
+type resource Box {
+    BindableFunctionPtr<Get> f;
+    public ctor make(BindableFunctionPtr<Get> g) { this.f = give g; }
+    public fn int32 run() {
+        BindableFunctionPtr<Get> b = this.f;        // ERROR: out of a field
+        BindableFunctionPtr<Get> c = give this.f;
+        BindableFunctionPtr<Get> d = copy this.f;
+        return b(d: 1) + c(d: 1) + d(d: 1);
+    }
+}
+fn uint8 main() {
+    Owned<Probe> p = new Probe.make(id: 1);
+    BindableFunctionPtr<Get> a = BindableFunctionPtr.bind(obj: p, method: Probe::read);
+    Box x = Box.make(g: give a);
+    return cast<uint8>(x.run());
+}
