@@ -3842,6 +3842,12 @@ not refused, so the reader leaves it zero: a value nobody built, which its destr
 refusal for `@skip`, which breaks any program that declares one; pre-1.0 that is allowed, and it wants the maintainer's
 nod as a source break.
 
+**Ruled 2026-12-22 (maintainer): refused**, as a `@field(default)` field with no value to keep is. Rust's serde does
+the same: `#[serde(skip)]` takes the field's `Default`, and a type without one is a compile error. Reproduced on
+`0.9.1275` (the probe above reads `a=1` and drops one `D` nobody built). The break's reach, measured the same day: every
+`@skip` field in the tree, and in the programs on kama found on the Windows box, has an initializer or a type whose
+default is its value, so no known program changes.
+
 **Size:** S: the refusal beside the `@field(default)` one, an xfail fixture, and the SPEC sentence.
 
 <a id="s2-graph-failed-cycle"></a>
