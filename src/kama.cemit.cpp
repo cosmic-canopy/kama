@@ -46552,28 +46552,36 @@ bool CEmitter::rootIsConst(const std::string& root) const
 // every other const place refuses them, through `chainThroughConstPlace`. Until `0.9.1176` only assigning the field
 // itself was refused, and 29 of the 35 ways of writing through one were accepted.
 //
-// Two bodies are exempt, and only for the object's OWN fields (a place rooted at `this`, or a bare field name): a
-// constructor, where the field is being built, and with `teardown` the destructor, where the object's life is over
-// and a field may still be closed or flushed. Another object's `const` field is read-only in both.
-std::string CEmitter::constFieldStep(ASTNode* n, bool teardown)
+// Two bodies are exempt, and only for the fields their OWN type declares (a place rooted at `this` or `base`, or a bare
+// field name): a constructor, where the field is being built, and with `teardown` the destructor, where the object's
+// life is over and a field may still be closed or flushed. A base's `const` field was built by the base's constructor,
+// so a derived type's constructor and destructor read it as every other body does. Until KR-662 they wrote it, and a
+// bare name wrote it from any method of the derived type: the exemption asked whether the place was rooted at `this`,
+// and the bare-name arm looked for the field among the derived type's own. Another object's `const` field is
+// read-only in both.
+std::string CEmitter::constFieldStep(ASTNode* n, bool teardown, std::string* declaredBy)
 {
     const bool exempt = _inNamedCtorBody || (teardown && _inDtorBody);
+    // `f` is `const` in `owner`, the type that declares it; a body is exempt for its own type's fields alone.
+    auto judged = [&](const ClassInfo* owner, const std::string& f, bool own) {
+        if (!owner || !owner->constFields.count(f)) return std::string();
+        if (own && exempt && _currentClass && owner->name == _currentClass->name) return std::string();
+        if (declaredBy) *declaredBy = owner->name;
+        return f;
+    };
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
         if (!ma->identifier || !ma->identifier->value || !ma->expression) return "";
-        const bool own = dynamic_cast<ThisAccessNode*>(ma->expression.get()) != nullptr;
-        if (own && exempt) return "";
+        const bool own = dynamic_cast<ThisAccessNode*>(ma->expression.get()) != nullptr;   // `this`, or `base` (KR-647)
         std::string cls = exprClass(ma->expression);   // `this`: the class being emitted; `base`: its base (KR-647)
         if (!cls.empty() && isSmartPtrClass(cls)) cls = _classes.at(cls).collElemClass;   // pointee
         auto it = _classes.find(cls);
         if (it == _classes.end()) return "";
-        ClassInfo* owner = findFieldOwner(&it->second, *ma->identifier->value);
-        return owner && owner->constFields.count(*ma->identifier->value) ? *ma->identifier->value : std::string();
+        return judged(findFieldOwner(&it->second, *ma->identifier->value), *ma->identifier->value, own);
     }
     if (auto* id = dynamic_cast<IdentifierNode*>(n)) {       // bare field inside a method
-        if (exempt || !id->value || (id->qualifier && !id->qualifier->empty()) || !_currentClass || _inStaticMethod)
-            return "";
-        if (_localTypes.count(*id->value) || _paramNames.count(*id->value)) return "";
-        return _currentClass->constFields.count(*id->value) ? *id->value : std::string();
+        // A constructor reaches every field through `this`, and says so where a bare one is written.
+        if (_inNamedCtorBody || !isImplicitField(id)) return "";
+        return judged(findFieldOwner(_currentClass, *id->value), *id->value, /*own=*/true);
     }
     return "";
 }
@@ -48282,6 +48290,8 @@ void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
     const bool externConst = tid && tid->value && !_localTypes.count(*tid->value) && !_paramNames.count(*tid->value)
                           && !resolveExternConst(*tid->value, tid->qualifier).empty();
     if (rejectCaptureWrite(target, srcLine)) return;
+    std::string constOwner;   // the type that declares the `const` field written here, if it is one
+    const std::string constField = constFieldStep(target.get(), /*teardown=*/false, &constOwner);
     if (!root.empty() && _comptimeSubst.count(root))
         unsupported(("cannot assign to `" + root + "` — it is a comptime parameter, a compile-time "
                      "value fixed at instantiation").c_str(), srcLine);
@@ -48291,8 +48301,9 @@ void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
     else if (rootIsConst(root))
         unsupported(("cannot write to `const " + root + "` (const is deep — neither the "
                      "binding nor anything reached through it may be mutated)" + constRootNote(root)).c_str(), srcLine);
-    else if (!constFieldStep(target.get(), /*teardown=*/false).empty())
-        unsupported("cannot assign to a `const` field outside the constructor", srcLine);
+    else if (!constField.empty())
+        unsupported(("cannot assign to the `const` field `" + constField + "` outside the constructors of `"
+                     + demangleForDisplay(constOwner) + "`, the type that declares it").c_str(), srcLine);
     else if (!constFieldInChain(target).empty())
         unsupported(("cannot write through the `const` field `" + constFieldInChain(target) + "` — const is deep: a "
                      "`const` field is built in a constructor, and neither it nor anything reached through it is "

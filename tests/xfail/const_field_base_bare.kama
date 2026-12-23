@@ -1,0 +1,16 @@
+// A bare name is a field of `this`, and a base's `const` field named bare is read-only in a derived type's method as
+// it is through `this.cf`. Before this fix the bare-name rule looked for the field among the derived type's own
+// fields only, so this built, outside any constructor, and `read()` answered 4 where `Base` had built 9.
+type virtual(maxDepth: 1) resource Base {
+    int32 a; const int32 cf;
+    friend Leaf[cf];
+    public ctor make(int32 x) { this.a = x; this.cf = 9; }
+    protected virtual fn int32 tag() { return 0; }
+    public fn int32 read() { int32 t = this.tag(); return this.cf + t; }
+}
+type final resource Leaf extends Base {
+    int32 k;
+    public ctor make() { this.base = Base.make(x: 1); this.k = 0; }
+    protected override fn int32 tag() { cf = 4; return 0; }   // REJECT
+}
+fn uint8 main() { Owned<Leaf> l = new Leaf.make(); return cast<uint8>(l.read()); }

@@ -1,0 +1,16 @@
+// A `const` field is built in its type's constructors, and the type is the one that declares it: a derived type's
+// constructor reads a base's `const` field as every other body does. Before this fix the constructor's exemption
+// covered every field rooted at `this`, an inherited one too, so this built and `read()` answered 3 where `Base`'s
+// constructor had built 9 (`base.cf = 3` the same).
+type virtual(maxDepth: 1) resource Base {
+    int32 a; const int32 cf;
+    friend Leaf[cf];
+    public ctor make(int32 x) { this.a = x; this.cf = 9; }
+    protected virtual fn int32 tag() { return 0; }
+    public fn int32 read() { return this.cf; }
+}
+type final resource Leaf extends Base {
+    int32 k;
+    public ctor make() { this.base = Base.make(x: 1); this.cf = 3; this.k = 0; }   // REJECT
+}
+fn uint8 main() { Owned<Leaf> l = new Leaf.make(); return cast<uint8>(l.read()); }

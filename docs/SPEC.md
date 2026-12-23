@@ -7497,9 +7497,11 @@ A handle in it copies out as it does from any `const` place: into a `const` loca
 `return`, which no caller judges when the method is not `const`. <!-- xfail: const_field_return -->
 
 - **A constructor builds the field,** so there it is written freely: assigned, and then filled by calls that are not
-  `const` (`this.list.add(item: 30);`). That holds for the object's own fields only. Another object's `const` field is <!-- xfail: const_field_other_in_ctor -->
-  read-only in a constructor too.
-- **The destructor may close it** (a call that is not `const`, since the object's life is over) and may not assign it. <!-- xfail: const_field_assign_in_dtor -->
+  `const` (`this.list.add(item: 30);`). That holds for the fields its own type declares only. Another object's `const` <!-- xfail: const_field_other_in_ctor -->
+  field is read-only in a constructor too, and so is a base's: the base's constructor built it, and a derived type <!-- xfail: const_field_base_ctor, const_field_base_bare -->
+  reads it through `this.`, `base.` and its bare name as every other body does. <!-- test: const_field_base_built -->
+- **The destructor may close it** (a call that is not `const`, since the object's life is over) and may not assign it; <!-- xfail: const_field_assign_in_dtor -->
+  a base's `const` field is read-only in a derived type's destructor. <!-- xfail: const_field_base_dtor -->
 - **`const` is the field's, not the value's.** The whole object is still replaced (`h = Holder.make(id: 7);`, or an
   element of a list of them), which builds a new one in its place.
 

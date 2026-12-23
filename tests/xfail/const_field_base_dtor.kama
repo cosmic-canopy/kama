@@ -1,0 +1,21 @@
+// A destructor may close its own type's `const` fields (a call that is not `const`), and a base's are read-only in it,
+// as they are in the derived type's constructor. Before this fix the teardown exemption covered every field rooted at
+// `this`, so a derived destructor wrote through the `const` field its base had built.
+type value Cell {
+    public int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public fn void set(int32 v) { this.v = v; }
+}
+type virtual(maxDepth: 1) resource Base {
+    const Cell cc;
+    friend Leaf[cc];
+    public ctor make() { this.cc = Cell.make(v: 9); }
+    protected virtual fn int32 tag() { return 0; }
+    public fn int32 read() { return this.cc.v; }
+}
+type final resource Leaf extends Base {
+    int32 k;
+    public ctor make() { this.base = Base.make(); this.k = 0; }
+    ~Leaf() { this.cc.set(v: 5); }   // REJECT
+}
+fn uint8 main() { Owned<Leaf> l = new Leaf.make(); return cast<uint8>(l.read()); }

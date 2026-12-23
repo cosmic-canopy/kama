@@ -1,0 +1,29 @@
+// A `const` field is built by the type that declares it, and read everywhere else: a base builds its own and closes
+// them in its destructor; a derived type builds its own `const` field and reads the base's, through `this`, through
+// `base` and by its bare name, in its constructor, its methods and its destructor (the fix for derived writes).
+type value Cell {
+    public int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public fn void set(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+}
+static int32 closed = 0;
+type virtual(maxDepth: 1) resource Base {
+    const int32 cf; const Cell cc;
+    friend Leaf[cf, cc];
+    public ctor make(int32 x) { this.cf = x; this.cc = Cell.make(v: x + 1); this.cc.set(v: x + 2); }
+    protected virtual fn int32 tag() { return 0; }
+    public fn int32 read() { int32 t = this.tag(); return this.cf + this.cc.get() + t; }
+    ~Base() { this.cc.set(v: 0); closed = closed + 1; }
+}
+type final resource Leaf extends Base {
+    const int32 own;
+    public ctor make() { this.base = Base.make(x: 10); this.own = this.cf + base.cc.get(); }
+    protected override fn int32 tag() { return this.own + cf - base.cf; }
+    ~Leaf() { closed = closed + this.cc.get(); }
+}
+fn uint8 main() {
+    int32 r = 0;
+    { Owned<Leaf> l = new Leaf.make(); r = l.read(); }
+    return cast<uint8>(r + closed);   // 10 + 12 + 22 = 44 read, then 12 + 1 closed: 57
+}

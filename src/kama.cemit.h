@@ -6462,7 +6462,7 @@ private:
     bool        rootsInComptimeConst(SharedExpression e);      // KR-93: a `comptime` constant, or a place inside one
     // A `const` field is a read-only place once its object is built. `constFieldStep`: is this ONE step a read of
     // such a field ("" if not, else its name)? `constFieldInChain`: the first one some step of the place passes through.
-    std::string constFieldStep(ASTNode* n, bool teardown = true);
+    std::string constFieldStep(ASTNode* n, bool teardown = true, std::string* declaredBy = nullptr);
     std::string constFieldInChain(SharedExpression e);
     // Access control.
     Visibility  visibilityOf(SharedModifierList mods, Visibility dflt, int line);

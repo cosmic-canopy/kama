@@ -450,6 +450,9 @@ const_escape_obj	const_escape_obj.kama:4:44
 const_escape_ref	const_escape_ref.kama:3:37
 const_field_assign_in_dtor	const_field_assign_in_dtor.kama:29:16
 const_field_bare	const_field_bare.kama:29:36
+const_field_base_bare	const_field_base_bare.kama:14:40
+const_field_base_ctor	const_field_base_ctor.kama:14:54
+const_field_base_dtor	const_field_base_dtor.kama:19:14
 const_field_call	const_field_call.kama:29:36
 const_field_collection_call	const_field_collection_call.kama:29:29
 const_field_copy	const_field_copy.kama:29:29

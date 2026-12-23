@@ -4962,21 +4962,36 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   ids: the next session opens with a renumbering replay.
 
 **Done in an eighteenth session (2026-12-22, late).**
-- **KR-662 claimed and pushed alone** (`2cf9086d`), filed by the Windows box beside this arc: a derived constructor
-  writes its base's `const` field. Reproduced on this box's own build: `this.cf = 3` and `base.cf = 3` in the derived
-  constructor both build and run, the field reading 3 where its own type's constructor built 9.
-- **Replayed onto the claim, renumbered.** Origin had moved 14 commits (`7409531b` and the claim), issuing
-  `0.9.1259` to `0.9.1268` and two row ids, so the held fixes were renumbered, `0.9.1259` to `0.9.1426` becoming
-  `0.9.1421` to `0.9.1436`, in one descending pass (a gate's record keeps the number its binary reported). The held
-  diff over origin is the same as over the old base, sorted line for line, but VERSION's base line and one merge:
-  origin's fix for a `when` bound naming no contract (`0.9.1263`) made `isStructuralWhenBound` the one list of the
-  gates that name no contract, and `nonconst` joins it in the commit that adds the gate (`0.9.1428`), its comments
-  with it. Row hunks resolved by row id: this box's deletions of the conditional raw pointer's row and the two raw-pointer defects' kept, and three rows
-  origin shipped dropped. The grammar pin set again; `0.9.1436` builds under origin's `-Werror` rule.
+- **A derived type's writes to its base's `const` field: claimed, pushed alone (`2cf9086d`) and fixed (`0.9.1437`).**
+  Filed by the Windows box beside this arc, and wider than filed. A constructor's exemption covered every field rooted
+  at `this` or `base`, so `this.cf = 3`, `base.cf = 3`, `this.cc.bump()` and `this.cc = Pt.make()` in a derived
+  constructor built and wrote the field the base's constructor had built (run: 3 where 9 was built); a derived
+  destructor called through it what is not `const`; and the bare-name arm looked for the field among the derived type's
+  own, so `cf = 4;` wrote it from any method of the derived type, outside any constructor. The exemption is now for
+  the fields the body's own type declares (`constFieldStep`, its two arms and the destructor's teardown alike), the
+  bare-name arm asks origin's `isImplicitField`, and the message names the declaring type ("cannot assign to the
+  `const` field `cf` outside the constructors of `Base`, the type that declares it"). SPEC says so. Three `xfail`s, a
+  fixture that builds and reads both types' `const` fields through `this.`, `base.` and the bare name, and eight
+  matrix cells (six writes, two reads); each write was accepted by the replayed head before the fix. Measured
+  against that head: `kama check` over the 3,752 fixtures answers the same but the new ones and the reworded
+  message; the native suite passed 4,303, and `fs_root_race` failed once under the suite's load (exit 7: its reader
+  never read before the 300 swaps ended) and passed alone three times on both compilers; the matrix 1,267 cells,
+  the generator as before.
+- **Replayed twice, renumbered.** Origin moved 14 commits before the session's first replay (`7409531b` and the
+  claim) and 5 more before the second (`5a8efb0f`, the Windows box's next claim), issuing `0.9.1259` to `0.9.1272`
+  and three row ids, so the held fixes were renumbered past its head twice, by ten and then by four, each in one
+  descending pass (a gate's record keeps the number its binary reported): they are `0.9.1421` to `0.9.1436`. Each
+  time the held diff over origin is the same as over the old base, sorted line for line, but VERSION's base line, and
+  the first time one merge: origin's fix for a `when` bound naming no contract (`0.9.1263`) made
+  `isStructuralWhenBound` the one list of the gates that name no contract, and `nonconst` joins it in the commit that
+  adds the gate (`0.9.1428`), its comments with it. Row hunks resolved by row id, `DIAGNOSTIC_LINES` by its rows; the
+  grammar pin set again each time. `0.9.1436` builds under origin's new `-Werror` rule.
+- **The instruments on the replayed head,** before the fix: the matrix 1,259 cells, the generator 19,075 chains and
+  438 minimal findings, as at session 17's close.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, and step 2's increments 1 and 2 (`0.9.1421` to
-`0.9.1436`). The last full gate ran at increment 2's head on 2026-12-22, green: native 4,259, the sanitizers 4,260,
+briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increments 1 and 2 (`0.9.1421` to
+`0.9.1436`), and the fix for a derived type's writes to its base's `const` field (`0.9.1437`). The last full gate ran at increment 2's head on 2026-12-22, green: native 4,259, the sanitizers 4,260,
 wasm 4,111, and 138 guards, with none failing (2 h 00 min; `check-treesitter` parsed 4,761 files). macOS and Windows
 were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
@@ -5001,10 +5016,7 @@ with step 2, KR-543's first half with step 1).
 immutable-replacement rule (`0.9.1428`) and the read-only handle with decisions A, B and D (`0.9.1429`); *depth is the
 type* on 2026-12-21 and 22 (`0.9.1431` to `0.9.1436`, *Done in a thirteenth* to *sixteenth session*), with the two
 waiting programs, its whole gate green.
-1. KR-662, the defect this box claimed on 2026-12-22, before the feature: a constructor's exemption asks which type
-   declares the field (`constFieldStep`'s two arms, and the destructor's teardown with them), with `xfail`s for
-   `this.cf`, `base.cf` and a bare `cf` and a matrix cell.
-2. Increment 3, *generic bodies*: **prepared** (*Increment 3, prepared*, below). Build its five
+1. Increment 3, *generic bodies*: **prepared** (*Increment 3, prepared*, below). Build its five
    commits in order. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
    `0.9.1436` honours too, and KR-578's and KR-551's generic forms close with it.
 
@@ -7369,31 +7381,6 @@ initializer, an assignment, an argument and a `return`: a bare `Shared` or `Weak
 The element's arm asks only whether the source is named, not what the type's bare hand-off does. **Recommendation:** follow SPEC: the
 arm asks the default the other stores ask, and refuses only a type that has none (`string`, a collection, a resource that says no
 `bare:`), with one error. Until then, `copy`. **Size:** S.
-
-<a id="s2-derived-ctor-base-const"></a>
-
-### A derived constructor writes its base's `const` field (KR-662)
-
-Found by the probes of `base.f` as a place of `this` (`0.9.1265`), and present before it under `this.cf`:
-
-```kama fragment
-type virtual(maxDepth: 1) resource Base {
-    int32 a; const int32 cf;
-    friend Leaf[cf];
-    public ctor make(int32 x) { this.a = x; this.cf = 9; }
-}
-type final resource Leaf extends Base {
-    int32 k;
-    public ctor make() { this.base = Base.make(x: 1); this.cf = 3; this.k = 0; }   // or `base.cf = 3`: both build
-}
-```
-
-SPEC: "A `const` field is built in its type's constructors and is a read-only place from then on." `Base` built `cf`,
-and `Leaf`'s constructor writes it after the install. `constFieldStep` exempts a constructor's writes to "the object's
-OWN fields (a place rooted at `this`, or a bare field name)", and an inherited field is rooted at `this` as well. The
-rule asks which type built the field, so the exemption is for a field the constructor's own type declares
-(`findFieldOwner(...) == _currentClass`), in the bare-name arm too; a destructor's teardown exemption asks the same
-question. It sits beside the Linux box's `const` arc (KR-532), which may want it. **Size:** S.
 
 <a id="s2-quoted-format"></a>
 
