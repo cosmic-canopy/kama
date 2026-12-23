@@ -3780,6 +3780,9 @@ Nothing holds the body to the refcount: any field of the source may be written, 
 
 **Recommendation:** 1. It closes the hole where the cast is made, without a change to any conforming type. **Size:** S.
 
+**Ruled 2026-12-23: answer 1.** The source reads as `const` in a `copy` constructor's body, a handle copy in it
+excepted; the signature keeps `ref This`.
+
 <a id="s2-assignment-value"></a>
 
 ### Whether an assignment is a value (KR-682)
@@ -3817,6 +3820,9 @@ defects came from that:
 two statements. A grep of `lib/`, `prelude/`, `tests/`, `examples/` and `bench/` (2026-12-22) finds an assignment used
 as a value only in the two fixtures that refuse one (`slot_assign_nested`, `assignment_owning_value_used`), so answer
 1 costs the corpus nothing. **Size:** S.
+
+**Ruled 2026-12-23: answer 1.** An assignment is a statement: `a = b = 0` and `int32 m = (x = 5)` are refused,
+whatever the type.
 
 <a id="s2-diagnostic-names"></a>
 
