@@ -4984,8 +4984,9 @@ with step 2, KR-543's first half with step 1).
 immutable-replacement rule (`0.9.1428`) and the read-only handle with decisions A, B and D (`0.9.1429`); *depth is the
 type* on 2026-12-21 and 22 (`0.9.1431` to `0.9.1436`, *Done in a thirteenth* to *sixteenth session*), with the two
 waiting programs, its whole gate green.
-1. Increment 3, *generic bodies*: **prepared** (*Increment 3, prepared*, below). Build its five
-   commits in order. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
+1. Increment 3, *generic bodies*: commits 1 and 2 **built** (`0.9.1438`, `0.9.1439`), and point h down a `Deref`
+   chain (`0.9.1440`). Next is commit 3, which needs mapping first (*Increment 3, prepared*: a port of the spike's
+   hunks failed), then 4 and 5. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
 
 **Increment 3, prepared (2026-12-22, evening).** Nothing in it waits on a ruling: the mechanism is point h's decision
@@ -5072,6 +5073,20 @@ waiting programs, its whole gate green.
      (`genbody.newlist.byvalue.read`). **Built** (`0.9.1439`, *Done in an eighteenth session*).
   3. *Decision 7's deep form by construction* (`deepConstArg`, `99894a88`): `derefTarget`'s arm deleted if every
      answer stays the same, and a cell for `Shared<const Bag<Shared<Pane>>>` as one type with its deep spelling.
+     **Ported as the spike's four hunks on `0.9.1440` (2026-12-22), it fails, and was reverted:** `deepConstArg` in
+     `concretizeGenericArgs` (after `dropConstArgs`) and `mangleTypeArg`, and `constNarrows` taking the source's form.
+     - *A handle's own body no longer checks.* `Shared<const Bag<Shared<Pane>>>`'s `copy(ref Shared<T, A>)` binds `T`
+       to the form `Bag<Shared<const Pane>>`, a third instance, neither the read-only one nor the plain: "implements
+       `Copyable`, but its `copy` takes `Shared<T, A>`", for `Weak` too, and nothing in `shared.kama` or `weak.kama`
+       infers a `Shared` or an `Optional` (`m2_ok_…` refused with 13 errors, `genbody.handle.shared`'s control refused).
+       A read-only form's record binds its marked `T` to `const X` and registers after its plain one; deep, it must bind
+       `const` of `X`'s form, and the plain twin it maps to is `Shared<Bag<Shared<Pane>>>`. Map that first.
+     - *Two holes open.* `form.param.rohandle` and `contract.form.param.rohandle`: through `Shared<const Hf<…>>` the
+       pointee is now the form, so `fire(T x)` takes a read-only handle and gives it to a consumer that writes. Decision
+       F judges what goes in by the plain form's parameters, but `rejectFormParams` runs on `viaDeref =
+       isReadOnlyHandle(mcls)`, the pointee, and the read-only step is now the handle itself (`readOnlyStepTo` asks it).
+     - What the generator and the point h probes answered (they ran first): the generator 389 chains changing the object
+       where 391 did, nothing opened; the probes the same but `m2`.
   4. *Decision 5: a `ref` may name a handle.* The refusal in `paramListC`, `xfail/ref_handle` and its
      `DIAGNOSTIC_LINES` row go; SPEC's two sentences say it one way; the `r5` probes become fixtures (`q03`, `q05`,
      `q06`, `q08`, `q14`, `q18`, under ASan, UBSan and leak checks) and `xfail`s (`q02`, `q09`, `q12`, `q20`, `q22`).
