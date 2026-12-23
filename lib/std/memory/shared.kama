@@ -25,10 +25,13 @@ extern fn UnsafePtr kama_head_place(UnsafePtr block, usize hsize, usize align);
 type value Ctrl { public usize strong; public usize weak; }
 
 // `std::ptr::relocate`, which this file cannot import: the triad is compiled into the prelude, ahead of std. `from[0]`
-// moved bitwise into `into`, the source left stale for the caller to free without dropping it.
-unsafe fn void moveOut<T>(UnsafePtr<T> from, out T into) {
+// moved bitwise into `into`, the source left stale for the caller to free without dropping it. It only reads `from`, so a
+// read-only handle's last release takes its value out too (KR-532: `Shared<const T>.intoInner()`). Read through the
+// read-only pointer, `from[0]` would be its read-only form; the bytes are moved, not copied, so they are read as a `T`.
+unsafe fn void moveOut<T>(UnsafePtr<const T> from, out T into) {
     UnsafePtr<T> d = addr(of: into);
-    d[0] = from[0];
+    UnsafePtr<T> s = cast<UnsafePtr<T>>(from);
+    d[0] = s[0];
 }
 
 // A reference-counted shared-ownership pointer (Rust's `Rc<T>`). `Copyable(bare: copy)`: a bare hand-off

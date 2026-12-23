@@ -94,6 +94,10 @@ struct ParamSig {
     // type checker gets a field that means exactly one thing. Empty => fall back to `className`,
     // which for every DECLARED parameter already IS the C type spelling (`paramSigsOf`).
     std::string kindCType;
+    // R5 (KR-532): the C this parameter has where the callee is compiled, when it differs from `className`. A handle's
+    // read-only form types `UnsafePtr<T>` as `X const*` and emits no C of its own: its members are the plain instance's
+    // functions, which take an `X*`. The argument is cast to that at the call. Empty everywhere else.
+    std::string cArgCast;
 };
 
 struct FuncSig {
@@ -4413,6 +4417,7 @@ private:
     static bool isRawPtrName(const SharedIdentifier& t);
     static bool typeHoldsParam(const SharedIdentifier& t, const std::string& p);   // holds a `p`, not behind a raw pointer
     static bool isConstRawPtrName(const SharedIdentifier& t);
+    bool boundToConst(const SharedIdentifier& t) const;   // a bare `T` bound, here, to a `const` argument (R5)
     // The same two questions of a RESOLVED C type, for the sites where the source spelling is gone.
     static bool isConstRawCType(const std::string& ct);   // `T const*` — a read-only raw pointer
     bool        isMutRawCType(const std::string& ct);     // `T*` and not a struct/view — a writable one

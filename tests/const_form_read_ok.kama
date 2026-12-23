@@ -1,0 +1,43 @@
+// KR-532's R5 for a handle's own template, what still builds through a read-only form: a read of `[]`, the pointer a
+// member hands back held as the read-only pointer it is, `Owned<const T>`'s `release()` the same and taken back through
+// an `unsafe` cast said out loud, and `Shared<const T>.intoInner()` on the last handle, whose value moves out by its bytes
+// (std's `moveOut` reads through the read-only pointer, the move's launder said in the helper). 1 + 1 + 4 + 7 = 13.
+import { std::collections::DynamicArray, std::memory::Owned, std::memory::Shared };
+@viewable type contract WindowedMut<W> for resource { fn W winMut(); }
+@handleFor(T) type view Win<T> {
+    UnsafePtr<T> data; isize len;
+    unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; }
+    public const fn isize length() { return this.len; }
+    public unsafe ref T operator[](isize i) {
+        if (i < 0 || i >= this.len) { panic(msg: "Win index out of bounds"); }
+        return this.data[i];
+    }
+    public unsafe fn UnsafePtr<T> raw() { return this.data; }
+}
+type resource Ints implements WindowedMut<Win<int32>> {
+    DynamicArray<int32> a;
+    public ctor empty() { this.a = DynamicArray.empty(); this.a.add(item: 1); }
+    public const fn int32 first() { return this.a[0]; }
+    public unsafe fn Win<int32> winMut() { return Win::<int32>.over(at: addr(of: this.a[0]), count: this.a.length()); }
+}
+type resource P3 { int32 o; public ctor make(int32 o) { this.o = o; } public const fn int32 rank() { return this.o; } }
+fn int32 look(Win<const int32> v) { return v[0]; }
+unsafe fn int32 peek(Win<const int32> v) { UnsafePtr<const int32> p = v.raw(); return p[0]; }
+unsafe fn int32 owned() {
+    Owned<const P3> o = new P3.make(o: 4);
+    UnsafePtr<const P3> p = o.release();
+    int32 r = p[0].rank();
+    Owned<P3> back = Owned.adopt(raw: cast<UnsafePtr<P3>>(p));
+    return r;
+}
+fn int32 last() {
+    Shared<const P3> s = new P3.make(o: 7);
+    return match (give s.intoInner()) { case Some(value: p): p.rank(); case None: 100; };
+}
+unsafe fn uint8 run() {
+    Ints b = Ints.empty();
+    int32 t = 0;
+    borrow b.winMut() as w { t = look(v: w) + peek(v: w); }
+    return cast<uint8>(t + owned() + last());
+}
+fn uint8 main() { return run(); }

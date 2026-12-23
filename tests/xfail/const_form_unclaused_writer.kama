@@ -1,0 +1,19 @@
+// KR-532's R5 for a handle's own template: a parameter that may be `const` promises no write, so a member that writes
+// through its pointer says when it exists (`when [T: nonconst]`, decision 3). Each member of the template is checked as
+// its read-only form is, and `put` below, which writes and says nothing, is refused in its own body. On the head before
+// R5 was built for a handle's template, it was callable through `Win<const int32>` and wrote the element (6).
+import { std::collections::DynamicArray };
+@viewable type contract WindowedMut<W> for resource { fn W winMut(); }
+@handleFor(T) type view Win<T> {
+    UnsafePtr<T> data; isize len;
+    unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; }
+    public unsafe fn void put(isize i, T v) when [T: Copyable<T>] { this.data[i] = v; }   // -> REJECT
+}
+type resource Ints implements WindowedMut<Win<int32>> {
+    DynamicArray<int32> a;
+    public ctor empty() { this.a = DynamicArray.empty(); this.a.add(item: 1); }
+    public const fn int32 first() { return this.a[0]; }
+    public unsafe fn Win<int32> winMut() { return Win::<int32>.over(at: addr(of: this.a[0]), count: this.a.length()); }
+}
+fn void poke(Win<const int32> v) { v.put(i: 0, v: 6); }
+fn uint8 main() { Ints b = Ints.empty(); borrow b.winMut() as w { poke(v: w); } return cast<uint8>(b.first()); }

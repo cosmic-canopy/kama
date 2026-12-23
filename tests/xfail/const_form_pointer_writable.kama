@@ -1,0 +1,34 @@
+// KR-532's R5 for a handle's own template: `UnsafePtr<T>` in its read-only form is a pointer as writable as `T`. What a
+// member hands back as `UnsafePtr<T>` is a read-only pointer there, a program's own window's and std's `Owned<const T>`'s
+// `release()` alike. On the head before R5 was built for a handle's template, both built with no cast and wrote the
+// object held read-only (the window's element 8, the `Owned`'s value 9).
+import { std::collections::DynamicArray, std::memory::Owned };
+@viewable type contract WindowedMut<W> for resource { fn W winMut(); }
+@handleFor(T) type view Win<T> {
+    UnsafePtr<T> data; isize len;
+    unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; }
+    public const fn isize length() { return this.len; }
+    public unsafe ref T operator[](isize i) {
+        if (i < 0 || i >= this.len) { panic(msg: "Win index out of bounds"); }
+        return this.data[i];
+    }
+    public unsafe fn UnsafePtr<T> raw() { return this.data; }
+}
+type resource Ints implements WindowedMut<Win<int32>> {
+    DynamicArray<int32> a;
+    public ctor empty() { this.a = DynamicArray.empty(); this.a.add(item: 1); }
+    public const fn int32 first() { return this.a[0]; }
+    public unsafe fn Win<int32> winMut() { return Win::<int32>.over(at: addr(of: this.a[0]), count: this.a.length()); }
+}
+type resource P3 { int32 o; public ctor make() { this.o = 4; } public const fn int32 rank() { return this.o; } public fn void set(int32 v) { this.o = v; } }
+unsafe fn void poke(Win<const int32> v) { UnsafePtr<int32> p = v.raw(); p[0] = 8; }   // -> REJECT
+unsafe fn int32 take() {
+    Owned<const P3> o = new P3.make();
+    UnsafePtr<P3> p = o.release();   // -> REJECT
+    p[0].set(v: 9);
+    int32 r = p[0].rank();
+    Owned<P3> back = Owned.adopt(raw: p);
+    return r;
+}
+unsafe fn uint8 run() { Ints b = Ints.empty(); borrow b.winMut() as w { poke(v: w); } return cast<uint8>(b.first() + take()); }
+fn uint8 main() { return run(); }

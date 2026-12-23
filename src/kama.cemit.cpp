@@ -5711,7 +5711,9 @@ std::string CEmitter::cTypeSpelled(SharedIdentifier type)
     if (type->value && isRawPtrName(*type->value)) {
         recordBuiltinRef(*type->value, type.get());
         const std::string base = type->genericArg ? cType(type->genericArg) : std::string("void");
-        return isConstRawPtrName(type) ? base + " const*" : base + "*";
+        // R5 (KR-532): in a handle's read-only form a bare `T` is bound to `const X`, and `UnsafePtr<T>` is then the
+        // read-only pointer, as `UnsafePtr<const T>` spelled is. The by-value arm above would drop the `const`.
+        return isConstRawPtrName(type) || boundToConst(type->genericArg) ? base + " const*" : base + "*";
     }
 
     // `InlineArray<T,N>` spells `instanceName("InlineArray", {T, N})`, and `Simd`, `Mask` and `InlineStorage` the
@@ -17527,6 +17529,16 @@ std::vector<ParamSig> CEmitter::paramSigsOf(SharedParameterList params)
             // Store the C type spelling; whether it's a class is checked at the
             // call site (paramSigsOf may run before the class table is built).
             ps.className = p->type ? cType(p->type) : "";
+            // R5 (KR-532): under a handle's read-only form a parameter is typed as the form substitutes it, so the
+            // form's own body can hand its read-only pointer to its own constructor. The form emits no C: it calls the
+            // plain instance's function, compiled under the plain binding, and the argument is cast to that C.
+            if (p->type && std::any_of(_typeSubst.begin(), _typeSubst.end(), [](const std::pair<const std::string, SharedIdentifier>& b) { return isConstTypeArg(b.second); })) {
+                std::map<std::string, SharedIdentifier> saved = _typeSubst;
+                for (auto& b : _typeSubst) if (isConstTypeArg(b.second)) b.second = plainTypeOf(b.second);
+                const std::string c = cType(p->type);
+                _typeSubst = std::move(saved);
+                if (c != ps.className) ps.cArgCast = c;
+            }
             out.push_back(ps);
         }
     }
@@ -23287,6 +23299,8 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
         if (kv.second.node) kv.second.params = paramSigsOf(kv.second.node->params);
         else if (kv.second.isOperator && kv.second.opDecl)   // an operator has no `node`
             kv.second.params = paramSigsOf(operatorParamList(kv.second.opDecl->operatorDeclarator.get()));
+        // R5 (KR-532): a place of `T` in a handle's read-only form is as writable as `T` is (`Win<const X>`'s `[]`).
+        if (kv.second.isPlaceReturn && boundToConst(kv.second.returnType)) kv.second.isConstPlace = true;
     }
     // Resolve the `implements` list under THIS instance's subst (linkBases skips generic instances).
     if (ci.baseTypesDecl() && ci.baseTypesDecl()->interfaces) {
@@ -41976,7 +41990,8 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
     } else {
         // plain value copy (primitive / value / collection borrow); `give` on a value is just that
         // copy — and a `View<X>` meeting a `ConstView<X>` parameter narrows here.
-        s += narrowViewValue(p.className, argExpr, val, srcLine);
+        const std::string v = narrowViewValue(p.className, argExpr, val, srcLine);
+        s += p.cArgCast.empty() ? v : "((" + p.cArgCast + ")(" + v + "))";   // a read-only form's parameter (R5)
     }
     return s;
 }
@@ -43118,7 +43133,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         }
         if (sequence[pi]) {   // evaluated HERE, before any argument written after it — see argIsConstant
             std::string t = "kama_seqarg" + std::to_string(_tempCounter++);
-            std::string ct = seqArgCType(p, isConstRawCType(p.className.empty() ? p.kindCType : p.className));
+            std::string ct = p.cArgCast.empty() ? seqArgCType(p, isConstRawCType(p.className.empty() ? p.kindCType : p.className))
+                                                : p.cArgCast;   // a read-only form's parameter, as its callee's C takes it (R5)
             if (ct.empty()) ct = "__auto_type";   // an untyped intrinsic slot, sequenced only to be held (a `string`)
             std::string decl = ct + " " + t + " = " + s + ";";
             s = t;
@@ -48812,6 +48828,16 @@ bool CEmitter::isRawPtrName(const SharedIdentifier& t)      { return t && t->val
 bool CEmitter::isConstRawPtrName(const SharedIdentifier& t)
 {
     return isRawPtrName(t) && isConstTypeArg(t->genericArg);
+}
+
+// R5 (KR-532): a bare type parameter bound, where it is asked, to a `const` argument. Only a parameter `@handleFor` marks
+// keeps one (dropConstArgs), so this is a handle's read-only form, whose `T` is as writable as its argument: a raw
+// pointer to it and a place of it are read-only.
+bool CEmitter::boundToConst(const SharedIdentifier& t) const
+{
+    if (!t || !t->value || t->genericArg || _typeSubst.empty()) return false;
+    auto s = _typeSubst.find(*t->value);
+    return s != _typeSubst.end() && isConstTypeArg(s->second);
 }
 
 bool CEmitter::isConstRawCType(const std::string& ct)

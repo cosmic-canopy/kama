@@ -1,0 +1,26 @@
+// KR-532's R5 for a handle's own template: a place of `T` in its read-only form is as writable as `T`. A program's own
+// window marked `@handleFor(T)` hands out `ref T` from `[]`, and through `Win<const int32>` that place is read-only. On the
+// head before R5 was built for a handle's template, both lines below built, in safe code, and wrote the caller's element
+// (`v[0] = 5` left 5, the `ref` argument 2): the form bound `T` plain wherever its declaration named it.
+import { std::collections::DynamicArray };
+@viewable type contract WindowedMut<W> for resource { fn W winMut(); }
+@handleFor(T) type view Win<T> {
+    UnsafePtr<T> data; isize len;
+    unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; }
+    public const fn isize length() { return this.len; }
+    public unsafe ref T operator[](isize i) {
+        if (i < 0 || i >= this.len) { panic(msg: "Win index out of bounds"); }
+        return this.data[i];
+    }
+    public unsafe fn UnsafePtr<T> raw() { return this.data; }
+}
+type resource Ints implements WindowedMut<Win<int32>> {
+    DynamicArray<int32> a;
+    public ctor empty() { this.a = DynamicArray.empty(); this.a.add(item: 1); }
+    public const fn int32 first() { return this.a[0]; }
+    public unsafe fn Win<int32> winMut() { return Win::<int32>.over(at: addr(of: this.a[0]), count: this.a.length()); }
+}
+fn void bump(ref int32 x) { x = x + 1; }
+fn void poke(Win<const int32> v) { v[0] = 5; }   // -> REJECT
+fn void pokeRef(Win<const int32> v) { bump(x: ref v[0]); }   // -> REJECT
+fn uint8 main() { Ints b = Ints.empty(); borrow b.winMut() as w { poke(v: w); pokeRef(v: w); } return cast<uint8>(b.first()); }

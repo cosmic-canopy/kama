@@ -7172,6 +7172,13 @@ nonconst]` on a member or a conformance holds unless what that parameter names i
 `derefMut()` (*Immutable sharing*). The gate asks only of a marked parameter, `@handleFor` names one of the type's own, <!-- xfail: nonconst_unmarked, handle_for_misuse -->
 and `nonconst`, like a kind word, names no type.
 
+**A marked type's members are checked as its read-only form reads them.** Through `const T`, what a member's
+signature names by `T` is as writable as `T`: a `ref T` is a read-only place and an `UnsafePtr<T>` a read-only
+pointer, in what the member hands back and in what it takes. So a program's own `@handleFor(T) type view Win<T>`
+hands out a read-only place from `[]` through `Win<const int32>`, and `Owned<const T>`'s `release()` a read-only <!-- xfail: const_form_place_written, const_form_pointer_writable --> <!-- test: const_form_read_ok -->
+pointer. A member that writes through what its marked parameter names and says nothing is refused in its own body: <!-- xfail: const_form_unclaused_writer -->
+`when [T: nonconst]` is how it says so.
+
 **A kind word names no type.** `value`, `resource`, `view`, `contract`, `adapter` and `intrinsic` say what a type
 is, so none of them names a type or a type parameter: `type value value { … }` and `type contract resource for
 value { }` built through `0.9.687`, and would make `[T: value]` mean two things. As a field, binding or parameter
