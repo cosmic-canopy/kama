@@ -4959,8 +4959,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increments 1 and 2 (`0.9.1421` to
 `0.9.1436`), the fix for a derived type's writes to its base's `const` field (`0.9.1437`), and increment 3's
-commits 1 and 2, option (a) and point h's two walks, and point h down a `Deref` chain (`0.9.1438` to `0.9.1440`). The last full gate ran at increment 2's head on 2026-12-22, green: native 4,259, the sanitizers 4,260,
-wasm 4,111, and 138 guards, with none failing (2 h 00 min; `check-treesitter` parsed 4,761 files). macOS and Windows
+commits 1 and 2, option (a) and point h's two walks, and point h down a `Deref` chain (`0.9.1438` to `0.9.1440`). The last full gate ran at `0.9.1440` on 2026-12-22, green: native 4,322, the sanitizers 4,323,
+wasm 4,174, and 138 guards, with none failing (1 h 44 min; `check-treesitter` parsed 4,826 files). macOS and Windows
 were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -4973,11 +4973,6 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    5 min 19 s at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
-
-**A whole gate left running for the next session (2026-12-22, 22:13):** `./dev matrix` at `0.9.1440` (`d9f92c75`) in
-the detached worktree `../kama-gate`, tree-sitter's `node_modules` copied in and emsdk sourced, under `systemd-run
---user` (unit `kama-gate-1295`), its log `.scratch/gate-0.9.1440.log` on this box, ending `GATE-EXIT <n>`. Read it
-first, record its answer here, and remove the worktree.
 
 **Nothing in the order waits on the maintainer.** Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
