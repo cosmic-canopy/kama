@@ -2709,8 +2709,7 @@ typedef struct kama_de_graph {
     // KR-558: the first failure as the `Owned<Error>` a read built for it, returned whole at the boundary — a nested
     // value's own error, an enum's unknown case — or, once a field names it, the walker's (`code`, `at`) boxed. NULL for
     // none. Owned by the graph, so the emitted C that reports it or drops it (a failed read's boundary, a recovered panic).
-    void*         err_obj;
-    const void*   err_vtbl;
+    struct { void* kama_obj; const void* kama_vtbl; } err;   // an `Owned<Error>`, as its two words
     // KR-526: what a FAILED read settles, and nothing a read that succeeds touches or allocates.
     int           settling;   // 1 while kama_de_graph_settle collects the edges pass 2 wired
     int           blind;      // 1 in a recovered panic's drop: an edge that holds a node is judged without looking
@@ -2723,7 +2722,7 @@ typedef struct kama_de_graph {
 
 static inline void kama_de_graph_init(kama_de_graph* g) {
     kama_gmap_init(&g->byid); g->boxes = NULL; g->order = NULL; g->kama_len = 0; g->kama_cap = 0;
-    g->failed = 0; g->code = 0; g->at = kama_string_lit("", 0); g->err_obj = NULL; g->err_vtbl = NULL;
+    g->failed = 0; g->code = 0; g->at = kama_string_lit("", 0); g->err.kama_obj = NULL; g->err.kama_vtbl = NULL;
     g->settling = 0; g->blind = 0; g->cur = 0; kama_gmap_init(&g->byctrl); g->esrc = NULL; g->edst = NULL; g->elen = 0; g->ecap = 0;
 }
 // The FIRST failure is the one a read reports: what follows it is fallout (pass 2 wires what pass 1 never read, and finds

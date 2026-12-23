@@ -53980,16 +53980,16 @@ void CEmitter::emitGraphUnreadHelpers()
                                + preludeConst("DeErrorKind", "Malformed") + ")";
     *_out << "static inline void __kama_graph_keep(struct kama_de_graph* g, kama__Deserializer r, " << oe << " e)\n{\n";
     indent(1); *_out << "if (g->failed) { " << oeDtor << "(&e); return; }\n";
-    indent(1); *_out << "g->failed = 1; g->code = " << failKind << "; g->err_obj = e.kama_obj; g->err_vtbl = e.kama_vtbl;\n";
+    indent(1); *_out << "g->failed = 1; g->code = " << failKind << "; g->err.kama_obj = e.kama_obj; g->err.kama_vtbl = e.kama_vtbl;\n";
     *_out << "}\n\n";
     // The failure one field further out. The error leaves the graph for the call, which takes it.
     *_out << "static inline void __kama_graph_inField(struct kama_de_graph* g, kama_string step)\n{\n";
     indent(1); *_out << oe << " e;\n";
-    indent(1); *_out << "if (g->err_obj) { e = (" << oe << "){ .kama_obj = g->err_obj, .kama_vtbl = g->err_vtbl }; g->err_obj = 0; g->err_vtbl = 0; }\n";
+    indent(1); *_out << "if (g->err.kama_obj) { e = (" << oe << "){ .kama_obj = g->err.kama_obj, .kama_vtbl = g->err.kama_vtbl }; g->err.kama_obj = 0; g->err.kama_vtbl = 0; }\n";
     indent(1); *_out << "else { kama_string a = g->at; g->at = kama_string_lit(\"\", 0); e = "
                      << deErrorBox("(kama__DeErrorKind)g->code", "a") << "; }\n";
     indent(1); *_out << "e = " << _classes[preludeName("DeError")].methods["inField"].cName << "(e, step);\n";
-    indent(1); *_out << "g->err_obj = e.kama_obj; g->err_vtbl = e.kama_vtbl;\n";
+    indent(1); *_out << "g->err.kama_obj = e.kama_obj; g->err.kama_vtbl = e.kama_vtbl;\n";
     *_out << "}\n\n";
     // One field's read is over: `was`, whether anything had failed before it. A failure it made, the reader's own included,
     // happened in this field.
@@ -54001,7 +54001,7 @@ void CEmitter::emitGraphUnreadHelpers()
     // A failure the boundary does not report, or one a recovered panic leaves behind.
     *_out << "static inline void __kama_graph_dropFailure(struct kama_de_graph* g)\n{\n";
     indent(1); *_out << "kama_string__kama_dtor(&g->at); g->at = kama_string_lit(\"\", 0);\n";
-    indent(1); *_out << "if (g->err_obj) { " << oe << " e = { .kama_obj = g->err_obj, .kama_vtbl = g->err_vtbl }; g->err_obj = 0; g->err_vtbl = 0; "
+    indent(1); *_out << "if (g->err.kama_obj) { " << oe << " e = { .kama_obj = g->err.kama_obj, .kama_vtbl = g->err.kama_vtbl }; g->err.kama_obj = 0; g->err.kama_vtbl = 0; "
                      << oeDtor << "(&e); }\n";
     *_out << "}\n\n";
     // The block alone, back to where readShell drew it, once nothing holds it; then the box. Through kama_ctrl.h's seam,
@@ -55663,8 +55663,8 @@ void CEmitter::emitGraphFailureReturn(const std::string& resC, const std::string
     const std::string clear = _usesOnPanic ? "kama__fe[4] = 0; " : "";   // the error takes what the graph held
     indent(2); *_out << "if (" << cond << ") {\n";
     indent(3); *_out << "r.kama_vtbl->k_failWith(r.kama_obj, (kama__DeErrorKind)__g.code);\n";
-    indent(3); *_out << clear << "if (__g.err_obj) { kama_string__kama_dtor(&__g.at); return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err")
-                     << ", .kama_u.k_Err = { .k_error = (" << oe << "){ .kama_obj = __g.err_obj, .kama_vtbl = __g.err_vtbl } } }; }\n";
+    indent(3); *_out << clear << "if (__g.err.kama_obj) { kama_string__kama_dtor(&__g.at); return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err")
+                     << ", .kama_u.k_Err = { .k_error = (" << oe << "){ .kama_obj = __g.err.kama_obj, .kama_vtbl = __g.err.kama_vtbl } } }; }\n";
     std::string gbox = deErrorBox("(kama__DeErrorKind)__g.code", "__g.at");   // the walker's own, not the reader's first
     indent(3); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << gbox << " } };\n";
     indent(2); *_out << "}\n";
