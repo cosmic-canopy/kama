@@ -1322,6 +1322,7 @@ this_access
   : THIS
   ;
 base_access
+    /* `base.f` is a member of `this` seen as its base, so the rules that judge `this.f` judge it (KR-647) */
   : BASE DOT IDENTIFIER
   | BASE LEFT_BRACKET expression_list RIGHT_BRACKET
   ;
