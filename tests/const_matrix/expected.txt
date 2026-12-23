@@ -53,6 +53,7 @@ pointh.copy.list refused right: option (a) as ruled (`y1`): a copy of a list of 
 
 genbody.newlist.read refused right: point h as ruled (Javari's `romaybe`): the body borrows each element `const ref` and copies it on into the `T` list it hands back, which a caller holding the bag writable may not have back writable; taken by value (`genbody.newlist.byvalue.read`), it is accepted
 form.param.declared refused right: point b as amended (2026-12-16) and F: under a `const` path a form is one type with the plain type it is the form of, so a `const ref Bag<Shared<const Leaf>>` may hold a bag built over writable handles (`form.param.formref`), and what goes in takes the writable form; held `ref`, the bag built over read-only handles takes one
+genbody.visitor.borrowed refused right: decision 7's second part, through a type parameter the two forms are never one type: through a `const ref` bag `each` is its read-only form's, whose `Visitor<T>` is a `Visitor<Shared<const Leaf>>`, and a contract over writable handles is another contract; spelled over read-only handles the visitor is accepted (`ref_handle_visitor_const`)
 
 # ==== no control
 # R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the
@@ -66,6 +67,7 @@ contract.handle.direct none R4: the implementation `const fn Shared<Leaf> get() 
 contract.handle.constlocal none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused
 contract.handle.thisfield none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused
 contract.handle.owned none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused
+contract.handle.constref none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused
 # a call through a `Shared` that a call handed back is refused until the object is named
 chain.derefmut none a call through a `Shared` that a call handed back is refused until the object is named
 constrefret.sh.derefMut none a call through a `Shared` that a call handed back is refused until the object is named
@@ -114,35 +116,9 @@ view-narrowed.arr.give none a `give` out of a field or an element is refused wit
 view-narrowed.sh.give none a `give` out of a field or an element is refused with or without `const`
 view-narrowed.ow.give none a `give` out of a field or an element is refused with or without `const`
 view-narrowed.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
-# a `ref` parameter may not name a smart pointer
-sink.return.lentvalue.generic.sh none a `ref` parameter may not name a smart pointer
-genbody.handle.constref none a `ref` parameter may not name a smart pointer; once one may, what a generic's `const fn` hands back through a `const ref` handle must be read-only (on the spike it was not, 2026-12-19)
-contract.handle.constref none a `ref` parameter may not name a smart pointer; once one may, what a contract's `const fn` hands back through a `const ref` handle must be read-only (on the spike it was not, 2026-12-19)
-genbody.ctor.borrowed none a `ref` parameter may not name a smart pointer
-genbody.visitor.borrowed none a `ref` parameter may not name a smart pointer
-genbody.visitor.writes none a `ref` parameter may not name a smart pointer
-constref.sh.assign none a `ref` parameter may not name a smart pointer
-constref.sh.mutcall none a `ref` parameter may not name a smart pointer
-constref.sh.copylocal none a `ref` parameter may not name a smart pointer
-constref.sh.copyexpl none a `ref` parameter may not name a smart pointer
-constref.sh.give none a `ref` parameter may not name a smart pointer
-constref.sh.arg none a `ref` parameter may not name a smart pointer
-constref.sh.argcopy none a `ref` parameter may not name a smart pointer
-constref.sh.derefMut none a `ref` parameter may not name a smart pointer
-constref.sh.downgrade none a `ref` parameter may not name a smart pointer
-constref.sh.downgraderead none a `ref` parameter may not name a smart pointer
-constref.sh.storeelem none a `ref` parameter may not name a smart pointer
-constref.sh.constcopy none a `ref` parameter may not name a smart pointer
-constref.sh.read none a `ref` parameter may not name a smart pointer
-constref.sh.wrap none a `ref` parameter may not name a smart pointer
-constref.sh.filled none a `ref` parameter may not name a smart pointer
-constref.ow.assign none a `ref` parameter may not name a smart pointer
-constref.ow.mutcall none a `ref` parameter may not name a smart pointer
-constref.ow.give none a `ref` parameter may not name a smart pointer
-constref.ow.derefMut none a `ref` parameter may not name a smart pointer
-constref.ow.read none a `ref` parameter may not name a smart pointer
-constref.shi.copyread none a `ref` parameter may not name a smart pointer
-constref.shi.read none a `ref` parameter may not name a smart pointer
+# a `give` out of a place lent `ref` is refused, with or without the `const`: it would leave the lender holding a moved-from handle
+constref.sh.give none a `give` out of a place lent `ref` is refused: `replace(place: …, with: …)` hands it out
+constref.ow.give none a `give` out of a place lent `ref` is refused: `replace(place: …, with: …)` hands it out
 # a `foreach (ref …)` over a place with no home of its own is refused with or without `const`
 constrefret.arr.foreachref none a `foreach (ref …)` over a place with no home of its own is refused with or without `const`
 hop-elem.arr.foreachref none a `foreach (ref …)` over a place with no home of its own is refused with or without `const`

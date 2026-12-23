@@ -4912,8 +4912,44 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     - The corpus C is byte-identical over the 1,564 fixtures both builds share, except the respelled one.
     - The twelve packages answer byte for byte the same.
     - The matrix has 1,277 cells. The native suite passed 4,325, none failing.
-- **Seen, not filed, not about `const`:** a `kama transpile -o d/x.c` that fails leaves `x.gen.h` and `x__u*.c.tmp`
-  in `d`.
+- **Increment 3's commit 4, decision 5: a `ref` may name a handle (`0.9.1442`).** The refusal in `paramListC` is gone,
+  and with it the parameter that existed only for its exemption (`ownerCType`, for `ref This` on a handle's own
+  member). SPEC's three sentences say it one way.
+  - *The `r5` probes.* Thirteen build and answer as on the spike, each clean under the address, undefined-behaviour
+    and leak sanitizers: `q03` 2, `q04` 7, `q05` 7, `q06` 1, `q07` 3, `q08` 7, `q10` 2, `q11` 9, `q14` 2, `q15` 2,
+    `q16` 1, `q17` 1 and `q18` 1. Every `bad` one is refused by its own rule: `const`, or two overlapping `ref`s.
+  - *`q01` is refused at its visitor.* Through a `const ref` herd, `each` takes the read-only form's
+    `Visitor<Shared<const Pane>>`, and a visitor over writable handles is another contract (decision 7's second part).
+    Spelled over read-only handles it builds (`q18`). Listed `right:` (`genbody.visitor.borrowed`).
+  - *The matrix.* The 24 cells whose controls the refusal kept from compiling now test something, and each answers
+    right: 865 writes refused where 847 were, 306 reads accepted where 300 were, 72 with no control where 97 were.
+    `constref.*.give`'s controls are refused for their own reason (nothing is moved out of a place lent `ref`), and
+    `contract.handle.constref`'s by R4.
+  - *The generator.* 16 chains open, all `ptr.*.constref.*`: a raw pointer inside a handle's object, reached through
+    the handle lent `const ref`. On `0.9.1440` the same chains were already open through a `const` local, a `const`
+    by-value parameter and a read-only handle. That is KR-543's general half (step 5), which `holes.txt` explains under
+    its `ptr.*` line, and through `const ref` only the refusal stopped them. 407 chains change the object where 391
+    did, 364 minimal where 348.
+  - *`spawn`.* A child lent the handle itself (`ref s`) is refused as one lent the object behind it is. The comment
+    that leaned on the refusal now says so (`xfail/spawn_ref_handle_itself`).
+  - **Tests:**
+    - Fixtures from `q03`, `q05`, `q06`, `q08`, `q14` and `q18`: `ref_handle_write`, `ref_handle_std_swap`,
+      `ref_handle_order_owned`, `ref_handle_generic_put`, `ref_handle_kept`, `ref_handle_visitor_const`.
+    - `xfail`s from `q02`, `q09`, `q12`, `q20` and `q22`: `ref_handle_visitor_writes`,
+      `ref_handle_constref_copy_written`, `ref_handle_alias`, `ref_handle_object_and_handle`,
+      `ref_handle_field_and_holder`.
+    - `xfail/spawn_ref_handle_itself`.
+    - `xfail/ref_handle` and its `DIAGNOSTIC_LINES` row are gone.
+  - **Measured against commit 3:**
+    - `kama check` over every fixture answers the same but the new ones and the removed one.
+    - The point h probes answer the same but six the refusal used to answer first. Each is now refused by its own
+      rule, and `g5` (a read through a `const ref` contract handle) builds.
+    - The corpus C is byte-identical over 1,566 fixtures.
+    - The twelve packages answer the same.
+    - The native suite passed 4,336, none failing.
+- **Seen, not filed, not about `const`:**
+  - A `kama transpile -o d/x.c` that fails leaves `x.gen.h` and `x__u*.c.tmp` in `d`.
+  - A `give` out of a `ref` parameter is refused as "out of a field/element".
 
 **Done in an eighteenth session (2026-12-22, late).**
 - **A derived type's writes to its base's `const` field: claimed, pushed alone (`2cf9086d`) and fixed (`0.9.1437`).**
@@ -5014,8 +5050,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increments 1 and 2 (`0.9.1421` to
 `0.9.1436`), the fix for a derived type's writes to its base's `const` field (`0.9.1437`), and increment 3's
-commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, and commit 3, decision 7's deep form
-(`0.9.1438` to `0.9.1441`). The last full gate ran at `0.9.1440` on 2026-12-22, green: native 4,322, the sanitizers 4,323,
+commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, commit 3, decision 7's deep form,
+and commit 4, decision 5 (`0.9.1438` to `0.9.1442`). The last full gate ran at `0.9.1440` on 2026-12-22, green: native 4,322, the sanitizers 4,323,
 wasm 4,174, and 138 guards, with none failing (1 h 44 min; `check-treesitter` parsed 4,826 files). macOS and Windows
 were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
@@ -5040,8 +5076,8 @@ with step 2, KR-543's first half with step 1).
 immutable-replacement rule (`0.9.1428`) and the read-only handle with decisions A, B and D (`0.9.1429`); *depth is the
 type* on 2026-12-21 and 22 (`0.9.1431` to `0.9.1436`, *Done in a thirteenth* to *sixteenth session*), with the two
 waiting programs, its whole gate green.
-1. Increment 3, *generic bodies*: commits 1 to 3 **built** (`0.9.1438`, `0.9.1439`, `0.9.1441`), and point h down a
-   `Deref` chain (`0.9.1440`). Next are commits 4 and 5 (*Increment 3, prepared*). It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
+1. Increment 3, *generic bodies*: commits 1 to 4 **built** (`0.9.1438`, `0.9.1439`, `0.9.1441`, `0.9.1442`), and
+   point h down a `Deref` chain (`0.9.1440`). Next is commit 5, which closes the increment (*Increment 3, prepared*). It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
 
 **Increment 3, prepared (2026-12-22, evening).** Nothing in it waits on a ruling: the mechanism is point h's decision
@@ -5147,7 +5183,8 @@ waiting programs, its whole gate green.
   4. *Decision 5: a `ref` may name a handle.* The refusal in `paramListC`, `xfail/ref_handle` and its
      `DIAGNOSTIC_LINES` row go; SPEC's two sentences say it one way; the `r5` probes become fixtures (`q03`, `q05`,
      `q06`, `q08`, `q14`, `q18`, under ASan, UBSan and leak checks) and `xfail`s (`q02`, `q09`, `q12`, `q20`, `q22`).
-     After commit 2: alone it opens 66 chains.
+     After commit 2: alone it opens 66 chains. **Built** (`0.9.1442`, *Done in a nineteenth session*): after commit 3 it
+     opens 16, every one KR-543's general half spelled through `const ref`.
   5. *Close the increment:* the whole gate under `systemd-run --user`, the generator at 3 moves, `kama check` CPU, the
      packages; the record, and the memory note.
 

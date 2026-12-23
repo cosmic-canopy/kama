@@ -2346,10 +2346,12 @@ which changes what may be *dereferenced*, not what may be null. An unresolved or
 alone, since a C typedef for a pointer is a legitimate `null` target. A `Weak<T>`'s liveness is obtained through `tryUpgrade() -> Optional<Shared<T>>`,
 whose result forces you to handle the dead case.
 
-Passing a smart pointer: **borrow** it by passing `ref T` — the borrow names the *object* (`ref T`,
-storage-agnostic; a `ref` may not name the smart pointer itself), which auto-derefs to the held object; or <!-- xfail: ref_handle -->
-**transfer by value**, where the callee owns the argument and drops it at function end (`Owned` moves in,
-`Shared` retains). The pointee is a **`value`/`resource`** or a **contract** — `Owned`/`Shared`/`Weak<Shape>`
+Passing a smart pointer: **borrow the object** by passing `ref T` (storage-agnostic: the callee sees the object, not
+what holds it), which auto-derefs to the held object; **borrow the handle** itself (`ref Shared<T>`), which the callee <!-- test: ref_handle_write, ref_handle_kept, ref_handle_generic_put -->
+may write through, reseat or copy, as any `ref` place; or **transfer by value**, where the callee owns the argument
+and drops it at function end (`Owned` moves in, `Shared` retains). A handle lent `ref` beside its object or its <!-- xfail: ref_handle_alias, ref_handle_object_and_handle, ref_handle_field_and_holder -->
+holder overlaps them, and is refused as two overlapping `ref`s are; lent `const ref`, it is read-only, as any handle <!-- xfail: ref_handle_constref_copy_written, ref_handle_visitor_writes -->
+read through a `const` place. The pointee is a **`value`/`resource`** or a **contract** — `Owned`/`Shared`/`Weak<Shape>`
 own a concrete implementer behind a fat handle and dispatch polymorphically (see Contracts below). A smart
 pointer works as a *field*, *return*, and a **collection element** — `DynamicArray<Shared<Shape>>` stores and drops
 each handle in RAII order and dispatches polymorphically through it. See **Generics** below.
@@ -2799,8 +2801,8 @@ expression is its operator's result, which need not be either operand's type: wh
 `same(v: a * b)` is `same<B>`. <!-- test: generic_nested_inference, infer_this_field, operator_result_generic_infer -->
 A `match` payload binding infers as its payload's type, in a generic body too, where `case One(x: y): weight(x: y)` <!-- test: generic_payload_infer -->
 over a `Box<T>` subject is `weight<T>`: a generic recursion over a split's halves needs no turbofish.
-One limit worth knowing: a `ref` parameter may not name a smart pointer, so a contract instantiated at <!-- xfail: ref_handle -->
-`Owned<T>` — e.g. `Order<Owned<T>>` — is not expressible; sort or compare the resources themselves.
+A contract or generic over a handle borrows it as it borrows any type: `Order<Owned<T>>` sorts a list of `Owned`s, <!-- test: ref_handle_order_owned, ref_handle_std_swap -->
+and std's `swap<T>(ref T a, ref T b)` swaps two `Shared`s.
 Methods + operators (one `operator*` per type: matrices/quaternions **compose**, vector transform / rotate
 are named methods — no overloading). Matrices are **column-major** with the **column-vector** convention
 (`result = M * v`, GPU/WebGPU-native); `perspective`/`orthographic`/`lookAt` target **WebGPU 0..1 depth**,
@@ -2900,8 +2902,7 @@ closure would add is syntax only — the handler type, its ctor and the conforma
 borrowed captures, which no lifetime tracking means kama would not have in either spelling. It is sized and
 not scheduled (ROADMAP_DETAIL §2).
 
-Because a `ref` parameter may not name a smart pointer, `Order<Owned<T>>` is not instantiable: sort a <!-- xfail: ref_handle -->
-container of the resources themselves. Searching splits what Rust folds into `Result<usize, usize>` —
+Searching splits what Rust folds into `Result<usize, usize>` —
 kama's `Result<T, E>` constrains `E` to `Error`, so `binarySearch` returns `Optional<int32>` (the **first**
 index of an equal run) and `lowerBound` returns the total insertion point.
 

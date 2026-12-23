@@ -4831,13 +4831,11 @@ private:
     // Declarations / top level
     bool paramByRef(FunctionParameterNode* p);
     bool paramIsOut(FunctionParameterNode* p);   // `out` — the write-only half of the by-pointer pair
-    // `ownerCType` names the enclosing type when emitting a class member, so a `ref This`
-    // SELF-borrow can be told apart from borrowing someone else's smart-pointer handle.
     // `selfByValue` is the target's `ClassInfo::isScalarRecv` — a PRIMITIVE conformance takes `this` as the
     // scalar itself (`int32_t self`), not a pointer. It is passed in rather than derived from `selfType`
     // because the conformance registry is keyed by the KAMA type name while `selfType` is the C one.
-    std::string paramListC(SharedParameterList params, const char* selfType,
-                           const char* ownerCType = nullptr, bool selfByValue = false, bool trackCaller = false);
+    std::string paramListC(SharedParameterList params, const char* selfType, bool selfByValue = false,
+                           bool trackCaller = false);
     // `nameOverride`: emit under a supplied mangled name instead of the declared one
     // (used for generic instantiations, whose C name carries the concrete type args).
     void emitFunctionPrototype(FunctionDeclarationNode* fn, const std::string* nameOverride = nullptr);

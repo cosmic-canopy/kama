@@ -1,0 +1,15 @@
+// A `ref` may name a handle (KR-532's decision 5), and a child lent the handle itself is refused as one lent the object
+// behind it is (spawn_ref_shared_handle): another handle can name the same object, and the child could copy or reseat it
+// while its parent does. Must fail to compile.
+import { std::concurrent::Fiber, std::memory::Shared };
+type resource Core {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void work() { this.n = this.n + 1; }
+}
+fn void keep(ref Shared<Core> h) { Shared<Core> k = copy h; k.work(); }
+fn uint8 main() {
+    Shared<Core> s = new Core.make(n: 40);
+    scope { spawn fiber keep(h: ref s); }
+    return 0;
+}

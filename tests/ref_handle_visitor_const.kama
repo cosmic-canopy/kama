@@ -1,0 +1,30 @@
+// KR-532's decision 5: a `ref` may name a handle, so a consumer that borrows each element read-only is implemented for
+// one by spelling it. Through a `const ref` herd the elements are read-only handles, and so is what the visitor takes
+// (`Visitor<Shared<const Pane>>`); it answers 1.
+import { std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Visitor<T> for resource { fn void visit(const ref T x); }
+type resource Counter implements Visitor<Shared<const Pane>> {
+    int32 seen;
+    public ctor make() { this.seen = 0; }
+    public fn void visit(const ref Shared<const Pane> x) { this.seen = this.seen + x.rank(); }
+}
+type resource Herd<T: Copyable<T>> {
+    DynamicArray<T> items;
+    public ctor make() { this.items = DynamicArray.empty(); }
+    public fn void add(T x) { this.items.add(item: x); }
+    public const fn void each(Visitor<T> v) { foreach (const ref T x in this.items) { v.visit(x: x); } }
+}
+fn void look(const ref Herd<Shared<Pane>> h) { Counter c = Counter.make(); h.each(v: c); }
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Herd<Shared<Pane>> h = Herd::<Shared<Pane>>.make();
+    h.add(x: copy p);
+    look(h: h);
+    return cast<uint8>(p.rank());
+}

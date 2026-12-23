@@ -1,0 +1,11 @@
+// KR-532's decision 5 keeps `const` deep: a handle borrowed `const ref` is copied as what it is read as, a read-only
+// handle, and is not written through the copy.
+import { std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+fn void sneak(const ref Shared<Pane> h) { Shared<Pane> k = copy h; k.raise(); }
+fn uint8 main() { Shared<Pane> p = new Pane.make(order: 1); sneak(h: p); return cast<uint8>(p.rank()); }

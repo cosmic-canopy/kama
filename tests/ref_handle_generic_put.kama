@@ -1,0 +1,16 @@
+// KR-532's decision 5: a `ref` may name a handle. A generic function borrows the `T` it fills, and `T` is inferred
+// as the handle; it answers 7.
+import { std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+fn void put<T>(ref T slot, T v) { slot = give v; }
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Shared<Pane> q = new Pane.make(order: 7);
+    put(slot: ref p, v: copy q);
+    return cast<uint8>(p.rank());
+}

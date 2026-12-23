@@ -1,0 +1,26 @@
+// KR-532's decision 5: a `ref` may name a handle, so an `Order<Owned<T>>` can be made: a list of `Owned<Pane>`
+// sorted by rank, whose least answers 1.
+import { std::collections::DynamicArray, std::collections::Order, std::collections::sortWith, std::memory::Owned };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type value ByRank implements Order<Owned<Pane>> {
+    public ctor make() { }
+    public fn Ordering compare(const ref Owned<Pane> a, const ref Owned<Pane> b) {
+        if (a.rank() < b.rank()) { return Ordering::Less; }
+        if (a.rank() > b.rank()) { return Ordering::Greater; }
+        return Ordering::Equal;
+    }
+}
+fn uint8 main() {
+    DynamicArray<Owned<Pane>> xs = DynamicArray.empty();
+    xs.add(item: new Pane.make(order: 5));
+    xs.add(item: new Pane.make(order: 1));
+    xs.add(item: new Pane.make(order: 3));
+    ByRank by = ByRank.make();
+    borrow xs.viewMut() as w { sortWith(items: w, by: by); }
+    return cast<uint8>(xs[0].rank());
+}

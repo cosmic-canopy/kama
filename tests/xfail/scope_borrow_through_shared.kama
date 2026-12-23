@@ -8,8 +8,8 @@
 // (tests/scope_borrow_owned_fields). A `Shared` says outright that someone else may hold the same object,
 // which is exactly the premise disjointness must deny.
 //
-// This hazard is CREATED by place granularity rather than inherited: `ref Shared<T>` as a parameter is
-// already refused language-wide, so the root rule never had a way to reach it. Must fail to compile.
+// The same rule refuses a child lent the handle itself (`ref Shared<T>`, which a `ref` may name): its root is the
+// shared handle. Must fail to compile.
 import { std::concurrent::Isolate };
 
 type value Acc { public int32 total; public ctor make() { this.total = 0; return this; } }

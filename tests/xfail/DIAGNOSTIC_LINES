@@ -2078,7 +2078,11 @@ ref_arg_unlabeled	ref_arg_unlabeled.kama:7:16
 ref_composite_temporary	ref_composite_temporary.kama:7:4 ref_composite_temporary.kama:8:4
 ref_contract_element_advice	ref_contract_element_advice.kama:11:4
 ref_field	ref_field.kama:4:14
-ref_handle	ref_handle.kama:5:14
+ref_handle_alias	ref_handle_alias.kama:10:60
+ref_handle_constref_copy_written	ref_handle_constref_copy_written.kama:10:42
+ref_handle_field_and_holder	ref_handle_field_and_holder.kama:14:27
+ref_handle_object_and_handle	ref_handle_object_and_handle.kama:13:4
+ref_handle_visitor_writes	ref_handle_visitor_writes.kama:14:53 ref_handle_visitor_writes.kama:22:75
 ref_literal_mutable	ref_literal_mutable.kama:16:4
 ref_local	ref_local.kama:8:10
 ref_marker_by_value	ref_marker_by_value.kama:4:50
@@ -2338,6 +2342,7 @@ spawn_needs_concurrent	spawn_needs_concurrent.kama:10:12
 spawn_outside_scope	spawn_outside_scope.kama:11:38 spawn_outside_scope.kama:15:4
 spawn_ref_bad_label	spawn_ref_bad_label.kama:8:12
 spawn_ref_const	spawn_ref_const.kama:10:43 spawn_ref_const.kama:11:43 spawn_ref_const.kama:12:47 spawn_ref_const.kama:16:42 spawn_ref_const.kama:20:12
+spawn_ref_handle_itself	spawn_ref_handle_itself.kama:13:12
 spawn_ref_shared_handle	spawn_ref_shared_handle.kama:16:12 spawn_ref_shared_handle.kama:16:43
 spawn_ref_wrong_type	spawn_ref_wrong_type.kama:15:12 spawn_ref_wrong_type.kama:16:12
 spawn_stack_zero	spawn_stack_zero.kama:7:12

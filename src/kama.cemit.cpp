@@ -31688,8 +31688,8 @@ bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const Param
     // ⚠️ The one thing containment does NOT give: a projection through an indirection leaves the
     // root's own storage. If `w` is a handle another handle can copy, `a.bodies` and `b.bodies` are
     // non-prefix places naming ONE cell, and both the lifetime and the disjointness arguments break —
-    // a silent data race in safe kama. (Probed: `ref Shared<T>` as a PARAMETER is already refused
-    // language-wide, so this hazard is created by the relaxation rather than inherited.)
+    // a silent data race in safe kama. A `ref` may name a handle (KR-532's decision 5), and a child lent the handle
+    // itself, `spawn keep(h: ref s)`, is refused here the same way: its root is the shared handle.
     //
     // The ownership model draws the line, and `copyable` is the exact question — can a second handle
     // name this object? An `Owned<T>` is unique (`copy` on one is refused), so distinct roots ARE
@@ -38158,7 +38158,7 @@ std::string CEmitter::adapterOperatorProto(ClassInfo& tci, ClassOperatorDeclarat
     if (!mi) return "";
     auto* d = od->operatorDeclarator.get();
     return cType(d->returnType) + placeRetSuffix(mi->isPlaceReturn, mi->isConstPlace) + " " + mi->cName + "("
-         + paramListC(operatorParamList(d), mi->arity == 2 ? nullptr : tci.name.c_str(), nullptr, tci.isScalarRecv)
+         + paramListC(operatorParamList(d), mi->arity == 2 ? nullptr : tci.name.c_str(), tci.isScalarRecv)
          + ");\n";
 }
 
@@ -55657,8 +55657,7 @@ bool CEmitter::paramIsOut(FunctionParameterNode* p)
 
 // C parameter list. ref/out parameters become pointers. When selfType is set,
 // a leading `selfType* self` is prepended (for methods/constructors).
-std::string CEmitter::paramListC(SharedParameterList params, const char* selfType,
-                                 const char* ownerCType, bool selfByValue, bool trackCaller)
+std::string CEmitter::paramListC(SharedParameterList params, const char* selfType, bool selfByValue, bool trackCaller)
 {
     std::string s;
     bool first = true;
@@ -55684,27 +55683,6 @@ std::string CEmitter::paramListC(SharedParameterList params, const char* selfTyp
             bool hwPtr = p->isHardware && isRawPtrName(p->type);
             if (p->isHardware && !hwPtr)
                 unsupported("`hardware` applies only to an `UnsafePtr<T>` or `UnsafePtr<const T>` parameter (a pointer to an MMIO register)", p);
-            // a `ref`/`const ref` parameter may not name a smart pointer — you borrow
-            // the OBJECT (`ref T`), or transfer ownership by value (`give`/`copy`). Borrowing
-            // the handle never makes sense (and would make `ref p` ambiguous). `out` producing
-            // a handle (tryUpgrade / factory-out) stays legal.
-            std::string pct = cType(p->type);
-            std::string libElem = heapOwnerTarget(pct);   // library Owned/Shared pointee ("" otherwise)
-            // A SELF-borrow is the exception: `ref This` on the smart pointer's own member borrows the
-            // handle it belongs to, which is exactly what `ctor copy(ref This source)` (and any
-            // `Equatable`/`Comparable` impl on a handle) needs. The rule is about borrowing SOMEONE
-            // ELSE's handle, which is what never makes sense.
-            bool selfBorrow = (selfType && pct == selfType) || (ownerCType && pct == ownerCType);
-            // A generic is judged as written: `const ref T value` names no handle, whatever an instance binds `T` to.
-            // Through 0.9.1310 `FixedArray<Shared<HS>>` was refused inside std's `filled`, and with a `Shared` over a
-            // contract `Copyable`, `FixedArray<Shared<Src>>` would have been wherever it was named.
-            const bool asWritten = p->type && p->type->value && isTypeParamName(*p->type->value);
-            if (paramByRef(p.get()) && p->modifier && p->modifier->value && *p->modifier->value == "ref"
-                && !selfBorrow && !asWritten && (isSmartPtrClass(pct) || !libElem.empty()))
-                unsupported(("a `ref` parameter may not name a smart pointer ('" + pct
-                             + "') — borrow the object with `ref "
-                             + (libElem.empty() ? _classes[pct].collElemClass : libElem)
-                             + "`, or transfer ownership by value (`give`/`copy`)").c_str(), p);
             s += std::string(constPtr ? "const " : "") + std::string(hwPtr ? "volatile " : "") + cType(p->type)
                + (paramByRef(p.get()) ? "* " : " ") + kName(nm);   // KR-67 (the host header keeps the kama spelling — D3)
         }
@@ -59544,7 +59522,7 @@ void CEmitter::emitFunctionPrototype(FunctionDeclarationNode* fn, const std::str
                         : _emitHomed ? "" : _emitStaticInlineFn ? "static inline " : (nameOverride ? "static " : "");
     *_out << linkage << declAttrPrefix(fn->attributes, fn, fn->line)
           << cType(fn->returnType) << placeRetSuffix(fn->isRef, fn->isConstRef) << " " << name
-          << "(" << paramListC(fn->parameters, nullptr, nullptr, false, hasAttr(fn->attributes, "trackCaller"))
+          << "(" << paramListC(fn->parameters, nullptr, false, hasAttr(fn->attributes, "trackCaller"))
           << ");\n";
 }
 
@@ -59708,7 +59686,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     if (framed) { frame.body = name; frame.outs = fn->parameters; }
     *_out << linkage << declAttrPrefix(fn->attributes, fn, fn->line)
           << cType(fn->returnType) << placeRetSuffix(fn->isRef, fn->isConstRef) << " " << name
-          << "(" << paramListC(fn->parameters, nullptr, nullptr, false, hasAttr(fn->attributes, "trackCaller"))
+          << "(" << paramListC(fn->parameters, nullptr, false, hasAttr(fn->attributes, "trackCaller"))
           << ")\n";
     ScopedBool _tcBody(_trackCallerBody, hasAttr(fn->attributes, "trackCaller"));
 
@@ -60720,18 +60698,16 @@ void CEmitter::emitClassPrototypes(ClassInfo& ci)
         // everything else by value.
         std::string retC = cType(mi.returnType) + placeRetSuffix(mi.isPlaceReturn, mi.isConstPlace);
         *_out << stat << retC << " " << mi.cName << "("
-             << paramListC(plist, mi.isStatic ? nullptr : ci.name.c_str(), ci.name.c_str(),
-                           ci.isScalarRecv, mi.trackCaller) << ");\n";   // static/free: no self
+             << paramListC(plist, mi.isStatic ? nullptr : ci.name.c_str(), ci.isScalarRecv, mi.trackCaller) << ");\n";   // static/free: no self
         // ...and a twinned method's fast body (KR-211), which a receiver in the caller's own frame calls directly.
         if (!_probingTemplate && cleanForm(mi.cName, ci, mi.isStatic, mi.isConst, mi.isCtor,
                                            mi.isOperator ? mi.opDecl->body : (mi.node ? mi.node->body : nullptr),
                                            kv.first.c_str()) == CleanForm::Twinned)
             *_out << stat << retC << " " << mi.cName << "__kama_local("
-                  << paramListC(plist, mi.isStatic ? nullptr : ci.name.c_str(), ci.name.c_str(),
-                                ci.isScalarRecv, mi.trackCaller) << ");\n";
+                  << paramListC(plist, mi.isStatic ? nullptr : ci.name.c_str(), ci.isScalarRecv, mi.trackCaller) << ");\n";
         if (ctorBuildsInto(ci, mi, kv.first)) {   // ...and the form that builds into storage (KR-120)
             const std::string rt = ctorReturnCType(ci, mi);
-            const std::string ps = paramListC(plist, nullptr, ci.name.c_str(), false);
+            const std::string ps = paramListC(plist, nullptr, false);
             *_out << stat << "void " << mi.cName << "__into(" << rt << (rt == ci.name ? "* self" : "* kama_out")
                   << (ps == "void" ? std::string() : ", " + ps) << ");\n";
         }
@@ -60780,8 +60756,7 @@ void CEmitter::emitGraphTwinProtos(ClassInfo& ci)
         if (!wd && !graphDelegateNeeded(ci, mi, /*write=*/false)) continue;
         *_out << stat << cType(mi.returnType) + placeRetSuffix(mi.isPlaceReturn, mi.isConstPlace) << " "
               << graphDelegateTwinName(mi) << "("
-              << paramListC(mi.node->params, mi.isStatic ? nullptr : ci.name.c_str(), ci.name.c_str(),
-                            ci.isScalarRecv)
+              << paramListC(mi.node->params, mi.isStatic ? nullptr : ci.name.c_str(), ci.isScalarRecv)
               << (wd ? ", struct kama_ser_graph* g" : ", struct kama_de_graph* g") << ");\n";
     }
 }
@@ -61284,14 +61259,13 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
         frame.outs = params;
     }
     if (into) {
-        const std::string ps = paramListC(params, nullptr, owner.name.c_str(), false);
+        const std::string ps = paramListC(params, nullptr, false);
         *_out << (_emitStaticClass ? "static inline " : "") << _memberAttrPrefix << "void " << cName << "__into("
               << retType << (fallibleInto ? "* kama_out" : "* self") << (ps == "void" ? std::string() : ", " + ps)
               << gp << ")\n{\n";
     }
     else {
-        const std::string sig = "(" + paramListC(params, isStatic ? nullptr : owner.name.c_str(), owner.name.c_str(),
-                                                 owner.isScalarRecv, trackCaller) + gp + ")";
+        const std::string sig = "(" + paramListC(params, isStatic ? nullptr : owner.name.c_str(), owner.isScalarRecv, trackCaller) + gp + ")";
         const std::string link = _emittingCheckedTwin ? std::string(_emitStaticClass ? "static inline " : "static ")
                                                       : std::string(_emitStaticClass ? "static inline " : "");
 #if KAMA_INHERITANCE
@@ -61497,7 +61471,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
         // The value form, for an expression with no storage to offer (`f(x: T.make())`): build into a local and
         // return it. Every construction site that HAS storage calls `__into` directly instead.
         *_out << (_emitStaticClass ? "static inline " : "") << _memberAttrPrefix << retType << " " << cName << "("
-              << paramListC(params, nullptr, owner.name.c_str(), false) << ")\n{\n";
+              << paramListC(params, nullptr, false) << ")\n{\n";
         indent(1); *_out << retType << " kama_self;\n";   // the object, or the `Result` a fallible ctor fills
         indent(1); *_out << cName << "__into(&kama_self";
         if (params) for (auto& p : *params)
@@ -73369,7 +73343,7 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
                     const char* recv = (modHas(md->modifiers, "static") || md->isCtor) ? nullptr
                                                                                        : e.target->name.c_str();
                     *_out << stat << ret << " " << implMethodCName(*e.target, md) << "("
-                          << paramListC(md->params, recv, nullptr, e.target->isScalarRecv) << ");\n";
+                          << paramListC(md->params, recv, e.target->isScalarRecv) << ");\n";
                 }
             }
         }

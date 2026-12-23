@@ -1,0 +1,21 @@
+// KR-532's decision 5: a `ref` may name a handle. A method keeps a copy of a handle it was lent `ref`: the copy is a
+// writable handle of its own, counted; it answers 2.
+import { std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Keeper {
+    Shared<Pane> kept;
+    public ctor make(Shared<Pane> first) { this.kept = give first; }
+    public fn void keep(ref Shared<Pane> h) { this.kept = copy h; }
+    public fn void poke() { this.kept.raise(); }
+}
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Keeper k = Keeper.make(first: new Pane.make(order: 0));
+    k.keep(h: ref p); k.poke();
+    return cast<uint8>(p.rank());
+}
