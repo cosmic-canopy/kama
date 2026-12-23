@@ -4818,6 +4818,28 @@ rule asks which type built the field, so the exemption is for a field the constr
 (`findFieldOwner(...) == _currentClass`), in the bare-name arm too; a destructor's teardown exemption asks the same
 question. It sits beside the Linux box's `const` arc (KR-532), which may want it. **Size:** S.
 
+<a id="s2-give-ref-param-wording"></a>
+
+### A `give` out of a `ref` parameter is refused as a move out of a field or an element (KR-666)
+
+**Found 2026-12-23 on `0.9.1275`, and the same on `0.9.1277`.** Not about `const`. Over `type resource Pane` and `fn int32 take(Pane p)`:
+
+| program | what `kama check` says |
+|---|---|
+| `fn int32 viaRef(ref Pane p) { return take(p: give p); }` | "cannot `give` out of a field/element — it would leave the owner holding a moved-from value; `replace(place: …, with: …)` from `std::memory` hands it out …" |
+| `DynamicArray<int32> b = give a;` over a `ref DynamicArray<int32> a` | the same |
+| `fn int32 viaCref(const ref Pane p) { return take(p: give p); }` | "cannot `give` out of `const p` — a move leaves its source holding a moved-from value …", then the field/element sentence again, at the same position |
+| `take(p: give this.a)` in a method, `a` a `Pane` field | the field/element sentence, which is right here |
+| `take(p: give this)` in a method | "cannot `give this` — a method borrows its receiver from the caller, who still owns it; …" |
+| `take(p: replace(place: p, with: Pane.make(order: 0)))` over the `ref Pane p` | builds, and runs as written |
+
+- **Why it is wrong.** The refusal is right and its account is not: `p` is neither a field nor an element, and the owner
+  a move would leave holding a moved-from value is the caller. A `ref` parameter is borrowed as a method's receiver is,
+  and `give this` is told that. A `const ref` parameter is told two stories for one move.
+- **Where to look.** `moveOnlySource` (`src/kama.cemit.cpp`), which names a move's source, ends on the field/element
+  sentence for any name that is not a move-tracked local, and a `ref` parameter is not one. Its `const` arm reports and
+  then carries on to that last sentence as well. **Size:** S.
+
 <a id="s2-index-operator-argument"></a>
 
 ### A user `operator[]`'s index is emitted raw (KR-655)
@@ -13108,6 +13130,27 @@ tens of milliseconds, so the risk is a request made in the first 1.5 s that paus
 - **Find the blur's cause.** It happens with or without a BiDi session, `focusmanager.testmode` does not stop it, and
   Bugzilla refused an automated search. Firefox's macOS headless widget is the place to read. If it is a Firefox defect,
   report it upstream; either way, kama needs one of the above until a fixed Firefox is the floor.
+
+<a id="s10-transpile-failed-output"></a>
+
+### A failed `kama transpile` leaves its output behind (KR-665)
+
+**Found 2026-12-23 on `0.9.1275`, and the same on `0.9.1277`.** Not about `const`. A program with one type error (`int32 x = "no";`):
+
+| command | exit | what it leaves |
+|---|---|---|
+| `kama transpile bad.kama -o d/x.c` | 1 | `d/x.c`, the whole program's C, the refused construct a `/* TODO(kama): unsupported … */` comment beside its lowering; a good `d/x.c` from an earlier run is overwritten |
+| `kama transpile bad.kama`, outside a project | 1 | `bad.c` beside the source |
+| `kama transpile kama.json -o d/x.c`, a project of three units | 1 | `d/x.gen.h` and `d/x__u0.c.tmp` to `d/x__u2.c.tmp`; a good `d/x.c` from an earlier run is left as it was |
+| `kama build` of either, `-o d/x` | 1 | nothing (the project's build, its `.kama-cache`) |
+
+- **Why it is wrong.** Two tools disagree: `kama build` leaves nothing for the same error. What `transpile` leaves reads
+  as its answer, a `.c` that a later step compiles or one that no longer matches the source, and in a loose build it
+  is files among the sources that the author did not write. clang 18 removes its `-o` on an error, a good one already
+  there included; gcc 13 writes none and leaves an older one as it was.
+- **Where to look.** `transpileUnitToFile` (`src/kama.driver.cpp`) writes the output before it asks whether the emitter
+  failed. `transpileProgramToSingleFile` returns on `emitProgramUnits`' failure before the lines that remove its header
+  and unit temps, so it never folds a new `x.c` and leaves the temps. **Size:** S.
 
 <a id="s10-wgpu-fetch"></a>
 
