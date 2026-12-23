@@ -1,0 +1,16 @@
+// A generic type's `@skip T` field is judged in each instance of it, where `T` is known: `Box<int32>` keeps zero, an
+// `int32`'s default, and `Box<Handle>` has nothing to keep. Through 0.9.1276 a type parameter counted as having a
+// default, so the read left the `Handle` zero, a value nobody built, which its destructor then dropped (KR-560).
+@generate(Serializable, Deserializable)
+type resource Handle { @field int32 fd; public ctor open(int32 fd) { this.fd = fd; } ~Handle() { } }
+@generate(Serializable, Deserializable)
+type resource Box<T> {
+    @field int32 port;
+    @skip T t;
+    public ctor make(T t) { this.port = 1; this.t = give t; }
+}
+fn uint8 main() {
+    Box<int32> fine = Box::<int32>.make(t: 3);
+    Box<Handle> b = Box::<Handle>.make(t: Handle.open(fd: 3));
+    return 0;
+}

@@ -1937,6 +1937,7 @@ sendable_undeclared_spawn_ref	sendable_undeclared_spawn_ref.kama:8:0
 ser_bits_unknown	ser_bits_unknown.kama:6:24
 ser_deprecated_alone	ser_deprecated_alone.kama:4:27
 ser_deprecated_and_skip	ser_deprecated_and_skip.kama:4:40
+ser_deprecated_no_value	ser_deprecated_no_value.kama:9:23
 ser_dup_field_id	ser_dup_field_id.kama:4:0
 ser_dup_field_id_default	ser_dup_field_id_default.kama:4:0
 ser_dup_field_name	ser_dup_field_name.kama:4:0
@@ -1950,6 +1951,8 @@ ser_field_no_conformance	ser_field_no_conformance.kama:15:0
 ser_field_no_generate	ser_field_no_generate.kama:2:25
 ser_merge_graph	ser_merge_graph.kama:8:0
 ser_merge_not_record	ser_merge_not_record.kama:15:36 ser_merge_not_record.kama:17:36 ser_merge_not_record.kama:19:36
+ser_skip_no_value	ser_skip_no_value.kama:9:10
+ser_skip_no_value_generic	ser_skip_no_value_generic.kama:9:10
 ser_unmarked_field	ser_unmarked_field.kama:5:4
 serialize_isize_field	serialize_isize_field.kama:13:0
 shadow_enclosing	shadow_enclosing.kama:4:6

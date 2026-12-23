@@ -1,0 +1,12 @@
+// A `@skip` field is never on the wire, so a read keeps its DECLARED value, and the field has to have one: an
+// initializer, or a type whose default is its value. A resource that elects no `default` has neither, and through
+// 0.9.1276 the read left the field zero, a value nobody built, which its destructor then dropped (KR-560).
+@generate(Serializable, Deserializable)
+type resource Handle { @field int32 fd; public ctor open(int32 fd) { this.fd = fd; } ~Handle() { } }
+@generate(Serializable, Deserializable)
+type resource Conn {
+    @field int32 port;
+    @skip Handle h;
+    public ctor make() { this.port = 1; this.h = Handle.open(fd: 3); }
+}
+fn uint8 main() { return 0; }

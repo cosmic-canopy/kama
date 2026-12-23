@@ -1,0 +1,12 @@
+// A `@deprecated` field is read when the data has it and keeps its DECLARED value when it does not, so the field has to
+// have one: an initializer, or a type whose default is its value. Through 0.9.1276 a resource with neither was left
+// zero, a value nobody built, which its destructor then dropped (KR-560).
+@generate(Serializable, Deserializable)
+type resource Handle { @field int32 fd; public ctor open(int32 fd) { this.fd = fd; } ~Handle() { } }
+@generate(Serializable, Deserializable)
+type resource Conn {
+    @field int32 port;
+    @field @deprecated Handle old;
+    public ctor make() { this.port = 1; this.old = Handle.open(fd: 3); }
+}
+fn uint8 main() { return 0; }

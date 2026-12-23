@@ -3791,32 +3791,6 @@ a trap rather than a wild read, or a placeholder node from the table), and what 
 
 **Size:** M?: unprobed past the measurement.
 
-<a id="s2-skip-no-value"></a>
-
-### A `@skip` field with no declared value reads back as zero (KR-560)
-
-Found 2026-12-14 by the adversarial review of `0.9.1187`'s failed graph read. Measured on `0.9.1186` and `0.9.1187`:
-
-```kama
-@generate(Serializable, Deserializable)
-type resource Rec { @field int32 a; @skip D extra; public ctor make() { this.a = 1; this.extra = D.make(t: 5); } }
-// read from {"a":1}, by value or as a graph node: `extra` is zero, and `~D` runs over it
-```
-
-SPEC (*Serialization*, the missing-field rule) says a `@skip` field, never on the wire, keeps its declared value, and a
-`@field(default)` field that has none to keep is refused (`ser_field_default_no_value`). A `@skip` field without one is
-not refused, so the reader leaves it zero: a value nobody built, which its destructor then drops. The fix is the same
-refusal for `@skip`, which breaks any program that declares one; pre-1.0 that is allowed, and it wants the maintainer's
-nod as a source break.
-
-**Ruled 2026-12-22 (maintainer): refused**, as a `@field(default)` field with no value to keep is. Rust's serde does
-the same: `#[serde(skip)]` takes the field's `Default`, and a type without one is a compile error. Reproduced on
-`0.9.1275` (the probe above reads `a=1` and drops one `D` nobody built). The break's reach, measured the same day: every
-`@skip` field in the tree, and in the programs on kama found on the Windows box, has an initializer or a type whose
-default is its value, so no known program changes.
-
-**Size:** S: the refusal beside the `@field(default)` one, an xfail fixture, and the SPEC sentence.
-
 <a id="s2-graph-failed-cycle"></a>
 
 ### A failed graph read leaks a strong cycle of complete nodes (KR-561)

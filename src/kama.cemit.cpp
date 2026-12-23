@@ -16541,17 +16541,6 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                     if (fDeprecated && fSkip)
                         unsupported("`@deprecated` and `@skip` on one field — `@skip` is absent from every "
                                     "backend, while `@deprecated` is still READ. Drop one", fd);
-                    // `@field(default)` keeps the field's DECLARED value when the data leaves it out, so there has
-                    // to be one: an initializer, or a type whose default is its value (a number, a `string`, a
-                    // collection, a type that elects a `default` ctor).
-                    if (fDefault && fd->declarators)
-                        for (auto& d : *fd->declarators)
-                            if (d && !d->initializer && !isDefaultFillable(cType(fd->type))) {
-                                unsupported(("`@field(default)` keeps a field's declared value when the data leaves it "
-                                             "out, and `" + (d->name && d->name->value ? *d->name->value : std::string("?"))
-                                             + "` declares none — give it an initializer").c_str(), fd);
-                                break;
-                            }
                     // An id names ONE field, so it cannot be shared by a declaration's sibling declarators.
                     // Refused by name rather than left to the duplicate-id diagnostic, which would point at
                     // this same line twice and read as a mystery.
@@ -52109,6 +52098,26 @@ void CEmitter::emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place,
 {
     const std::set<const FieldInfo*> filled = serDeclaredValueFields(ci);
     if (filled.empty()) return;
+    // So each of them has to have one: an initializer, or a type whose default is its value (a number, a `string`, a
+    // collection, a type that elects a `default` ctor). Judged here, where the read is built, and not as the type is
+    // collected: there a field's type may be a type parameter, or an instance not yet registered, and either answered
+    // "fillable". Through 0.9.1276 a `@field(default) Shared<D>`, a `@field(default) T` in a `Box<D>`, and every `@skip`
+    // or `@deprecated` field with neither read as zero: a value nobody built, which its destructor then dropped (KR-560).
+    // One build of the read may run this more than once; `unsupported` reports a line's text once.
+    for (const DerivedField& df : derivedChainFields(ci)) {
+        const FieldInfo& f = *df.f;
+        if (!filled.count(&f) || f.initializer) continue;
+        const std::string fct = fieldCType(df.owner->name, f);
+        if (isDefaultFillable(fct) || opaqueScalarUnknown(fct)) continue;   // a probed `T`: judged per instance
+        std::string why = f.serSkip ? "`@skip` keeps a field's declared value when a read builds the type"
+                        : std::string(f.serDefault ? "`@field(default)`" : "`@deprecated`")
+                              + " keeps a field's declared value when the data leaves it out";
+        why += df.owner->isGenericInst
+             ? ", and in `" + demangleForDisplay(df.owner->name) + "` `" + f.name + "` has none to keep: a `"
+                   + demangleForDisplay(fct) + "` has no default"
+             : ", and `" + f.name + "` declares none — give it an initializer";
+        unsupported(why.c_str(), f.type ? static_cast<const ASTNode*>(f.type.get()) : nullptr);
+    }
     auto savedRefParams = _refParams;       auto savedParamNames = _paramNames;   auto savedOutParams = _outParams;
     auto savedLocalTypes = _localTypes;     auto savedLocalCTypes = _localCTypes;   auto savedLocalTypeNodes = _localTypeNodes;
     auto savedConstLocals = _constLocals;   auto savedMoveState = _moveState;       auto savedSlotLocals = _slotLocals;

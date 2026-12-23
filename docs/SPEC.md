@@ -10390,9 +10390,12 @@ collection elements and `Owned`/`Optional` payloads alike — and enum variant p
   absent is `None`; a `@deprecated` field and a `@field(default)` field absent keep their DECLARED value.
   `@field(default)` is schema evolution's ADD, the counterpart of `@deprecated`: a field added to a type
   whose data is already stored is marked so that older records still read (`tests/ser_num_evolve`). It needs <!-- test: ser_num_evolve -->
-  a declared value to keep: an initializer, or a type whose default is its value. A `@skip` field, never on <!-- xfail: ser_field_default_no_value -->
-  the wire, keeps its declared value too. A key that arrives twice keeps its last value, unless the read is strict
-  (below). A record that needs different handling for old data implements `Deserializable` by hand.
+  a declared value to keep: an initializer, or a type whose default is its value. So does a `@deprecated` field, <!-- xfail: ser_field_default_no_value -->
+  and a `@skip` field, which is never on the wire and keeps its declared value on every read. A field of the three <!-- xfail: ser_deprecated_no_value, ser_skip_no_value -->
+  with no value to keep is refused, in each instance of a generic type, where its `T` is known: `Box<int32>`'s <!-- xfail: ser_skip_no_value_generic -->
+  `@skip T` keeps zero, and `Box<Handle>`'s has nothing to keep. A key that arrives twice keeps its last value,
+  unless the read is strict (below). A record that needs different handling for old data implements
+  `Deserializable` by hand.
 - **A key no field claims is skipped — unless the READ is strict.** Skipping is what lets an older reader load a <!-- test: de_strict -->
   newer writer's data. A hand-written file wants the opposite, so a reader made with `strict: true` refuses the
   first such key with a `DeError` of kind `UnknownField` naming it: ``unknown field `server.prot` ``. The read
