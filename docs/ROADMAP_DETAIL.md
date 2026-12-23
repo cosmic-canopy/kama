@@ -3786,7 +3786,8 @@ the body — runs `~HNode`, and `this.l.get()` reads address 0x1. A derived node
 edge, and since `0.9.1187` a failed read drops a node through its destructor only once every edge holds a complete node; a
 hand-written body is the one place user code still meets an unwired edge.
 
-**Brief (2026-12-22, Windows box, for the maintainer's ruling).**
+**Ruled 2026-12-23 (maintainer): (A) for decisions 1 and 3, the wire break accepted (decision 2: "fine with breaking
+changes right now if we have a superior solution"), 4 and 5 as recommended.** The brief it ruled on follows.
 
 **What was measured** (`0.9.1275`, `.scratch/s44/`):
 - The drop above: signal 11. A body that only *reads* through the edge it just read also crashes (`case Ok(value: n): {
@@ -3885,7 +3886,7 @@ the program's: it holds the root. Every node of a failed read is known to be unr
 could free them all; doing it soundly means every complete node's destructor body runs while every node is still whole,
 and only then are the fields dropped, which wants the destructor's body and its field drops apart.
 
-**Brief (2026-12-22, Windows box, for the maintainer's ruling).** Measured again on `0.9.1275`: a failed read of a
+**Ruled 2026-12-23 (maintainer): (A), with KR-559.** The brief: Measured again on `0.9.1275`: a failed read of a
 self-cycle runs `~Node` 0 times. The prior art is KR-559's, plus how each runtime treats what a failed read built:
 - **Garbage-collected runtimes** leave the objects to the collector.
 - **CPython** (PEP 442) runs every finalizer in a cyclic isolate before `tp_clear`. The order is undefined, each
