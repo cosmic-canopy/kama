@@ -3786,10 +3786,83 @@ the body — runs `~HNode`, and `this.l.get()` reads address 0x1. A derived node
 edge, and since `0.9.1187` a failed read drops a node through its destructor only once every edge holds a complete node; a
 hand-written body is the one place user code still meets an unwired edge.
 
-Wants a brief: what a hand-written body may see of an edge before pass 2 (one that cannot be read through until wired,
-a trap rather than a wild read, or a placeholder node from the table), and what that costs a body that never drops one.
+**Brief (2026-12-22, Windows box, for the maintainer's ruling).**
 
-**Size:** M?: unprobed past the measurement.
+**What was measured** (`0.9.1275`, `.scratch/s44/`):
+- The drop above: signal 11. A body that only *reads* through the edge it just read also crashes (`case Ok(value: n): {
+  if (n.val() == 12345) { … } nd.setNext(n: give n); }`, signal 11), on a read of valid data. So the defect is wider
+  than a drop: any user code in pass 1 that reads through a `Shared` edge reads the wire id as an address.
+- That code is not only the body. The shipped idiom hands the edge to the type's own methods
+  (`nd.setNext(n: give n)`, `tests/ser_graph_handwritten_node`), and a constructor or method may read through it. So
+  no compile-time rule on the body alone can be sound.
+- A pending `Weak` is already safe. `std::memory::Weak` guards an empty control block in `copy`, `tryUpgrade` (it
+  answers `None`, since `0.9.1187`) and its destructor. Only a pending `Shared` is a wild read.
+- The writer interns in discovery order, root first. `{"root":1,"objects":[{"id":1,…,"next":2},{"id":2,…,"back":1}]}`:
+  the root's strong edge names a *later* entry. Each entry carries its own id, so the table's order is free to change
+  without renumbering anything.
+
+**Prior art** (sourced 2026-12-22 from each project's documentation):
+- **Java** `ObjectInputStream` registers an object in its handle table before reading its fields. A back-reference
+  inside `readObject` therefore sees the object partly built, with its later fields still `null`. `registerValidation`
+  callbacks run only once the whole graph has been read.
+- **.NET.** `DataContractSerializer` (`IsReference`) registers objects the same way, and `[OnDeserialized]` runs after
+  the graph is read. **System.Text.Json** `ReferenceHandler.Preserve` requires a `$ref` to name an `$id` already read;
+  a forward reference is a `JsonException`.
+- **Boost.Serialization and cereal** write a pointee inline at its first mention, so a later pointer names a complete
+  object (except inside a cycle). cereal's `load_and_construct` skips the destructor when construction never finished.
+- **Rust.** serde has no graph form (its `rc` feature duplicates). `Rc::new_cyclic` hands its closure a `Weak` whose
+  `upgrade` returns `None` until construction completes.
+- **Others.** rkyv refuses cyclic shared pointers. Fory resolves forward references with fix-up callbacks.
+
+The garbage-collected systems can show user code a partly built object because a `null` field is a checked value.
+kama has no `null`: a zero `Shared` is not a value. Exposing a half-built node therefore moves this crash one hop
+along. The production answers that fit a language without `null` are System.Text.Json's (a reference names something
+already read) and Rust's (a weak handle to something unbuilt upgrades to nothing).
+
+**Options.**
+- **(A) REC. A strong edge names an earlier entry.**
+  - The writer writes a node's entry after every node its `Shared` edges reach (a post-order over strong edges; the
+    ids are unchanged).
+  - The reader resolves a `Shared` edge the moment it reads it, to a complete node. An id whose entry is not complete
+    yet (a later one, or the entry being read) is `Malformed`.
+  - `Weak` edges stay as they are: pending until pass 2, and safe meanwhile. That is `Rc::new_cyclic`'s semantics,
+    already in place.
+  - What it closes: user code (a body, a constructor or method it calls, a destructor) never meets an unwired
+    `Shared`. A strong cycle can no longer come out of a read at all, which closes KR-561 too.
+  - What it deletes: pass 2's `Shared` wiring, and `reachEdges`' verdict (a complete node's strong edges are complete
+    by construction).
+  - Costs:
+    - The wire order changes (decision 2).
+    - The writer needs an iterative depth-first walk with an explicit stack. Its present append order reversed is not
+      enough: in a DAG, an edge between siblings still points forward.
+    - A program that writes a strong cycle, already a leak in memory, gets an `Err` (decision 3).
+    - 21 fixtures embed graph JSON. As input, any with a forward strong reference is reordered. As expected output,
+      the order moves.
+- **(B) A placeholder at first mention** (Java's, .NET's and Boost's register-before-fill). A forward pointee's block is
+  allocated when an edge first names it, and a polymorphic edge needs the largest layout among `graphClassesUnder`. A
+  body reading through a placeholder sees zero fields, and a zero `Shared` inside one is the same wild read one hop on.
+  So it moves the hole and does not close it.
+- **(C) The constructor rule at the twin's drops.** A value the body drops while it holds an unwired edge is dropped
+  field by field (`unbuild`), never through its destructor (cereal's valid flag). That closes the drop, but not the read
+  through, and not a callee handed the edge.
+- **(D) A checked dereference.** Every `Shared` dereference in every program would test for an empty control block, to
+  catch a state only pass 1 of a graph read makes. No reference-counted runtime pays that.
+
+**Decisions owed** (the recommendation first in each):
+1. **The rule:** (A), a strong edge names an earlier entry (rec.) · (C) alone, with the read-through filed as its own
+   row · (B).
+2. **The wire order:** a graph written by `0.9.1277` or earlier (root first) no longer reads, which is allowed before
+   1.0, and a SPEC sentence states the order (rec.) · keep reading the old order by buffering the whole table before
+   wiring it, a second copy of the input in memory.
+3. **A strong cycle at write:** `serialize` returns an `Err` that names a type on the cycle and says to make one of its
+   edges a `Weak` (rec.) · a panic · write it and let the read refuse it.
+4. **What user code sees of a `Weak` edge during a read:** `tryUpgrade` answers `None` until the read returns, as
+   today and as `Rc::new_cyclic` does, now written in SPEC (rec.).
+5. **Proof:** the three probes (drop, read-through, KR-561's cycles) as fixtures, run under ASan and on wasm. The
+   re-encode fixtures stay byte-identical across a round trip.
+
+**Size once decided:** M–L for (A). The writer's order and its cycle refusal (M); resolving strong edges in pass 1 and
+keeping pass 2 for `Weak` (M); the deletions; the fixtures. (C) alone is S–M.
 
 <a id="s2-graph-failed-cycle"></a>
 
@@ -3807,7 +3880,32 @@ the program's: it holds the root. Every node of a failed read is known to be unr
 could free them all; doing it soundly means every complete node's destructor body runs while every node is still whole,
 and only then are the fields dropped, which wants the destructor's body and its field drops apart.
 
-**Size:** M?: unprobed past the measurement.
+**Brief (2026-12-22, Windows box, for the maintainer's ruling).** Measured again on `0.9.1275`: a failed read of a
+self-cycle runs `~Node` 0 times. The prior art is KR-559's, plus how each runtime treats what a failed read built:
+- **Garbage-collected runtimes** leave the objects to the collector.
+- **CPython** (PEP 442) runs every finalizer in a cyclic isolate before `tp_clear`. The order is undefined, each
+  finalizer runs once, and a finalizer that resurrects an object leaves the set alone.
+- **Reference-counted runtimes** document that a cycle leaks: Rust's `Rc` and Swift/Objective-C's ARC. C++
+  `shared_ptr` loaders leak one too (inferred from their design, not documented).
+
+None of them reads untrusted input into strong cycles on purpose. Here the input decides, so a few forged bytes leak
+memory, which is a denial-of-service vector.
+
+**Options.**
+- **(A) REC: KR-559's (A).** A strong edge names an earlier entry, so no read builds a strong cycle, failed or not. A
+  failed read then frees everything by count: each box drops its construction reference, newest first. Nothing is
+  added here.
+- **(B) PEP 442's order.** A failed read runs every complete node's destructor body while every node is still whole,
+  then drops the fields, then frees the blocks. A node whose strong count exceeds the edges inside the table has
+  escaped through a destructor, so its set is left as today. This needs every destructible node type to emit its
+  destructor body apart from its field drops. It costs nothing on a read that succeeds. A successful read of a forged
+  strong cycle still leaks, as the program's own.
+- **(C) Document the leak**, as Rust and Swift do. That is refused for untrusted input above.
+
+**Decisions owed:**
+1. (A), decided with KR-559's decision 1 (rec.) · (B) if KR-559 takes (C) · (C).
+
+**Size once decided:** none beyond KR-559's (A). (B) alone is M.
 
 <a id="s2-generic-extends"></a>
 
