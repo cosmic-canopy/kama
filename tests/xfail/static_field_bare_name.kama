@@ -1,0 +1,10 @@
+// A static method has no `this`, so a field of its type is not reached by a bare name there (KR-653). Through 0.9.1269
+// `sh.n` was judged as the field's `n` too, and refused a second time as private in `H`.
+import { std::memory::Shared };
+type resource H { int32 n; public ctor make() { this.n = 42; } public const fn int32 get() { return this.n; } }
+type resource Q {
+    Shared<H> sh;
+    public ctor make() { Shared<H> s = new H.make(); this.sh = give s; }
+    public static fn int32 st() { return sh.n; }   // ERROR: no `this` to reach `sh` through
+}
+fn uint8 main() { return cast<uint8>(Q::st()); }

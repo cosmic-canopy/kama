@@ -1906,7 +1906,9 @@ Sibling scopes may reuse a name freely (they never coexist), whatever binds it �
 over `i` are ordinary, because the counter dies with its loop.
 A *parameter* sharing a field's name — the `this.x = x` constructor idiom — is
 allowed; a static method has no `this`, so a local there can never shadow a field, and neither exemption is
-narrowed by the rule above.
+narrowed by the rule above. A `foreach` or `match` binding in a static method or a constructor is that <!-- test: static_binding_field_name -->
+binding wherever its name is written, whatever field its type declares, and a bare field name in a static
+method is refused for its missing `this`. <!-- xfail: static_field_bare_name -->
 
 `Shared<T>` — ref-counted shared ownership (= C++ `shared_ptr` / Rust `Rc`). **Copyable**: each copy retains
 (refcount++), each drop releases, and the pointee is destroyed when the **last** handle goes away.

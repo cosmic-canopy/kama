@@ -5389,9 +5389,12 @@ const char* CEmitter::compoundOp(AssignmentNode* v)
     return placeOpMacro(v->token);
 }
 
+// Is the bare name `id` a field of the current class, reached through the implicit `this`? Not where a local, a binding
+// (`foreach`, `match`) or a parameter has the name, and never in a static method, which has no `this` (KR-653): there
+// a `foreach (int32 sh in xs)` binding was typed as a field `Shared<H> sh` of its type, and `sh.n` named the field's `n`.
 bool CEmitter::isImplicitField(const IdentifierNode* id)
 {
-    if (!id || !id->value || (id->qualifier && !id->qualifier->empty()) || !_currentClass) return false;
+    if (!id || !id->value || (id->qualifier && !id->qualifier->empty()) || !_currentClass || _inStaticMethod) return false;
     const std::string& nm = *id->value;
     return !_localTypes.count(nm) && !_paramNames.count(nm) && findFieldOwner(_currentClass, nm);
 }
@@ -37492,9 +37495,7 @@ std::vector<std::string> CEmitter::placePath(SharedExpression e)
         const std::string& nm = *id->value;
         // A bare name that is neither a local nor a param, but IS a field of the enclosing class,
         // is an implicit `this.<nm>`. Mirror that resolution order exactly.
-        if (!_localTypes.count(nm) && !_paramNames.count(nm) && _currentClass
-            && findFieldOwner(_currentClass, nm))
-            return { "this", nm };
+        if (isImplicitField(id)) return { "this", nm };
         return { nm };
     }
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
@@ -44459,7 +44460,7 @@ std::string CEmitter::exprEnumType(SharedExpression e)
         // { match (k) … }` were refused as "an integer" (KR-182; the sibling of the module-static rung below).
         auto tn = bare ? _localTypeNodes.find(*id->value) : _localTypeNodes.end();
         if (tn != _localTypeNodes.end() && tn->second) { std::string r = asEnum(cType(tn->second)); if (!r.empty()) return r; }
-        if (_currentClass && bare) {                          // a bare field reference inside a method
+        if (isImplicitField(id)) {                            // a bare field reference inside a method
             ClassInfo* owner = findFieldOwner(_currentClass, *id->value);
             if (owner)
                 for (auto& f : owner->fields)
@@ -55925,7 +55926,7 @@ std::string CEmitter::lvalueCType(SharedExpression e)
         if (!id->value || (id->qualifier && !id->qualifier->empty())) return "";
         auto it = _localCTypes.find(*id->value);                     // a local / param (incl. kama_string / List_*)
         if (it != _localCTypes.end()) return it->second;
-        if (_currentClass) {                                         // a bare or `this.`-qualified field of the current class
+        if (isImplicitField(id)) {                                   // a bare field of the current class (not a binding, KR-653)
             ClassInfo* owner = findFieldOwner(_currentClass, *id->value);
             if (owner)
                 for (auto& f : owner->fields)
@@ -56435,7 +56436,7 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
             auto ms = _moduleStatics.find(resolveModuleVarImpl(*id->value, id->qualifier));
             if (ms != _moduleStatics.end()) { std::string ct = cType(ms->second); if (isClass(ct)) return ct; }
         }
-        if (_currentClass && bare) {
+        if (isImplicitField(id)) {   // a bare field of the current class: none in a static method (KR-653)
             ClassInfo* owner = findFieldOwner(_currentClass, *id->value);
             if (owner)
                 for (auto& f : owner->fields)
@@ -59914,8 +59915,9 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             // A receiver that is not a name (`q.abs().abs()`, `nofn().isNone()`, `d.nope().f.isNone()`) may have no
             // type because something inside it is refused, and that refusal is the cause. Emit it, and speak only if
             // it said nothing. Through 0.9.1132 only this call was refused, so `abs`, `nofn` and `nope` went unnamed
-            // (KR-516). rustc and clang report the inner refusal alone too.
-            if (who.empty()) {
+            // (KR-516). rustc and clang report the inner refusal alone too. So does a field named bare in a static
+            // method, whose sentence is that the method has no `this` (KR-653).
+            if (who.empty() || (_inStaticMethod && _currentClass && findFieldOwner(_currentClass, who))) {
                 const long said = _diagAttempts;
                 emitExpression(receiver);
                 if (_diagAttempts != said) return "0";

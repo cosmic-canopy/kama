@@ -2107,6 +2107,7 @@ static_const_ref_contract_arg	static_const_ref_contract_arg.kama:8:43
 static_const_ref_method	static_const_ref_method.kama:6:43
 static_const_ref_ref_arg	static_const_ref_ref_arg.kama:7:43
 static_ctor_error_names_its_file	lib.kama:7:8
+static_field_bare_name	static_field_bare_name.kama:8:41
 static_init_div_zero	static_init_div_zero.kama:3:0
 static_init_match_not_exhaustive	static_init_match_not_exhaustive.kama:6:17
 static_init_untaken_path	static_init_untaken_path.kama:4:28

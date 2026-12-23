@@ -4765,22 +4765,6 @@ contract parameter is by value, though it borrows its object as a `ref` one does
 contract argument borrows (`contractBorrowPlaces`), as for a `ref` one. With the old object kept alive elsewhere
 (`keep = copy o.sc`, `c3_54`) such a call then traps, as a box check does. KR-633 is the callee's side. **Size:** S.
 
-<a id="s2-static-bare-field"></a>
-
-#### A static method takes a bare name for a field of its type (KR-653)
-
-```kama fragment
-type resource Q { Shared<H> sh;
-    public static fn int32 st() { return sh.n; } }       // "`n` is private in `H`"
-    // ... foreach (int32 sh in xs) { r = sh; }            // "an assignment expects a number, … a `Shared<H>`"
-```
-
-A static method has no `this`, so a field of its type is not in scope there by a bare name, yet the name resolves to
-it: `sh.n` is judged as the field's `n`, and a `foreach` binding named `sh` is typed as the field (probe `c1_48` of the
-run-time hold's eighth review, and `s2`/`s3` beside it; `0.9.1249` and `0.9.1253`). A local `int32 sh = 42` builds
-and returns 42. The implicit `this.` (placePath, isImplicitField, the name's type) wants a receiver, and a `foreach`
-binding wants to be found before the type's fields, as a local is. **Size:** S.
-
 <a id="s2-contract-handle-collection"></a>
 
 #### A collection of handles over a contract cannot be written or walked (KR-654)
