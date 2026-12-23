@@ -4947,6 +4947,15 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     - The corpus C is byte-identical over 1,566 fixtures.
     - The twelve packages answer the same.
     - The native suite passed 4,336, none failing.
+- **Increment 3's commit 5, closing it.**
+  - The generator at 3 moves (`0.9.1442`): 270,367 chains, 264,938 refused, 5,429 changing the object, none refused by
+    the C compiler and none crashing. 794 minimal findings, each explained by its row, and none needs a deeper run
+    (18 min 30 s at 16 jobs). `0.9.1436`'s run built 212,502 chains, before the carriers added since, so the counts
+    are not of the same chains.
+  - `kama check` over the corpus, three rounds, the compilers taken in turn: 877 to 883 s of CPU on `0.9.1440` and
+    876 to 886 s on `0.9.1442`, which checks 18 more fixtures.
+  - The twelve packages answered the same at each commit.
+  - The whole gate was left running (below).
 - **Seen, not filed, not about `const`:**
   - A `kama transpile -o d/x.c` that fails leaves `x.gen.h` and `x__u*.c.tmp` in `d`.
   - A `give` out of a `ref` parameter is refused as "out of a field/element".
@@ -5066,6 +5075,11 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
 
+**A whole gate left running for the next session (2026-12-23, 02:27):** `./dev matrix` at `0.9.1442` (`50430354`) in
+the detached worktree `../kama-gate`, tree-sitter's `node_modules` copied in and emsdk sourced, under `systemd-run
+--user` (unit `kama-gate-1297`), its log `.scratch/gate-0.9.1442.log` on this box, ending `GATE-EXIT <n>`. Read it
+first, record its answer here, and remove the worktree.
+
 **Nothing in the order waits on the maintainer.** Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
 decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-const-audit) 2 and 3 (the call-result defect closes
@@ -5076,8 +5090,12 @@ with step 2, KR-543's first half with step 1).
 immutable-replacement rule (`0.9.1428`) and the read-only handle with decisions A, B and D (`0.9.1429`); *depth is the
 type* on 2026-12-21 and 22 (`0.9.1431` to `0.9.1436`, *Done in a thirteenth* to *sixteenth session*), with the two
 waiting programs, its whole gate green.
-1. Increment 3, *generic bodies*: commits 1 to 4 **built** (`0.9.1438`, `0.9.1439`, `0.9.1441`, `0.9.1442`), and
-   point h down a `Deref` chain (`0.9.1440`). Next is commit 5, which closes the increment (*Increment 3, prepared*). It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
+1. Increment 3, *generic bodies*: **built** (commits 1 to 4, `0.9.1438`, `0.9.1439`, `0.9.1441`, `0.9.1442`, and point
+   h down a `Deref` chain, `0.9.1440`). Commit 5's instruments ran (*Done in a nineteenth session*). Its gate was left
+   running: record it.
+2. Step 3, the fold: `ConstView<T>` into `View<const T>`. It closes KR-545's window half, `l0`, `l1` and the `view.*`
+   cells, and with step 4 deletes the eleven launder casts in std's by-value iterators. Prepare it as step 2 was: map the spike's
+   hunks onto `dev`, then put what needs a ruling, probed first. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
 
 **Increment 3, prepared (2026-12-22, evening).** Nothing in it waits on a ruling: the mechanism is point h's decision
@@ -5249,7 +5267,9 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   own boxes, the packages moved). Ten to thirteen sessions, and every session of this arc so far has found something
   that went back for a ruling. **Again on 2026-12-20, step 1 done in three:** eight to ten more (step 2 three to four,
   step 3 two, step 4 one, steps 5 and 6 one to two, the push one). **Again on 2026-12-22, step 2's increment 2 done:**
-  six to eight more (increment 3 one to two, step 3 two, step 4 one, steps 5 and 6 one to two, the push one).
+  six to eight more (increment 3 one to two, step 3 two, step 4 one, steps 5 and 6 one to two, the push one). **Again
+  on 2026-12-23, increment 3 done in one (its gate left running):** five to six more (step 3 two, step 4 one, steps 5
+  and 6 one to two, the push one).
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
