@@ -1664,6 +1664,11 @@ private:
     // The holes definite assignment already refused a use of, per body (`<body>\x01<name>`): the emitter's own bookkeeping
     // then treats the hole as filled, and an `out` fill of it says nothing more — one mistake, one message.
     std::set<std::string> _holesMisused;
+    // An `out` parameter this body gave away (`<body>\x01<name>` -> the line of its first move), and the ones whose being
+    // empty at an exit was said already, by definite assignment, a loop's re-arm or the exit check: once each (KR-711).
+    std::map<std::string, int> _outGiven;
+    std::set<std::string> _outEmptySaid;
+    void checkOutsRefilled();   // on every exit of a body: each `out` parameter given away is filled again
     void seedSlot(const std::string& nm);   // a `slot` declared: a hole, unless definite assignment refused its use
     // A `foreach (ref …)` or borrowing-`match` binding is in `_refParams` too, so its reads go through the
     // alias — but it is no PARAMETER: it borrows its OPERAND. This maps each such binding to that operand, so

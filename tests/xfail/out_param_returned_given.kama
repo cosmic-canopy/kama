@@ -1,0 +1,8 @@
+// Returning an `out` parameter by `give` hands its value to two owners: the call's result, and the caller's storage,
+// which the move left as it was. Through 0.9.1325 this built, and `main` dropped the one value twice.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn R f(out R p) {
+    p = R.make(v: 2);
+    return give p;   // ERROR: `p` was given away and is not filled again
+}
+fn uint8 main() { slot R a; R b = f(p: out a); return 0; }

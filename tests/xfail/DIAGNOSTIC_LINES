@@ -506,6 +506,7 @@ consume_on_value	consume_on_value.kama:8:0
 consume_on_view	consume_on_view.kama:9:0
 consume_partial_then_whole	consume_partial_then_whole.kama:7:57
 consume_receiver_borrowed_arg	consume_receiver_borrowed_arg.kama:16:68 consume_receiver_borrowed_arg.kama:17:48 consume_receiver_borrowed_arg.kama:18:47
+consume_ref_binding	consume_ref_binding.kama:8:45
 consume_ref_receiver	consume_ref_receiver.kama:8:35
 consume_ref_return	consume_ref_return.kama:7:0
 consume_static	consume_static.kama:7:0
@@ -1639,9 +1640,15 @@ out_fill_ternary_arm	out_fill_ternary_arm.kama:5:0
 out_local	out_local.kama:4:4
 out_marker_on_ref_param	out_marker_on_ref_param.kama:6:4
 out_missing_marker	out_missing_marker.kama:7:4
+out_param_consumed_not_refilled	out_param_consumed_not_refilled.kama:11:4
 out_param_field_fill	out_param_field_fill.kama:9:0
 out_param_forwarded_filled	out_param_forwarded_filled.kama:5:42
+out_param_given_by_operator	out_param_given_by_operator.kama:13:4
 out_param_given_in_loop	out_param_given_in_loop.kama:9:4
+out_param_given_not_refilled	out_param_given_not_refilled.kama:13:4
+out_param_given_some_paths	out_param_given_some_paths.kama:7:0
+out_param_read_after_give	out_param_read_after_give.kama:13:14
+out_param_returned_given	out_param_returned_given.kama:6:4
 out_paren_call	out_paren_call.kama:7:17
 out_read_before_assign	out_read_before_assign.kama:4:0
 out_ref_marker	out_ref_marker.kama:6:4

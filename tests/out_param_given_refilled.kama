@@ -1,0 +1,29 @@
+// An `out` parameter given away is filled again before the function returns, by `=` or by an `out` argument, after a
+// `give` or after a consuming call (`give fn`) on it; every value made is then dropped once. The refusing twins:
+// tests/xfail/out_param_given_not_refilled, out_param_consumed_not_refilled, out_param_given_some_paths.
+static int32 made = 0;
+static int32 drops = 0;
+type resource R {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; made = made + 1; }
+    public const fn int32 get() { return this.v; }
+    public give fn int32 finish() { return this.v; }
+    ~R() { drops = drops + 1; }
+}
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn int32 given(out R p) { p = R.make(v: 2); R q = give p; p = R.make(v: q.get() + 1); return q.get(); }
+fn int32 consumed(out R p) { p = R.make(v: 4); int32 v = give p.finish(); fill(x: out p, v: v + 1); return v; }
+fn int32 branches(out R p, bool c) {
+    p = R.make(v: 6);
+    if (c) { int32 v = give p.finish(); p = R.make(v: v + 1); } else { R q = give p; p = give q; }
+    return p.get();
+}
+fn uint8 main() {
+    int32 sum = 0;
+    { slot R a; sum = sum + given(p: out a) + a.get(); }           // 2 + 3
+    { slot R b; sum = sum + consumed(p: out b) + b.get(); }        // 4 + 5
+    { slot R c; sum = sum + branches(p: out c, c: true); }         // 7
+    { slot R d; sum = sum + branches(p: out d, c: false); }        // 6
+    if (made != 7 || drops != 7) { return cast<uint8>(100 + made * 10 + drops); }
+    return cast<uint8>(sum + 15);                                  // 42
+}

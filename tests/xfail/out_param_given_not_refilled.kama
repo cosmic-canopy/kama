@@ -1,0 +1,15 @@
+// An `out` parameter given away is a hole again, so it is filled again on every path before the function returns: its
+// caller's storage would come back holding what the move took, and the caller drops it. Through 0.9.1325 this built, `q`
+// took the slot's buffer, `finish` freed it, and `main`'s drop of `a` freed it a second time (exit 127, no message).
+import { std::collections::DynamicArray };
+type resource R {
+    DynamicArray<int32> d;
+    public ctor make(int32 n) { this.d = DynamicArray.empty(); this.d.add(item: n); }
+    public give fn int32 finish() { return this.d[0]; }
+}
+fn int32 f(out R p) {
+    p = R.make(n: 2);
+    R q = give p;
+    return give q.finish();   // ERROR: `p` was given away and is not filled again
+}
+fn uint8 main() { slot R a; int32 r = f(p: out a); return cast<uint8>(r); }

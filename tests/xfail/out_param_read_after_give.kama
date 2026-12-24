@@ -1,0 +1,17 @@
+// An `out` parameter given away holds nothing until it is filled again, so reading it is a use after the move, as for any
+// local. Through 0.9.1325 the read went through: an `out` parameter's reads skipped the moved-from check.
+type resource R {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+    ~R() { }
+}
+fn void take(R r) { }
+fn int32 f(out R p) {
+    p = R.make(v: 2);
+    take(r: give p);
+    int32 v = p.get();   // ERROR: `p` was given away
+    p = R.make(v: 3);
+    return v;
+}
+fn uint8 main() { slot R a; int32 r = f(p: out a); return cast<uint8>(r); }

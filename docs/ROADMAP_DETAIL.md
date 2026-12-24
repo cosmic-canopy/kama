@@ -4993,43 +4993,6 @@ rule asks which type built the field, so the exemption is for a field the constr
 (`findFieldOwner(...) == _currentClass`), in the bare-name arm too; a destructor's teardown exemption asks the same
 question. It sits beside the Linux box's `const` arc (KR-532), which may want it. **Size:** S.
 
-<a id="s2-out-param-moved"></a>
-
-### An `out` parameter given away and not filled again (KR-711)
-
-**Found 2026-12-24 on `0.9.1325`**, checking `consumeReceiverKey` after the `ref`-parameter sentence `0.9.1325` gave `moveOnlySource`. Over `type resource R { DynamicArray<int32> d;
-… public give fn int32 finish() { return this.d[0]; } }`, each called `f(p: out a)` on a `slot R a`:
-
-| `f`'s body | what happens |
-|---|---|
-| `p = R.make(n: 2); R q = give p; return give q.finish();` | builds; exits 127 with no message, where 2 is meant |
-| the same with `p = R.make(n: 3);` after the `give` | builds, and exits 2 |
-| `p = R.make(n: 2); int32 v = give p.finish(); p = R.make(n: 3); return v;` | refused: "cannot consume `p` — it is a `ref` parameter, which its caller still owns" |
-| `return take(p: give p);` before `p` is filled | refused: read before this function assigns it |
-
-- **Why it is wrong.** The first body's C is `R k_q = (*k_p);`, a move of the bits out of the caller's slot, and nothing fills
-  the slot again: `finish` frees the buffer, and the caller's drop of `a` frees it a second time. A double free in safe code.
-  The second row shows the move is sound when the body fills the parameter again; the third, that the same move made by a
-  consuming call is refused, with a `ref` parameter's sentence.
-- **Prior art.** Swift's noncopyable `inout`: a `consume` of the parameter must be followed by a reinitialization on every
-  path before the function returns ("missing reinitialization of inout parameter after consume"). C# requires an `out`
-  parameter to be definitely assigned at every return, and kama already refuses one never filled: "`out` parameter 'p' is
-  not assigned on every path before this function returns".
-- **Recommendation.** A move out of an `out` parameter leaves it a hole again, so that check refuses a body that moves it and
-  returns without filling it; and `give p.finish()` is the same move, judged by the same rule. Measure first how the
-  definite-assignment walk sees a `give`. **Size:** S–M.
-
-<a id="s2-consume-ref-binding"></a>
-
-### A consumed `ref` foreach binding is called a `ref` parameter (KR-712)
-
-**Found 2026-12-24 on `0.9.1325`.** With `finish` a `give fn`, `foreach (ref R r in rs) { int32 v = give r.finish(); }` is
-refused "cannot consume `r` — it is a `ref` parameter, which its caller still owns; take it by value to consume it". The
-refusal is right; `r` is an element `rs` still owns, as `give r` there is told (`tests/xfail/foreach_ref_give`).
-`consumeReceiverKey` (`src/kama.cemit.cpp`) answers for every name in `_refParams`, which holds a `ref` foreach binding and
-an `out` parameter beside a `ref` parameter; the arm `0.9.1325` gave `moveOnlySource` asks `_paramNames` and `_outParams` as well.
-Fixed with KR-711, whose consume half is the same function. **Size:** S.
-
 <a id="s2-probe-inner-calls"></a>
 
 ### The as-written probe solves a generic call inside a generic body (KR-286)

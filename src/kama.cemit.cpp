@@ -7303,6 +7303,11 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         if (!qualified && _refParams.count(nm)) {
             // A borrowed-`match` alias whose subject was written since is dead (KR-181); `checkNotMoved` says so.
             if (_borrowedMatchBindings.count(nm) && v != _writeTarget) checkNotMoved(nm, v->line);
+            // ...and an `out` parameter given away is a hole again (KR-711): through 0.9.1325 `take(r: give p); p.get()`
+            // read what the move took. A read before its first fill is of the hole it arrived as: definite assignment's.
+            else if (_outParams.count(nm) && v != _writeTarget && _outGiven.count(_currentFunc + '\x01' + nm)
+                     && !_holesMisused.count(_currentFunc + '\x01' + nm))
+                checkNotMoved(nm, v->line);
             recordRef(bindingKeyOf(nm), v);
             return "(*" + kName(nm) + ")";
         }
@@ -8598,6 +8603,7 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
     }
     // ...and a body that turned recovery off turns it back on, on every exit too (KR-494 O1).
     if (s.isFunctionRoot && !_disarmGuard.empty()) emitDisarmEpilogue(_disarmGuard, depth);
+    if (s.isFunctionRoot && !s.isParallelForRoot && !_outParams.empty()) checkOutsRefilled();   // every exit (KR-711)
 }
 
 // `recover:` is the value the landing pad returns, so it is held to what a `return` of it would be: through 0.9.1108 it was
@@ -27888,6 +27894,7 @@ void CEmitter::markMoved(const std::string& cVar)
                 if (_scopes[j].isLoopBoundary) _scopes[j].rearm.emplace(cVar, _curLine);
     }
     _moveState[cVar] = MoveState::Moved;
+    if (_outParams.count(cVar)) _outGiven.emplace(_currentFunc + '\x01' + cVar, _curLine);   // a hole again (KR-711)
     // ...and at run time, its frame entry clears (KR-502): the one drop flag kama writes. The site that recorded the
     // move places the clear with the C that hands the value on (emitMoveClear, hoistMoveClear, wrapMoveClear), so it
     // runs exactly when the hand-off does: on every test of a loop's condition, only on the path of an operand that
@@ -28009,11 +28016,34 @@ void CEmitter::checkRearmed(const Scope& loop, int line, const char* where)
         auto lt = _localTypes.find(r.first);
         if (lt != _localTypes.end() && isInterface(lt->second)) continue;
         auto ms = _moveState.find(r.first);
-        if (ms != _moveState.end() && ms->second != MoveState::NotMoved)
+        if (ms != _moveState.end() && ms->second != MoveState::NotMoved) {
             unsupported(("`" + r.first + "` is given away inside this loop (line " + std::to_string(r.second) + ") and is "
                          "not assigned again before " + where + " — the next pass would move it a second time. "
                          "Give it a new value on every path back to the top of the loop, or move a value "
                          "declared in the loop body").c_str(), line);
+            if (_outParams.count(r.first)) _outEmptySaid.insert(_currentFunc + '\x01' + r.first);   // its one message
+        }
+    }
+}
+
+// An `out` parameter given away is a hole again, and is filled again on every path before the body returns, as Swift holds
+// a consumed `inout`: its caller's storage would come back holding what the move took, and the caller drops it. Through
+// 0.9.1325 `p = R.make(n: 2); R q = give p; return give q.finish();` built and the caller dropped `a` after `finish` had
+// freed it (exit 127, no message); so did a move in one `if` arm, before a `break` or an early `return`, `return give p`,
+// and the move a by-value operator makes of its operand (`F q = p + F.make(v: 2);`), which no `give` spells. Asked on
+// every exit, once per parameter: one definite assignment found unfilled on some path is that check's to report.
+void CEmitter::checkOutsRefilled()
+{
+    for (auto& o : _outParams) {
+        const std::string key = _currentFunc + '\x01' + o;
+        auto g = _outGiven.find(key);
+        if (g == _outGiven.end() || _outEmptySaid.count(key)) continue;
+        auto ms = _moveState.find(o);
+        if (ms == _moveState.end() || ms->second == MoveState::NotMoved) continue;
+        _outEmptySaid.insert(key);
+        unsupported(("`out` parameter '" + o + "' was given away at line " + std::to_string(g->second) + " and is not "
+                     "filled again on every path before this function returns — its caller drops what it holds; give `"
+                     + o + "` a new value after the move").c_str(), _curLine);
     }
 }
 
@@ -28568,19 +28598,16 @@ void CEmitter::seedConsumingReceiver(ClassInfo& owner)
     }
 }
 
-// The caller's receiver of a consuming call, as its move key: a local or a by-value parameter the caller owns. A
-// `ref`/`out` parameter belongs to the caller's caller; a local of a plain value type is copied, and keeps no key;
-// everything else — a field, an element, a `const` binding, a borrowed `match` alias — is moveOnlySource's to judge.
+// The caller's receiver of a consuming call, as its move key: a local or a by-value parameter the caller owns. A local of a
+// plain value type is copied, and keeps no key; everything else is moveOnlySource's to judge, as a `give` of it is: a `ref`
+// parameter, which belongs to the caller's caller, an `out` parameter, the body's to fill and then move, a `ref` foreach
+// binding (an element), a field, a `const` binding, a borrowed `match` alias. Through 0.9.1325 this asked `_refParams`
+// alone, so the binding was told it was a `ref` parameter and a filled `out` parameter was refused (KR-712, KR-711).
 std::string CEmitter::consumeReceiverKey(SharedExpression receiver, int line)
 {
     if (auto* id = dynamic_cast<IdentifierNode*>(receiver.get()))
         if (id->value && (!id->qualifier || id->qualifier->empty())) {
             const std::string& nm = *id->value;
-            if (_refParams.count(nm)) {
-                unsupported(("cannot consume `" + nm + "` — it is a `ref` parameter, which its caller still owns; take "
-                             "it by value to consume it").c_str(), line);
-                return "";
-            }
             if (!_moveState.count(nm) && _localTypes.count(nm) && !ownsByValue(_localTypes[nm])
                 && !isSmartPtrClass(_localTypes[nm]) && !_probingTemplate)
                 return "";   // a plain value: the call is handed a copy's address, and the local lives on
@@ -44734,9 +44761,11 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
         // NOT exempt in an `unsafe fn` — see the split above. A raw fill still counts: `addr(of: dst)`
         // marks the target assigned, which is how `Atomic.loadInto`'s type-erased C call satisfies this.
         for (auto& o : outParams)
-            if (unassigned.count(o))
+            if (unassigned.count(o)) {
                 unsupported(("`out` parameter '" + o + "' is not assigned on every path before this "
                              "function returns").c_str(), line);
+                _outEmptySaid.insert(_currentFunc + '\x01' + o);   // the emitter's exit check says no more (KR-711)
+            }
     };
     auto markAssigned = [&](const std::string& nm){
         unassigned.erase(nm);

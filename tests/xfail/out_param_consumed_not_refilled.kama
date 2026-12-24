@@ -1,0 +1,13 @@
+// A consuming call (`give fn`) moves its receiver as `give p` does, so on an `out` parameter it leaves a hole the body
+// fills again before it returns. Through 0.9.1325 the call was refused as one on a `ref` parameter, filled again or not.
+import { std::collections::DynamicArray };
+type resource R {
+    DynamicArray<int32> d;
+    public ctor make(int32 n) { this.d = DynamicArray.empty(); this.d.add(item: n); }
+    public give fn int32 finish() { return this.d[0]; }
+}
+fn int32 f(out R p) {
+    p = R.make(n: 2);
+    return give p.finish();   // ERROR: `p` was given away and is not filled again
+}
+fn uint8 main() { slot R a; int32 r = f(p: out a); return cast<uint8>(r); }

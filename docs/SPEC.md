@@ -2298,6 +2298,9 @@ array is an element of a `DynamicArray`, and beside any write of the object when
   A fill in the right operand of `&&` or `||`, or in one arm of a ternary, is on some paths only. <!-- test: out_compound_filled_by_rhs --> <!-- xfail: out_fill_short_circuit, out_fill_ternary_arm -->
   It is assigned **whole**, by `x = …` or by handing it on as an `out` argument: a field write before that is no
   fill, since the other fields would hold nothing, and building a value field by field is a constructor's job. <!-- xfail: out_param_field_fill -->
+  Giving it away — `give x`, a consuming call `give x.finish()`, an operator that takes it by value — leaves it a <!-- test: out_param_given_refilled -->
+  hole again, filled again on every path before the return, as Swift holds a consumed `inout`: a body that leaves it <!-- xfail: out_param_given_not_refilled, out_param_consumed_not_refilled, out_param_given_some_paths -->
+  empty is refused, since its caller would drop what the move took, and so is a read of it before the new value. <!-- xfail: out_param_given_by_operator, out_param_returned_given, out_param_read_after_give -->
   **The call site must say `out`** (`divmod(a: 17, b: 5, q: out quotient, r: out rem)`).
   The marker is mandatory because both forms lower to the same `T*`: without it neither a reader nor the
   caller's definite-assignment analysis could tell a borrow from a fill. `out` is what lets a

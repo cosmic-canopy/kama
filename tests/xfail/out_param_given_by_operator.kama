@@ -1,0 +1,15 @@
+// An operator whose parameters take its operands by value moves a resource operand, though no `give` spells it, and an
+// `out` parameter so moved is a hole like one given away. Through 0.9.1325 this built: it made three values and dropped four.
+type resource F {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+    public F operator+(F a, F b) { return F.make(v: a.get() + b.get()); }
+    ~F() { }
+}
+fn int32 f(out F p) {
+    p = F.make(v: 1);
+    F q = p + F.make(v: 2);
+    return q.get();   // ERROR: the `+` moved `p`, which is not filled again
+}
+fn uint8 main() { slot F a; int32 r = f(p: out a); return cast<uint8>(r); }
