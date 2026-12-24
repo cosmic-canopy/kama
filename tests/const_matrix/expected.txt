@@ -138,5 +138,3 @@ match.opt.copylocal none a `give` of a borrowed `match` payload is refused with 
 # a store through a `?:` place is refused with or without `const`: the place is read and never written (SPEC), so a
 # `?:` over two writable raw pointers is stored through after a copy to a local
 ptr.arg.cond.store none a store through a `?:` place is refused with or without `const`
-# KR-657: a call that writes through a `match` payload inside `foreach (ref …)` is refused as growing the list
-foreach.opt.matchmut none KR-657

@@ -4364,7 +4364,7 @@ below):
 - **The generator at 3 moves** (`0.9.1423`, the first such run with the 2026-12-19 carriers and `rawfirst`): 234,581
   chains, 1,354 minimal findings, each explained; the 10 the C compiler refuses are that defect's, and none is the
   `borrow` receiver's, whose six lines were found at that depth.
-- **Replayed that night:** `origin/dev` had moved by 13 commits (`0.9.1223` to `0.9.1228`, and 21 row ids from KR-579 on
+- **Replayed that night:** `origin/dev` had moved by 13 commits (`0.9.1223` to `0.9.1228`, and 21 row ids
   issued elsewhere), so the three held fixes were renumbered past it: the `FixedArray` fix `0.9.1421`, the `borrow` receiver
   `0.9.1422`, R3 for the raw pointer `0.9.1423`. The held change is the same line for line but the `VERSION` base and one
   merge: origin had given `isConstReceiver` a `?:` case (its `0.9.1224`), and it moved into `readThroughConst` with the predicate.
@@ -4509,7 +4509,7 @@ below):
   `0.9.1254`.
 
 **Done in a twelfth session (2026-12-21).**
-- **Replayed onto `0.9.1254`.** `origin/dev` had moved by 26 commits overnight (`0.9.1236` to `0.9.1254`, rows to KR-655):
+- **Replayed onto `0.9.1254`.** `origin/dev` had moved by 26 commits overnight (`0.9.1236` to `0.9.1254`, and the rows it filed):
   among them a `?:` place read and never written, reads through one judged against both arms, a `match` over
   an element held as a named subject, the place rules reading what a call writes off its signature, and the fix of the
   three `xfail`s above. The six held fixes were renumbered past it, and the editors' pin set again. The held change is the same line for line but three merges and the `VERSION` base:
@@ -4526,8 +4526,8 @@ below):
   Native fixtures on the replayed head: 4,211 passed, 1 failed (that fixture); the generator passes at 2 moves (685
   minimal findings, each explained). After the second replay below: 4,215 passed, 0 failed.
 - **Two defects filed and pushed alone, unclaimed, at the maintainer's word** (neither is about `const`), each
-  reproduced on origin's `0.9.1256`: KR-657, the matrix's `foreach.opt.matchmut` control refused since `0.9.1251`
-  (bisected), now listed `none` under it; and a `when` bound naming no contract accepted, found writing `when
+  reproduced on origin's `0.9.1256`: the matrix's `foreach.opt.matchmut` control refused since `0.9.1251`
+  (bisected; fixed on origin in `0.9.1280`); and a `when` bound naming no contract accepted, found writing `when
   [T: nonconst]`, which a misspelling would make silently take `derefMut()` away (fixed on origin, `0.9.1263`).
 - **Replayed again, onto the filing (`0.9.1256`).** Origin had issued `0.9.1255` and `0.9.1256` meanwhile, so the held
   fixes are `0.9.1421` to `0.9.1426`. The held change is the same line for line but the `VERSION` base and a rewording of
