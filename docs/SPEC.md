@@ -724,8 +724,11 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
 - **A writable view argument writes its elements.** The callee may replace any element in place (`p[0] = mk()`), so <!-- xfail: view_argument_writes_elements -->
   where the elements own storage, a `View` argument is judged as `ref v[…]` would be: beside a window over an
   element (`borrow v[0].view() as w { zap(p: v); … w[2] }`), a loop over one, or a payload binding of one, which an
-  enum element retagged through the view would leave reading the new case's bytes as the old one's. The window's own
-  alias handed over is what the window is for; a `ConstView` writes nothing, and replacing an element that owns <!-- test: view_argument_writes_elements_ok -->
+  enum element retagged through the view would leave reading the new case's bytes as the old one's. It is a write
+  the order of the arguments sees, as `ref v[0]` is (`useV(v: v[0].view(), k: zap(p: v))` is refused), and one a loop <!-- xfail: view_argument_writes_elements -->
+  reading a payload binding of an element sees on its next pass. A view parameter writes its elements handed on <!-- xfail: view_argument_writes_elements -->
+  inside a value too (`zapO(o: Optional::Some(value: p))`). The window's own alias, or a view made from it, handed <!-- xfail: view_argument_writes_elements -->
+  over is what the window is for; a `ConstView` writes nothing, and replacing an element that owns <!-- test: view_argument_writes_elements_ok -->
   nothing frees nothing, so neither is judged.
 - **`foreach` needs a place to iterate from.** `foreach (x in d.view())` has nowhere to put the view and
   nothing holding the buffer still — open a window and iterate the alias. An operand that *is* its own
@@ -2271,7 +2274,8 @@ A split minted on a binding or an alias holds what that stands for, as a window 
 `o = Optional::None` in one over a split of `o`'s payload binding; a write through a part builds. <!-- test: match_window_binding_mint_ok -->
 A view a call made from a view, held in a local or bound by an arm over its split, stands somewhere inside what it was <!-- xfail: view_local_made_by_call_used_after_write -->
 made from, so a write that may free storage there ends it, as a write of a `match` subject ends its payload aliases:
-in `View<int32> q = firstOf(v: p); p[0] = mk(); return q[2];` the read of `q` is refused, and inside a loop a use <!-- xfail: view_local_made_by_call_used_after_write -->
+in `View<int32> q = firstOf(v: p); p[0] = mk(); return q[2];` the read of `q` is refused, and so it is after a write <!-- xfail: view_local_made_by_call_used_after_write -->
+on one path only (`if (c) { p[0] = mk(); }`, an arm, a loop left by `break`), and inside a loop a use <!-- xfail: view_local_made_by_call_used_after_write -->
 anywhere in it is refused at the write. The view read before the write, written through itself, or made again after <!-- test: view_local_made_by_call_ok -->
 it builds, and so does a write that frees nothing: data that owns nothing, or std's mint of another view.
 A place that cannot move is not refused (`put(p: ref this.n, v: this.bump())`, `this.items.add(item: this.grow())`), <!-- test: arg_place_later_write_ok -->

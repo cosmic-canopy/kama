@@ -91,9 +91,54 @@ fn int32 receiverOfSlice() {
     borrow a.view() as av { ConstView<int32> s = crow0(rows: av); r = s.slice(from: idxReset(x: ref a[0]), count: 2)[0]; }   // ERROR
     return r;
 }
+// A write on one path ends the view on that path, and the use after the join is refused on some paths: through
+// 0.9.1329 a write in a `then` branch, an arm or a loop left by `break` was lost where the paths met.
+fn int32 zap(View<DynamicArray<int32>> p) { p[0] = mk(); return 1; }
+fn isize zapI(View<DynamicArray<int32>> p) { p[0] = mk(); return 2; }
+fn int32 thenBranch(View<DynamicArray<int32>> p, bool c) {
+    View<int32> q = firstOf(v: p);
+    if (c) { p[0] = mk(); }
+    return q[2];   // ERROR: ended on some paths
+}
+fn int32 matchArm(View<DynamicArray<int32>> p, Optional<int32> o) {
+    View<int32> q = firstOf(v: p);
+    match (o) { case Some(value: v): { p[0] = mk(); } case None: { } };
+    return q[2];   // ERROR
+}
+fn int32 valueArm(View<DynamicArray<int32>> p, Optional<int32> o) {
+    View<int32> q = firstOf(v: p);
+    int32 k = match (o) { case Some(value: v): zap(p: p); case None: 0; };
+    return q[2] + k;   // ERROR
+}
+fn int32 loopLeftByBreak(View<DynamicArray<int32>> p) {
+    View<int32> q = firstOf(v: p);
+    for (int32 i = 0; i < 3; i++) { if (i == 1) { p[0] = mk(); break; } }
+    return q[2];   // ERROR
+}
+fn int32 partInThenBranch(View<DynamicArray<int32>> p, bool c) {
+    int32 r = 0;
+    match (firstOf(v: p).splitAt(index: 1)) { case Halves(before: a, after: b): { if (c) { p[0] = mk(); } r = b[2]; } };   // ERROR
+    return r;
+}
+// A writable view handed to a call writes too, inside a value built in the argument as well, and beside the view as
+// the call's receiver.
+fn int32 zapOpt(Optional<View<DynamicArray<int32>>> o) { match (o) { case Some(value: p): { p[0] = mk(); return 1; } case None: { return 0; } }; }
+fn int32 wrappedWrite(View<DynamicArray<int32>> p) {
+    View<int32> q = firstOf(v: p);
+    int32 k = zapOpt(o: Optional::Some(value: p));
+    return q[2] + k;   // ERROR
+}
+fn int32 receiverBesideWrite(View<DynamicArray<int32>> p) {
+    View<int32> q = firstOf(v: p);
+    return q.slice(from: zapI(p: p), count: 2)[0];   // ERROR: `zapI` runs before the receiver is read
+}
 fn uint8 main() {
     DynamicArray<DynamicArray<int32>> a = mk2();
     return cast<uint8>(overParam(p: a.viewMut()) + aliasElementWritten() + hostElementWritten() + elementHandedByRef()
                        + constViewLocal(a: ref a) + overPart() + partsOfSplit() + partsOfSplitInWindow(a: ref a)
-                       + sharedElement() + inLoop() + usedEarlierInLoop(p: a.viewMut()) + receiverOfSlice());
+                       + sharedElement() + inLoop() + usedEarlierInLoop(p: a.viewMut()) + receiverOfSlice()
+                       + thenBranch(p: a.viewMut(), c: true) + matchArm(p: a.viewMut(), o: Optional::Some(value: 1))
+                       + valueArm(p: a.viewMut(), o: Optional::Some(value: 1)) + loopLeftByBreak(p: a.viewMut())
+                       + partInThenBranch(p: a.viewMut(), c: true) + wrappedWrite(p: a.viewMut())
+                       + receiverBesideWrite(p: a.viewMut()));
 }

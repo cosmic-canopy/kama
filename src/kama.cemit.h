@@ -2921,6 +2921,9 @@ private:
                    std::set<std::string> fillFirst;
                    std::set<std::string> condMoved;   // rearm keys the loop's CONDITION moves: its normal exit, a failed test, leaves them moved
                    std::vector<std::map<std::string, MoveState>> breakStates;
+                   // Views declared outside this loop that a write inside it ends (endInsideViews, KR-704): after the
+                   // loop each is ended on some paths at least, whichever pass wrote and however it left.
+                   std::set<std::string> viewEnds;
                    bool exitsNormally = true, bodyDiverges = false;
                    const ASTNode* loopNode = nullptr;   // the `while`/`do`/`for`/`foreach` this body belongs to (see _loopsBroken)
                    // A `for` whose update clause is lowered as statements after the body (emitForUpdate): a `continue`
@@ -5769,6 +5772,8 @@ private:
     bool mutViewWritesOwners(const std::string& ct, int depth = 0);
     void judgeViewArgWrites(SharedExpression arg, const std::string& paramCType, const std::string& callee,
                             const std::string& param, int line);
+    void viewArgWritePlaces(SharedExpression arg, const std::string& ct, std::vector<std::vector<std::string>>& at,
+                            std::vector<std::vector<std::string>>& in, int depth = 0);   // what a writable view argument writes
     std::vector<std::pair<std::vector<std::string>, int>> _viewArgWrites;   // noted once the call's arguments have run
     // Every PLACE a statement uses — `c`, `c.f`, a method's receiver, an element's container — at its widest
     // nameable extent, so a disjoint sibling field is told apart (see emitScope's child-borrow check).

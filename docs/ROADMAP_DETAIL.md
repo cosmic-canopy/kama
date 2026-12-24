@@ -4292,6 +4292,142 @@ nothing. Both holds now widen to every element, since a view a call made is ende
 (`0.9.1328`) and the arm's window over a binding's mint holds what the binding stands for (`0.9.1327`): the probes `t1`,
 `t4`, `d12`, `v11` and `z_fesp_*_rhost` become positive cases. **Size:** S.
 
+<a id="s2-parallel-for-ref-writes"></a>
+
+### A write through a `parallel_for (ref …)` binding is seen by no hold (KR-713)
+
+Found by the batch-1 review on 2026-12-24 (probes `k704_26`, `k709_27`–`k709_30`). It predates the batch: `0.9.1323`
+reads the freed row the same way.
+
+```kama fragment
+borrow xs[0].view() as cv {
+    parallel_for (ref DynamicArray<int32> d in xs, chunks: 1) { d = mk(); }   // ASan: heap-use-after-free at `cv[2]`
+    r = cv[2];
+}
+```
+
+`foreach (ref DynamicArray<int32> d in xs) { d = mk(); }` is refused there: a `foreach (ref …)` binding is registered
+as an element of its operand (`_refBindingOperand`, foreachElementBinding), so payloadSubjects maps a write through it
+to `xs[…]`, which the window's freeze meets. A `parallel_for` binding is not, so its writes stand at its own name, apart
+from every hold, and they end no payload alias and no view a call made either.
+
+**Fix (recommended):** register the `parallel_for` binding as the `foreach (ref …)` one is, so a write through it is a
+write of an element of its operand, and judge the operand itself as a write of its elements where the loop opens, as
+`judgeViewArgWrites` judges a writable view handed to a call (each chunk is one). Each probe becomes an xfail case.
+**Size:** M.
+
+<a id="s2-shared-handle-call-view"></a>
+
+### A write through another handle of a `Shared` object leaves a view a call made into it live (KR-714)
+
+Found by the batch-1 review on 2026-12-24 (probes `k704_15`, `k704_17`). It predates the batch.
+
+```kama fragment
+Shared<Box> h = new Box.make();
+DynamicArray<Shared<Box>> row = DynamicArray.empty(); row.add(item: copy h); row.add(item: copy h);
+borrow row.viewMut() as v { View<int32> q = firstItems(v: v); int32 k = h.reset(); r = q[2] + k; }   // ASan
+```
+
+`firstItems` returns `v[0].items().viewMut()`, the buffer of the `Box` both handles share. The compile-time rules see
+`h` and `v[0]` as two places, and only a run-time borrow can tell that they hold one object: a window over the same
+view (`borrow v[0].items().view() as w { h.reset(); … }`) takes one, as a window over anything reached
+through a `Shared` does, and stops with a clean panic. A view a call
+made takes none, so nothing stops the write.
+
+**Fix (recommended):** a view local whose roots reach through a `Shared` takes the run-time borrow a window takes, for
+its scope, as a `match` arm's window over a root reached through a `Shared` does. Size it against the borrow's cost on a hot loop first.
+**Size:** M.
+
+<a id="s2-this-mint-window-emit"></a>
+
+### A window over a program's own mint inside its own method emits C clang refuses (KR-715)
+
+Found by the batch-1 review on 2026-12-24 (probes `k706_13`, `k706_14`, `k706_38`). It predates the batch.
+
+```kama fragment
+type resource H implements Viewable<ConstView<DynamicArray<int32>>> {
+    DynamicArray<DynamicArray<int32>> rows;
+    public ctor make() { this.rows = mk2(); }
+    public const fn ConstView<DynamicArray<int32>> view() { return this.rows.view(); }
+    public fn int32 first() { int32 r = 0; borrow this.view() as w { r = w[0][2]; } return r; }
+}
+```
+
+The window's mint is emitted as `H__view(&(self))`: `self` is already the `H*` a method receives, so this passes an
+`H**`. `kama build` stops at clang (`-Wincompatible-pointer-types`), and C built without `-Werror` reads past `self`
+(ASan stack-buffer-overflow). `this.view()` as an argument emits the right C. Since 0.9.1329 the window is accepted in
+more shapes (a write of another field inside it), which reach the same emission.
+
+**Fix (recommended):** emit the window's receiver as the argument path does, with no address taken of `this`.
+**Size:** S.
+
+<a id="s2-param-call-view-arg-order"></a>
+
+### A view a call made from a view parameter, as an earlier argument, is judged beside no later write (KR-716)
+
+Found by the batch-1 review on 2026-12-24 (probe `k704_23`). It predates the batch, and the `ref` spelling breaks the
+same way.
+
+```kama fragment
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn int32 f(View<DynamicArray<int32>> p) { return useQ(q: firstOf(v: p), k: reset(x: ref p[0])); }   // ASan
+```
+
+viewRootPlaces gives a by-value view parameter no root, because its caller's frame bounds it, which is right for the
+window rule's question (how long may this live) and wrong for the argument rule's (what may a later write reach). So
+`firstOf(v: p)` roots nowhere and the argument rule finds nothing `reset` could free. `p[0].view()` in the same place
+is refused, because exactViewPlace names a view parameter's own place.
+
+**Fix (recommended):** the argument rule reads a view parameter a call's view is made from as a root of that view,
+somewhere inside it, as viewArgWritePlaces (0.9.1330) already does for a writable view handed on. Each spelling becomes
+an xfail case. **Size:** S.
+
+<a id="s2-plain-write-inexact-window"></a>
+
+### A write that frees nothing is refused beside a window whose mint names nothing narrower (KR-717)
+
+Found by the batch-1 review on 2026-12-24 (probes `k706_29`, `k706_35`). A false refusal that 0.9.1329 introduced
+for a program's own mint, and the rule a window over a call's view has had since 0.9.1316.
+
+```kama fragment
+// view() returns this.rows[0].view(): it views somewhere inside `h`
+borrow h.view() as w { h.rows[0][1] = 5; r = w[1]; }   // refused; sound: one int32 stored in place
+```
+
+A window that views its storage somewhere inside its roots (frozenWriteConflict, `!f.exact`) refuses every write that
+overlaps them, though a write of data that owns nothing (writesPlainOnly) frees and moves no buffer. SPEC grants the
+in-place exemption only to an operand named through names, fields and elements, so this is a widening to rule on,
+not a slip. The `match` arm's window already lets such a write through one of its parts.
+
+**Fix (recommended):** a write that frees nothing does not meet a view's freeze, exact or not, beside a window or a
+loop: it moves no buffer, and a typed place of plain data cannot alias the pointer or length a view reads. A child's
+and a payload binding's freezes keep refusing it, since there any write races or changes what is read. Then say so in
+SPEC's window rule. **Size:** S.
+
+<a id="s2-call-view-end-precision"></a>
+
+### A view a call made is ended by writes that cannot free what it views (KR-718)
+
+Found by the batch-1 review on 2026-12-24. All are false refusals 0.9.1328 introduced: `0.9.1323` built each, and each
+is sound.
+
+- **By type** (`k704_18`, `k704_56`): `View<DynamicArray<int32>> s = same(v: p); zap(p: p); s[0][2]`. Nothing inside a
+  replaced `DynamicArray<int32>` holds a `DynamicArray<int32>`, so `s` can view only `p`'s own buffer, which an element
+  written in place leaves put; the same through a `type view` carrier holding such a view. typeOwnsBufferOf answers it
+  (it already decides the `@disjoint` nesting test): a write of a value of type `W` ends a view of `E`s only when `W`
+  can own a buffer of `E`s, `W` being the written place's type, or a writable view's element type for a method or a
+  view argument.
+- **The loop rule** (`k704_19`, `k704_20`): it refuses a use anywhere in the loop, as the payload-alias rule does,
+  though a view remade at the top of each pass before its use, or a write followed at once by `break`, leaves no next
+  pass that reads the ended view.
+- **`p.swap(i: 0, j: 1)`** (`k704_30`) frees nothing, but a std method on a view counts as writing its elements; it
+  wants the method's own word on what it frees, so it may stay refused, written down as such.
+- **Wrong cause** (`k704_10`, `k704_50`, `k704_51`, `k710_11`): a later call taking `p` as a writable view ends every
+  call-made view of `p`, and the refusal names a sibling view, or the pass-through `same` instead of `zap`.
+
+**Fix (recommended):** the type test first (one condition in endInsideViews, given the written type through
+notePlaceWritten), then the loop rule's two cases. **Size:** M.
+
 <a id="s2-contract-value-index"></a>
 
 ### A contract value cannot be indexed (KR-680)

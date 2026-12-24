@@ -3,7 +3,7 @@
 // covers: beside a window over an element, a loop over one, or a payload binding of one, each of these built and read
 // the row the callee freed (ASan heap-use-after-free), and an enum element retagged through the view left the payload
 // binding reading 4096 as a pointer (SEGV): an arbitrary read from safe code.
-import { std::collections::DynamicArray, std::collections::View };
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
 fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
 fn DynamicArray<DynamicArray<DynamicArray<int32>>> mk3() { DynamicArray<DynamicArray<DynamicArray<int32>>> d = DynamicArray.empty(); d.add(item: mk2()); d.add(item: mk2()); return give d; }
@@ -117,9 +117,62 @@ fn int32 viewLocalUnderWindow() {
     }
     return r;
 }
+// What the callee writes is a write the order of the arguments sees, as `ref v[0]` is: an earlier argument's view of an
+// element, or the receiver's, read the row a later argument's call freed (0.9.1314 through 0.9.1329).
+fn isize zapI(View<DynamicArray<int32>> p) { p[0] = mk(); return 2; }
+fn int32 useW(ConstView<int32> v, int32 k) { return v[2] + k; }
+type enum PW { Both(ConstView<int32> v, int32 k), Neither }
+fn int32 usePW(PW p) { return match (p) { case Both(v: v, k: k): v[2] + k; case Neither: 0; }; }
+fn int32 earlierArgument() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as v { r = useW(v: v[0].view(), k: zap(p: v)); }   // ERROR: `v[0].view()` read after `zap` ran
+    return r;
+}
+fn int32 earlierReceiver() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as v { r = v[0].view().slice(from: zapI(p: v), count: 2)[0]; }   // ERROR: the receiver read after `zapI`
+    return r;
+}
+fn int32 earlierArgumentOfParam(View<DynamicArray<int32>> p) { return useW(v: p[0].view(), k: zap(p: p)); }   // ERROR
+fn int32 earlierPayload() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as v { r = usePW(p: PW::Both(v: v[0].view(), k: zap(p: v))); }   // ERROR: payloads run in order too
+    return r;
+}
+// A view parameter, which roots nowhere, writes its elements inside a value built in the argument too.
+fn int32 zapOpt(Optional<View<DynamicArray<int32>>> o) { match (o) { case Some(value: p): { p[0] = mk(); return 1; } case None: { return 0; } }; }
+fn int32 zapEOpt(Optional<View<E>> o) { match (o) { case Some(value: p): { p[0] = bad(); return 1; } case None: { return 0; } }; }
+type enum PV { One(View<DynamicArray<int32>> p), Zero }
+fn int32 zapPV(PV e) { match (e) { case One(p: p): { p[0] = mk(); return 1; } case Zero: { return 0; } }; }
+fn int32 wrappedUnderWindow(View<DynamicArray<int32>> p) {
+    int32 r = 0;
+    borrow p[0].view() as w { r = zapOpt(o: Optional::Some(value: p)) + w[2]; }   // ERROR: inside an `Optional`
+    return r;
+}
+fn int32 wrappedRetag(View<E> p) {
+    match (p[0]) { case A(d: v): { int32 k = zapEOpt(o: Optional::Some(value: p)); return v[2] + k; } case B(q1: a1, q2: a2, q3: a3, q4: a4): { return 1; } };   // ERROR: 4096 read as a pointer
+}
+fn int32 wrappedInLoop(View<DynamicArray<int32>> p) {
+    int32 r = 0;
+    foreach (int32 x in p[0]) { r = r + zapPV(e: PV::One(p: p)) + x; }   // ERROR: inside a payload of the program's own enum
+    return r;
+}
+// A loop's next pass reads a payload binding the call retagged on this one.
+fn int32 retaggedNextPass(View<E> p) {
+    int32 r = 0;
+    match (p[0]) { case A(d: v): { for (int32 i = 0; i < 2; i++) { r = r + v[2]; zapE(p: p); } } case B(q1: a1, q2: a2, q3: a3, q4: a4): { r = 1; } };   // ERROR
+    return r;
+}
 fn uint8 main() {
     DynamicArray<E> es = mkE();
+    DynamicArray<DynamicArray<int32>> xs = mk2();
     return cast<uint8>(underWindow() + underWindowOverPart() + windowInLoopOverViewLocal() + loopOverElement()
                        + payloadRetagged() + payloadRetaggedParam(p: es.viewMut()) + payloadOfPartRetagged()
-                       + payloadInLoopRetagged() + payloadOfPartCleared() + payloadInLoopCleared() + viewLocalUnderWindow());
+                       + payloadInLoopRetagged() + payloadOfPartCleared() + payloadInLoopCleared() + viewLocalUnderWindow()
+                       + earlierArgument() + earlierReceiver() + earlierArgumentOfParam(p: xs.viewMut()) + earlierPayload()
+                       + wrappedUnderWindow(p: xs.viewMut()) + wrappedRetag(p: es.viewMut()) + wrappedInLoop(p: xs.viewMut())
+                       + retaggedNextPass(p: es.viewMut()));
 }

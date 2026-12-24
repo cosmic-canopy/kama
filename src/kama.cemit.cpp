@@ -9489,6 +9489,10 @@ void CEmitter::popScope()
         }
         settleLoopExit(_scopes.back());
     }
+    for (const std::string& nm : _scopes.back().viewEnds) {   // a pass may have ended it, and then left by any exit
+        auto ms = _moveState.find(nm);
+        if (ms != _moveState.end() && ms->second == MoveState::NotMoved) ms->second = MoveState::MaybeMoved;
+    }
     // What a loop's passes handed contract variables, settled once a pass is over: through 0.9.1312 `while (k < 2) { p =
     // t; t = u; … }` stored into `p`, on the second pass, the local `t` was rebound to (KR-686). A `continue` reaches the
     // next pass too. A `do … while`'s is settled after its condition, the pass's last step; a `for`'s after its update
@@ -10226,6 +10230,19 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
                     if (pointee) { hp.push_back("*"); fn(hp, ln); }
                     else wrote(a->expression, ln);
                     placeUse = a->expression.get();
+                } else if (writesOnly && known && a->name && a->name->value) {
+                    // A writable view of elements that own storage writes them (viewArgWritePlaces): `zap(p: v)` writes
+                    // `v[…]`, as `reset(x: ref v[0])` does. Through 0.9.1329 this saw no write, so an earlier argument's
+                    // view of `v[0]` read the row a later `zap(p: v)` freed, and a loop over a payload binding of `v[0]`
+                    // read it retagged on the next pass.
+                    for (const ParamSig& ps : sig)
+                        if (ps.name == *a->name->value) {
+                            std::vector<std::vector<std::string>> at, in;
+                            if (!ps.byRef) viewArgWritePlaces(a->expression, ps.className, at, in);
+                            for (auto& q : at) fn(q, ln);
+                            for (auto& q : in) fn(q, ln);
+                            break;
+                        }
                 }
                 E(a->expression, ln);
             }
@@ -12701,6 +12718,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     _scopes.back().viewStorage[nm] = Scope::ViewStorage();    // covers nothing until stored
                 }
                 noteScopedBinding(nm);                        // the block owns it: popScope retires every entry below
+                // A view is live from here, so a write that ends it on one path only (endInsideViews) is joined as
+                // ended on some paths: the joins read the names that had a state before the branch, and through
+                // 0.9.1329 `if (c) { p[0] = mk(); } return q[2];` read the row the write freed (KR-704).
+                if (isViewCType(ty)) _moveState[nm] = MoveState::NotMoved;
                 _localTypes[nm] = (cls || iface) ? ty : "";   // record all names (shadow fields)
                 _localCTypes[nm] = ty;                        // full C type (incl. primitives) for assignment-RHS lowering
                 _localTypeNodes[nm] = declType;               // kama type node (keeps char vs uint32 for interpolation)
@@ -28271,6 +28292,10 @@ void CEmitter::endInsideViews(const std::vector<AliasSubject>& at, int line)
             }
             _moveState[nm] = MoveState::Moved;
             _staleView[nm] = { placeText(hit->place), line };
+            // A loop between the view and the write may leave by a `break` on the pass that wrote, which the joins
+            // after it do not see: through 0.9.1329 `if (i == 1) { p[0] = mk(); break; }` left `q` live (KR-704).
+            for (int k = i + 1; k < (int)_scopes.size(); ++k)
+                if (_scopes[k].isLoopBoundary) _scopes[k].viewEnds.insert(nm);
         }
 }
 
@@ -41535,29 +41560,67 @@ bool CEmitter::mutViewWritesOwners(const std::string& ct, int depth)
 void CEmitter::judgeViewArgWrites(SharedExpression arg, const std::string& paramCType, const std::string& callee,
                                   const std::string& param, int line)
 {
-    if (!arg || !mutViewWritesOwners(paramCType)) return;
-    std::vector<std::vector<std::string>> ws;
-    std::vector<std::string> p;
-    bool inside = false;   // the view's elements are somewhere strictly in what it roots at, not at a place it names
-    // A window's alias and a view local are judged by name, at their own elements, which stand at what the window views or
-    // the local covers (payloadSubjects), with the window's alias they are written through: `zap(p: w)` writes what its
-    // window is for, as `w[0] = 5` does, and judged at its roots, inside them, `zap(p: t)` (`t = w`) missed a window over
-    // an element of `w`.
-    // A program's view (`type view`) writes somewhere inside what it views, not at elements a place names.
-    auto* id = dynamic_cast<IdentifierNode*>(arg.get());
-    const bool elems = isMutViewCType(paramCType);
-    if (id && id->value && (frozenAliasRoot(*id->value) || hasViewStorage(*id->value))) {
-        ws.push_back({ *id->value });
-        if (elems) ws.back().push_back("[]"); else inside = true;
-    } else if (elems && exactViewPlace(arg, p)) { p.push_back("[]"); ws.push_back(p); }
-    else { viewRootPlaces(arg, ws); inside = true; }
-    if (ws.empty()) return;
+    std::vector<std::vector<std::string>> at, in;
+    viewArgWritePlaces(arg, paramCType, at, in);
+    if (at.empty() && in.empty()) return;
     const std::string shown = "an element of what `" + unparseExpr(arg) + "` views, which `" + callee + "` may replace "
                               "in place through its writable view `" + param + "`,";
     // The callee writes when it runs, after every argument: what the write ends is noted once they are all written, so a
     // later argument still reads a view the write would end (`run(rows: rv, first: rw[0].viewMut())`).
-    if (rejectFrozenPlaces(ws, arg, line, false, false, std::string(), inside, shown)) return;
-    for (auto& w : ws) _viewArgWrites.push_back({ w, line });
+    if (rejectFrozenPlaces(at, arg, line, false, false, std::string(), false, shown)
+        || rejectFrozenPlaces(in, arg, line, false, false, std::string(), true, shown))
+        return;
+    for (auto& w : at) _viewArgWrites.push_back({ w, line });
+    for (auto& w : in) _viewArgWrites.push_back({ w, line });
+}
+
+// The places a writable view handed to a call writes (judgeViewArgWrites, and the write scan forEachPlaceUse): `at`, the
+// elements of a place it names exactly, and `in`, places somewhere strictly inside which it writes. A window's alias, a
+// view local and a view parameter are named by their own elements, which payloadSubjects maps to what each stands for,
+// with the window's alias they are written through: `zap(p: w)` writes what its window is for, as `w[0] = 5` does, and
+// judged at its roots, `zap(p: t)` (`t = w`) missed a window over an element of `w`. A view inside a value the argument
+// builds (`Optional::Some(value: p)`) writes what that view does. A view parameter roots nowhere, since its caller bounds
+// it, so one a call or a value is made from writes its own elements all the same: through 0.9.1329
+// `zapO(o: Optional::Some(value: p))` beside a window over `p[0]` read the row it freed. A program's view (`type view`)
+// writes somewhere inside what it views, not at elements a place names.
+void CEmitter::viewArgWritePlaces(SharedExpression arg, const std::string& ct, std::vector<std::vector<std::string>>& at,
+                                  std::vector<std::vector<std::string>>& in, int depth)
+{
+    if (!arg || depth > 8 || !mutViewWritesOwners(ct)) return;
+    if (auto* h = dynamic_cast<HandoffNode*>(arg.get())) { viewArgWritePlaces(h->value, ct, at, in, depth + 1); return; }
+    const bool elems = isMutViewCType(ct);
+    auto* id = dynamic_cast<IdentifierNode*>(arg.get());
+    if (id && id->value && (!id->qualifier || id->qualifier->empty())
+        && (frozenAliasRoot(*id->value) || hasViewStorage(*id->value) || _viewParams.count(*id->value))) {
+        if (elems) at.push_back({ *id->value, "[]" }); else in.push_back({ *id->value });
+        return;
+    }
+    std::vector<std::string> p;
+    if (elems && exactViewPlace(arg, p)) { p.push_back("[]"); at.push_back(p); return; }
+    auto* inv = dynamic_cast<InvocationNode*>(arg.get());
+    if (inv && isVariantLiteral(arg)) {
+        if (inv->args)
+            for (auto& a : *inv->args)
+                if (a && a->expression) viewArgWritePlaces(a->expression, typeOfExpr(a->expression), at, in, depth + 1);
+        return;
+    }
+    viewRootPlaces(arg, in);
+    std::function<void(const SharedExpression&, int)> params = [&](const SharedExpression& e, int d) {
+        if (!e || d > 16) return;
+        if (auto* pid = dynamic_cast<IdentifierNode*>(e.get())) {
+            if (pid->value && _viewParams.count(*pid->value)) in.push_back({ *pid->value });
+        } else if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) {
+            params(t->LHS, d + 1);
+            params(t->RHS, d + 1);
+        } else if (auto* c = dynamic_cast<InvocationNode*>(e.get())) {
+            if (auto* ma = dynamic_cast<MemberAccessNode*>(c->expression.get())) params(ma->expression, d + 1);
+            if (c->args)
+                for (auto& a : *c->args)
+                    if (a && a->expression && (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression)))
+                        params(a->expression, d + 1);
+        }
+    };
+    params(arg, 0);
 }
 
 // The root a view-CONSTRUCTOR's borrowed pointer argument comes from, tracing through the safe
@@ -47448,6 +47511,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     vs.known = dynamic_cast<InvocationNode*>(m->subject.get()) && viewStoragePlaces(m->subject, vs.places);
                     vs.exact = false;   // a payload: somewhere in what the subject covers
                     _scopes.back().viewStorage[bn] = vs;
+                    _moveState[bn] = MoveState::NotMoved;   // live from here, as a view local is (KR-704)
                 }
                 if (inPlaceOk && !discard && !alias && _classes.count(bcty) && !_classes[bcty].isScalarRecv
                     && !_classes[bcty].destructible && !variantNeedsCopyFn(_classes[bcty]) && !isViewCType(bcty)) {

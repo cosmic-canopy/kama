@@ -2,7 +2,7 @@
 // for its receiver's own buffer, so with `view()` returning `this.rows[0].view()` the write `h.rows[0] = mk()` passed as an
 // element written in place, beside the view as an argument, a window, a payload or a loop, and freed the row the view
 // read (ASan heap-use-after-free, KR-706). A mint whose body is anything but `return this.<fields>.<mint>();` views
-// somewhere inside its receiver, and any write that may free storage there is refused.
+// somewhere inside its receiver, and a write there is refused, as beside a window over a view a call made.
 import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
 fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
