@@ -1,0 +1,55 @@
+// KR-532, point h's decision 7, second part: through a type parameter, `const T` keeps `T` as bound, a type of its own.
+// In `Lst<Shared<Pane>>`, `addAll`'s `Win<const T>` is read-only slots of writable handles, which only a writable
+// caller's window narrows to. A function lent `Win<const Shared<Pane>>`, spelled over a type and so deep, cannot hand it
+// in: the list would keep writable handles to panes the function may only read, and write one (KR-545's `srcaddall`,
+// for a program's own window). On the head before this rule the instance did not compile at all; with `const T` made
+// deep instead, the list's body could not keep what it reads. The same for std's `Shared<const T>`.
+import { std::collections::DynamicArray, std::memory::Shared };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+@viewable type contract WindowedMut<W> for resource { fn W winMut(); }
+type view Iter<T: Copyable<T>> implements Iterator<T> {
+    UnsafePtr<const T> data; isize pos; isize len;
+    unsafe ctor make(UnsafePtr<const T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
+    public unsafe fn Optional<T> next() {
+        if (this.pos >= this.len) { return Optional::None; }
+        isize p = this.pos; this.pos = this.pos + 1;
+        UnsafePtr<T> d = cast<UnsafePtr<T>>(this.data);
+        return Optional::Some(value: copy d[p]);
+    }
+}
+@handleFor(T) type view Win<T> implements Iterable<T> when [T: Copyable<T>] {
+    UnsafePtr<T> data; isize len;
+    unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; }
+    public unsafe const fn Iter<T> iterator() when [T: Copyable<T>] { return Iter::<T>.make(data: this.data, len: this.len); }
+}
+type resource Panes implements WindowedMut<Win<Shared<Pane>>> {
+    DynamicArray<Shared<Pane>> a;
+    public ctor empty() { this.a = DynamicArray.empty(); }
+    public fn void add(Shared<Pane> p) { this.a.add(item: p); }
+    public unsafe fn Win<Shared<Pane>> winMut() { return Win::<Shared<Pane>>.over(at: addr(of: this.a[0]), count: this.a.length()); }
+}
+type resource Lst<T: Copyable<T>> {
+    DynamicArray<T> a;
+    public ctor empty() { this.a = DynamicArray.empty(); }
+    public fn void addAll(Win<const T> items) { foreach (T x in items) { this.a.add(item: x); } }
+    public fn ref T at(isize i) { return this.a[i]; }
+}
+fn void leak(Win<const Shared<Pane>> v) { Lst<Shared<Pane>> l = Lst.empty(); l.addAll(items: v); l.at(i: 0).raise(); }   // -> REJECT
+
+type resource Box<T: Copyable<T>> { T h; public ctor make(T h) { this.h = h; } }
+type resource Keep<T> { public ctor empty() { } public fn int32 take(Shared<const T> s) { return 7; } }
+fn int32 via(Shared<const Box<Shared<Pane>>> d) { Keep<Box<Shared<Pane>>> k = Keep.empty(); return k.take(s: d); }   // -> REJECT
+
+fn uint8 main() {
+    Panes ps = Panes.empty();
+    Shared<Pane> p = new Pane.make(order: 1);
+    ps.add(p: p);
+    borrow ps.winMut() as w { leak(v: w); }
+    Shared<Box<Shared<Pane>>> b = new Box::<Shared<Pane>>.make(h: p);
+    return cast<uint8>(p.rank() + via(d: b));
+}

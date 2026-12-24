@@ -1,0 +1,101 @@
+// `const` at a handle's argument is deep when it is spelled over a type, and keeps the binding when it comes in
+// through a type parameter (KR-532, point h's decision 7, second part): in `Lst<Shared<Pane>>`, `addAll`'s
+// `IView<const T>` is read-only slots of writable handles, a type of its own, which a writable caller's view narrows
+// to. Before, it was the deep `IView<const Shared<const Pane>>`, so the instance's body read read-only handles where it
+// keeps `T`s, and `Lst<Shared<Pane>>` did not compile at all, called or not. What each step reads is in its comment.
+import { std::collections::DynamicArray, std::memory::Shared, std::memory::replace };
+
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+@viewable type contract WindowedMut<W> for resource { fn W winMut(); }
+
+type view Iter<T: Copyable<T>> implements Iterator<T> {
+    UnsafePtr<const T> data; isize pos; isize len;
+    unsafe ctor make(UnsafePtr<const T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
+    public unsafe fn Optional<T> next() {
+        if (this.pos >= this.len) { return Optional::None; }
+        isize p = this.pos; this.pos = this.pos + 1;
+        UnsafePtr<T> d = cast<UnsafePtr<T>>(this.data);   // the launder std's by-value iterators say today
+        return Optional::Some(value: copy d[p]);
+    }
+}
+// A program's own window, marked as what it points at.
+@handleFor(T) type view Win<T> implements Iterable<T> when [T: Copyable<T>] {
+    UnsafePtr<T> data; isize len;
+    unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; }
+    public unsafe const fn Iter<T> iterator() when [T: Copyable<T>] { return Iter::<T>.make(data: this.data, len: this.len); }
+    // a member over its own form, named while its own instance is registered
+    public unsafe fn void copyFrom(Win<const T> src) when [T: nonconst, T: Copyable<T>] {
+        isize i = 0;
+        foreach (T x in src) { T old = replace::<T>(place: this.data[i], with: x); i = i + 1; }   // the old one dropped
+    }
+    public unsafe fn ref T first() when [T: nonconst] { return this.data[0]; }
+}
+type resource Panes implements WindowedMut<Win<Shared<Pane>>> {
+    DynamicArray<Shared<Pane>> a;
+    public ctor empty() { this.a = DynamicArray.empty(); }
+    public fn void add(Shared<Pane> p) { this.a.add(item: p); }
+    public unsafe fn Win<Shared<Pane>> winMut() { return Win::<Shared<Pane>>.over(at: addr(of: this.a[0]), count: this.a.length()); }
+}
+type resource Ints implements WindowedMut<Win<int32>> {
+    DynamicArray<int32> a;
+    public ctor empty() { this.a = DynamicArray.empty(); }
+    public fn void add(int32 v) { this.a.add(item: v); }
+    public unsafe fn Win<int32> winMut() { return Win::<int32>.over(at: addr(of: this.a[0]), count: this.a.length()); }
+}
+type resource Lst<T: Copyable<T>> {
+    DynamicArray<T> a;
+    public ctor empty() { this.a = DynamicArray.empty(); }
+    public fn void addAll(Win<const T> items) { foreach (T x in items) { this.a.add(item: x); } }
+    public const fn isize count() { return this.a.length(); }
+    public fn ref T at(isize i) { return this.a[i]; }
+}
+fn Lst<U> collect<U: Copyable<U>>(Win<const U> v) { Lst<U> l = Lst.empty(); l.addAll(items: v); return l; }
+
+// Over a value with no read-only form the two are one type: a deep window goes in.
+fn isize fill(Win<const int32> v) { Lst<int32> l = Lst.empty(); l.addAll(items: v); return l.count(); }
+// Spelled over a type, deep, beside the instance above that makes the other form a type: one name for it everywhere.
+fn Win<const Shared<Pane>> same(Win<const Shared<Pane>> v) { return v; }
+fn int32 firstRank(Win<const Shared<Pane>> v) { Lst<Shared<const Pane>> l = collect(v: v); return l.at(i: 0).rank(); }
+
+// `Shared<const T>` through a parameter bound to a type that holds handles takes a plain handle too.
+type resource Box<T: Copyable<T>> { T h; public ctor make(T h) { this.h = h; } }
+type resource Keep<T> { public ctor empty() { } public fn int32 take(Shared<const T> s) { return 7; } }
+
+unsafe fn int32 run() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Panes ps = Panes.empty();
+    ps.add(p: p);
+    Lst<Shared<Pane>> l = Lst.empty();
+    Lst<Shared<Pane>> m = Lst.empty();
+    int32 r = 0;
+    borrow ps.winMut() as w {
+        l.addAll(items: w);                      // the writable caller's own handles go in, writable
+        m = collect(v: w);                       // `U` is `Shared<Pane>`: the same
+        r = firstRank(v: same(v: w));            // 1: read through the deep form
+    }
+    l.at(i: 0).raise();                          // 2
+    m.at(i: 0).raise();                          // 3
+
+    Ints xs = Ints.empty();
+    xs.add(v: 4);
+    xs.add(v: 5);
+    isize n = 0;
+    borrow xs.winMut() as w { n = fill(v: w); } // 2
+
+    Panes a = Panes.empty();
+    a.add(p: new Pane.make(order: 0));
+    Panes b = Panes.empty();
+    Shared<Pane> q = new Pane.make(order: 10);
+    b.add(p: q);
+    borrow a.winMut() as wa { borrow b.winMut() as wb { wa.copyFrom(src: wb); wa.first().raise(); } }   // q: 11
+
+    Shared<Box<Shared<Pane>>> bx = new Box::<Shared<Pane>>.make(h: p);
+    Keep<Box<Shared<Pane>>> k = Keep.empty();
+    return p.rank() * 10 + r + cast<int32>(n) + q.rank() + k.take(s: bx);   // 30 + 1 + 2 + 11 + 7
+}
+fn uint8 main() { return cast<uint8>(run()); }

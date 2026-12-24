@@ -3327,8 +3327,11 @@ bool CEmitter::constNarrows(const std::string& dst, const std::string& src)
         if (!da[i] || !sa[i]) return false;
         const bool dc = isConstTypeArg(da[i]) && handleParam(tk, i), sc = isConstTypeArg(sa[i]);
         if (dc && !sc) {
-            // ...and `const` at a handle's argument is deep (decision 7), so what it adds is the source's read-only form
-            if (mangleElem(da[i]->genericArg) != mangleElem(constFormType(sa[i]))) return false;
+            // ...and `const` at a handle's argument is deep (decision 7), so what it adds is the source's read-only form,
+            // or, come in through a type parameter, the source's own type (its second part): a writable caller's handle
+            // narrows to either, and neither `const` form to the other, which would be one level down
+            const std::string in = mangleElem(da[i]->genericArg);
+            if (in != mangleElem(constFormType(sa[i])) && in != mangleElem(sa[i])) return false;
             added = true;
         } else if (mangleTypeArg(tk, i, da[i]) != mangleTypeArg(tk, i, sa[i])) return false;
     }
@@ -3339,6 +3342,35 @@ bool CEmitter::constNarrows(const std::string& dst, const std::string& src)
 // neither does a value read as its read-only form through a `const` place (point b: `DynamicArray<Shared<const Pane>>`).
 bool CEmitter::rejectConstWiden(const std::string& dst, const std::string& src, const char* what, int line)
 {
+    // ...and the two `const` forms of one handle never meet (decision 7's second part). Spelled over a type, `const` is
+    // deep; come in through a type parameter, `const T` keeps `T` as bound: read-only slots of writable handles, which
+    // only a writable one narrows to. Both print with `const` at the top, so the message says which is which.
+    if (src != dst && hasConstMark(src) && hasConstMark(dst) && eraseConstMark(src) == eraseConstMark(dst)) {
+        // shallow: a marked argument that is not its own read-only form, which only a type parameter brings in
+        auto shallow = [&](const std::string& c) {
+            std::string tk;
+            std::vector<SharedIdentifier> a;
+            if (!instanceArgs(c, tk, a)) return false;
+            for (size_t i = 0; i < a.size(); ++i)
+                if (a[i] && handleParam(tk, i) && isConstTypeArg(a[i])
+                    && mangleElem(constFormType(a[i]->genericArg)) != mangleElem(a[i]->genericArg)) return true;
+            return false;
+        };
+        const bool dstShallow = shallow(dst), srcShallow = shallow(src);
+        if (dstShallow != srcShallow) {
+            const std::string d = demangleForDisplay(dst), s = demangleForDisplay(src), plain = demangleForDisplay(eraseConstMark(dst));
+            unsupported((std::string(what) + " expects " + aOrAn(d)
+                         + (dstShallow ? ", the form `const T` names over a writable `T`: read-only slots of writable handles, "
+                                         "which only " + aOrAn(plain) + " narrows to; and " + aOrAn(s) + " holds read-only "
+                                         "handles too, since `const` spelled over a type is deep. Hand it the writable `"
+                                         + plain + "` it was made from"
+                                       : ", whose handles are read-only too, since `const` spelled over a type is deep; and "
+                                         + aOrAn(s) + " is the form `const T` names over a writable `T`, read-only slots of "
+                                         "writable handles, which narrows to nothing else. Take this one through the same "
+                                         "type parameter")).c_str(), line);
+            return true;
+        }
+    }
     const bool handle = constNarrows(src, dst);
     if (!handle && !(src != dst && hasConstMark(src) && allConst(dst) == src)) return false;
     unsupported((std::string(what) + " expects " + aOrAn(demangleForDisplay(dst)) + ", and " + aOrAn(demangleForDisplay(src))
@@ -4477,10 +4509,13 @@ SharedIdentifier CEmitter::synthId(const std::string& name, int builtInVal)
 // Decision 7 (KR-532): `const` at a handle's argument is deep, by construction. `Shared<const Bag<Shared<Pane>>>` IS
 // `Shared<const Bag<Shared<const Pane>>>`: one name and one record, and what the handle points at is the read-only form,
 // so every path that reaches through it (a call, `deref()`, a field) meets the form's types and no site adapts them.
+// ...except through a type parameter: `const T` is `const` of `T`'s binding as bound (deepSubstType), its own type.
 SharedIdentifier CEmitter::deepConstArg(const SharedIdentifier& a)
 {
-    if (!isConstTypeArg(a)) return a;
-    SharedIdentifier in = deepSubstType(a->genericArg), f = constFormType(in);
+    if (!isConstTypeArg(a) || a->constViaParam) return a;
+    SharedIdentifier s = deepSubstType(a);
+    if (!isConstTypeArg(s) || s->constViaParam) return s;
+    SharedIdentifier f = constFormType(s->genericArg);
     return f == a->genericArg ? a : constArgOf(f);
 }
 
@@ -17474,6 +17509,16 @@ void CEmitter::refreshStaleParamTypes()
                 return true;
         return false;
     };
+    // ...and a handle's `const` argument spelled over a type (KR-532): `Win<const Shared<Pane>>` is deep, named by the
+    // read-only form of the instance it reads, which a signature collected before any instance cannot see. It was
+    // named shallow then, as `Win<const T>` is over a `T` bound to a `Shared<Pane>` (decision 7's second part), a type
+    // an instance may make real. Asked again once every instance is registered, as written.
+    std::function<bool(const SharedIdentifier&)> spellsConstArg = [&](const SharedIdentifier& ty) {
+        if (!ty) return false;
+        if (isConstTypeArg(ty)) return true;
+        if (ty->genericArgs) for (auto& a : *ty->genericArgs) if (spellsConstArg(a)) return true;
+        return false;
+    };
     auto refresh = [&](std::vector<ParamSig>& sigs, SharedParameterList decl, const std::string& declFile,
                        const ClassInfo* owner) {
         if (!decl) return;
@@ -17481,7 +17526,9 @@ void CEmitter::refreshStaleParamTypes()
         for (auto& p : *decl) {
             if (i >= sigs.size()) break;
             const bool lateSig = p && p->type && !isSigType(sigs[i].className) && namesASig(p->type);
-            if (p && p->type && (hasComptimeArgs(p->type) || lateSig) && stale(sigs[i].className)) {
+            // (an instance's members were derived under its binding, once every instance it names was known)
+            const bool constArg = p && p->type && !(owner && owner->isGenericInst) && spellsConstArg(p->type);
+            if (p && p->type && (((hasComptimeArgs(p->type) || lateSig) && stale(sigs[i].className)) || constArg)) {
                 NsCtx saved = _nsCtx;
                 // The DECLARING file's whole context, not a rebuilt one: the type spells the constant the
                 // way that file imports it (bare, after `import { m::MAX_CREW }`), so the usings and
@@ -17502,8 +17549,21 @@ void CEmitter::refreshStaleParamTypes()
             ++i;
         }
     };
-    for (auto& kv : _funcs)
-        if (kv.second.node) refresh(kv.second.params, kv.second.node->parameters, kv.second.declFile, nullptr);
+    for (auto& kv : _funcs) {
+        if (!kv.second.node) continue;
+        refresh(kv.second.params, kv.second.node->parameters, kv.second.declFile, nullptr);
+        // ...and what it hands back, collected at the same time (`fn Win<const Shared<Pane>> ro(…)`)
+        if (spellsConstArg(kv.second.node->returnType))
+            for (auto& uk : _unitCtx)
+                if (uk.second.unitPath == kv.second.declFile) {
+                    NsCtx saved = _nsCtx;
+                    _nsCtx = uk.second;
+                    const std::string fresh = cType(kv.second.node->returnType);
+                    _nsCtx = saved;
+                    if (!stale(fresh)) kv.second.retCType = fresh;
+                    break;
+                }
+    }
     for (auto& ck : _classes) {
         ClassInfo& ci = ck.second;
         for (auto& mk : ci.methods)
@@ -22670,6 +22730,17 @@ SharedIdentifier CEmitter::deepSubstType(SharedIdentifier t)
         auto s = _typeSubst.find(*t->value);
         if (s != _typeSubst.end()) return s->second;           // its binding is already deep
     }
+    // `const T` keeps `T`'s binding as it is (decision 7's second part): it is not the deep form of a type spelled there.
+    // A binding that is a `const` argument already is its own form.
+    if (isConstTypeArg(t) && !_typeSubst.empty() && t->genericArg->value && !t->genericArg->genericArg) {
+        auto s = _typeSubst.find(*t->genericArg->value);
+        if (s != _typeSubst.end() && s->second) {
+            if (isConstTypeArg(s->second)) return s->second;
+            SharedIdentifier c = constArgOf(s->second);
+            c->constViaParam = true;
+            return c;
+        }
+    }
     if (SharedIdentifier self = selfInScope(t)) return self;
     if (t->genericArgs && !t->genericArgs->empty()) {          // a generic type — substitute its args
         auto clone = synthClone(*t);     // shallow copy (context + scalar fields)
@@ -23482,7 +23553,15 @@ bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mang
         // ...a copy, as every handoff asks it: a handle over a contract is the built-in one, copied by its kind.
         if (!(isSmartPtrClass(mangled) ? smartKind(mangled) != CollKind::Owned : c->second.copyable)) return false;
         for (size_t i = 0; i < form.size(); ++i) {
-            if (!form[i] || !handleParam(tmpl, i) || isConstTypeArg(form[i])) continue;
+            if (!form[i] || !handleParam(tmpl, i)) continue;
+            if (isConstTypeArg(form[i])) {
+                // A `const` argument that came in through a type parameter holds writable handles, and read through
+                // `const` it is the deep form, since `const` is deep (R3): the read-only form of `Win<const T>`, `T` a
+                // `Shared<Pane>`, is `Win<const Shared<const Pane>>`.
+                SharedIdentifier f = constFormType(form[i]->genericArg);
+                if (mangleElem(f) != mangleElem(form[i]->genericArg)) { form[i] = constArgOf(f); any = true; }
+                continue;
+            }
             if (readOnlyByClause(tmpl, i, *params, concrete)) continue;
             form[i] = constArgOf(form[i]);
             any = true;
@@ -25325,8 +25404,18 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
         };
         if ((!sameHead() && !viewPair) || !pt->genericArgs || !at->genericArgs
             || pt->genericArgs->size() != at->genericArgs->size()) return true;   // shapes differ — bind nothing
-        for (size_t i = 0; i < pt->genericArgs->size(); ++i)
-            if (!unify((*pt->genericArgs)[i], (*at->genericArgs)[i])) return false;
+        // ...and a `const` argument as the argument's own instance holds it (KR-532's decision 7): spelled over a type it
+        // is deep, so `Win<const U>` handed a `Win<const Shared<Pane>>` binds `U` to a `Shared<const Pane>`, never
+        // to the `Shared<Pane>` the spelling names; come in through a type parameter it is its binding, as bound.
+        std::vector<SharedIdentifier> inst;
+        std::string itk;
+        if (std::any_of(pt->genericArgs->begin(), pt->genericArgs->end(), [](const SharedIdentifier& a) { return isConstTypeArg(a); }))
+            instanceArgs(cType(at), itk, inst);   // fills `inst` only when `at` names an instance
+        for (size_t i = 0; i < pt->genericArgs->size(); ++i) {
+            const SharedIdentifier& p = (*pt->genericArgs)[i];
+            const bool held = isConstTypeArg(p) && i < inst.size() && isConstTypeArg(inst[i]);
+            if (!unify(p, held ? inst[i] : (*at->genericArgs)[i])) return false;
+        }
         return true;
     };
 

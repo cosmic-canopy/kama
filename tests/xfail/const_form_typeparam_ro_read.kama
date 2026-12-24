@@ -1,0 +1,53 @@
+// KR-532: the form `const T` names over a writable `T` (point h's decision 7, second part) holds writable handles in
+// read-only slots, and read through a `const` place it is the deep form, since `const` is deep (R3). So in
+// `Lst<Shared<Pane>>`, a `const` copy of the window it was lent hands out `Iter<Shared<const Pane>>`, which does not go
+// where an `Iter<T>` does. Typed shallow there, its iterator would hand writable handles out of a `const` place.
+import { std::collections::DynamicArray, std::memory::Shared };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+@viewable type contract WindowedMut<W> for resource { fn W winMut(); }
+type view Iter<T: Copyable<T>> implements Iterator<T> {
+    UnsafePtr<const T> data; isize pos; isize len;
+    unsafe ctor make(UnsafePtr<const T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
+    public unsafe fn Optional<T> next() {
+        if (this.pos >= this.len) { return Optional::None; }
+        isize p = this.pos; this.pos = this.pos + 1;
+        UnsafePtr<T> d = cast<UnsafePtr<T>>(this.data);
+        return Optional::Some(value: copy d[p]);
+    }
+}
+@handleFor(T) type view Win<T> implements Iterable<T> when [T: Copyable<T>] {
+    UnsafePtr<T> data; isize len;
+    unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; }
+    public unsafe const fn Iter<T> iterator() when [T: Copyable<T>] { return Iter::<T>.make(data: this.data, len: this.len); }
+}
+type resource Panes implements WindowedMut<Win<Shared<Pane>>> {
+    DynamicArray<Shared<Pane>> a;
+    public ctor empty() { this.a = DynamicArray.empty(); }
+    public fn void add(Shared<Pane> p) { this.a.add(item: p); }
+    public unsafe fn Win<Shared<Pane>> winMut() { return Win::<Shared<Pane>>.over(at: addr(of: this.a[0]), count: this.a.length()); }
+}
+type resource Lst<T: Copyable<T>> {
+    DynamicArray<T> a;
+    public ctor empty() { this.a = DynamicArray.empty(); }
+    public unsafe fn void addFirst(Win<const T> items) {
+        const Win<const T> c = items;
+        Iter<T> it = c.iterator();   // -> REJECT
+        match (it.next()) { case Some(value: v): { this.a.add(item: copy v); } case None: { } };
+    }
+    public fn ref T at(isize i) { return this.a[i]; }
+}
+unsafe fn uint8 run() {
+    Panes ps = Panes.empty();
+    Shared<Pane> p = new Pane.make(order: 1);
+    ps.add(p: p);
+    Lst<Shared<Pane>> l = Lst.empty();
+    borrow ps.winMut() as w { l.addFirst(items: w); }
+    l.at(i: 0).raise();
+    return cast<uint8>(p.rank());
+}
+fn uint8 main() { return run(); }

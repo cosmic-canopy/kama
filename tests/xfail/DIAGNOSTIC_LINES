@@ -475,6 +475,9 @@ const_form_param_ref	const_form_param_ref.kama:15:86
 const_form_param_rohandle_deep	const_form_param_rohandle_deep.kama:23:82 const_form_param_rohandle_deep.kama:24:84
 const_form_place_written	const_form_place_written.kama:24:35 const_form_place_written.kama:25:38
 const_form_pointer_writable	const_form_pointer_writable.kama:24:42 const_form_pointer_writable.kama:27:4
+const_form_typeparam_deep	const_form_typeparam_deep.kama:42:77 const_form_typeparam_deep.kama:46:99
+const_form_typeparam_one_level	const_form_typeparam_one_level.kama:23:54
+const_form_typeparam_ro_read	const_form_typeparam_ro_read.kama:39:8
 const_form_unclaused_writer	const_form_unclaused_writer.kama:10:68
 const_generic_bound_constref	const_generic_bound_constref.kama:17:55
 const_generic_deref_chain	const_generic_deref_chain.kama:30:44

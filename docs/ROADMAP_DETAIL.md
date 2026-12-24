@@ -4871,6 +4871,42 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   deleted): the row resolver alone, and the held diff over origin the same as over the old base, sorted line for line.
   The grammar pin set again. The matrix and the generator were not rerun at the open: the compiler's sources are those
   they were measured on.
+- **Step 3's commit 3: decision 7's second part (`0.9.1447`).** Through a type parameter `const T` keeps `T` as bound:
+  in `Lst<Shared<Pane>>`, a member's `IView<const T>` is read-only slots of writable handles, `IView<^Shared<Pane>>`,
+  apart from the deep `IView<^Shared<^Pane>>` a spelling over a type gives. Before, `deepConstArg` deepened it too, so
+  the instance's body read read-only handles where it keeps `T`s, and did not compile, called or not (`p30` to `p32`).
+  - *The mechanism.* `deepSubstType` makes `const T` the binding's `const` argument, marked (`constViaParam`), and
+    `deepConstArg` leaves a marked one as it is, so every path that substitutes first and mangles later carries it.
+    `constNarrows` takes a writable argument to either form. Neither form narrows to the other, which would be one level
+    down (R2). Read through a `const` place, the shallow form is the deep one (`readOnlyFormArgs`), since R3 is deep.
+  - *Three faults the probes found on the way, each fixed in the commit:*
+    - A plain function's signature is collected before any instance exists (`collectSignatures`), when `Shared<Pane>`
+      has no form yet, so a spelled `IView<const Shared<Pane>>` parameter or result was named shallow. On `0.9.1446`
+      that name was never a type, which hid it; with the shallow form real, a deep view was refused at such a function.
+      `refreshStaleParamTypes` now names a parameter or result that spells a `const` argument again once every
+      instance is registered (`p42`).
+    - Inference unified `const U` with the argument's spelling, so `collect<U>(IView<const U>)` handed a deep view
+      bound `U` to `Shared<Pane>` and took the shallow form. It reads the argument's instance now, and binds
+      `Shared<const Pane>` (`p37b`, `p37c`).
+    - Both forms print with `const` at the top, so the refusal says which is which (`rejectConstWiden`).
+  - *Seen with it:* a generic body handing `IView<const U>` to a spelled deep parameter is refused by the walk of the
+    template as written, as `IView<U>` handed to an `IView<int32>` parameter already is on `0.9.1446`. `0.9.1446`
+    passed the `const` one only because the parameter's name was the shallow one no instance had made.
+  - *Probes:* `p30` 2, `p31` refused at `l.addAll(items: v)`, `p32` 0, `p35` 2 (over `int32` the forms are one type),
+    `p36` 6 and `p36b` refused (a view's own member over its own form), `p37` 2, `p37b` refused, `p37c` 1, `p38` and
+    `p38b` refused and their control `p38c` 2 (the shallow form through `const`), `p39` refused (shallow to deep), `p40`
+    7 and `p40b` refused (std's `Shared<const T>`), `p42` 2. `p41` is under commit 4 below.
+  - *Tests:* `const_form_typeparam_ok` (51, clean under the address, undefined-behaviour and leak sanitizers),
+    `xfail/const_form_typeparam_deep`, `xfail/const_form_typeparam_ro_read`, `xfail/const_form_typeparam_one_level`,
+    and three matrix cells, `typeparam.*`, the two write cells' controls refused on `0.9.1446`. SPEC says it.
+  - *Measured against `0.9.1446`:*
+    - step 3's other probes, the spike's point h probes and the prototype's answer the same;
+    - the matrix has 1,292 cells, its three new ones answering right and none else moved;
+    - the generator's verdicts are identical chain for chain (19,075; 407 changing the object, 364 minimal);
+    - `kama check` over every fixture answers the same but the new ones;
+    - the corpus C is byte-identical over the 1,632 fixtures both builds share;
+    - the twelve packages answer byte for byte the same;
+    - the native suite passed 4,501, none failing.
 
 **Done in a twentieth session (2026-12-23).**
 - **The whole gate on increment 3's head replayed onto origin's `1c348964`** (left running by session 19): native
@@ -5176,9 +5212,10 @@ briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's inc
 commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, commit 3, decision 7's deep form,
 and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), step 3's commits 1 and 2 (`0.9.1443`, `0.9.1444`), and the two
 fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`), replayed onto origin's `b57009a6` on
-2026-12-24 (a docs-only claim; no hunk by hand). The last full gate ran on the head replayed onto `1157305f`, its two
-fixes in it, from 2026-12-23 into 24: native 4,497, the sanitizers 4,498, wasm 4,349 and 138 guards, none failing (1 h
-53 min; `check-treesitter` parsed 5,001 files). macOS and Windows were not run.
+2026-12-24 (a docs-only claim; no hunk by hand), and step 3's commit 3 (`0.9.1447`). The last full gate ran on the head
+replayed onto `1157305f`, its two fixes in it, from 2026-12-23 into 24: native 4,497, the sanitizers 4,498, wasm 4,349
+and 138 guards, none failing (1 h 53 min; `check-treesitter` parsed 5,001 files). Commit 3 has had no whole gate.
+macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
@@ -5208,8 +5245,9 @@ waiting programs, its whole gate green.
 2. Step 3, the fold: `ConstView<T>` into `View<const T>`. It closes KR-545's window half, `l0`, `l1` and the `view.*`
    cells, and with step 4 deletes the eleven launder casts in std's by-value iterators. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
-   **Prepared** (*Step 3, prepared*, below), and its commits 1 and 2 are built (`0.9.1443`, `0.9.1444`): the two
-   defects of the held arc its map found, with S1. Next: commit 3, decision 7's second part. S2 is put with the rename.
+   **Prepared** (*Step 3, prepared*, below), and its commits 1 to 3 are built (`0.9.1443`, `0.9.1444`, `0.9.1447`): the
+   two defects of the held arc its map found, with S1, and decision 7's second part. Next: commit 4, `View` takes
+   `@handleFor(T)`. S2 is put with the rename.
    Origin's evening batch reached the fold's ground (*What origin's batch changed for the fold*, below): read it before
    commit 4.
 
@@ -5262,10 +5300,10 @@ probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (
      - After the fold, std's seven sort and search generics over `View<const T>` would meet it at every writable caller.
 - **Decision 7's second part is step 3's mechanism, as the record had it** (point h's decision 7, ruled 2026-12-19:
   "the second in step 3"). Through a type parameter the two forms are never one type.
-  - `dev` today: `deepConstArg` also deepens a `const` argument that came in through a type parameter. So a member of
-    `Lst<Shared<Pane>>` taking `IView<const T>` reads its elements as `Shared<const Pane>`, and the instance does not
-    compile, called or not (`p32`; `p30` and `p31` fail with the same refusal).
-  - Built as ruled: in `DynamicArray<Shared<Pane>>`, `View<const T>` holds writable handles in read-only slots, as
+  - `dev` before commit 3 (`0.9.1446`): `deepConstArg` also deepened a `const` argument that came in through a type parameter. So a member of
+    `Lst<Shared<Pane>>` taking `IView<const T>` read its elements as `Shared<const Pane>`, and the instance did not
+    compile, called or not (`p32`; `p30` and `p31` failed with the same refusal).
+  - Built as ruled in commit 3, for a program's own window (std's `View` takes it with commit 4): in `DynamicArray<Shared<Pane>>`, `View<const T>` holds writable handles in read-only slots, as
     Javari's `readonly T` is its own type. It takes a writable caller's view and refuses a deep read-only one. That is
     how `addAll` and `copyFrom` close KR-545's `srcaddall` and `srccopyfrom` by typing.
   - Std's three such members (`DynamicArray.addAll`, `InlineDynamicArray.addAll`, `View.copyFrom`) copy through
@@ -5379,13 +5417,18 @@ probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (
      Its cells, `ownhandle.*`: a user view's place and pointer results, an unclaused writer, and `Owned`'s
      `release()`. Not in it: a field that reaches `T` through an unmarked type (`UnsafePtr<Node<T>>`), which is
      KR-543's general half (step 5).
-  3. *Decision 7's second part.* `p32`'s instance builds, and the `addAll` and `copyFrom` shapes become fixtures and
+  3. *Decision 7's second part.* **Built** (`0.9.1447`, *Done in a twenty-first session*). `p32`'s instance builds, and the `addAll` and `copyFrom` shapes become fixtures and
      `xfail`s. Where: `concretizeGenericArgs`' handle arm (`deepConstArg`) deepens every `const` argument, one spelled
      over a bare type parameter (`View<const T>` with `T` bound to `Shared<Pane>`) included. Deepen only one spelled
      over a type, so the other keeps its binding's own type, named apart from the deep form by where the mark sits.
      Then check that the narrowing goes plain to either form and the deep one to neither.
   4. *`View` takes `@handleFor(T)`,* with the four R5 clauses and point g's; `ViewHalves` takes it on an enum. Both
-     spellings live side by side.
+     spellings live side by side. Probe `p23` first (*What origin's batch changed for the fold*), and read `p41`:
+     a copy out of the shallow form's own index in a generic body (`T y = copy items[0];` in `Li<Shared<Pane>>`) is
+     refused, since R3 reads the element through the form's read-only pointer as a read-only handle, and its by-value
+     iterator yields writable ones only through the launder step 4 deletes. So once step 4 lands, a generic body takes
+     a writable caller's handles out of `View<const T>` only through `copyElements`, as std's `addAll` does. Whether
+     the shallow form's own reads should yield `T` as bound is to put with step 4, probed first.
   5. *The rename.*
      - `tools/respell-const.sh` gains `ConstView<` → `View<const ` and `ConstViewHalves<` → `ViewHalves<const `, and
        runs over `lib/`, `tests/`, `bench/`, `prelude/`, `agents/` and the docs.

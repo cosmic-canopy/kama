@@ -401,6 +401,10 @@ public:
     // KR-395: `this` written in a `shared fn`, where it is the caller's `Shared`: this node names the hidden local
     // that holds it (KAMA_THIS_HANDLE), so every rule a `Shared` local has is the rule `this` has.
     bool thisHandle = false;
+    // KR-532 (decision 7's second part): this `const<X>` came in through a type parameter, `const T` with `T` bound to
+    // `X`, and keeps `X` as bound. One spelled over a type is deep (`const Shared<Pane>` is `const Shared<const Pane>`);
+    // through `T` the two forms are never one type, as Javari's `readonly T` is its own. Only the emitter sets it.
+    bool constViaParam = false;
     // The declared integral type of that parameter (`int32` in `const N: int32`). Carried because the
     // param is READ as a value in the body: a bare literal would be a C `int`, so `const N: uint32` or
     // `int8` would promote and compare differently from a real local of the type the author wrote.

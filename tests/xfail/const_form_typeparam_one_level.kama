@@ -1,0 +1,32 @@
+// KR-532: the two `const` forms of one handle are two types, and neither narrows to the other. The form `const T` names
+// over a writable `T` (point h's decision 7, second part) holds writable handles; the deep form a type spells holds
+// read-only ones. Narrowing the first to the second would add `const` one level down, which a handle's narrowing never
+// does (R2: `Optional<Shared<Pane>>` is no `Optional<Shared<const Pane>>` either). The message says which form is which,
+// since both print with `const` at the top.
+import { std::collections::DynamicArray, std::memory::Shared };
+type resource Pane { int32 order; public ctor make(int32 order) { this.order = order; } }
+@viewable type contract WindowedMut<W> for resource { fn W winMut(); }
+@handleFor(T) type view Win<T> {
+    UnsafePtr<T> data; isize len;
+    unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; }
+    public const fn isize length() { return this.len; }
+}
+type resource Panes implements WindowedMut<Win<Shared<Pane>>> {
+    DynamicArray<Shared<Pane>> a;
+    public ctor empty() { this.a = DynamicArray.empty(); }
+    public fn void add(Shared<Pane> p) { this.a.add(item: p); }
+    public unsafe fn Win<Shared<Pane>> winMut() { return Win::<Shared<Pane>>.over(at: addr(of: this.a[0]), count: this.a.length()); }
+}
+fn isize lengthDeep(Win<const Shared<Pane>> v) { return v.length(); }
+type resource Lp<T> {
+    public ctor empty() { }
+    public fn isize pass(Win<const T> items) { return lengthDeep(v: items); }   // -> REJECT
+}
+fn uint8 main() {
+    Panes ps = Panes.empty();
+    ps.add(p: new Pane.make(order: 1));
+    Lp<Shared<Pane>> l = Lp.empty();
+    isize n = 0;
+    borrow ps.winMut() as w { n = l.pass(items: w); }
+    return cast<uint8>(n);
+}

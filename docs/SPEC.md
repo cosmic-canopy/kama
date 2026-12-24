@@ -7559,7 +7559,11 @@ sink that shares a consumer that writes takes each read-only handle given to it.
 element by element is the program's own, and writable. A `const` binding of the plain type reads it so, and takes
 it: a `const ref DynamicArray<Shared<Leaf>>` parameter takes a list of read-only handles, and a `foreach (const ref …)`
 binds either. `const` at a handle's argument is deep, so `Shared<const Box<Shared<Leaf>>>` is <!-- test: const_deep_form_ok -->
-`Shared<const Box<Shared<const Leaf>>>`, one type written either way, and reaches a `Box<Shared<const Leaf>>`. A type whose bounds its read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`)
+`Shared<const Box<Shared<const Leaf>>>`, one type written either way, and reaches a `Box<Shared<const Leaf>>`. Through a
+type parameter it keeps the binding, a type of its own: in a `Lst<Shared<Leaf>>`, a member's `Win<const T>`, over a
+program's own `@handleFor(T)` window, holds writable handles in read-only slots, which a writable `Win<Shared<Leaf>>` <!-- test: const_form_typeparam_ok -->
+narrows to and a `Win<const Shared<Leaf>>` does not. Neither form narrows to the other, and read through a `const` <!-- xfail: const_form_typeparam_deep, const_form_typeparam_one_level -->
+place it is the deep form. A type whose bounds its read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) <!-- xfail: const_form_typeparam_ro_read -->
 has none. An `Owned` has none, since it never leaves
 a `const` place, so what a call through a `const` one reaches is read through that place: a generic's `const fn` called <!-- xfail: const_owned_reach -->
 through a `const Owned<Box<Shared<Leaf>>>` hands back a `Shared<const Leaf>`. A generic contract over handles has one as <!-- test: const_owned_read -->
