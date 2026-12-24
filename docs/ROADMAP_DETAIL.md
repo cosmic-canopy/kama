@@ -4913,6 +4913,43 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   alone. The grammar pin set again. On the replayed head: the matrix 1,283 cells, the generator 19,075 chains (407
   changing the object, 364 minimal), both as at commit 2; the native suite 4,346 passed, none failing (origin's new
   fixture among them).
+- **The whole gate on that head, step 3's commits 1 and 2 in it, green:** native 4,346, the sanitizers 4,347, wasm
+  4,198 and 138 guards, none failing, in 1 h 46 min. `check-treesitter` parsed 4,850 files, and the eight guards that
+  skip on this box skipped as at the last gate. Its worktree and the two older safety refs are removed.
+- **Replayed again that evening, onto `1157305f`, and renumbered by 44.** Origin had moved 56 commits (44 emitter
+  fixes, `0.9.1280` to `0.9.1323`: an operator as a call, the index pair, operators reading `this` as `const`, holds
+  through contracts and payloads, and rows to KR-710). The held fixes are `0.9.1421` to `0.9.1446`. Unlike the last
+  replays, this one had real conflicts: 13 emitter hunks between the two end states and 2 in SPEC. Each was resolved
+  at the held commit that met it, keeping both sides' intent:
+  - origin's inline casts of a read-only receiver, its parfor mint's among them, go through `receiverAddr`;
+  - the `this` return keeps origin's operator exemption and the held handle remedy;
+  - origin's argument wording takes the held `cd.type`;
+  - decision 5 deletes the `ref`-handle rule that origin had just narrowed.
+
+  The held diff over origin differs from the old one only in those hunks, VERSION's base line and the pin. Every
+  commit with a hunk resolved by hand was built, and its own fixtures were run with origin's nearby ones.
+- **Three defects where the held arc meets origin's new rules, each fixed.** They are defects of the held arc on this
+  base, so they come before the next step.
+  - *Point h on an operator.* Origin's operators read `this` as `const`, so point h now checks them. It found the
+    declared result by member name, and an operator has none, so a `const ref T operator[]` took its whole C result for
+    its element. std's own operator was refused for `DynamicArray<Shared<Pane>>`, and eight fixtures failed, origin's
+    among them. The lookup now takes an operator's key. It is folded into point h's commit (`0.9.1439`).
+  - *A pointer read out of a writable list* (`0.9.1445`). Origin's pick reads an element through the `const` operator
+    unless the element holds a writable handle. Step 1 reads a typed writable pointer through `const` as the read-only
+    pointer, so `UnsafePtr<int32> r = xs[0];` on a `ref DynamicArray` was refused, the matrix's own control for
+    `ptr.constlist.copy` among them. The pick now counts such a pointer, at any depth of the element, as such a handle.
+    Six matrix cells and a fixture.
+  - *A query that grew tenfold a level* (`0.9.1446`). The pick asks whether its receiver is read-only, R3 asks the
+    same inside `exprClass`, and each re-walked the chain beneath it. `trap/shared_hold_deep`, eight `[]`s deep, never
+    finished, and the suite hung on it. One outermost query now answers each node once: 3.6 s, where origin's own
+    build takes 17 s.
+  - *Measured on the tip:*
+    - the matrix: 1,289 cells, 877 writes refused and 307 reads accepted;
+    - the generator: 19,075 chains, identical chain for chain to commit 2's head;
+    - `kama check` over every fixture: the same as the replayed head's, but the new fixture;
+    - the native suite: 4,497 passed, none failing (before `0.9.1446` it hung on `trap/shared_hold_deep`).
+  - *Step 3's probes on the tip:* 42 of 43 answer as on commit 2's head. The one that moved is the first item of
+    *What origin's batch changed for the fold* under *Step 3, prepared*.
 
 **Done in a nineteenth session (2026-12-23).**
 - **The whole gate at point h down a `Deref` chain (`0.9.1440`), green** (left running by session 18): native 4,322,
@@ -5127,12 +5164,11 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increments 1 and 2 (`0.9.1421` to
 `0.9.1436`), the fix for a derived type's writes to its base's `const` field (`0.9.1437`), and increment 3's
 commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, commit 3, decision 7's deep form,
-and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), and step 3's commits 1 and 2 (`0.9.1443`, `0.9.1444`). The last
-full gate ran on increment 3's head replayed onto origin's `1c348964` on 2026-12-23: native 4,340, the sanitizers
-4,341, wasm 4,192, none failing, and 137 of 138 guards (2 h 03 min, the box loaded; `check-treesitter` parsed 4,844
-files). The one red guard, `check-kama-lane`, was origin's: it failed on origin's own tree from `582fdbf8` on, and
-origin fixed it in `ee551308`, onto which the arc is now replayed. Step 3's two commits, and the head replayed onto
-origin's `e1768c89`, have had no whole gate. macOS and Windows were not run.
+and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), step 3's commits 1 and 2 (`0.9.1443`, `0.9.1444`), and the two
+fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`). The last full gate ran on the head replayed
+onto origin's `e1768c89`, step 3's commits 1 and 2 in it, on 2026-12-23: native 4,346, the sanitizers 4,347, wasm 4,198
+and 138 guards, none failing (1 h 46 min; `check-treesitter` parsed 4,850 files). The head replayed onto `1157305f`,
+whose emitter hunks were merged by hand, has had no whole gate (below). macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
@@ -5145,11 +5181,12 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
 
-**A whole gate left running for the next session (2026-12-23, 13:04):** `./dev matrix` at the head replayed onto
-origin's `e1768c89`, step 3's commits 1 and 2 included (the commit that records this), in the detached worktree
+**A whole gate left running for the next session (2026-12-23, 23:31):** `./dev matrix` at the head replayed onto
+origin's `1157305f`, its two fixes in it (the commit below the one that records this), in the detached worktree
 `../kama-gate`, tree-sitter's `node_modules` copied in and emsdk sourced, under `systemd-run --user` (unit
-`kama-gate-s20`), its log `.scratch/gate-s20.log` on this box, ending `GATE-EXIT <n>`. Read it first, record its answer
-here, and remove the worktree.
+`kama-gate-s20b`), its log `.scratch/gate-s20b.log` on this box, ending `GATE-EXIT <n>`. Read it first, record its answer
+here, and remove the worktree. If it is green, delete the safety ref `pre-replay-1157`, which is `dev` before this
+replay.
 
 **Nothing in the order waits on the maintainer.** Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
@@ -5170,6 +5207,8 @@ waiting programs, its whole gate green.
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
    **Prepared** (*Step 3, prepared*, below), and its commits 1 and 2 are built (`0.9.1443`, `0.9.1444`): the two
    defects of the held arc its map found, with S1. Next: commit 3, decision 7's second part. S2 is put with the rename.
+   Origin's evening batch reached the fold's ground (*What origin's batch changed for the fold*, below): read it before
+   commit 4.
 
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
@@ -5315,6 +5354,17 @@ probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (
 
   The matrix spells the window `{{ConstView|View}}<…>` in 6 lines, the generator's steps in 7. Neither changes what
   it tests.
+- **What origin's batch changed for the fold** (replayed onto `1157305f`, 2026-12-23, night; probed on `0.9.1446`):
+  - `View` declares `const ref T operator[]` beside `ref T operator[]` (origin's index pair, `0.9.1283`), and SPEC
+    says the second goes with the fold. The same rule refuses a `const` receiver of a type that declares only `ref T operator[]`: `p23`
+    (`const MyView<int32> c`, then `c[0]`) built and answered 14 on commit 2's head, and is refused now. So dropping
+    `View`'s second operator rests on a marked type's `const` receiver reading as its read-only form (R3), whose
+    `ref T` R5 already makes read-only. Commit 4 probes that first, with `p23`.
+  - `carriesMutView` (origin's `0.9.1319`) now judges a program's own view by its fields. It counts a raw-pointer
+    field, a read-only one included, as a writer. The fold's one read-only-view predicate answers `View<const T>` before that
+    walk. Whether a program's own view over `UnsafePtr<const T>` is wrongly a writer there is to be probed with that
+    predicate, not claimed now.
+  - The other 42 probes answer as on commit 2's head.
 - **The commits, in order,** each green alone:
   1. *A form registered whatever names it first* (defect 2). **Built** (`0.9.1443`, *Done in a twentieth session*).
   2. *R5 for a handle's template* (defect 1), in three parts. **Built** (`0.9.1444`, *Done in a twentieth session*):
@@ -5515,7 +5565,10 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   six to eight more (increment 3 one to two, step 3 two, step 4 one, steps 5 and 6 one to two, the push one). **Again
   on 2026-12-23, increment 3 done in one (its gate green):** five to six more (step 3 two, step 4 one, steps 5
   and 6 one to two, the push one). **Again on 2026-12-23, session 20:** step 3's map found two defects of the held
-  arc, which became its first two commits, so the fold itself has not started. Four to six more: step 3 one to two
+  arc, which became its first two commits, so the fold itself has not started. At its end, the replay onto
+  origin's `1157305f` needed three fixes of its own and most of an evening: origin now moves about 50 commits a day,
+  much of it in the emitter code this arc edits, so each replay has hunks to merge by hand. The estimate holds, and a
+  session should count on a replay costing up to an hour. Four to six more: step 3 one to two
   (decision 7's second part, the `View` marker, the rename, the deletions and its gate), step 4 one, steps 5 and 6
   one to two, the push one.
 
