@@ -4133,7 +4133,7 @@ the order, this arc's filings out as they are made, and KR-329 held with it; on 
 audit's 2 and 3, and [the representation](#s2-const-representation)'s three decisions; on 2026-12-19, point h's 1, 2 (as
 (a), GUT's rule whole), 5 and 7; on 2026-12-20, the bare read-only pointer's spelling, `UnsafePtr<const void>`, and
 [step 2's decisions](#s2-const-step2-decisions) A to F (decisions 4, 6 and 8, finding 9, a conditional's arms, and a
-member's parameters in a read-only form).
+member's parameters in a read-only form); on 2026-12-24, S2 as recommended (*Step 3, prepared*).
 
 **Open, and what each holds up:**
 
@@ -4144,7 +4144,6 @@ member's parameters in a read-only form).
 | a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
 | the immutable-replacement rule (its decision 3), derived from a handle's `Sendable` clause | step 2 | built in `0.9.1428`, derived from the clause as ruled (*Done in a twelfth session*) |
 | S1, F does not reach a handle's own template: its form's members take R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); probed and built in `0.9.1444`, since R5 requires it; put to the maintainer as built |
-| S2, what a host sees for a read-only view | step 3's rename | found 2026-12-23 (*Step 3, prepared*); its struct built with commit 4 (`View<const T>` reached a host as a name C refuses), what is left is the rename's respelling of `ConstView_` |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
@@ -5325,7 +5324,7 @@ waiting programs, its whole gate green.
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
    **Prepared** (*Step 3, prepared*, below), and its commits 1 to 4 are built (`0.9.1443`, `0.9.1444`, `0.9.1447`,
    `0.9.1448`): the two defects of the held arc its map found, with S1, decision 7's second part, and `View` marked.
-   Next: commit 5, the rename. What is left of S2 is put with it.
+   Next: commit 5, the rename, with S2 as ruled on 2026-12-24.
    Origin's evening batch reached the fold's ground (*What origin's batch changed for the fold*, below): read it before
    commit 4.
 
@@ -5419,7 +5418,9 @@ probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (
       - Rust: `slice::from_raw_parts(*const T, usize) -> &[T]`.
       - Swift: `UnsafeBufferPointer(start: UnsafePointer<T>?, count:)`.
       - Zig: `ptr[0..n]` on a `[*]const T` gives `[]const T`.
-  - **S2. What a host sees for a read-only view.**
+  - **S2. What a host sees for a read-only view.** **Ruled 2026-12-24, as recommended:** a read-only form is a
+    struct of its own, built with commit 4 (`std_collections_View_const_int32`), and the rename respells a host's
+    `ConstView_` as `View_const_`.
     - *Problem.* Today a host header writes two structs (the `expose_host_header.d` fixture):
       - `std_collections_View_int32 { int32_t* data; ptrdiff_t len; }`
       - `std_collections_ConstView_int32 { int32_t const* data; ptrdiff_t len; }`
@@ -5696,7 +5697,9 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   much of it in the emitter code this arc edits, so each replay has hunks to merge by hand. The estimate holds, and a
   session should count on a replay costing up to an hour. Four to six more: step 3 one to two
   (decision 7's second part, the `View` marker, the rename, the deletions and its gate), step 4 one, steps 5 and 6
-  one to two, the push one.
+  one to two, the push one. **Again on 2026-12-24, session 22:** commit 4 built, and a replay renumbered by two. Four
+  to five more: step 3 one (the rename with S2, the deletions and the step's gate), step 4 one, steps 5 and 6 one to
+  two, the push one.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
