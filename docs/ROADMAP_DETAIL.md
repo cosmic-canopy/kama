@@ -4921,6 +4921,16 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
       order (each form's record registered beside its plain one);
     - the twelve packages answer byte for byte the same;
     - the native suite passed 4,505, none failing.
+- **Replayed onto origin's `ec23abcf`, renumbered by two.** Origin moved 5 commits (the Windows box's fixes of three
+  rows, a guard teardown that waits out a file Windows still holds, and KR-711 and KR-712 filed) and issued `0.9.1324`
+  and `0.9.1325`, the arc's first two numbers, so the held range is `0.9.1421` to `0.9.1448`, renumbered in one
+  descending pass before the rebase (the rewrite checked as the number map alone). The held diff over origin is the
+  same as over the old base, sorted line for line, but VERSION's base line. One hunk by hand: the commit that fixes a
+  derived type's writes to its base's `const` field deletes that defect's section, beside which origin had put
+  KR-711's. Two held sentences that named rows origin shipped are reworded. The grammar pin set again.
+- **The instruments on the replayed head:** step 3's probes, the spike's and the prototype's answer as on commit 4; the
+  matrix 1,319 cells; the generator identical chain for chain; `kama check` over every fixture the same but origin's
+  six new ones; the twelve packages the same; the native suite passed 4,511, none failing.
 
 **Done in a twenty-first session (2026-12-24).**
 - **The whole gate on the head replayed onto origin's `1157305f`, its two fixes in it, green** (left running by session
@@ -5155,8 +5165,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   - The whole gate at commit 4's head (`0.9.1442`), green: native 4,336, the sanitizers 4,337, wasm 4,188 and 138
     guards, none failing, in 1 h 44 min (`check-treesitter` parsed 4,840 files).
 - **Filed, not about `const`, on the maintainer's word:** pushed alone and unclaimed (`1c348964`), each reproduced on
-  origin's `0.9.1275` and `0.9.1277`. KR-665: a failed `kama transpile` leaves its output, one unit's whole `.c` over
-  any good one, or many units' header and unit temps beside the last good `.c`. KR-666: a `give` out of a `ref`
+  origin's `0.9.1275` and `0.9.1277`, both fixed on origin since (2026-12-24): a failed `kama transpile` left its output,
+  one unit's whole `.c` over any good one, or many units' header and unit temps beside the last good `.c`; a `give` out of a `ref`
   parameter is refused, rightly, as a move "out of a field/element", and a `const ref` one is told that and its own
   sentence at one position.
 - **Replayed once, renumbered by two.** Origin moved 4 commits while the filing was made (`3574855b`: a graph read's
@@ -5164,7 +5174,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   and two rows briefed that origin has since shipped), so the filing went onto its head and the held fixes were renumbered past it in one
   descending pass: they are `0.9.1421` to `0.9.1442`. The held diff over origin is the same as over the old base,
   sorted line for line, but VERSION's base line. One hunk by hand: the commit that fixes a derived type's writes to
-  its base's `const` field deletes that defect's section, beside which the filing had put KR-666's. The grammar pin
+  its base's `const` field deletes that defect's section, beside which the filing had put the `give` one's. The grammar pin
   set again.
 - **The instruments on the replayed head:** the matrix 1,277 cells, as before it; the generator 19,075 chains, 407
   changing the object and 364 minimal findings, the same as at commit 4; the native suite 4,340 passed, none failing
@@ -5272,8 +5282,9 @@ briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's inc
 commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, commit 3, decision 7's deep form,
 and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), step 3's commits 1 and 2 (`0.9.1443`, `0.9.1444`), and the two
 fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`), replayed onto origin's `b57009a6` on
-2026-12-24 (a docs-only claim; no hunk by hand), and step 3's commits 3 and 4 (`0.9.1447`, `0.9.1448`). The last full gate ran on step 3's
-commit 3 on 2026-12-24: native 4,501, the sanitizers 4,502, wasm 4,353 and 138 guards, none failing (2 h 13 min with
+2026-12-24 (a docs-only claim; no hunk by hand), and step 3's commits 3 and 4 (`0.9.1447`, `0.9.1448`), replayed onto
+origin's `ec23abcf` the same day, renumbered by two (one hunk by hand). The last full gate ran on step 3's commit 3,
+before that replay, on 2026-12-24: native 4,501, the sanitizers 4,502, wasm 4,353 and 138 guards, none failing (2 h 13 min with
 the box loaded; `check-treesitter` parsed 5,005 files). Commit 4 has had no whole gate.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
