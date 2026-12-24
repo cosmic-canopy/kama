@@ -1,0 +1,56 @@
+// A `match` arm whose subject splits a view minted on a binding or an alias holds what that stands for, as a window and
+// a loop do (KR-709). Through 0.9.1326 the arm held the binding as spelled, so a write of the same storage spelled
+// through its container passed: each of these built and read the row the write freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn Optional<DynamicArray<int32>> mo() { return Optional::Some(value: mk()); }
+
+fn int32 loopBindingOverAlias() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        foreach (ref DynamicArray<int32> c in w) {
+            match (c.viewMut().splitAt(index: 1)) { case Halves(before: p, after: q): { xs[0] = mk(); r = r + q[2]; } };   // ERROR: `c` is an element of `xs`
+        }
+    }
+    return r;
+}
+fn int32 loopBindingOverContainer() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> c in xs) {
+        match (c.viewMut().splitAt(index: 1)) { case Halves(before: p, after: q): { xs[0] = mk(); r = r + q[2]; } };   // ERROR
+    }
+    return r;
+}
+fn int32 payloadSubjectReplaced() {
+    Optional<DynamicArray<int32>> o = mo();
+    int32 r = 0;
+    match (o) { case Some(value: v): {
+        match (v.viewMut().splitAt(index: 1)) { case Halves(before: p, after: q): { o = Optional::None; r = q[2]; } };   // ERROR: `v` is `o`'s payload
+    } case None: { r = 1; } };
+    return r;
+}
+fn int32 aliasElement() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        match (w[0].viewMut().splitAt(index: 1)) { case Halves(before: p, after: q): { xs[0] = mk(); r = q[2]; } };   // ERROR: `w[0]` is `xs[0]`
+    }
+    return r;
+}
+fn int32 aliasPayloadWritten() {
+    DynamicArray<Optional<DynamicArray<int32>>> xs = DynamicArray.empty(); xs.add(item: mo()); xs.add(item: mo());
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        match (w[0]) { case Some(value: v): {
+            match (v.viewMut().splitAt(index: 1)) { case Halves(before: p, after: q): { w[0] = Optional::None; r = q[2]; } };   // ERROR
+        } case None: { r = 1; } };
+    }
+    return r;
+}
+fn uint8 main() {
+    return cast<uint8>(loopBindingOverAlias() + loopBindingOverContainer() + payloadSubjectReplaced() + aliasElement()
+                       + aliasPayloadWritten());
+}

@@ -47215,10 +47215,17 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                         // the parts are in a row of `a`, and through 0.9.1321 `a[0] = mk()` passed the window as an
                         // element written in place and freed what the part read.
                         const bool subjExact = ownPlacesExact(m->subject, roots);
-                        for (auto& r : roots) {
+                        // ...and what a binding or alias the subject is minted on stands for, as a window's and a loop's
+                        // hold does (KR-709): through 0.9.1326 the arm held `c` as spelled, and `xs[0] = mk()` under
+                        // `match (c.viewMut().splitAt(…))` in `foreach (ref … c in xs)` freed the row a part read.
+                        const size_t own = roots.size();
+                        std::vector<AliasSubject> via;
+                        holdAliasSubjects(roots, &via, true);
+                        for (size_t ri = 0; ri < roots.size(); ++ri) {
+                            const std::vector<std::string>& r = roots[ri];
                             Scope::FrozenPlace fz; fz.place = r; fz.alias = bn; fz.line = bnLine;
                             fz.fromBorrow = false; fz.fromMatchWindow = true; fz.reads = isConstViewCType(bcty);
-                            fz.exact = subjExact;
+                            fz.exact = ri >= own ? via[ri - own].exact : subjExact;
                             if (isDisjointEnum(subjCls)) fz.parts.insert(bn);
                             _scopes.back().frozen.push_back(fz);
                         }

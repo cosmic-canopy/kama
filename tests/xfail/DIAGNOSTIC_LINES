@@ -1349,6 +1349,7 @@ match_subject_not_enum	match_subject_not_enum.kama:11:14
 match_ternary_arg_kind	match_ternary_arg_kind.kama:6:14 match_ternary_arg_kind.kama:6:26 match_ternary_arg_kind.kama:7:26
 match_ternary_arg_narrow	match_ternary_arg_narrow.kama:10:26 match_ternary_arg_narrow.kama:9:14 match_ternary_arg_narrow.kama:9:26
 match_unmarked_ref_in_loop	match_unmarked_ref_in_loop.kama:9:4
+match_window_binding_mint	match_window_binding_mint.kama:14:88 match_window_binding_mint.kama:23:84 match_window_binding_mint.kama:31:84 match_window_binding_mint.kama:39:87 match_window_binding_mint.kama:48:88
 match_window_frozen_write	match_window_frozen_write.kama:17:50
 match_window_give_root	match_window_give_root.kama:17:50
 match_window_ref_root	match_window_ref_root.kama:17:50

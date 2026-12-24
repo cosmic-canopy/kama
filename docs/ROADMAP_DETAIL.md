@@ -4368,34 +4368,11 @@ storage against writes through the parts too, so with elements that own storage 
 `foreach (ref … row in t)` over `t = w` or over a part `l`, and `x[0] = mk(); l[0] = mk()` in
 `match (rowsOf(rows: a.viewMut()).splitAt(index: 1))`, are refused; `0.9.1314` built and ran each. Letting those
 through re-admitted 21 crashes: a view a call made from the loop's element or a part (KR-704), and a window over a split
-of a binding's mint (KR-709), read what the write freed. Over elements that own nothing the loop holds the buffer alone
+of a binding's mint (held since `0.9.1327`), read what the write freed. Over elements that own nothing the loop holds the buffer alone
 and a write through a part passes (`window_through_alias_ok`, `alias_write_in_place_ok`), since such a write frees
-nothing. Once KR-704 and KR-709 hold what those views read, both widen to every element: the probes `t1`, `t4`, `d12`,
-`v11` and `z_fesp_*_rhost` become positive cases. **Size:** S, after KR-704 and KR-709.
-
-<a id="s2-match-window-binding-mint"></a>
-
-### A `match` window over a mint on a binding holds the binding's name, not what it stands for (KR-709)
-
-Found by the fourth review of this batch (2026-12-22, probes `o_18`, `o_19`, `o_21`–`o_23`, and with this batch's
-relaxations `c1_54`, `c1_55`, `c2_51`–`c2_58`). It predates the batch: `0.9.1314` reads the freed row the same way.
-
-```kama fragment
-foreach (ref DynamicArray<int32> c in xs) {
-    match (c.viewMut().splitAt(index: 1)) { case Halves(before: p, after: q): {
-        xs[0] = mk();   // frees the row q views, which is c's
-        r = q[2];       // ASan: heap-use-after-free
-    } };
-}
-```
-
-The arm that binds the parts freezes viewRootPlaces of its subject as spelled, `[c]`, and never follows it to what the
-binding stands for, `xs[…]`, as the `borrow` and `foreach` holds do since `0.9.1316` (holdAliasSubjects). So a write
-of the same storage spelled through the container passes: `xs[0] = mk()` here, `o = None` beside a split of a payload
-binding's `v.view()`, and `xs[0] = mk()` beside a split of `w[0].viewMut()` inside `borrow xs.viewMut() as w`.
-
-**Fix (recommended):** the arm's window expands its roots through holdAliasSubjects, each with its own exactness, as
-the loop's hold does. Each probe becomes an xfail case. **Size:** S.
+nothing. Once KR-704 holds what those views read, as the arm's window over a binding's mint does since `0.9.1327`, both
+widen to every element: the probes `t1`, `t4`, `d12`, `v11` and `z_fesp_*_rhost` become positive cases. **Size:** S,
+after KR-704.
 
 <a id="s2-contract-value-index"></a>
 

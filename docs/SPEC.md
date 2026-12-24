@@ -2262,6 +2262,9 @@ moving it: `useV(v: crow0(rows: a.view()), k: reset(x: ref a[0]))` is refused, `
 while `bump(x: ref a[0][3])` beside it, which can move no buffer, builds. <!-- test: arg_place_later_write_ok -->
 So are the parts of a split of such a view: in `match (crow0(rows: a.view()).splitAt(index: 1))`, `a[0] = mk()` is <!-- xfail: split_of_call_view -->
 refused in the arm, while a write through a part of data that owns nothing (`x[1] = 4`), which frees nothing, builds. <!-- test: alias_write_in_place_ok -->
+A split minted on a binding or an alias holds what that stands for, as a window over it would: in <!-- xfail: match_window_binding_mint -->
+`foreach (ref … c in xs)`, `xs[0] = mk()` is refused in an arm of `match (c.viewMut().splitAt(index: 1))`, and so is <!-- xfail: match_window_binding_mint -->
+`o = Optional::None` in one over a split of `o`'s payload binding; a write through a part builds. <!-- test: match_window_binding_mint_ok -->
 A place that cannot move is not refused (`put(p: ref this.n, v: this.bump())`, `this.items.add(item: this.grow())`), <!-- test: arg_place_later_write_ok -->
 nor is an element written in place beside one (`a[0].add(by: a[1].bump())`: `a[1]` may be `a[0]`, which stays where
 it is), a `?:` over values, which is copied where it is written, or a later argument that only reads. A view of an <!-- test: inline_array_view_later_write -->

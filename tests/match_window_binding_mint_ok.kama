@@ -1,0 +1,14 @@
+// An arm over a split of a view minted on a binding holds what the binding stands for, and only while it is open
+// (KR-709): a write through a part, which is what the parts are for, and a write of the container after the `match`,
+// build.
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 4; i++) { d.add(item: 10 + i); } return give d; }
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty(); xs.add(item: mk()); xs.add(item: mk());
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> c in xs) {
+        match (c.viewMut().splitAt(index: 1)) { case Halves(before: p, after: q): { q[0] = 7; p[0] = 1; r = r + q[0] + p[0]; } };
+    }
+    xs[0] = mk();
+    return cast<uint8>(r + xs[0][0] + xs[1][1] + xs[1][0]);   // 16 + 10 + 7 + 1
+}
