@@ -1,0 +1,10 @@
+// A `give` out of a `const ref` parameter is refused for its `const`, and that one sentence is the whole account: through
+// 0.9.1323 the same position also said it gave out of a field or an element (KR-666).
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 get() { return this.order; }
+}
+fn int32 take(Pane p) { return p.get(); }
+fn int32 viaCref(const ref Pane p) { return take(p: give p); }   // ERROR
+fn uint8 main() { Pane a = Pane.make(order: 1); return cast<uint8>(viaCref(p: a)); }

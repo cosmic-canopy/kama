@@ -2180,7 +2180,9 @@ each handle in RAII order and dispatches polymorphically through it. See **Gener
 ### Handing out what a place holds — `replace` and `swap` ✅
 
 A field or an element cannot be `give`n, a handle's included: that would leave its owner holding a moved-from <!-- xfail: handle_field_give -->
-value. `std::memory` has the two moves that keep the place full instead. **`replace(place:, with:)`** hands back <!-- test: memory_replace_swap -->
+value. Nor can a `ref` parameter, whose owner is the caller, as a method's receiver is: `give p`, and `p += v` <!-- xfail: give_ref_param, give_ref_param_compound -->
+through a free `F operator+(F a, F b)`, which takes `p` by value, are refused. `std::memory` has the two moves that
+keep the place full instead. **`replace(place:, with:)`** hands back <!-- test: memory_replace_swap -->
 what `place` held and leaves `with` there, and **`swap(a:, b:)`** exchanges what two places hold. Nothing is ever
 moved-from, so the move state has nothing new to track. Unlike the triad, they are an ordinary import, and `take`
 is `replace(place: x, with: T.default())`.
@@ -8344,7 +8346,9 @@ not initialize a `W`.
 operand is handed over as the same value passed to a call is: under `Copyable(bare: copy)` it is copied and stays
 the caller's, and any other resource moves, so reading it afterwards is refused as after a call. The left operand <!-- xfail: operator_operand_moved -->
 of the method form is `this`, a borrow, and is never moved; a temporary there (`(x + y) + z`) is dropped with the
-statement's scope, as a unary operator's value is wherever it is a temporary (`-(-a)`, `(-a).get()`, `++a;`). <!-- test: operator_unary_result_drop --> A store back into the operand re-arms it, as it does after a call, so a resource whose operator is <!-- test: operator_free_form_update -->
+statement's scope, as a unary operator's value is wherever it is a temporary (`-(-a)`, `(-a).get()`, `++a;`). <!-- test: operator_unary_result_drop -->
+A temporary that hands out the place a store writes is dropped there too, with what the store put in it (`(-m)[i] = mkR()`, <!-- test: store_through_temporary_place -->
+`(-m).at(i: 0) = mkR()`). A store back into the operand re-arms it, as it does after a call, so a resource whose operator is <!-- test: operator_free_form_update -->
 the free form is updated by either spelling, `f = f + g` or `f += g`, and a compound drops the value it replaces
 unless the operator took it. A compound is its operator's when either operand is a user type, so `x += w` updates a <!-- test: operator_compound_number_target -->
 number through `int32 operator+(int32 a, V b)`, and what the operator returns is stored back, so it must be the

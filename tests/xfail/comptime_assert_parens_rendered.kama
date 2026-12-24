@@ -1,0 +1,7 @@
+// The parser keeps no parentheses, so the rendered condition puts back each one an operand needs to read as it was
+// parsed: a looser operand of a tighter operator, a right operand of its own level, and a minus over a minus. Through
+// 0.9.1323 this printed `1 + 2 * 3 == 9 && --2 == 2 && 8 - 2 - 1 == 6 && 8 - 2 - 1 == 5`, a different condition (KR-683).
+fn uint8 main() {
+    comptime assert(cond: (1 + 2) * 3 == 9 && -(-2) == 2 && 8 - (2 - 1) == 6 && (8 - 2) - 1 == 5, msg: "rendered");
+    return 0;
+}

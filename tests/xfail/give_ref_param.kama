@@ -1,0 +1,10 @@
+// A `ref` parameter is the caller's place, as a method's receiver is, so `give p` would leave the caller holding a
+// moved-from value. Through 0.9.1323 the refusal said it gave out of a field or an element, which `p` is not (KR-666).
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 get() { return this.order; }
+}
+fn int32 take(Pane p) { return p.get(); }
+fn int32 viaRef(ref Pane p) { return take(p: give p); }   // ERROR
+fn uint8 main() { Pane a = Pane.make(order: 1); return cast<uint8>(viaRef(p: ref a)); }

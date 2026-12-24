@@ -1,0 +1,16 @@
+// A message names a place as it was written: a unary or binary receiver keeps its parentheses. Through 0.9.1323
+// `(-m).at(i: 0)` was named `-m.at(i: 0)`, which reads as `-(m.at(i: 0))` (KR-683).
+import { std::collections::DynamicArray };
+type resource R { DynamicArray<int32> d; public ctor make(int32 n) { this.d = DynamicArray.empty(); this.d.add(item: n); } }
+type resource M {
+    DynamicArray<R> d;
+    public ctor make(int32 n) { this.d = DynamicArray.empty(); this.d.add(item: R.make(n: n)); }
+    public M operator-() { return M.make(n: 1); }
+    public fn ref R at(isize i) { return this.d[i]; }
+}
+fn uint8 main() {
+    M m = M.make(n: 4);
+    R r = R.make(n: 5);
+    (-m).at(i: 0) = r;   // ERROR
+    return 0;
+}

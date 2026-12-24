@@ -3860,23 +3860,6 @@ as a value only in the two fixtures that refuse one (`slot_assign_nested`, `assi
 **Ruled 2026-12-23: answer 1.** An assignment is a statement: `a = b = 0` and `int32 m = (x = 5)` are refused,
 whatever the type.
 
-<a id="s2-diagnostic-names"></a>
-
-### Three diagnostics name the wrong thing (KR-683)
-
-Found by the review of `0.9.1295`–`0.9.1297` (2026-12-22); each refusal is right and its sentence is not:
-
-- **A parenthesized operand prints without its parentheses.** `(-a).at(i: 0)` is named `-a.at(i: 0)` and
-  `(a + 1).at(i: 0)` is named `a + 1.at(i: 0)` (probe `u03`): `unparseExpr` writes a unary or binary receiver of a
-  member access bare.
-- **A statement is told it needs a statement slot.** `(-m)[idx()] = mkR(n: 5);`, `(m + 1)[0] = …` and `mkM()[0] = …`
-  are refused as "indexing `-m` needs its value held until the element is read … no statement slot for that here"
-  (probe `u18`), though the code is a statement. The temporary has no place to live, which is what should be said.
-- **A `ref` parameter is called a field or an element.** `p += …` with `ref F p` and a free-form `F operator+(F a, F b)`
-  says "cannot `give` out of a field/element" (probe `b15`).
-
-**Size:** S.
-
 <a id="s2-ref-base-slice"></a>
 
 ### A whole value written through a `ref B` that borrows a `D` (KR-684)
@@ -5003,28 +4986,6 @@ OWN fields (a place rooted at `this`, or a bare field name)", and an inherited f
 rule asks which type built the field, so the exemption is for a field the constructor's own type declares
 (`findFieldOwner(...) == _currentClass`), in the bare-name arm too; a destructor's teardown exemption asks the same
 question. It sits beside the Linux box's `const` arc (KR-532), which may want it. **Size:** S.
-
-<a id="s2-give-ref-param-wording"></a>
-
-### A `give` out of a `ref` parameter is refused as a move out of a field or an element (KR-666)
-
-**Found 2026-12-23 on `0.9.1275`, and the same on `0.9.1277`.** Not about `const`. Over `type resource Pane` and `fn int32 take(Pane p)`:
-
-| program | what `kama check` says |
-|---|---|
-| `fn int32 viaRef(ref Pane p) { return take(p: give p); }` | "cannot `give` out of a field/element — it would leave the owner holding a moved-from value; `replace(place: …, with: …)` from `std::memory` hands it out …" |
-| `DynamicArray<int32> b = give a;` over a `ref DynamicArray<int32> a` | the same |
-| `fn int32 viaCref(const ref Pane p) { return take(p: give p); }` | "cannot `give` out of `const p` — a move leaves its source holding a moved-from value …", then the field/element sentence again, at the same position |
-| `take(p: give this.a)` in a method, `a` a `Pane` field | the field/element sentence, which is right here |
-| `take(p: give this)` in a method | "cannot `give this` — a method borrows its receiver from the caller, who still owns it; …" |
-| `take(p: replace(place: p, with: Pane.make(order: 0)))` over the `ref Pane p` | builds, and runs as written |
-
-- **Why it is wrong.** The refusal is right and its account is not: `p` is neither a field nor an element, and the owner
-  a move would leave holding a moved-from value is the caller. A `ref` parameter is borrowed as a method's receiver is,
-  and `give this` is told that. A `const ref` parameter is told two stories for one move.
-- **Where to look.** `moveOnlySource` (`src/kama.cemit.cpp`), which names a move's source, ends on the field/element
-  sentence for any name that is not a move-tracked local, and a `ref` parameter is not one. Its `const` arm reports and
-  then carries on to that last sentence as well. **Size:** S.
 
 <a id="s2-probe-inner-calls"></a>
 

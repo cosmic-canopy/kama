@@ -1,0 +1,12 @@
+// `p += v` is `p = p + v`, and a free `F operator+(F a, F b)` takes `p` by value, so on a `ref` parameter it is a move
+// out of the caller's place, refused as `give p` is. Through 0.9.1323 it was told it gave out of a field or an element
+// (KR-683). The method form, whose left operand is `this`, borrows `p` and is accepted.
+import { std::collections::DynamicArray };
+type resource F {
+    DynamicArray<int32> d;
+    public ctor make(int32 x) { this.d = DynamicArray.empty(); this.d.add(item: x); }
+    public const fn int32 get() { return this.d[0]; }
+    public F operator+(F a, F b) { return F.make(x: a.get() + b.get()); }
+}
+fn void bump(ref F p) { p += F.make(x: 2); }   // ERROR
+fn uint8 main() { F f = F.make(x: 40); bump(p: ref f); return cast<uint8>(f.get()); }

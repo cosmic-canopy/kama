@@ -1,0 +1,42 @@
+// A resource stored through a place a temporary hands out (`(-m)[i] = …`, `mkM()[0] = …`, `(-m).at(i: 0) = …`) is stored
+// into the temporary, which the statement holds and drops at its end with what it now owns, as it does for an `int32`
+// element. Through 0.9.1323 the `[]` forms were refused as needing a statement slot they were in, and the `at` forms
+// never dropped the temporary, leaking it and the value stored into it (KR-683).
+import { std::collections::DynamicArray };
+static int32 live = 0;
+type resource R {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; live = live + 1; }
+    ~R() { live = live - 1; }
+    public const fn int32 get() { return this.n; }
+}
+type resource M {
+    DynamicArray<R> d;
+    public ctor make(int32 n) { this.d = DynamicArray.empty(); this.d.add(item: R.make(n: n)); }
+    public M operator-() { return M.make(n: 0 - this.d[0].get()); }
+    public M operator+(int32 k) { return M.make(n: this.d[0].get() + k); }
+    public fn ref R at(isize i) { return this.d[i]; }
+    public ref R operator[](isize i) { return this.d[i]; }
+}
+fn M mkM() { return M.make(n: 4); }
+fn isize idx() { return 0; }
+fn int32 run(int32 form) {
+    M m = M.make(n: 4);
+    if (form == 0) { (-m)[idx()] = R.make(n: 5); }
+    if (form == 1) { (m + 1)[0] = R.make(n: 5); }
+    if (form == 2) { mkM()[0] = R.make(n: 5); }
+    if (form == 3) { (-m).at(i: 0) = R.make(n: 5); }
+    if (form == 4) { R r = R.make(n: 7); mkM().at(i: 0) = give r; }
+    if (form == 5) { m[0] = R.make(n: 5); }   // a named receiver keeps what is stored
+    return m[0].get();
+}
+fn uint8 main() {
+    int32 bad = 0;
+    int32 sum = 0;
+    for (int32 i = 0; i < 6; i++) {
+        sum = sum + run(form: i);
+        if (live != 0) { bad = bad + 1; live = 0; }
+    }
+    if (sum != 4 * 5 + 5) { bad = bad + 16; }
+    return cast<uint8>(bad == 0 ? 42 : bad | 1);
+}

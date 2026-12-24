@@ -5303,6 +5303,28 @@ bool CEmitter::isComparisonToken(int token)
     return token == EQEQ || token == NOTEQ || token == LT || token == GT || token == LEQ || token == GEQ;
 }
 
+// How tightly the text unparseExpr writes for `n` binds, by kama.y's cascade (higher is tighter). The parser keeps no
+// parentheses (`( e )` is `e`), so a child that binds looser than its slot gets them back: through 0.9.1323
+// `(-a).at(i: 0)` read back `-a.at(i: 0)`, `(a + b) * c` read back `a + b * c`, and `-(a - b)` read back `-a - b` (KR-683).
+static int unparsePrecedence(const ASTNode* n)
+{
+    if (auto* b = dynamic_cast<const BinaryExpressionNode*>(n)) switch (b->token) {
+        case STAR: case SLASH: case PERCENT:  return 12;
+        case PLUS: case MINUS:                return 11;
+        case LTLT: case GTGT:                 return 10;
+        case LT: case GT: case LEQ: case GEQ: return 9;
+        case EQEQ: case NOTEQ:                return 8;
+        case AMP:                             return 7;
+        case CARET:                           return 6;
+        default:                              return 5;   // `|`
+    }
+    if (auto* l = dynamic_cast<const LogicalAndOrNode*>(n)) return l->token == ANDAND ? 4 : 3;
+    if (dynamic_cast<const SimpleUnaryExpressionNode*>(n)) return 13;
+    if (dynamic_cast<const HandoffNode*>(n)) return 1;   // `give e`/`copy e`, at the level of a whole expression
+    if (auto* inv = dynamic_cast<const InvocationNode*>(n)) return inv->consumesReceiver ? 1 : 14;   // `give w.finish()`
+    return 14;   // a primary or postfix form, or one written in its own parentheses (`(c ? l : r)`, `cast<T>(e)`)
+}
+
 // Render an expression back to readable KAMA text for a diagnostic message (the auto-stringified
 // `assert` condition). Pure and self-contained: it never calls emitExpression (so no emitter side
 // effects / no C leak like `this->x`), and returns "" for any form it doesn't handle so the caller
@@ -5311,6 +5333,11 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
 {
     if (!expr) return "";
     ASTNode* n = expr.get();
+    // A child in a slot that binds `slot` tightly, parenthesized when it binds looser (unparsePrecedence).
+    auto inSlot = [this](const SharedExpression& e, int slot) {
+        const std::string s = unparseExpr(e);
+        return s.empty() || unparsePrecedence(e.get()) >= slot ? s : "(" + s + ")";
+    };
 
     if (auto* v = dynamic_cast<IdentifierNode*>(n)) {
         if (v->thisHandle) return "this";   // a `shared fn`'s handle, as it was written (KR-395)
@@ -5374,13 +5401,16 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
     // The composite arms below propagate emptiness rather than splicing it: an unrendered child used to
     // leave a HOLE in the middle of the text (`F <  * 8`), which reads as a compiler bug rather than as
     // the documented degrade-to-"assertion failed". The access/invocation arms already did this.
+    // Every binary operator is left-associative, so its right operand's slot is one level tighter than its own.
     if (auto* v = dynamic_cast<BinaryExpressionNode*>(n)) {
-        std::string l = unparseExpr(v->LHS), r = unparseExpr(v->RHS);
+        const int p = unparsePrecedence(n);
+        std::string l = inSlot(v->LHS, p), r = inSlot(v->RHS, p + 1);
         if (l.empty() || r.empty()) return "";
         return l + " " + binaryOperator(v->token) + " " + r;
     }
     if (auto* v = dynamic_cast<LogicalAndOrNode*>(n)) {
-        std::string l = unparseExpr(v->LHS), r = unparseExpr(v->RHS);
+        const int p = unparsePrecedence(n);
+        std::string l = inSlot(v->LHS, p), r = inSlot(v->RHS, p + 1);
         if (l.empty() || r.empty()) return "";
         return l + (v->token == ANDAND ? " && " : " || ") + r;
     }
@@ -5392,19 +5422,20 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
     if (auto* v = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
         const char* op = v->token == EXCLAMATION ? "!" : v->token == TILDE ? "~"
                        : v->token == MINUS ? "-" : v->token == PLUS ? "+" : "";
-        std::string e = unparseExpr(v->expression);
+        std::string e = inSlot(v->expression, 13);
         if (!*op || e.empty()) return "";
+        if ((*op == '-' || *op == '+') && e[0] == *op) e = "(" + e + ")";   // `-(-a)`, never `--a`, a decrement
         return op + e;
     }
     if (auto* v = dynamic_cast<MemberAccessNode*>(n)) {
-        std::string base = v->expression ? unparseExpr(v->expression)
+        std::string base = v->expression ? inSlot(v->expression, 14)
                          : (v->classType && v->classType->value ? *v->classType->value : "");
         std::string mem = v->identifier && v->identifier->value ? *v->identifier->value : "";
         if (base.empty() || mem.empty()) return "";
         return base + "." + mem;
     }
     if (auto* v = dynamic_cast<ElementAccessNode*>(n)) {
-        std::string base = v->expression ? unparseExpr(v->expression)
+        std::string base = v->expression ? inSlot(v->expression, 14)
                          : (v->identifier && v->identifier->value ? *v->identifier->value : "");
         std::string idx;
         if (v->expressionlist) for (auto& e : *v->expressionlist) {
@@ -5423,7 +5454,7 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
             v->consumesReceiver = true;
             return "give " + t;
         }
-        std::string callee = v->identifier ? unparseExpr(v->identifier) : unparseExpr(v->expression);
+        std::string callee = v->identifier ? unparseExpr(v->identifier) : inSlot(v->expression, 14);
         std::string args;
         if (v->args) for (auto& a : *v->args) {
             if (!a) continue;
@@ -14430,17 +14461,24 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         if (src.empty()) src = tryHoistInlineValue(rhs, et, n->line);
                         if (src.empty()) src = doCopy ? emitPlace(rhs) : emitExpression(rhs);   // a `copy` reads a place
                     }
-                    _hoistOK = ph;
                     std::string tv = "kama_elv" + std::to_string(_tempCounter++);
                     std::string sp = "kama_esl" + std::to_string(_tempCounter++);
+                    // The place is taken where the statement holds what it makes, after the value, which is in flight
+                    // while it runs: a temporary receiver (`(-m)[i]`, `(-m).at(i: 0)`) is held to the statement's end and
+                    // dropped there, as one is in every other store. Through 0.9.1323 the place was taken after the
+                    // statement's temporaries were written, where none could be held: `(-m)[i] = mkR(n: 5)` was refused as
+                    // needing a statement slot it was in, and `(-m).at(i: 0) = mkR(n: 5)` never dropped the `M` (KR-683).
+                    _hoisted.push_back(et + " " + tv + " = " + (doCopy ? copyCall(et, src) : src) + ";");
+                    const InFlightMark flying = inFlightMark();
+                    const std::string val = holdInFlight(tv, et);
+                    std::string place = emitPlace(as->unaryExpression);
+                    _hoistOK = ph;
                     line(n->line);
                     flushHoisted(depth);
-                    indent(depth); *_out << et << " " << tv << " = "
-                                         << (doCopy ? copyCall(et, src) : src) << ";\n";
-                    std::string place = emitPlace(as->unaryExpression);
+                    inFlightTaken(flying);   // the store below takes the value
                     indent(depth); *_out << et << "* " << sp << " = &(" << place << ");\n";
                     indent(depth); *_out << kamaMember(et, "dtor") << "(" << sp << ");\n";           // release the old element
-                    indent(depth); *_out << "*" << sp << " = " << tv << ";\n";         // move/copy the new one in
+                    indent(depth); *_out << "*" << sp << " = " << val << ";\n";        // move/copy the new one in
                     if (!doCopy && named) {   // consume the moved source (a copy leaves it valid; a fresh rvalue has none)
                         // An intrinsic (`string`) needs its buffer nulled as well as the move recorded; a
                         // resource needs only the record (its scope-drop is what the mark suppresses). The
@@ -28257,14 +28295,20 @@ std::string CEmitter::moveOnlySource(SharedExpression e, int line)
     // one. Every other write through a const root is caught by `checkConstWrite` on an assignment LHS; a
     // hand-off writes through the RHS instead, which is why it needed its own guard. This is the single
     // choke point: every real move reaches here (a `copy`/retain does not, and correctly so).
-    if (rootIsConst(rootBinding(e)))
+    // Each is the whole account of the move, so nothing below adds a second: through 0.9.1323 a `const ref` parameter was
+    // also told it gave out of a field or an element, at the same position (KR-666).
+    if (rootIsConst(rootBinding(e))) {
         unsupported(("cannot `give` out of `const " + rootBinding(e) + "` — a move leaves its source "
                      "holding a moved-from value, which a const binding may not become; `copy` it, or "
                      "drop the `const`").c_str(), line);
-    else if (chainThroughConstPlace(e))
+        return "";
+    }
+    if (chainThroughConstPlace(e)) {
         unsupported("cannot `give` out of a `const ref` place — a move leaves its source holding a "
                     "moved-from value, and the place only reads; `copy` it, or take the mutable form "
                     "(`…Mut`) where the place was made", line);
+        return "";
+    }
     if (auto* id = dynamic_cast<IdentifierNode*>(e.get())) {
         std::string nm = id->value ? *id->value : "";
         if ((!id->qualifier || id->qualifier->empty()) && _moveState.count(nm)) return nm;
@@ -28276,6 +28320,17 @@ std::string CEmitter::moveOnlySource(SharedExpression e, int line)
         // was refused for it. Every instantiation re-walks this body with the type bound and judges the
         // move for real, so deferring here loses nothing.
         if (_probingTemplate && (!id->qualifier || id->qualifier->empty()) && _localTypeNodes.count(nm)) return "";
+        // A `ref` parameter is the caller's place, as a method's receiver is: a move out of it leaves the caller holding a
+        // moved-from value. Through 0.9.1323 it was told it gave out of a field or an element, for `give p` and for `p += v`
+        // over a free `F operator+(F a, F b)`, which takes `p` by value (KR-666). An `out` parameter is in `_refParams`
+        // too, and is the body's to fill and then move; so is a `ref` foreach binding, which is no parameter but an element,
+        // as the last sentence says.
+        if ((!id->qualifier || id->qualifier->empty()) && _refParams.count(nm) && _paramNames.count(nm) && !_outParams.count(nm)) {
+            unsupported(("cannot move `" + nm + "` — it is a `ref` parameter, which its caller still owns; `replace(place: "
+                         + nm + ", with: …)` from `std::memory` hands its value out and leaves one in its place, or take "
+                         "it by value to move it").c_str(), line);
+            return "";
+        }
     }
     // `give this` inside a ctor: `this` is not a field of some other owner, it IS the value the ctor is building, and
     // its `return` hands it to the caller (`return give this;`, `return Result::Ok(value: give this);`). Nothing is

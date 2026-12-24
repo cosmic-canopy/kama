@@ -340,6 +340,7 @@ comptime_assert_generic_false	comptime_assert_generic_false.kama:6:4
 comptime_assert_layout_false	comptime_assert_layout_false.kama:8:0
 comptime_assert_msg_not_literal	comptime_assert_msg_not_literal.kama:5:0
 comptime_assert_not_assert	comptime_assert_not_assert.kama:5:0
+comptime_assert_parens_rendered	comptime_assert_parens_rendered.kama:5:4
 comptime_assert_runtime_cond	comptime_assert_runtime_cond.kama:6:26
 comptime_assert_ternary_rendered	comptime_assert_ternary_rendered.kama:7:4
 comptime_assert_type_bind	comptime_assert_type_bind.kama:11:4
@@ -989,6 +990,7 @@ give_after_operand_read	give_after_operand_read.kama:10:75 give_after_operand_re
 give_beside_const_ref_arg	give_beside_const_ref_arg.kama:12:58 give_beside_const_ref_arg.kama:17:25 give_beside_const_ref_arg.kama:19:29
 give_beside_string_arg	give_beside_string_arg.kama:11:67 give_beside_string_arg.kama:9:46
 give_beside_view_arg	give_beside_view_arg.kama:12:32 give_beside_view_arg.kama:14:39 give_beside_view_arg.kama:17:63
+give_const_ref_param	give_const_ref_param.kama:9:44
 give_consumed_receiver_some_paths	give_consumed_receiver_some_paths.kama:14:65 give_consumed_receiver_some_paths.kama:15:56 give_consumed_receiver_some_paths.kama:18:16
 give_copyable_local	give_copyable_local.kama:9:14
 give_in_arm_that_loops_back	give_in_arm_that_loops_back.kama:19:69 give_in_arm_that_loops_back.kama:27:75 give_in_arm_that_loops_back.kama:35:83 give_in_arm_that_loops_back.kama:42:47 give_in_arm_that_loops_back.kama:51:96 give_in_arm_that_loops_back.kama:59:96
@@ -1000,6 +1002,8 @@ give_of_indexed	give_of_indexed.kama:10:33 give_of_indexed.kama:8:26
 give_of_payload_subject	give_of_payload_subject.kama:10:55
 give_positional_call	give_positional_call.kama:6:18
 give_ptr_local_reuse	give_ptr_local_reuse.kama:13:34 give_ptr_local_reuse.kama:16:11
+give_ref_param	give_ref_param.kama:9:37
+give_ref_param_compound	give_ref_param_compound.kama:11:24
 give_unknown_method	give_unknown_method.kama:7:13
 global_allocator_ctor	global_allocator_ctor.kama:3:0
 global_allocator_field_init	global_allocator_field_init.kama:3:0
@@ -1649,6 +1653,7 @@ override_param_mismatch	override_param_mismatch.kama:11:0
 override_return_mismatch	override_return_mismatch.kama:15:0
 own_index_element	own_index_element.kama:20:58 own_index_element.kama:27:85 own_index_element.kama:32:51 own_index_element.kama:39:54 own_index_element.kama:50:37 own_index_element.kama:62:40 own_index_element.kama:67:37 own_index_element.kama:70:36 own_index_element.kama:84:43 own_index_element.kama:90:36
 owned_contract_string_bare	owned_contract_string_bare.kama:7:4
+owned_handoff_paren_receiver	owned_handoff_paren_receiver.kama:14:4
 owned_iface_nonimpl	owned_iface_nonimpl.kama:7:4
 owned_inline_elem_arm_move	owned_inline_elem_arm_move.kama:15:4
 packager_input_missing_file	-
