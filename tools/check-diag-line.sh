@@ -17,6 +17,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # $KAMA, kama_rm_tree
 DL="$ROOT/tests/xfail/DIAGNOSTIC_LINES"
 
 [ -f "$DL" ] || { echo "check-diag-line: FAIL — no $DL (regenerate: KAMA_UPDATE_DIAG_LINES=1 ./dev test)" >&2; exit 1; }
@@ -77,7 +78,6 @@ fi
 # The rule asserted here is the one the fixtures assert for diagnostics: a position must name a file that
 # EXISTS and a line that file HAS. `<prelude>` is a synthetic unit, not a path, so the honest answer there
 # is no directive at all — which is why this checks the directives that ARE emitted rather than counting them.
-if [ ! -x "${KAMA:-}" ] && [ -f "$ROOT/tools/kama-bin.sh" ]; then . "$ROOT/tools/kama-bin.sh"; fi
 if [ -x "${KAMA:-}" ]; then
     mkdir -p "$tmp/c/lib"
     cat > "$tmp/c/lib/box.kama" <<'EOF'

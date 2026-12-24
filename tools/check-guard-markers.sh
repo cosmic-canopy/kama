@@ -10,6 +10,7 @@
 #   * a guard with no marker runs on the native leg alone.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 tmp=$(mktemp -d)
 trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-guard-markers: FAIL — $1" >&2; shift; [ $# -eq 0 ] || sed 's/^/  /' "$@" >&2; exit 1; }
