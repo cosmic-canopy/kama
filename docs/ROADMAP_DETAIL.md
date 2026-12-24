@@ -9537,6 +9537,63 @@ relative, and cmd.exe split that path at its `/`. check-platform-hooks now build
 makepkg reports that MSIXVC for PC titles is deprecated from October 2027, in favour of MSIXVC2. That is the
 package's to adopt, since the packager chooses the format, and kama's contract does not change for it.
 
+**E4's brief (2026-12-24, read at `0.9.1331`), for rulings: where the real package is proven.** Decision 4 above wants a
+CI proof through the GDK's NuGet packages, with no installer.
+
+*What the packages hold.* Read from the nupkg listings on nuget.org and checked against the GDK 2610 installed on the
+Windows box, which has the same layout.
+- `Microsoft.GDK.Windows` 2610.0.9661 (135 MB) holds `native/261000/windows/{include,lib,bin}`: `XGameRuntime*.h`,
+  `xgameruntime.lib`, and an app-local `xgameruntime.dll`.
+- `Microsoft.GDK.Core` 2610.0.9661 (170 MB) holds `native/bin` with `makepkg.exe` and `wdapp.exe`. So packing needs no
+  installer either.
+- Their props set `GameDK` and `GameDKCoreLatest`, the variables the package's target reads.
+- `XGameRuntimeInit.h` opens with `#error C++11 required`. The package's run hook is a `.cpp` already.
+- `Microsoft.GDK.PC`, the old id, ran through 2510.5 and is now deprecated.
+
+*What a GitHub-hosted runner has.* `windows-2025` ships Visual Studio 2022 17.14 with the NativeGame workload and Windows
+SDK 10.0.26100. It has no Gaming Services: the runtime services arrive as Store packages (`Microsoft.GamingServices`,
+`Microsoft.GamingRuntime`), and the Store is not supported on Windows Server. A missing runtime DLL answers
+`E_GAMERUNTIME_DLL_NOT_FOUND` (0x89240101). Whether the app-local DLL alone initializes is stated nowhere: unmeasured.
+
+*What a GitHub-hosted leg would prove beyond check-win32-games' stub.* The stub `XBOX` target proves kama's seams
+(adoption, the run hook, the packager) with its own C. A leg on the real package adds three things:
+- the build against Microsoft's headers and import library;
+- `makepkg genmap` and `pack /pc` on a real `MicrosoftGame.config`;
+- at best, the run, which is unmeasured without the runtime services.
+
+*The licence, which decides more than the runner.* Both nuspecs require acceptance of the "Microsoft Public Game
+Development Kit License Agreement". It grants use "internally only", installing "on Licensee's devices". It forbids
+copies on "public Internet websites", and disclosing "results of any evaluation" without written consent. A hosted
+runner is not the maintainer's device, and a public repository's CI logs are public. Microsoft's own vcpkg port
+`ms-gdk` downloads both packages, on the licensee's machine. The Windows SDK's NuGet packages, by contrast, are offered
+"for CI/CD integration", and Rust's CI fetches the Android NDK from Google's download site into its image.
+
+*The decisions:*
+1. **Where the proof runs.**
+   - (a) A GitHub-hosted leg, the packages fetched each run: it proves the build and the pack, with the run unmeasured.
+     It waits on the maintainer's reading of the licence, which as written does not reach a hosted runner or public
+     logs.
+   - (b) The Windows box as a self-hosted runner: everything, the run included. But a self-hosted runner on a public
+     repository runs whatever a workflow on it is handed, which GitHub advises against, and this box's memory is the
+     limit on every gate already.
+   - (c) A guard that runs where the GDK is installed and skips elsewhere, check-win32-games' shape (`# check-legs:
+     native`): `tools/check-gdk-windows.sh`, run by every `./dev check` on this box. That is the licensee's own device,
+     in the licence's own words.
+   **Recommended: (c)**, with (a) as a later row only if the maintainer's reading allows it. The proof then lands on
+   every session of the box that owns Windows, as the macOS legs are the Mac's.
+2. **Where the guard finds the package.** It lives in its own repository. The recommendation is a checkout named by
+   `KAMA_GDK_WINDOWS`, else `../kama-gdk-windows`, with the guard saying "skipped" and why when neither holds one. It
+   adopts the package by a path dependency, so no network and no registry are involved; the registry publish stays the
+   Mac's. Cloning a pinned tag would put the network in a guard, which no guard has.
+3. **What it holds.** On the package's `examples/hello`:
+   - `kama check` passes;
+   - `kama build` writes the `.msixvc`, the symbol bundle and a passing validator log;
+   - `kama run` exits 0 with the title's line.
+   A kama change that breaks the target, the hook or the packager contract for the real package goes red here, where
+   today only a hand run would see it.
+4. **E4 then closes.** The row keeps the registry publish (the Mac's) and the console leg (the maintainer's Series X,
+   once in ID@Xbox).
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)
