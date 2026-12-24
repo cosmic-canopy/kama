@@ -3884,6 +3884,7 @@ private:
     bool intFits(const std::string& dst, const std::string& src) const;   // every `src` value is a `dst` one, here
     MethodInfo* pickIndexOp(ElementAccessNode* ea, bool written);    // the one `ea` calls (KR-579)
     bool elementHoldsWritableHandle(ElementAccessNode* ea);          // ...the writable one on a writable receiver
+    bool holdsTypedMutRawPtr(const std::string& ct, std::set<std::string>& seen);   // ...as R3 reads one
     std::map<std::string, bool> _elemHoldsHandle;                     // its answer, per element type
     MethodInfo* selectIndexOp(ElementAccessNode* ea);                // ...with `written` read off `_indexWrites`
     bool indexWritesReceiver(ElementAccessNode* ea, bool written);

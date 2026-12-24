@@ -7721,8 +7721,9 @@ handed to a writable parameter or bound to a contract value that is not `const`,
 constructor's argument among them, the receiver of a method that is not `const`, returned as a writable place, a <!-- xfail: operator_operand_writes -->
 `foreach (ref …)` or `parallel_for (ref …)` operand, a `borrow` host, a `match` subject whose owning payload is bound in
 place, `addr(of:)`), the `const ref` one anywhere else, and on a `const` receiver always that one. An element whose
-type reaches a writable `Shared`, `Weak` or view (judged as a copy out of a `const` place is) takes the writable one on
-a writable receiver even where it is only read: a copy of it writes what the handle reaches. Through a `const` <!-- xfail: operator_index_copy_handle -->
+type reaches a writable `Shared`, `Weak` or view (judged as a copy out of a `const` place is), or a typed writable raw
+pointer, takes the writable one on a writable receiver even where it is only read: a copy of it writes what the handle <!-- test: operator_index_raw_element -->
+reaches, and through `const` a raw pointer reads as `UnsafePtr<const T>`. Through a `const` <!-- xfail: operator_index_copy_handle -->
 receiver, a type with only `ref T operator[]` is refused, naming the declaration to add. A writable `operator[]` is a <!-- xfail: operator_index_writes_receiver -->
 method that is not `const` to every rule that guards a write — a frozen place, an argument a later argument writes —
 except on std's buffer containers (`DynamicArray`, `FixedArray`, `InlineDynamicArray`, `Deque`, `View`), whose <!-- test: index_pair_writes_in_place -->

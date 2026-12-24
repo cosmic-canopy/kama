@@ -1,0 +1,35 @@
+// An element that holds a typed writable pointer is read through the writable `operator[]` on a writable receiver, as
+// one holding a writable `Shared` is: read through `const ref T operator[]` it is the read-only pointer (KR-532's R3).
+// Each read below, of a list held writable, was refused as "read through a `const` place" when the pick knew handles
+// and views alone.
+import { std::collections::DynamicArray, std::collections::FixedArray };
+type value Slot { public UnsafePtr<int32> p; public unsafe ctor of(UnsafePtr<int32> p) { this.p = p; } }
+unsafe fn int32 put(UnsafePtr<int32> p, int32 v) { p[0] = p[0] + v; return 0; }
+unsafe fn UnsafePtr<int32> first(ref DynamicArray<UnsafePtr<int32>> xs) { return xs[0]; }
+unsafe fn int32 run(ref DynamicArray<UnsafePtr<int32>> xs, ref DynamicArray<Slot> ss, ref FixedArray<UnsafePtr<int32>> fs,
+                    ref DynamicArray<Optional<UnsafePtr<int32>>> os) {
+    UnsafePtr<int32> a = xs[0];                                       // a local
+    a[0] = a[0] + 1;
+    put(p: xs[0], v: 2);                                              // an argument
+    UnsafePtr<int32> b = first(xs: ref xs);                           // a `return`
+    b[0] = b[0] + 3;
+    UnsafePtr<int32> c = ss[0].p;                                     // a field of the element
+    c[0] = c[0] + 4;
+    UnsafePtr<int32> d = fs[0];                                       // a `FixedArray`'s element
+    d[0] = d[0] + 5;
+    match (os[0]) { case Some(value: e): { e[0] = e[0] + 6; } case None: { return 1; } };   // a payload
+    return 0;
+}
+unsafe fn uint8 go() {
+    int32 x = 21;
+    DynamicArray<UnsafePtr<int32>> xs = DynamicArray.empty();
+    xs.add(item: addr(of: x));
+    DynamicArray<Slot> ss = DynamicArray.empty();
+    ss.add(item: Slot.of(p: addr(of: x)));
+    FixedArray<UnsafePtr<int32>> fs = FixedArray.filled(size: 1, value: addr(of: x));
+    DynamicArray<Optional<UnsafePtr<int32>>> os = DynamicArray.empty();
+    os.add(item: Optional::Some(value: addr(of: x)));
+    run(xs: ref xs, ss: ref ss, fs: ref fs, os: ref os);
+    return cast<uint8>(x);                                            // 21 + 1 + 2 + 3 + 4 + 5 + 6
+}
+fn uint8 main() { return go(); }

@@ -28079,17 +28079,52 @@ MethodInfo* CEmitter::pickIndexOp(ElementAccessNode* ea, bool written)
 // receiver, wherever it is used: any read of it can copy the handle out, as writable as the place it came from (a
 // `Shared` cloned out of `IndexMut`). So the pick reads only the element's type and the receiver, which the emission and
 // the write scan see alike: a copy marked at emission alone would leave the scan judging `put(p: ref m[0],
-// v: copy m[1000])` by the read one while the call ran the one that grows `m` under `p`.
+// v: copy m[1000])` by the read one while the call ran the one that grows `m` under `p`. A typed writable raw pointer is
+// such a handle too: read through a `const` place it is the read-only pointer (KR-532's R3), so through the `const ref`
+// one `UnsafePtr<int32> r = xs[0];` was refused on a writable list, and on its control in the `const` matrix.
 bool CEmitter::elementHoldsWritableHandle(ElementAccessNode* ea)
 {
     const std::string et = indexElemTypeRaw(SharedExpression(SharedExpression(), ea));
     if (et.empty()) return false;
     auto it = _elemHoldsHandle.find(et);
     if (it != _elemHoldsHandle.end()) return it->second;
-    std::set<std::string> seen;
-    const bool r = !regionInputReason(et, "e", seen, /*definite=*/true).empty();
+    std::set<std::string> seen, seenRaw;
+    const bool r = !regionInputReason(et, "e", seen, /*definite=*/true).empty() || holdsTypedMutRawPtr(et, seenRaw);
     _elemHoldsHandle[et] = r;
     return r;
+}
+
+// Does a value of `ct` hold a typed writable raw pointer, by value at any depth: itself, a field, a base, a variant's
+// payload, an `Owned`'s object, a fixed collection's element, a generic instance's argument? Walked as
+// regionInputReason walks a value, which vouches for a raw pointer where this asks for one.
+bool CEmitter::holdsTypedMutRawPtr(const std::string& ct, std::set<std::string>& seen)
+{
+    if (ct.empty() || !seen.insert(ct).second) return false;
+    if (isTypedMutRawCType(ct)) return true;
+    auto it = _classes.find(ct);
+    if (it == _classes.end()) return false;
+    ClassInfo& ci = it->second;
+    if (ci.isIntrinsicColl) {
+        switch (ci.collKind) {
+            case CollKind::String: return false;
+            case CollKind::Owned: return holdsTypedMutRawPtr(ci.collElemClass, seen);
+            case CollKind::Fixed: case CollKind::Storage: case CollKind::Simd: case CollKind::Mask: {
+                auto co = _collections.find(ct);
+                return co != _collections.end() && holdsTypedMutRawPtr(co->second.elemCType, seen);
+            }
+            default: break;
+        }
+    }
+    if (ci.isGenericInst) {
+        auto gi = _genericTypeInsts.find(ct);
+        if (gi != _genericTypeInsts.end())
+            for (auto& a : gi->second.typeArgs) if (a && holdsTypedMutRawPtr(cType(a), seen)) return true;
+    }
+    if (!ci.baseName.empty() && holdsTypedMutRawPtr(ci.baseName, seen)) return true;
+    for (const FieldInfo& f : ci.fields) if (holdsTypedMutRawPtr(fieldCType(ct, f), seen)) return true;
+    for (const VariantCase& vc : ci.variants)
+        for (const FieldInfo& f : vc.payload) if (holdsTypedMutRawPtr(fieldCType(ct, f), seen)) return true;
+    return false;
 }
 
 MethodInfo* CEmitter::selectIndexOp(ElementAccessNode* ea) { return pickIndexOp(ea, _indexWrites.count(ea) != 0); }
