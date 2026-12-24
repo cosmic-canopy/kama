@@ -10714,7 +10714,16 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             // view pointed at — a write through it landed in freed memory, in safe code (up to 0.9.671).
             std::vector<std::vector<std::string>> hostRoots;
             elemPlaces(recvExpr, hostRoots);   // `arr[0].view()` reads storage an element owns: `arr[…]`
-            const bool ownExact = ownPlacesExact(recvExpr, hostRoots);   // a contract local's object never (KR-672)
+            bool ownExact = ownPlacesExact(recvExpr, hostRoots);   // a contract local's object never (KR-672)
+            // A program's own mint views the field its body names, below the receiver, and one whose body names none may
+            // view anything the receiver reaches, judged by overlap (mintFieldPath, KR-706).
+            const std::string hostCls = exprClass(recvExpr);
+            const MethodInfo* mm = _classes.count(hostCls) ? findMethod(&_classes[hostCls], mint, nullptr) : nullptr;
+            if (ownExact && !stdOwnMethod(mm)) {
+                std::vector<std::string> fp;
+                if (!mintFieldPath(hostCls, mint, fp)) ownExact = false;
+                else for (auto& r : hostRoots) r.insert(r.end(), fp.begin(), fp.end());
+            }
             const size_t ownRoots = hostRoots.size();
             // A window through a contract local views the object the local borrows, so a write of that object is a write
             // of what it views (KR-632): through 0.9.1304 `Holder k = h; borrow k.arr().view() as w { h.junk(); }` built.
@@ -10759,7 +10768,6 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 if (lockWin) lockAliases.insert(alias);
             }
             if (rootRefused) continue;
-            const std::string hostCls = exprClass(recvExpr);
             if (hostCls.empty() || !_classes.count(hostCls)) {
                 unsupported(("`borrow` needs a container that can mint a view; `" + alias
                              + "`'s host is not one").c_str(), bn);
@@ -40156,9 +40164,24 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
     }
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
         auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
-        if (ma && ma->expression) {
-            if (!namesViewType(std::dynamic_pointer_cast<IdentifierNode>(ma->expression)))   // `View.make(…)` has no receiver to root at
-                viewRootPlaces(ma->expression, out);
+        if (ma && ma->expression && !namesViewType(std::dynamic_pointer_cast<IdentifierNode>(ma->expression))) {   // `View.make(…)` has no receiver to root at
+            const size_t from = out.size();
+            viewRootPlaces(ma->expression, out);
+            // A program's mint whose body names the field it views (`return this.items.view();`) roots there, below a
+            // receiver that is its own place: `h.view()` views `[h, items]`, which `h.other = 5` leaves alone (KR-706).
+            const std::string rc = exprClass(ma->expression);
+            auto ci = _classes.find(rc);
+            const MethodInfo* mi = ci == _classes.end() || !ma->identifier || !ma->identifier->value ? nullptr
+                                 : findMethod(&ci->second, *ma->identifier->value, nullptr);
+            std::vector<std::string> fp;
+            std::vector<std::vector<std::string>> self;
+            if (mi && !stdOwnMethod(mi) && (!inv->args || inv->args->empty())
+                && grantedMint(ci->second, *ma->identifier->value) && exactPlace(ma->expression.get())
+                && mintFieldPath(rc, *ma->identifier->value, fp)) {
+                elemPlaces(ma->expression, self);
+                if (std::equal(out.begin() + from, out.end(), self.begin(), self.end()))
+                    for (size_t k = from; k < out.size(); ++k) out[k].insert(out[k].end(), fp.begin(), fp.end());
+            }
         }
         const std::set<std::string> byRef = byRefArgNames(inv);
         // A `Split` reads its separator in place as it steps, as it reads the string it splits.
@@ -41303,9 +41326,19 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
                     // place frees and moves nothing: `foreach (ref int32 c in t)`, `t` declared `= w` over a window
                     // on `ns`, beside `ns[1] = 2`, as over `w` itself.
                     auto lt = _localTypes.find(root);   // a local's, a `match` binding's
+                    // A view that covers what a window's alias stands for, its own root (frozenAliasRoot), was made from
+                    // that alias (`t = w.slice(…)`): a second window over that storage is refused, and nothing else can
+                    // view it. A write through it is what the window is for, as one through `w` is; a window over an
+                    // element of `w`, whose freeze stands somewhere in the same root, keeps it. Through 0.9.1328 a window
+                    // viewing its storage inside its roots, a call's or a program's mint (KR-706), refused `t[1] = 6`.
+                    std::set<std::string> by;
+                    for (auto& sc : _scopes)
+                        for (auto& f : sc.frozen)
+                            if (f.fromBorrow && !f.placeAlias && f.place == o && frozenAliasRoot(f.alias) == &f.place)
+                                by.insert(f.alias);
                     if (ex && work[k].place.size() == 1 && !(hold && lt != _localTypes.end() && viewOfPlain(lt->second)))
                         o.push_back("[]");
-                    add(o, ex, k, "what the view `" + root + "` covers, `" + text + "`", {}, false, !ex);
+                    add(o, ex, k, "what the view `" + root + "` covers, `" + text + "`", by, false, !ex);
                 }
         }
         // A `borrow` of a place stands at that place, and a window's alias at what the window views, the rest of its path
@@ -41506,7 +41539,17 @@ void CEmitter::judgeViewArgWrites(SharedExpression arg, const std::string& param
     std::vector<std::vector<std::string>> ws;
     std::vector<std::string> p;
     bool inside = false;   // the view's elements are somewhere strictly in what it roots at, not at a place it names
-    if (isMutViewCType(paramCType) && exactViewPlace(arg, p)) { p.push_back("[]"); ws.push_back(p); }
+    // A window's alias and a view local are judged by name, at their own elements, which stand at what the window views or
+    // the local covers (payloadSubjects), with the window's alias they are written through: `zap(p: w)` writes what its
+    // window is for, as `w[0] = 5` does, and judged at its roots, inside them, `zap(p: t)` (`t = w`) missed a window over
+    // an element of `w`.
+    // A program's view (`type view`) writes somewhere inside what it views, not at elements a place names.
+    auto* id = dynamic_cast<IdentifierNode*>(arg.get());
+    const bool elems = isMutViewCType(paramCType);
+    if (id && id->value && (frozenAliasRoot(*id->value) || hasViewStorage(*id->value))) {
+        ws.push_back({ *id->value });
+        if (elems) ws.back().push_back("[]"); else inside = true;
+    } else if (elems && exactViewPlace(arg, p)) { p.push_back("[]"); ws.push_back(p); }
     else { viewRootPlaces(arg, ws); inside = true; }
     if (ws.empty()) return;
     const std::string shown = "an element of what `" + unparseExpr(arg) + "` views, which `" + callee + "` may replace "
@@ -42353,6 +42396,7 @@ SharedExpression CEmitter::inlineViewBase(SharedExpression e)
 bool CEmitter::ownPlacesExact(SharedExpression op, const std::vector<std::vector<std::string>>& own, int depth)
 {
     SharedExpression at = op;
+    std::vector<std::string> below;   // the fields the chain's program mints view, below `at` (mintFieldPath)
     for (int k = 0; k < 32 && at; ++k) {
         auto* inv = dynamic_cast<InvocationNode*>(at.get());
         auto* ma = inv ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr;
@@ -42362,19 +42406,69 @@ bool CEmitter::ownPlacesExact(SharedExpression op, const std::vector<std::vector
         if (ci == _classes.end()) return false;
         const MethodInfo* mi = findMethod(&ci->second, *ma->identifier->value, nullptr);
         const bool nullary = !inv->args || inv->args->empty();
-        if (!(mi && mi->cName.compare(0, 5, "std__") == 0) && !(nullary && grantedMint(ci->second, *ma->identifier->value)))
+        std::vector<std::string> fp;   // a program's mint is exact only at the field its body names (KR-706)
+        if (!stdOwnMethod(mi)
+            && !(nullary && grantedMint(ci->second, *ma->identifier->value) && mintFieldPath(ci->first, *ma->identifier->value, fp)))
             return false;
+        below.insert(below.begin(), fp.begin(), fp.end());
         at = ma->expression;
     }
     if (!at || !exactPlace(at.get())) return false;
     if (auto* id = dynamic_cast<IdentifierNode*>(at.get()))
         if (id->value && depth < 16) {
             auto rv = _viewAliasRecv.find(*id->value);
-            if (rv != _viewAliasRecv.end() && frozenAliasRoot(*id->value)) return ownPlacesExact(rv->second, own, depth + 1);
+            if (rv != _viewAliasRecv.end() && frozenAliasRoot(*id->value))
+                return below.empty() && ownPlacesExact(rv->second, own, depth + 1);
         }
     std::vector<std::vector<std::string>> base;
     elemPlaces(at, base);
+    for (auto& b : base) b.insert(b.end(), below.begin(), below.end());
     return base == own;
+}
+
+// The fields a program's own mint views, below whatever it is called on, read off its body: `view()` whose body is
+// `return this.items.view();`, a mint `items` grants reached through fields alone, views `[items]` of its receiver, and
+// a chain of such mints adds up. Any other body may view anything its receiver reaches, and false says so. Through
+// 0.9.1328 every program's granted mint passed for its receiver's own buffer, so beside `h.view()` returning
+// `this.rows[0].view()` the write `h.rows[0] = mk()` passed as an element written in place and freed what it viewed
+// (ASan heap-use-after-free, KR-706).
+bool CEmitter::mintFieldPath(const std::string& cls, const std::string& member, std::vector<std::string>& path, int depth)
+{
+    auto ci = _classes.find(cls);
+    const MethodInfo* mi = ci == _classes.end() || depth > 8 ? nullptr : findMethod(&ci->second, member, nullptr);
+    if (!mi || mi->isVirtual || !mi->node || !mi->node->body || !mi->node->body->statements
+        || mi->node->body->statements->size() != 1)
+        return false;
+    auto* ret = dynamic_cast<ReturnNode*>(mi->node->body->statements->front().get());
+    auto* inv = ret ? dynamic_cast<InvocationNode*>(ret->expression.get()) : nullptr;
+    auto* ma = inv ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr;
+    if (!ma || !ma->identifier || !ma->identifier->value || (inv->args && !inv->args->empty())) return false;
+    std::vector<MemberAccessNode*> fields;   // outermost first
+    ASTNode* at = ma->expression.get();
+    for (auto* f = dynamic_cast<MemberAccessNode*>(at); f; f = dynamic_cast<MemberAccessNode*>(at)) {
+        fields.push_back(f);
+        at = f->expression.get();
+    }
+    if (!dynamic_cast<ThisAccessNode*>(at) || fields.empty()) return false;
+    std::string fc = cls;
+    std::vector<std::string> p;
+    for (auto it = fields.rbegin(); it != fields.rend(); ++it) {
+        // A box's field is the object it holds, which a write of the box replaces: no path step stands for that.
+        if (!(*it)->identifier || !(*it)->identifier->value || isSmartPtrClass(fc) || !derefTarget(fc).empty()
+            || !ownerElem(fc).empty())
+            return false;
+        p.push_back(*(*it)->identifier->value);
+        if ((fc = memberFieldClass(fc, *it)).empty()) return false;
+    }
+    const std::string& m = *ma->identifier->value;
+    auto fi = _classes.find(fc);
+    const MethodInfo* fm = fi == _classes.end() ? nullptr : findMethod(&fi->second, m, nullptr);
+    if (!fm || !grantedMint(fi->second, m)) return false;
+    std::vector<std::string> rest;
+    if (!stdOwnMethod(fm) && !mintFieldPath(fc, m, rest, depth + 1)) return false;
+    p.insert(p.end(), rest.begin(), rest.end());
+    path = std::move(p);
+    return true;
 }
 
 // A place reached through names, fields and elements alone (either arm of a `?:` of such): its elemPlaces path is the

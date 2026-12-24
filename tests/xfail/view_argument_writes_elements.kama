@@ -106,9 +106,20 @@ fn int32 payloadInLoopCleared() {
     }
     return r;
 }
+// A view local made from the window's alias hands over the same elements: through 0.9.1328 it was judged somewhere inside
+// what it covers, and a window over one element of the alias read the row `zap` freed.
+fn int32 viewLocalUnderWindow() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        View<DynamicArray<int32>> t = w;
+        borrow w[0].view() as e { r = zap(p: t) + e[2]; }   // ERROR: `t` hands over `w`'s elements
+    }
+    return r;
+}
 fn uint8 main() {
     DynamicArray<E> es = mkE();
     return cast<uint8>(underWindow() + underWindowOverPart() + windowInLoopOverViewLocal() + loopOverElement()
                        + payloadRetagged() + payloadRetaggedParam(p: es.viewMut()) + payloadOfPartRetagged()
-                       + payloadInLoopRetagged() + payloadOfPartCleared() + payloadInLoopCleared());
+                       + payloadInLoopRetagged() + payloadOfPartCleared() + payloadInLoopCleared() + viewLocalUnderWindow());
 }

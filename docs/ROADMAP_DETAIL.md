@@ -4216,37 +4216,6 @@ traps, beside a twin over two objects that builds and runs. **Size:** S.
 are tested for holding one object where the `@disjoint` value is built.
 
 
-<a id="s2-viewable-mint-deeper"></a>
-
-### A program's own `@viewable` mint is judged as a view of its receiver's own storage (KR-706)
-
-Found by the third review of this batch (2026-12-22, probes `b03`–`b06`, `d10`, `j06`). It predates the batch:
-`0.9.1314` reads the freed row the same way.
-
-```kama fragment
-type resource H implements Viewable<ConstView<int32>> {
-    friend run[rows];
-    DynamicArray<DynamicArray<int32>> rows;
-    public ctor make() { this.rows = mk2(); }
-    public const fn ConstView<int32> view() { return this.rows[0].view(); }
-}
-fn int32 run(ref H h) { return useV(v: h.view(), k: reset(x: ref h.rows[0])); }   // ASan: heap-use-after-free
-```
-
-ownPlacesExact takes a chain of mints from a place as a view of that place's own storage (`0.9.1317`), beside which an
-element written in place moves nothing, and it counts a nullary mint that a `@viewable` contract grants (grantedMint) as
-a link of such a chain, std's or a program's. std's mints do view their receiver's own buffer; a program's may return a
-view of any storage its receiver reaches, as `this.rows[0].view()` does, and `h.rows[0]` replaced frees it. The argument
-rule (viewReadsExactly) and the holds of a window and a loop all read the mint that way. With neither a `friend` nor a
-method of `H`, only a program's `operator[]` reaches the rows, and `h[0] = …` counts as a write of `h` whole (`b13` and
-`b14` are refused).
-
-**Fix (recommended):** a program's own mint is a link of an exact chain only when its body is one `return` of an exact
-chain from `this` (`return this.items.view();`), and the chain then goes on at that place (`h.items`); any other program
-mint views somewhere inside its receiver and is judged by overlap, as a view a call made is since `0.9.1322`. Never
-exact is simpler, but it would refuse an element written in place beside a window over every program's own `Viewable`
-type. Each probe becomes an xfail case, and a mint over `this.items` gets a positive one. **Size:** S.
-
 <a id="s2-operator-place-field"></a>
 
 ### An element a program's `operator[]` hands back is read as anywhere in `this` (KR-707)

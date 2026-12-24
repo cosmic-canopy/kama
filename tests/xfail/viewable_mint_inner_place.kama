@@ -1,0 +1,63 @@
+// A program's own `@viewable` mint views the field its body names and nothing narrower. Through 0.9.1328 every one passed
+// for its receiver's own buffer, so with `view()` returning `this.rows[0].view()` the write `h.rows[0] = mk()` passed as an
+// element written in place, beside the view as an argument, a window, a payload or a loop, and freed the row the view
+// read (ASan heap-use-after-free, KR-706). A mint whose body is anything but `return this.<fields>.<mint>();` views
+// somewhere inside its receiver, and any write that may free storage there is refused.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn int32 useV(ConstView<int32> v, int32 k) { return v[2] + k; }
+fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
+fn int32 zap(View<DynamicArray<int32>> p) { p[1] = mk(); return 1; }
+type enum P { Both(ConstView<int32> v, int32 k), Neither }
+fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[2] + k; case Neither: 0; }; }
+
+type resource H implements Viewable<ConstView<int32>> {
+    friend argument[rows];
+    friend window[rows];
+    friend payload[rows];
+    friend loop[rows];
+    friend element[rows];
+    DynamicArray<DynamicArray<int32>> rows;
+    public ctor make() { this.rows = mk2(); }
+    public const fn ConstView<int32> view() { return this.rows[0].view(); }
+    public fn int32 ownMethod() { return useV(v: this.view(), k: reset(x: ref this.rows[0])); }   // ERROR: in what `this.view()` views
+}
+fn int32 argument(ref H h) { return useV(v: h.view(), k: reset(x: ref h.rows[0])); }   // ERROR: in what `h.view()` views
+fn int32 window(ref H h) { int32 r = 0; borrow h.view() as w { h.rows[0] = mk(); r = w[2]; } return r; }   // ERROR: frozen
+fn int32 payload(ref H h) { return useP(p: P::Both(v: h.view(), k: reset(x: ref h.rows[0]))); }   // ERROR: in what `h.view()` views
+fn int32 loop(ref H h) { int32 r = 0; borrow h.view() as w { foreach (int32 x in w) { h.rows[0] = mk(); r = r + x; } } return r; }   // ERROR: frozen
+fn int32 element(ref DynamicArray<H> hs) { return useV(v: hs[0].view(), k: reset(x: ref hs[0].rows[0])); }   // ERROR: in what `hs[0].view()` views
+
+// A mint over the rows themselves, writable: a view made from the window's alias writes what the window is for, and a
+// window over one of its elements still holds that element still.
+type resource M implements ViewableMut<View<DynamicArray<int32>>> {
+    DynamicArray<DynamicArray<DynamicArray<int32>>> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: mk2()); }
+    public fn View<DynamicArray<int32>> viewMut() { return this.rows[0].viewMut(); }
+}
+fn int32 derivedWrite(ref M m) {
+    int32 r = 0;
+    borrow m.viewMut() as w {
+        View<DynamicArray<int32>> t = w.slice(from: 0, count: 2);
+        borrow w[0].view() as e { t[0] = mk(); r = e[2]; }   // ERROR: `t[0]` may be `w[0]`, which `e` views
+    }
+    return r;
+}
+fn int32 derivedArgument(ref M m) {
+    int32 r = 0;
+    borrow m.viewMut() as w {
+        View<DynamicArray<int32>> t = w;
+        borrow w[1].view() as e { r = zap(p: t) + e[2]; }   // ERROR: `zap` may replace `w[1]`, which `e` views
+    }
+    return r;
+}
+
+fn uint8 main() {
+    H h = H.make();
+    M m = M.make();
+    DynamicArray<H> hs = DynamicArray.empty();
+    hs.add(item: H.make());
+    return cast<uint8>(h.ownMethod() + argument(h: ref h) + window(h: ref h) + payload(h: ref h) + loop(h: ref h)
+                       + element(hs: ref hs) + derivedWrite(m: ref m) + derivedArgument(m: ref m));
+}

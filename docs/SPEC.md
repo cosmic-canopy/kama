@@ -541,7 +541,11 @@ Four rules, and together they are what lets the paragraph above say "cannot dang
    window over `arr[0]`, or `arr[0].add(…)` under `borrow arr.view()`, whose buffer stays where it is — where the
    window's or the loop's operand is named through names, fields and elements: one a call hands back views storage <!-- xfail: operand_call_roots -->
    somewhere in the call's roots, so `borrow this.list().viewMut()` (`list()` returning `this.items[0]`) and
-   `foreach (ref int32 c in xs.viewMut()[0].iterMut())` refuse `this.items[0] = …` and `xs[0] = …`. One storage takes one name: two <!-- xfail: borrow_place_overlap, borrow_place_nested_same, borrow_two_bindings_overlap, borrow_nested_same_place, foreach_ref_nested_same -->
+   `foreach (ref int32 c in xs.viewMut()[0].iterMut())` refuse `this.items[0] = …` and `xs[0] = …`. A program's own
+   mint views what its body names: under `borrow h.view() as w`, `view()` returning `this.rows.view()`, `h.rows[0] = mk()` <!-- test: viewable_mint_inner_place_ok -->
+   and `h.other = 1` build, and with `view()` returning `this.rows[0].view()`, which views somewhere inside `h`, <!-- xfail: viewable_mint_inner_place -->
+   `h.rows[0] = mk()` is refused. A write through the alias, or through a view made from it (`t = w.slice(…)`), is <!-- test: viewable_mint_inner_place_ok -->
+   what the window is for, and a window over one of its elements still holds that element. One storage takes one name: two <!-- xfail: viewable_mint_inner_place, borrow_place_overlap, borrow_place_nested_same, borrow_two_bindings_overlap, borrow_nested_same_place, foreach_ref_nested_same -->
    bindings over one container, or a window inside a window over the same storage, are refused — `xs[0]` and
    `xs[1]` are disjoint only when the indices are, which nothing proves in general. A window reached THROUGH an <!-- test: borrow_nested_through_alias -->
    enclosing window's alias is not a second name: `borrow tx.conn().transaction() as inner` freezes `tx` for its <!-- xfail: borrow_nested_alias_frozen -->

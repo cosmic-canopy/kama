@@ -1,0 +1,76 @@
+// A program's own `@viewable` mint whose body names the field it views, `return this.rows.view();`, views that field of
+// whatever it is called on, as std's mint on the field does (KR-706): an element of it replaced in place leaves the
+// buffer the view reads where it is, and another field is not what it views. Through 0.9.1328 the mint stood for its
+// receiver's own buffer, so `h.other` beside `h.view()` was refused as a write of what the view read. A window whose
+// mint names nothing narrower holds its whole receiver, and what is written through its own alias, or through a view
+// made from that alias, is still what the window is for.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn int32 useV(ConstView<DynamicArray<int32>> v, int32 k) { return v[0][2] + k; }
+fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
+fn int32 bump(ref int32 x) { x = x + 1; return 1; }
+fn int32 zap(View<DynamicArray<int32>> p) { p[1] = mk(); return 1; }
+type enum P { Both(ConstView<DynamicArray<int32>> v, int32 k), Neither }
+fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[0][2] + k; case Neither: 0; }; }
+
+type resource H implements Viewable<ConstView<DynamicArray<int32>>> {
+    friend argument[rows];
+    friend otherField[other];
+    friend window[rows, other];
+    friend loop[other];
+    friend payload[rows];
+    friend nested[rows, other];
+    DynamicArray<DynamicArray<int32>> rows;
+    int32 other;
+    public ctor make() { this.rows = mk2(); this.other = 0; }
+    public const fn ConstView<DynamicArray<int32>> view() { return this.rows.view(); }
+}
+// Through a field: `g.view()` is `g.h.view()`, which is `g.h.rows`.
+type resource G implements Viewable<ConstView<DynamicArray<int32>>> {
+    friend nested[h, n];
+    H h;
+    int32 n;
+    public ctor make() { this.h = H.make(); this.n = 0; }
+    public const fn ConstView<DynamicArray<int32>> view() { return this.h.view(); }
+}
+fn int32 argument(ref H h) { return useV(v: h.view(), k: reset(x: ref h.rows[1])); }                 // 42 + 2
+fn int32 otherField(ref H h) { return useV(v: h.view(), k: bump(x: ref h.other)); }                  // 42 + 1
+fn int32 window(ref H h) { int32 r = 0; borrow h.view() as w { h.rows[1] = mk(); h.other = 7; r = w[0][2] + h.other; } return r; }   // 49
+fn int32 loop(ref H h) {
+    int32 r = 0;
+    borrow h.view() as w { foreach (DynamicArray<int32> row in w) { h.other = h.other + 1; r = r + row[0]; } }   // 40 + 40
+    return r + h.other;   // + 9
+}
+fn int32 payload(ref H h) { return useP(p: P::Both(v: h.view(), k: reset(x: ref h.rows[1]))); }       // 42 + 2
+fn int32 nested(ref G g) {
+    int32 r = 0;
+    borrow g.view() as w { g.n = 3; g.h.other = 4; g.h.rows[1] = mk(); r = w[0][2] + g.n + g.h.other; }   // 42 + 3 + 4
+    return r;
+}
+
+// A mint that names nothing narrower: the window holds all of `m`, and writes through its own alias pass.
+type resource M implements ViewableMut<View<DynamicArray<int32>>> {
+    DynamicArray<DynamicArray<DynamicArray<int32>>> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: mk2()); }
+    public fn View<DynamicArray<int32>> viewMut() { return this.rows[0].viewMut(); }
+}
+fn int32 throughAlias(ref M m) {
+    int32 r = 0;
+    borrow m.viewMut() as w {
+        View<DynamicArray<int32>> t = w.slice(from: 0, count: 2);
+        t[0] = mk();
+        w[0][1] = 5;
+        r = zap(p: w) + zap(p: t) + zap(p: t.slice(from: 0, count: 2)) + w[0][1] + t[1][3];   // 3 + 5 + 43
+    }
+    return r;
+}
+
+fn uint8 main() {
+    H h = H.make();
+    G g = G.make();
+    M m = M.make();
+    int32 t = argument(h: ref h) + otherField(h: ref h) + window(h: ref h) + loop(h: ref h) + payload(h: ref h)
+            + nested(g: ref g) + throughAlias(m: ref m);
+    return cast<uint8>(t - 300);   // 44 + 43 + 49 + 89 + 44 + 49 + 51 = 369
+}

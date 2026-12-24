@@ -5683,6 +5683,10 @@ private:
     bool elementAnywhere(ElementAccessNode* ea);   // an `operator[]`'s element, somewhere in a type whose fields it can name
     // A loop's or window's own places (`own`) are the storage it views exactly, its chain of mints from a place they are.
     bool ownPlacesExact(SharedExpression op, const std::vector<std::vector<std::string>>& own, int depth = 0);
+    // The fields a program's own mint `member` of `cls` views below its receiver, read off a body `return this.f.view();`.
+    // std's own method: one std declares, or an intrinsic of a builtin (`string.bytes()`), never a program's.
+    static bool stdOwnMethod(const MethodInfo* mi) { return mi && (mi->isIntrinsic || mi->cName.compare(0, 5, "std__") == 0); }
+    bool mintFieldPath(const std::string& cls, const std::string& member, std::vector<std::string>& path, int depth = 0);
     bool viewReadsExactly(SharedExpression ax, const std::vector<std::vector<std::string>>& in);   // judged by writeHits
     SharedExpression inlineViewBase(SharedExpression e);   // the in-place storage a view reads, or null (KR-641)
     bool foreachElementBinding(const std::string& name) const;   // a live `foreach (ref …)` loop's binding

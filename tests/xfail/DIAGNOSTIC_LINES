@@ -2371,7 +2371,7 @@ view_arg_match_expr	view_arg_match_expr.kama:12:23
 view_arg_overlap_through_fn	view_arg_overlap_through_fn.kama:15:23
 view_args_through_window	view_args_through_window.kama:105:15 view_args_through_window.kama:109:58 view_args_through_window.kama:117:70 view_args_through_window.kama:118:74 view_args_through_window.kama:120:58 view_args_through_window.kama:122:63 view_args_through_window.kama:130:60 view_args_through_window.kama:139:67 view_args_through_window.kama:23:38 view_args_through_window.kama:26:69 view_args_through_window.kama:34:87 view_args_through_window.kama:39:40 view_args_through_window.kama:40:43 view_args_through_window.kama:41:46 view_args_through_window.kama:48:36 view_args_through_window.kama:62:11 view_args_through_window.kama:67:46 view_args_through_window.kama:73:48 view_args_through_window.kama:82:66 view_args_through_window.kama:85:57 view_args_through_window.kama:89:38 view_args_through_window.kama:94:38 view_args_through_window.kama:99:15
 view_argument_made_by_call	view_argument_made_by_call.kama:21:11 view_argument_made_by_call.kama:24:11 view_argument_made_by_call.kama:27:11 view_argument_made_by_call.kama:31:55 view_argument_made_by_call.kama:38:52 view_argument_made_by_call.kama:43:19 view_argument_made_by_call.kama:49:38
-view_argument_writes_elements	view_argument_writes_elements.kama:104:77 view_argument_writes_elements.kama:30:38 view_argument_writes_elements.kama:38:38 view_argument_writes_elements.kama:47:83 view_argument_writes_elements.kama:56:84 view_argument_writes_elements.kama:64:65 view_argument_writes_elements.kama:69:64 view_argument_writes_elements.kama:75:49 view_argument_writes_elements.kama:85:70 view_argument_writes_elements.kama:94:56
+view_argument_writes_elements	view_argument_writes_elements.kama:104:57 view_argument_writes_elements.kama:116:38 view_argument_writes_elements.kama:30:38 view_argument_writes_elements.kama:38:38 view_argument_writes_elements.kama:47:83 view_argument_writes_elements.kama:56:84 view_argument_writes_elements.kama:64:65 view_argument_writes_elements.kama:69:64 view_argument_writes_elements.kama:75:49 view_argument_writes_elements.kama:85:50 view_argument_writes_elements.kama:94:56
 view_call_local_loop	view_call_local_loop.kama:12:46
 view_call_same_window	view_call_same_window.kama:9:30
 view_call_two_slices	view_call_two_slices.kama:9:30
@@ -2447,6 +2447,7 @@ view_through_binding	view_through_binding.kama:100:28 view_through_binding.kama:
 view_window_overlap	view_window_overlap.kama:8:8
 view_window_overlap_locals	view_window_overlap_locals.kama:10:8 view_window_overlap_locals.kama:9:31
 viewable_grants_nothing	viewable_grants_nothing.kama:5:0
+viewable_mint_inner_place	viewable_mint_inner_place.kama:24:41 viewable_mint_inner_place.kama:26:36 viewable_mint_inner_place.kama:27:63 viewable_mint_inner_place.kama:28:43 viewable_mint_inner_place.kama:29:86 viewable_mint_inner_place.kama:30:50 viewable_mint_inner_place.kama:43:34 viewable_mint_inner_place.kama:51:38
 viewable_not_a_contract	viewable_not_a_contract.kama:5:0 viewable_not_a_contract.kama:7:4
 viewable_not_marked	viewable_not_marked.kama:19:44
 viewable_takes_no_args	viewable_takes_no_args.kama:4:0
