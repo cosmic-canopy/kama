@@ -4862,6 +4862,16 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a twenty-first session (2026-12-24).**
+- **The whole gate on the head replayed onto origin's `1157305f`, its two fixes in it, green** (left running by session
+  20): native 4,497, the sanitizers 4,498, wasm 4,349 and 138 guards, none failing, in 1 h 53 min. `check-treesitter`
+  parsed 5,001 files, and the guards that skip on this box skipped as at the last gate. Its worktree and the safety ref
+  before that replay are removed.
+- **Replayed onto origin's `b57009a6`,** one docs-only commit (three rows claimed elsewhere, beside one this box
+  deleted): the row resolver alone, and the held diff over origin the same as over the old base, sorted line for line.
+  The grammar pin set again. The matrix and the generator were not rerun at the open: the compiler's sources are those
+  they were measured on.
+
 **Done in a twentieth session (2026-12-23).**
 - **The whole gate on increment 3's head replayed onto origin's `1c348964`** (left running by session 19): native
   4,340, the sanitizers 4,341, wasm 4,192, none failing, and 137 of 138 guards, in 2 h 03 min with the box loaded.
@@ -5165,10 +5175,10 @@ briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's inc
 `0.9.1436`), the fix for a derived type's writes to its base's `const` field (`0.9.1437`), and increment 3's
 commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, commit 3, decision 7's deep form,
 and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), step 3's commits 1 and 2 (`0.9.1443`, `0.9.1444`), and the two
-fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`). The last full gate ran on the head replayed
-onto origin's `e1768c89`, step 3's commits 1 and 2 in it, on 2026-12-23: native 4,346, the sanitizers 4,347, wasm 4,198
-and 138 guards, none failing (1 h 46 min; `check-treesitter` parsed 4,850 files). The head replayed onto `1157305f`,
-whose emitter hunks were merged by hand, has had no whole gate (below). macOS and Windows were not run.
+fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`), replayed onto origin's `b57009a6` on
+2026-12-24 (a docs-only claim; no hunk by hand). The last full gate ran on the head replayed onto `1157305f`, its two
+fixes in it, from 2026-12-23 into 24: native 4,497, the sanitizers 4,498, wasm 4,349 and 138 guards, none failing (1 h
+53 min; `check-treesitter` parsed 5,001 files). macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
@@ -5180,13 +5190,6 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    5 min 19 s at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
-
-**A whole gate left running for the next session (2026-12-23, 23:31):** `./dev matrix` at the head replayed onto
-origin's `1157305f`, its two fixes in it (the commit below the one that records this), in the detached worktree
-`../kama-gate`, tree-sitter's `node_modules` copied in and emsdk sourced, under `systemd-run --user` (unit
-`kama-gate-s20b`), its log `.scratch/gate-s20b.log` on this box, ending `GATE-EXIT <n>`. Read it first, record its answer
-here, and remove the worktree. If it is green, delete the safety ref `pre-replay-1157`, which is `dev` before this
-replay.
 
 **Nothing in the order waits on the maintainer.** Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
