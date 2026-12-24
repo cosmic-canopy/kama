@@ -5749,6 +5749,14 @@ private:
     SharedIdentifier mintReturnTypeNode(SharedExpression host, std::map<std::string, SharedIdentifier>& localTys);
     SharedIdentifier forwardedReturnNode(std::string cls, const std::string& method);   // through a box, Deref<T>, a contract
     bool rejectFrozenWrite(SharedExpression target, int line, bool reader = false, bool handle = false);
+    // rejectFrozenWrite's judgement of the places `ws` a write reaches: `target` is what is said written, and `shown`,
+    // when set, how (a view argument's elements, KR-710); `inside`: each of `ws` stands for somewhere strictly in it.
+    bool rejectFrozenPlaces(std::vector<std::vector<std::string>> ws, SharedExpression target, int line, bool reader,
+                            bool handle, const std::string& via, bool inside = false, const std::string& shown = "");
+    // A writable view argument of elements that own storage lets the callee replace one in place (KR-710).
+    bool mutViewWritesOwners(const std::string& ct, int depth = 0);
+    void judgeViewArgWrites(SharedExpression arg, const std::string& paramCType, const std::string& callee,
+                            const std::string& param, int line);
     // Every PLACE a statement uses — `c`, `c.f`, a method's receiver, an element's container — at its widest
     // nameable extent, so a disjoint sibling field is told apart (see emitScope's child-borrow check).
     // `writesOnly`: just the places the statement WRITES — an assignment or `++`/`--` target, a non-`const fn`

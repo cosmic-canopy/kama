@@ -717,6 +717,12 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   takes by `ref`, so `g(v: firstHalf(xs: a.viewMut()), d: ref a)` is refused as the unwrapped call is, and a <!-- xfail: view_arg_overlap_through_fn -->
   ternary or a `match` expression roots wherever any arm does. A view into an element and a mutable argument naming <!-- xfail: view_arg_match_expr -->
   that element's container, or another index of it, are refused the same way: `g(v: arr[0].view(), d: ref arr)`. <!-- xfail: view_arg_element_aliases_ref, view_arg_element_aliases_elem -->
+- **A writable view argument writes its elements.** The callee may replace any element in place (`p[0] = mk()`), so <!-- xfail: view_argument_writes_elements -->
+  where the elements own storage, a `View` argument is judged as `ref v[…]` would be: beside a window over an
+  element (`borrow v[0].view() as w { zap(p: v); … w[2] }`), a loop over one, or a payload binding of one, which an
+  enum element retagged through the view would leave reading the new case's bytes as the old one's. The window's own
+  alias handed over is what the window is for; a `ConstView` writes nothing, and replacing an element that owns <!-- test: view_argument_writes_elements_ok -->
+  nothing frees nothing, so neither is judged.
 - **`foreach` needs a place to iterate from.** `foreach (x in d.view())` has nowhere to put the view and
   nothing holding the buffer still — open a window and iterate the alias. An operand that *is* its own
   iterator (`"ab".chars()`, `m.valuesMut()`) is copied by value and stays legal.

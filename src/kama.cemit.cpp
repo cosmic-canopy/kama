@@ -38566,6 +38566,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         } else if (intoHandle) {
             s += val;   // a fresh handle the callee owns
         } else {
+            judgeViewArgWrites(argExpr, p.className, shown, p.name, srcLine);   // KR-710
             s += byValueArg(p, argExpr, handoff, val, srcLine, argSaid);
             // A read-only `string` intrinsic (its parameter has no class) borrows a bare `string` argument, read when the
             // call runs: `s.replace(old: t, with: eat(x: give t))` compared against the freed `t` (KR-644).
@@ -41312,12 +41313,18 @@ bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader,
 {
     std::vector<std::vector<std::string>> ws;
     elemPlaces(target, ws);
+    // The binding a write that frees and moves nothing is made through, for a split's own parts.
+    const std::string via = writesPlainOnly(target) ? rootBinding(target) : std::string();
+    return rejectFrozenPlaces(std::move(ws), target, line, reader, handle, via);
+}
+
+bool CEmitter::rejectFrozenPlaces(std::vector<std::vector<std::string>> ws, SharedExpression target, int line, bool reader,
+                                  bool handle, const std::string& via, bool inside, const std::string& shown)
+{
     // A write through a payload binding writes its subject's payload, which a window over another binding of the same
     // subject may view (KR-645): `match (o1) { case Some(value: u): u = mk(); }` inside `borrow v.view() as w`. And one
     // through a `foreach (ref …)` binding writes an element of the loop's operand.
     const size_t own = ws.size();
-    // The binding a write that frees and moves nothing is made through, for a split's own parts.
-    const std::string via = writesPlainOnly(target) ? rootBinding(target) : std::string();
     std::vector<AliasSubject> subjects;
     holdAliasSubjects(ws, &subjects);
     std::vector<std::string> p;
@@ -41325,13 +41332,14 @@ bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader,
     size_t at = 0;
     for (; at < ws.size(); ++at)
         if ((f = frozenWriteConflict(ws[at], reader || handle, at < own ? nullptr : &subjects[at - own].loops,
-                                     at >= own && subjects[at - own].inside, via))) {
+                                     inside || (at >= own && subjects[at - own].inside), via))) {
             p = ws[at];
             break;
         }
     if (!f) return false;
     // Said as written, with the way it reaches the frozen place: "`u` (a payload of `c`, an element of `xs`)".
-    auto shownP = [&] { return at < own ? "`" + placeText(p) + "`"
+    auto shownP = [&] { return !shown.empty() ? shown
+                             : at < own ? "`" + placeText(p) + "`"
                                         : "`" + unparseExpr(target) + "` (" + subjects[at - own].how + ")"; };
     if (reader) {   // a child that only reads, stopped by a holder that may write while it does
         const std::string by = f->fromBorrow ? "the enclosing `borrow` (opened at line " + std::to_string(f->line) + " as `"
@@ -41382,6 +41390,45 @@ bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader,
            "reseating it mid-loop would leave the iterator dangling. Collect what you need and apply it "
            "after the loop. Reading it, and writing a DISJOINT sibling field, stay legal")).c_str(), line);
     return true;
+}
+
+// A value of type `ct` hands its holder a writable view whose elements own storage: a `View<T>` of such a `T`, an enum
+// with such a view in a payload, or a program's own view type, whose fields say nothing of what its methods write.
+bool CEmitter::mutViewWritesOwners(const std::string& ct, int depth)
+{
+    if (depth > 8 || !carriesMutView(ct)) return false;
+    if (isMutViewCType(ct)) return !viewOfPlain(ct);
+    auto ci = _classes.find(ct);
+    if (ci == _classes.end() || !ci->second.isVariant) return true;
+    for (auto& v : ci->second.variants)
+        for (auto& f : v.payload) {
+            const std::string fc = fieldCType(ct, f);
+            if (fc != ct && mutViewWritesOwners(fc, depth + 1)) return true;
+        }
+    return false;
+}
+
+// A writable view handed to a call lets the callee replace any element in place (`p[0] = …`), and where the elements own
+// storage that frees what a hold over one of them reads: a window over `v[0].view()`, a loop over an element, a payload
+// binding of one. An enum element retagged through the view leaves a payload binding reading the new case's bytes as the
+// old one's pointer. Through 0.9.1323 the argument was judged a read of what it covers, so `zap(p: v)` beside such a
+// window read the row `zap` freed (ASan heap-use-after-free), and `zapE(p: p)` under `case A(d: v)` on `match (p[0])`
+// read 4096 as a pointer (SEGV): an arbitrary read from safe code (KR-710). So the argument is judged as `ref v[…]`
+// would be. A `ConstView` writes nothing, and replacing an element that owns nothing frees nothing.
+void CEmitter::judgeViewArgWrites(SharedExpression arg, const std::string& paramCType, const std::string& callee,
+                                  const std::string& param, int line)
+{
+    if (!arg || !mutViewWritesOwners(paramCType)) return;
+    std::vector<std::vector<std::string>> ws;
+    std::vector<std::string> p;
+    bool inside = false;   // the view's elements are somewhere strictly in what it roots at, not at a place it names
+    if (isMutViewCType(paramCType) && exactViewPlace(arg, p)) { p.push_back("[]"); ws.push_back(p); }
+    else { viewRootPlaces(arg, ws); inside = true; }
+    if (ws.empty()) return;
+    const std::string shown = "an element of what `" + unparseExpr(arg) + "` views, which `" + callee + "` may replace "
+                              "in place through its writable view `" + param + "`,";
+    rejectFrozenPlaces(ws, arg, line, false, false, std::string(), inside, shown);
+    for (auto& w : ws) notePlaceWritten(w, line);
 }
 
 // The root a view-CONSTRUCTOR's borrowed pointer argument comes from, tracing through the safe

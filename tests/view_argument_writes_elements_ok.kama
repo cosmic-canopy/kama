@@ -1,0 +1,51 @@
+// A writable view handed to a call is a write of its elements only where they own storage, and only against a hold
+// over one of them (KR-710). These build: the window's own alias handed over, which the window is for; a `ConstView`,
+// which writes nothing; a view of elements that own nothing, whose replacement frees nothing; a payload read before the
+// call that retags it; and a view handed over with nothing held.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn int32 zap(View<DynamicArray<int32>> p) { p[0] = mk(); return 1; }
+fn int32 zapI(View<int32> p) { p[0] = 9; return 1; }
+fn int32 firstOfFirst(ConstView<DynamicArray<int32>> rows) { return rows[0][1]; }
+
+type enum E { A(DynamicArray<int32> d), B(int64 q) }
+fn int32 zapE(View<E> p) { p[0] = E::B(q: 7); return 1; }
+
+fn int32 ownAlias() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as v { r = zap(p: v) + v[0][2]; }   // 1 + 42
+    return r;
+}
+fn int32 constViewBesideWindow() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as v {
+        borrow v[0].view() as w { r = firstOfFirst(rows: v.view()) + w[2]; }   // 41 + 42
+    }
+    return r;
+}
+fn int32 plainElementsBesideLoop() {
+    DynamicArray<int32> ints = mk();
+    int32 r = 0;
+    borrow ints.viewMut() as w {
+        View<int32> t = w;
+        foreach (ref int32 e in t) { r = r + zapI(p: t) + e; }   // 1 + 9 on the first pass, then 1 + 41 … 1 + 47: 325
+    }
+    return r;
+}
+fn int32 payloadReadFirst(View<E> p) {
+    match (p[0]) { case A(d: v): { int32 k = v[2]; return k + zapE(p: p); } case B(q: q): { return 0; } };   // 43
+}
+fn int32 nothingHeld() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    return zap(p: xs.viewMut()) + xs[0][3];   // 1 + 43
+}
+fn uint8 main() {
+    DynamicArray<E> es = DynamicArray.empty(); es.add(item: E::A(d: mk()));
+    int32 total = ownAlias() + constViewBesideWindow() + plainElementsBesideLoop() + payloadReadFirst(p: es.viewMut())
+                + nothingHeld();
+    match (es[0]) { case A(d: d): { return 1; } case B(q: q): { total = total + cast<int32>(q); } };
+    return cast<uint8>(total - 500);   // 43 + 83 + 325 + 43 + 44 + 7 = 545
+}

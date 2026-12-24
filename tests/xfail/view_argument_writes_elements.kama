@@ -1,0 +1,114 @@
+// A writable view handed to a call lets the callee replace any element in place, and where the elements own storage
+// that frees what a hold over one of them reads (KR-710). Through 0.9.1323 such an argument was judged a read of what it
+// covers: beside a window over an element, a loop over one, or a payload binding of one, each of these built and read
+// the row the callee freed (ASan heap-use-after-free), and an enum element retagged through the view left the payload
+// binding reading 4096 as a pointer (SEGV): an arbitrary read from safe code.
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn DynamicArray<DynamicArray<DynamicArray<int32>>> mk3() { DynamicArray<DynamicArray<DynamicArray<int32>>> d = DynamicArray.empty(); d.add(item: mk2()); d.add(item: mk2()); return give d; }
+fn View<DynamicArray<int32>> inner(View<DynamicArray<DynamicArray<int32>>> rows) { return rows[0].viewMut(); }
+fn int32 zap(View<DynamicArray<int32>> p) { p[0] = mk(); return 1; }
+
+type enum E { A(DynamicArray<int32> d), B(int64 q1, int64 q2, int64 q3, int64 q4) }
+fn E bad() { return E::B(q1: 4096, q2: 100, q3: 100, q4: 0); }
+fn DynamicArray<E> mkE() { DynamicArray<E> d = DynamicArray.empty(); d.add(item: E::A(d: mk())); d.add(item: E::A(d: mk())); return give d; }
+fn DynamicArray<DynamicArray<E>> mkE3() { DynamicArray<DynamicArray<E>> d = DynamicArray.empty(); d.add(item: mkE()); d.add(item: mkE()); return give d; }
+fn View<E> innerE(View<DynamicArray<E>> rows) { return rows[0].viewMut(); }
+fn int32 zapE(View<E> p) { p[0] = bad(); return 1; }
+
+fn Optional<DynamicArray<int32>> mo() { return Optional::Some(value: mk()); }
+fn DynamicArray<Optional<DynamicArray<int32>>> mkO() { DynamicArray<Optional<DynamicArray<int32>>> d = DynamicArray.empty(); d.add(item: mo()); d.add(item: mo()); return give d; }
+fn DynamicArray<DynamicArray<Optional<DynamicArray<int32>>>> mkO3() { DynamicArray<DynamicArray<Optional<DynamicArray<int32>>>> d = DynamicArray.empty(); d.add(item: mkO()); d.add(item: mkO()); return give d; }
+fn View<Optional<DynamicArray<int32>>> innerO(View<DynamicArray<Optional<DynamicArray<int32>>>> rows) { return rows[0].viewMut(); }
+fn int32 zapO(View<Optional<DynamicArray<int32>>> p) { p[0] = Optional::None; return 1; }
+
+fn int32 underWindow() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as v {
+        borrow v[0].view() as w { r = zap(p: v) + w[2]; }   // ERROR: a window over an element `zap` may replace
+    }
+    return r;
+}
+fn int32 underWindowOverPart() {
+    DynamicArray<DynamicArray<DynamicArray<int32>>> a = mk3();
+    int32 r = 0;
+    match (inner(rows: a.viewMut()).splitAt(index: 1)) { case Halves(before: l, after: x): {
+        borrow x[0].view() as w { r = zap(p: x) + w[2]; }   // ERROR: the same through a split's part
+    } };
+    return r;
+}
+fn int32 windowInLoopOverViewLocal() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        View<DynamicArray<int32>> t = w;
+        foreach (ref DynamicArray<int32> c in t) { borrow c.view() as cv { r = r + zap(p: t) + cv[2]; } }   // ERROR
+    }
+    return r;
+}
+fn int32 loopOverElement() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        View<DynamicArray<int32>> t = w;
+        foreach (ref DynamicArray<int32> c in t) { foreach (int32 e in c) { r = r + zap(p: w) + e; } }   // ERROR: a loop over an element
+    }
+    return r;
+}
+fn int32 payloadRetagged() {
+    DynamicArray<E> xs = mkE();
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        match (w[0]) { case A(d: v): { int32 k = zapE(p: w); r = v[2] + k; } case B(q1: a1, q2: a2, q3: a3, q4: a4): { r = 1; } };   // ERROR: `v` read after the retag
+    }
+    return r;
+}
+fn int32 payloadRetaggedParam(View<E> p) {
+    match (p[0]) { case A(d: v): { int32 k = zapE(p: p); return v[2] + k; } case B(q1: a1, q2: a2, q3: a3, q4: a4): { return 1; } };   // ERROR
+}
+fn int32 payloadOfPartRetagged() {
+    DynamicArray<DynamicArray<E>> a = mkE3();
+    int32 r = 0;
+    match (innerE(rows: a.viewMut()).splitAt(index: 1)) { case Halves(before: l, after: x): {
+        match (x[0]) { case A(d: v): { int32 k = zapE(p: x); r = v[2] + k; } case B(q1: a1, q2: a2, q3: a3, q4: a4): { r = 1; } };   // ERROR
+    } };
+    return r;
+}
+fn int32 payloadInLoopRetagged() {
+    DynamicArray<E> xs = mkE();
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        View<E> t = w;
+        foreach (ref E c in t) {
+            match (c) { case A(d: v): { int32 k = zapE(p: t); r = r + v[2] + k; } case B(q1: a1, q2: a2, q3: a3, q4: a4): { r = r + 1; } };   // ERROR
+        }
+    }
+    return r;
+}
+fn int32 payloadOfPartCleared() {
+    DynamicArray<DynamicArray<Optional<DynamicArray<int32>>>> a = mkO3();
+    int32 r = 0;
+    match (innerO(rows: a.viewMut()).splitAt(index: 1)) { case Halves(before: l, after: x): {
+        match (x[0]) { case Some(value: v): { int32 k = zapO(p: x); r = r + v[2] + k; } case None: { r = r + 1; } };   // ERROR
+    } };
+    return r;
+}
+fn int32 payloadInLoopCleared() {
+    DynamicArray<Optional<DynamicArray<int32>>> xs = DynamicArray.empty(); xs.add(item: mo()); xs.add(item: mo());
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        View<Optional<DynamicArray<int32>>> t = w;
+        foreach (ref Optional<DynamicArray<int32>> c in t) {
+            match (c) { case Some(value: v): { int32 k = zapO(p: t); r = r + v[2] + k; } case None: { r = r + 1; } };   // ERROR
+        }
+    }
+    return r;
+}
+fn uint8 main() {
+    DynamicArray<E> es = mkE();
+    return cast<uint8>(underWindow() + underWindowOverPart() + windowInLoopOverViewLocal() + loopOverElement()
+                       + payloadRetagged() + payloadRetaggedParam(p: es.viewMut()) + payloadOfPartRetagged()
+                       + payloadInLoopRetagged() + payloadOfPartCleared() + payloadInLoopCleared());
+}

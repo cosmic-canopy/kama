@@ -4397,31 +4397,6 @@ binding's `v.view()`, and `xs[0] = mk()` beside a split of `w[0].viewMut()` insi
 **Fix (recommended):** the arm's window expands its roots through holdAliasSubjects, each with its own exactness, as
 the loop's hold does. Each probe becomes an xfail case. **Size:** S.
 
-<a id="s2-view-arg-writes-elements"></a>
-
-### A mutable view handed to a call is not judged as a write of its elements (KR-710)
-
-Found by the fourth review of this batch (2026-12-22, probes `o_01`, `o_13`, `o_14`, `c1_10`, `c1_24`, `c1_25`,
-`c2_12`, `c2_14`, `c2_15`, `c2_21`). It predates the batch: `0.9.1314` does the same.
-
-```kama fragment
-type enum E { A(DynamicArray<int32> d), B(int64 q1, int64 q2, int64 q3, int64 q4) }
-fn int32 zapE(View<E> p) { p[0] = E::B(q1: 4096, q2: 100, q3: 100, q4: 0); return 1; }
-fn int32 f(View<E> p) {
-    match (p[0]) { case A(d: v): { int32 k = zapE(p: p); return v[2] + k; } case B(…): { return 1; } };
-}   // v now reads through 4096 as a pointer: SEGV
-```
-
-A `View<T>` handed to a call lets the callee replace any element in place (`p[0] = …`). Where `T` owns storage, that
-frees what a window over an element's buffer, a loop over it, or a payload binding of it reads; with an enum element
-retagged, the binding reads the new payload's bytes as the old one's pointer, an arbitrary read from safe code. The
-argument and receiver rules judge a view argument as a read of what it covers, never as a write of its elements.
-
-**Fix (recommended):** a `View<T>` argument or receiver whose `T` owns storage (not isPlainType) counts as a write of
-its elements, as `ref v[…]` would, so it meets every hold over an element: the window, the loop and the payload binding
-above are refused beside it. A `ConstView`, and a view of elements that own nothing, stay reads. Each probe becomes an
-xfail case. **Size:** S.
-
 <a id="s2-contract-value-index"></a>
 
 ### A contract value cannot be indexed (KR-680)
