@@ -4863,6 +4863,10 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   ids: the next session opens with a renumbering replay.
 
 **Done in a twenty-second session (2026-12-24).**
+- **The whole gate on step 3's commit 3, green** (left running by session 21): native 4,501, the sanitizers 4,502, wasm
+  4,353 and 138 guards, none failing, in 2 h 13 min with the box loaded (`check-compiler-asan` 79 min of it).
+  `check-treesitter` parsed 5,005 files, and the guards that skip on this box skipped as at the last gate. Its worktree
+  and the safety ref before the replay onto `b57009a6` are removed.
 - **Step 3's commit 4: `View` takes `@handleFor(T)` (`0.9.1448`).** `View` is marked, with R5's four clauses (`swap`,
   `copyFrom`, `copyWithin` and `reverse`, `when [T: nonconst]`) and point g's (`iterMut()` and `IterableMut<T>`), and
   `ViewHalves` is marked on an enum (`@handleFor` is accepted there, and recorded where a generic enum is
@@ -5268,9 +5272,9 @@ briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's inc
 commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, commit 3, decision 7's deep form,
 and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), step 3's commits 1 and 2 (`0.9.1443`, `0.9.1444`), and the two
 fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`), replayed onto origin's `b57009a6` on
-2026-12-24 (a docs-only claim; no hunk by hand), and step 3's commits 3 and 4 (`0.9.1447`, `0.9.1448`). The last full gate ran on the head
-replayed onto `1157305f`, its two fixes in it, from 2026-12-23 into 24: native 4,497, the sanitizers 4,498, wasm 4,349
-and 138 guards, none failing (1 h 53 min; `check-treesitter` parsed 5,001 files). Commits 3 and 4 have had no whole gate.
+2026-12-24 (a docs-only claim; no hunk by hand), and step 3's commits 3 and 4 (`0.9.1447`, `0.9.1448`). The last full gate ran on step 3's
+commit 3 on 2026-12-24: native 4,501, the sanitizers 4,502, wasm 4,353 and 138 guards, none failing (2 h 13 min with
+the box loaded; `check-treesitter` parsed 5,005 files). Commit 4 has had no whole gate.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5283,12 +5287,6 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    5 min 19 s at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
-
-**A whole gate left running for the next session (2026-12-24, 12:28):** `./dev matrix` at step 3's commit 3 (the
-commit below the one that records this), in the detached worktree `../kama-gate`, tree-sitter's `node_modules` copied
-in and emsdk sourced, under `systemd-run --user` (unit `kama-gate-s21`), its log `.scratch/gate-s21.log` on this box,
-ending `GATE-EXIT <n>`. Read it first, record its answer here, and remove the worktree. If it is green, delete the safety
-ref `pre-replay-b570`, which is `dev` before the replay onto `b57009a6`.
 
 **Nothing in the order waits on the maintainer.** Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
