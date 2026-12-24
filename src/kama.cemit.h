@@ -3352,6 +3352,7 @@ private:
     bool               _returnIsConstPlace = false;    // …and that place is `const ref T`: a read-only root may be returned
     std::string        _placeRetCType, _placeElemCType;  // …its C result `T*`/`T const*`, and the `T` it points at (KR-584)
     bool               _operatorReadsThisBody = false; // an operator's body that reads `this` as `const` (KR-579)
+    bool               _formIndexBody = false;   // ...a `ref T operator[]` in a handle's read-only form, which R5 makes that
     std::string        _matchTargetCType;              // result C type of a value-producing `match` (set by the liftable site)
     std::unordered_map<const ASTNode*, std::string> _operandMatch;   // ...of one that is an operand (typeOperandMatch)
     void typeOperandMatch(const SharedExpression& operand, const std::string& literalType = std::string());
@@ -4961,8 +4962,10 @@ public:
         return n;
     }
 private:
-    std::string handleForPositions(const SharedAttribute& at, const ClassDeclarationNode* cd, std::set<size_t>& out);
-    void noteHandleParams(const std::string& tmpl, const ClassDeclarationNode* cd);
+    std::string handleForPositions(const SharedAttribute& at, const std::string& who, const SharedStringList& typeParams,
+                                   const SharedStringList& comptimeParams, std::set<size_t>& out);
+    void noteHandleParams(const std::string& tmpl, const SharedAttributeList& attributes, const SharedStringList& typeParams,
+                          const SharedStringList& comptimeParams);
     // KR-544: a marked parameter is read-only whenever its argument is immutable, when the template is `Sendable` exactly
     // then: `Shared<T>` and `Weak<T>` over an immutable `T` never replace it. Asked by `when [T: nonconst]`.
     bool readOnlyByClause(const std::string& tmpl, size_t i, const std::vector<std::string>& params,

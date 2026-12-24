@@ -1,0 +1,17 @@
+// KR-532's step 3, commit 4: std's `View<const T>` is `View`'s read-only form, and nothing reached through it is written:
+// not an element by index, not one through a half of its `splitAt`, and neither a half nor the form widens back to a
+// `View<T>`. A `View<T>` read through a `const` place is one, so a copy of it into a writable `View<T>` is refused by its
+// type. Through 0.9.1447 `View<const int32>` named no type, and the copy was refused by the copy rule alone.
+import { std::collections::DynamicArray, std::collections::View };
+fn void put(View<int32> v) { v[0] = 9; }
+fn void byIndex(View<const int32> v) { v[0] = 9; }   // -> REJECT
+fn void byHalf(View<const int32> v) { match (v.splitAt(index: 1)) { case Halves(before: l, after: r): { r[0] = 9; } }; }   // -> REJECT
+fn void halfWidened(View<const int32> v) { match (v.splitAt(index: 1)) { case Halves(before: l, after: r): { put(v: r); } }; }   // -> REJECT
+fn View<int32> widened(View<const int32> v) { return v; }   // -> REJECT
+fn void copied(const View<int32> c) { View<int32> d = c; put(v: d); }   // -> REJECT
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 1); a.add(item: 2);
+    borrow a.viewMut() as w { byIndex(v: w); byHalf(v: w); halfWidened(v: w); copied(c: w); }
+    return cast<uint8>(a[0]);
+}

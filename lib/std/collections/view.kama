@@ -119,8 +119,8 @@ type enum ConstViewHalves<T> { Halves(ConstView<T> before, ConstView<T> after); 
 // a callee that only reads takes a `ConstView<T>` instead, and a `View<T>` narrows to one implicitly.
 // Mutating through `operator[]` / `iterMut()` writes back to the borrowed buffer (the view IS the buffer,
 // windowed).
-type view View<T> implements IterableMut<T>, IterableConst<T>, Iterable<T> when [T: Copyable<T>], Viewable<ConstView<T>>,
-                            Formattable when [T: Formattable] {
+@handleFor(T) type view View<T> implements IterableMut<T> when [T: nonconst], IterableConst<T>, Iterable<T> when [T: Copyable<T>],
+                                          Viewable<ConstView<T>>, Formattable when [T: Formattable] {
     UnsafePtr<T> data; isize len;
 
     // Private, like every `view` constructor: a `View<T>` is what a CONTAINER hands out, so it is born
@@ -176,7 +176,7 @@ type view View<T> implements IterableMut<T>, IterableConst<T>, Iterable<T> when 
     // mandatory, like `@field` on a serialized field). Its elements ARE its edges, so the `foreach
     // (ref T x in c)` accessor is the one.
     @serializedGraphEdges
-    public unsafe fn ViewIterMut<T> iterMut() { return ViewIterMut::<T>.make(data: this.data, len: this.len); }
+    public unsafe fn ViewIterMut<T> iterMut() when [T: nonconst] { return ViewIterMut::<T>.make(data: this.data, len: this.len); }
     public unsafe const fn ViewIterConst<T> iterConst() { return ViewIterConst::<T>.make(data: this.data, len: this.len); }
 
     // Exchange the elements at `i` and `j` IN PLACE (O(1), no copy, no drop) — the primitive every
@@ -190,7 +190,7 @@ type view View<T> implements IterableMut<T>, IterableConst<T>, Iterable<T> when 
     // stores go through a LOCAL `UnsafePtr<T>` alias, because a `this.data[i] = …` would route the element
     // through the move tracker and be rejected.
     @trackCaller
-    public unsafe fn void swap(isize i, isize j) {
+    public unsafe fn void swap(isize i, isize j) when [T: nonconst] {
         if (i < 0 || i >= this.len || j < 0 || j >= this.len) { panic(msg: "View.swap index out of bounds"); }
         if (i == j) { return; }
         slot T tmp;
@@ -208,7 +208,7 @@ type view View<T> implements IterableMut<T>, IterableConst<T>, Iterable<T> when 
     // that IS this range changes nothing; one that partly overlaps it traps, before anything is dropped —
     // reading elements this call had already replaced would copy the copies.
     @trackCaller
-    public unsafe fn void copyFrom(ConstView<T> source) when [T: Copyable<T>] {
+    public unsafe fn void copyFrom(ConstView<T> source) when [T: nonconst, T: Copyable<T>] {
         if (source.length() != this.len) { panic(msg: "View.copyFrom: the source is not as long as the view"); }
         if (this.len == 0) { return; }
         usize d0 = cast<usize>(this.data);
@@ -227,7 +227,7 @@ type view View<T> implements IterableMut<T>, IterableConst<T>, Iterable<T> when 
     // overlaps itself: each is one `copyElements`, one `memcpy` for an element that copies as its bytes, and runs
     // that do not overlap are one piece.
     @trackCaller
-    public unsafe fn void copyWithin(isize from, isize to, isize count) when [T: Copyable<T>] {
+    public unsafe fn void copyWithin(isize from, isize to, isize count) when [T: nonconst, T: Copyable<T>] {
         if (count < 0 || from < 0 || to < 0 || from > this.len - count || to > this.len - count) {
             panic(msg: "View.copyWithin out of bounds");
         }
@@ -243,7 +243,7 @@ type view View<T> implements IterableMut<T>, IterableConst<T>, Iterable<T> when 
         }
     }
 
-    public fn void reverse() {
+    public fn void reverse() when [T: nonconst] {
         isize i = 0;
         isize j = this.len - 1;
         while (i < j) { this.swap(i: i, j: j); i = i + 1; j = j - 1; }
@@ -274,4 +274,4 @@ type view View<T> implements IterableMut<T>, IterableConst<T>, Iterable<T> when 
 
 // A `View` split in two (`splitAt`): what comes before the index and what comes from it on, which never overlap —
 // `@disjoint` checks that wherever one is built, as it would a package's own enum of views (KR-459).
-@disjoint type enum ViewHalves<T> { Halves(View<T> before, View<T> after); }
+@disjoint @handleFor(T) type enum ViewHalves<T> { Halves(View<T> before, View<T> after); }

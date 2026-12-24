@@ -4144,7 +4144,7 @@ member's parameters in a read-only form).
 | a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
 | the immutable-replacement rule (its decision 3), derived from a handle's `Sendable` clause | step 2 | built in `0.9.1428`, derived from the clause as ruled (*Done in a twelfth session*) |
 | S1, F does not reach a handle's own template: its form's members take R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); probed and built in `0.9.1444`, since R5 requires it; put to the maintainer as built |
-| S2, what a host sees for a read-only view | step 3's rename | found 2026-12-23 (*Step 3, prepared*); put with S1 |
+| S2, what a host sees for a read-only view | step 3's rename | found 2026-12-23 (*Step 3, prepared*); its struct built with commit 4 (`View<const T>` reached a host as a name C refuses), what is left is the rename's respelling of `ConstView_` |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
@@ -4862,6 +4862,62 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a twenty-second session (2026-12-24).**
+- **Step 3's commit 4: `View` takes `@handleFor(T)` (`0.9.1448`).** `View` is marked, with R5's four clauses (`swap`,
+  `copyFrom`, `copyWithin` and `reverse`, `when [T: nonconst]`) and point g's (`iterMut()` and `IterableMut<T>`), and
+  `ViewHalves` is marked on an enum (`@handleFor` is accepted there, and recorded where a generic enum is
+  pre-registered), so a read-only form's `splitAt` hands back read-only halves. `View<const T>` is a type beside
+  `ConstView<T>`, and narrows to it until the rename.
+  - *`p23` first, as the record asked.* A marked type's `const` receiver is its read-only form (R3), so `pickIndexOp`
+    takes the form's `ref T operator[]` there, which R5 makes a `const ref` place: a program's own view with that
+    operator alone indexes through a `const` receiver (`p23`: 14, refused since origin's index pair). It is sound by
+    `p43`: the form's operator reads `this` as a `const fn` does, so one that writes the handle's own length is refused
+    in its body. So `View`'s second operator can go when the rule that subsumes it is measured (commit 6).
+  - *What `p23` found: a view had no read-only form at all.* `readOnlyFormArgs` gave a handle a form only when its
+    record is `copyable`, which only a `Copyable` conformance sets, and no `type view` has one. So R3 never typed a
+    copy out of a `const` view, and the copy rule refused sound programs, on `0.9.1447` too:
+    `MyView<const int32> d = c;` out of a `const MyView<int32> c` (`p51b`), a `const View<int32>` handed to a
+    `ConstView<int32>` parameter, "take a `ConstView`" (`p52b`), and a `const View<Shared<Pane>>` to
+    `ConstView<Shared<const Pane>>` (`p55`). A view is copied as the borrow it is: `readOnlyFormArgs` admits it now,
+    and each of the three is typed and builds; a copy into a writable view is refused by its type (`p51`, `p51c`).
+  - *What follows by construction.* A marked view's form exists beside every instance, so its members' bodies are
+    checked as the form's wherever the type is used, as a copyable marked handle's already were. An unclaused writer,
+    or an index operator that writes `this`, is refused even where no program names the form. The matrix's
+    `ownhandle.unclaused` therefore had its control refused; it is mended so the clause is what it toggles, and against
+    `0.9.1447` its `const` side is accepted, so it bites.
+  - *What the two spellings need until the rename:* `constViewOf` takes `View<const X>` to the `ConstView<X>` it spells
+    (`p52`: refused as "unrelated types" until then), and `foreach (ref …)` over a form names `iterMut()`'s clause
+    where it said a mutable iterator needs `hasNext()` (`p47`). The form's refusal of an operator that writes `this`
+    names the form (`p43b`).
+  - *Found and fixed with it: a read-only view reached a host as a name C refuses.* The host header named `View<const
+    int32>` by its C name, the mark a raw byte (`std_collections_View_\x01int32`), so a host including it did not
+    compile. `hostTypeName` spells the mark `const_`: `std_collections_View_const_int32 { int32_t const* data;
+    ptrdiff_t len; }`, S2's recommended struct, and `expose_host_header.d` hands it a `const` buffer with no cast (88).
+    Only `View` and `ConstView` cross by value (`Shared<const T>` and a program's own view are refused at the
+    boundary, on both builds). What is left of S2 is the rename's: hosts respell `ConstView_` as `View_const_`.
+  - *Seen, transient:* `View<const Shared<const Pane>>` handed to `ConstView<Shared<Pane>>` is refused, rightly, as
+    "unrelated types" (`p55b`); after the rename it is the deep-to-shallow pair `rejectConstWiden` already words.
+  - *Probes:* `p10` 0, `p15` 0, `p23` 14, and step 3's other 53 the same; `p43`, `p43b` and `p43c` refused at the
+    operator's body; `p44` 7 and `p44b` refused; `p45` 19; `p46`, `p49`, `p49b`, `p49c` and `p47` refused, naming the
+    clause; `p48` and `p48b` refused; `p50` 20 and `p50b` refused; `p51` refused, `p51b` 1, `p51c` refused at the plain
+    copy; `p52` 15, `p52b` 6; `p54` refused, `p54b` 2, `p54c` refused; `p55` 1 and `p55b` refused; `p56` and `p56c`
+    refused, `p56b` 7, `p56d` 7. `p41` is unchanged: step 4's, as recorded under commit 4 below.
+  - *Tests:* `const_view_form_ok` (63, clean under the address, undefined-behaviour and leak sanitizers),
+    `xfail/const_view_form_write`, `xfail/const_view_form_writers`, `xfail/const_form_index_writes_this`,
+    `xfail/handle_for_misuse` with two enum cases, `expose_host_header.d` with a read-only view, and 27 matrix cells
+    (`stdview.*`, `ownhandle.recv.read`, `ownhandle.index.writesthis`), `stdview.sh.narrowdeep` listed under KR-532 until
+    the rename. SPEC says it.
+  - *Measured against `0.9.1447`:*
+    - the spike's point h probes and the prototype's answer the same;
+    - the matrix has 1,319 cells, none else moved but `ownhandle.unclaused`, mended;
+    - the generator's verdicts are identical chain for chain (19,075; 407 changing the object, 364 minimal);
+    - `kama check` over every fixture answers the same but the new ones and two messages (the enum attribute list,
+      and `handle_for_misuse`'s first error);
+    - the corpus C has the same content over the 1,633 fixtures both builds share, 765 of them in another declaration
+      order (each form's record registered beside its plain one);
+    - the twelve packages answer byte for byte the same;
+    - the native suite passed 4,505, none failing.
+
 **Done in a twenty-first session (2026-12-24).**
 - **The whole gate on the head replayed onto origin's `1157305f`, its two fixes in it, green** (left running by session
   20): native 4,497, the sanitizers 4,498, wasm 4,349 and 138 guards, none failing, in 1 h 53 min. `check-treesitter`
@@ -5212,9 +5268,9 @@ briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's inc
 commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chain, commit 3, decision 7's deep form,
 and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), step 3's commits 1 and 2 (`0.9.1443`, `0.9.1444`), and the two
 fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`), replayed onto origin's `b57009a6` on
-2026-12-24 (a docs-only claim; no hunk by hand), and step 3's commit 3 (`0.9.1447`). The last full gate ran on the head
+2026-12-24 (a docs-only claim; no hunk by hand), and step 3's commits 3 and 4 (`0.9.1447`, `0.9.1448`). The last full gate ran on the head
 replayed onto `1157305f`, its two fixes in it, from 2026-12-23 into 24: native 4,497, the sanitizers 4,498, wasm 4,349
-and 138 guards, none failing (1 h 53 min; `check-treesitter` parsed 5,001 files). Commit 3 has had no whole gate.
+and 138 guards, none failing (1 h 53 min; `check-treesitter` parsed 5,001 files). Commits 3 and 4 have had no whole gate.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5251,9 +5307,9 @@ waiting programs, its whole gate green.
 2. Step 3, the fold: `ConstView<T>` into `View<const T>`. It closes KR-545's window half, `l0`, `l1` and the `view.*`
    cells, and with step 4 deletes the eleven launder casts in std's by-value iterators. It lifts the ordering constraint that a generic body's own `T` keeps its plain type, which
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
-   **Prepared** (*Step 3, prepared*, below), and its commits 1 to 3 are built (`0.9.1443`, `0.9.1444`, `0.9.1447`): the
-   two defects of the held arc its map found, with S1, and decision 7's second part. Next: commit 4, `View` takes
-   `@handleFor(T)`. S2 is put with the rename.
+   **Prepared** (*Step 3, prepared*, below), and its commits 1 to 4 are built (`0.9.1443`, `0.9.1444`, `0.9.1447`,
+   `0.9.1448`): the two defects of the held arc its map found, with S1, decision 7's second part, and `View` marked.
+   Next: commit 5, the rename. What is left of S2 is put with it.
    Origin's evening batch reached the fold's ground (*What origin's batch changed for the fold*, below): read it before
    commit 4.
 
@@ -5406,7 +5462,8 @@ probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (
     says the second goes with the fold. The same rule refuses a `const` receiver of a type that declares only `ref T operator[]`: `p23`
     (`const MyView<int32> c`, then `c[0]`) built and answered 14 on commit 2's head, and is refused now. So dropping
     `View`'s second operator rests on a marked type's `const` receiver reading as its read-only form (R3), whose
-    `ref T` R5 already makes read-only. Commit 4 probes that first, with `p23`.
+    `ref T` R5 already makes read-only. Commit 4 probes that first, with `p23`. **Probed and built in commit 4:** a view
+    had no read-only form at all (*Done in a twenty-second session*).
   - `carriesMutView` (origin's `0.9.1319`) now judges a program's own view by its fields. It counts a raw-pointer
     field, a read-only one included, as a writer. The fold's one read-only-view predicate answers `View<const T>` before that
     walk. Whether a program's own view over `UnsafePtr<const T>` is wrongly a writer there is to be probed with that
@@ -5428,7 +5485,8 @@ probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (
      over a bare type parameter (`View<const T>` with `T` bound to `Shared<Pane>`) included. Deepen only one spelled
      over a type, so the other keeps its binding's own type, named apart from the deep form by where the mark sits.
      Then check that the narrowing goes plain to either form and the deep one to neither.
-  4. *`View` takes `@handleFor(T)`,* with the four R5 clauses and point g's; `ViewHalves` takes it on an enum. Both
+  4. *`View` takes `@handleFor(T)`,* with the four R5 clauses and point g's; `ViewHalves` takes it on an enum. **Built**
+     (`0.9.1448`, *Done in a twenty-second session*). Both
      spellings live side by side. Probe `p23` first (*What origin's batch changed for the fold*), and read `p41`:
      a copy out of the shallow form's own index in a generic body (`T y = copy items[0];` in `Li<Shared<Pane>>`) is
      refused, since R3 reads the element through the form's read-only pointer as a read-only handle, and its by-value

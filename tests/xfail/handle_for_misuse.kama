@@ -1,6 +1,8 @@
 // `@handleFor(T)` names the type parameter a handle points at (KR-532), so it names a type parameter of the type it
-// marks, and a type with none has nothing to mark.
+// marks, and a type with none has nothing to mark. An enum of handles is marked the same way (`ViewHalves`).
 @handleFor(Q) type value Box<T> { T v; public ctor make(T v) { this.v = v; } }   // -> REJECT
 @handleFor(T) type value Plain { int32 v; public ctor make() { this.v = 0; } }   // -> REJECT
+@handleFor(Q) type enum Pair<T> { Two(T a, T b); }   // -> REJECT
+@handleFor(T) type enum Flag { On, Off }   // -> REJECT
 
-fn uint8 main() { Box<int32> b = Box.make(v: 1); Plain p = Plain.make(); return 0; }
+fn uint8 main() { Box<int32> b = Box.make(v: 1); Plain p = Plain.make(); Pair<int32> q = Pair::Two(a: 1, b: 2); Flag f = Flag::On; return 0; }

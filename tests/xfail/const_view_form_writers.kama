@@ -1,0 +1,19 @@
+// KR-532's step 3, commit 4: `View`'s members that write through its pointer say so, `when [T: nonconst]` (R5's four:
+// `swap`, `copyFrom`, `copyWithin`, `reverse`), and so does what its name says is the writable half (point g:
+// `iterMut()` and `IterableMut<T>`). So `View<const T>` has none of them, and `foreach (ref …)` over it is refused,
+// naming the clause.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn void swapped(View<const int32> v) { v.swap(i: 0, j: 1); }   // -> REJECT
+fn void copiedIn(View<const int32> v, ConstView<int32> s) { v.copyFrom(source: s); }   // -> REJECT
+fn void copiedWithin(View<const int32> v) { v.copyWithin(from: 0, to: 1, count: 1); }   // -> REJECT
+fn void reversed(View<const int32> v) { v.reverse(); }   // -> REJECT
+unsafe fn void iterated(View<const int32> v) { v.iterMut(); }   // -> REJECT
+fn void looped(View<const int32> v) { foreach (ref int32 x in v) { x = x + 1; } }   // -> REJECT
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 1); a.add(item: 2);
+    DynamicArray<int32> b = DynamicArray.empty();
+    b.add(item: 3); b.add(item: 4);
+    borrow a.viewMut() as w { swapped(v: w); copiedIn(v: w, s: b.view()); copiedWithin(v: w); reversed(v: w); looped(v: w); }
+    return cast<uint8>(a[0]);
+}

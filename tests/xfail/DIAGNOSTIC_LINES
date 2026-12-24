@@ -468,6 +468,7 @@ const_field_write_through	const_field_write_through.kama:29:29
 const_fn_handle_direct_call	const_fn_handle_direct_call.kama:17:29 const_fn_handle_direct_call.kama:18:37 const_fn_handle_direct_call.kama:19:23
 const_fn_result_spelled	const_fn_result_spelled.kama:19:44 const_fn_result_spelled.kama:20:42 const_fn_result_spelled.kama:21:35 const_fn_result_spelled.kama:22:48
 const_fnptr_bind_writing_method	const_fnptr_bind_writing_method.kama:13:4
+const_form_index_writes_this	const_form_index_writes_this.kama:11:46
 const_form_param_formref	const_form_param_formref.kama:23:78
 const_form_param_plain	const_form_param_plain.kama:21:72
 const_form_param_plain_handle	const_form_param_plain_handle.kama:21:76
@@ -542,6 +543,8 @@ const_ref_param_as_mut_return	const_ref_param_as_mut_return.kama:6:57
 const_ref_refarg	const_ref_refarg.kama:11:4
 const_ref_write	const_ref_write.kama:11:4
 const_this_write	const_this_write.kama:12:23 const_this_write.kama:7:33
+const_view_form_write	const_view_form_write.kama:10:46 const_view_form_write.kama:11:38 const_view_form_write.kama:7:39 const_view_form_write.kama:8:104 const_view_form_write.kama:9:109
+const_view_form_writers	const_view_form_writers.kama:10:47 const_view_form_writers.kama:11:38 const_view_form_writers.kama:6:39 const_view_form_writers.kama:7:60 const_view_form_writers.kama:8:44 const_view_form_writers.kama:9:40
 const_view_to_mut	const_view_to_mut.kama:9:8
 const_view_write	const_view_write.kama:9:8
 const_void_to_mut	const_void_to_mut.kama:7:4
@@ -1144,7 +1147,7 @@ handback_call_impure	handback_call_impure.kama:19:15
 handback_shared_chain	handback_shared_chain.kama:17:0
 handle_clause_immutable_get	handle_clause_immutable_get.kama:15:4
 handle_field_give	handle_field_give.kama:16:36 handle_field_give.kama:17:72 handle_field_give.kama:19:143 handle_field_give.kama:20:111 handle_field_give.kama:23:46
-handle_for_misuse	handle_for_misuse.kama:3:0 handle_for_misuse.kama:4:0
+handle_for_misuse	handle_for_misuse.kama:3:0 handle_for_misuse.kama:4:0 handle_for_misuse.kama:5:0 handle_for_misuse.kama:6:0
 handle_private_field	handle_private_field.kama:7:24
 handoff_cross_allocator	handoff_cross_allocator.kama:9:4
 handoff_fresh	handoff_fresh.kama:4:18

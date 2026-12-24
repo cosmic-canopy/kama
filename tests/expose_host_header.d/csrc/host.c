@@ -6,6 +6,8 @@ static int32_t twice(int32_t x) { return x * 2; }
 int host_run(void) {
     int32_t data[3] = { 1, 2, 3 };
     std_collections_ConstView_int32 view = { data, 3 };
+    static const int32_t ro[2] = { 4, 5 };
+    std_collections_View_const_int32 roView = { ro, 2 };   /* a `const` buffer, no cast */
     kama_InlineArray_int32_4 four = { { 1, 2, 3, 4 } };
     Rgb c = { 1, 7, 3 };
     hosthdr_Op f = twice;
@@ -14,6 +16,7 @@ int host_run(void) {
          + hosthdr_apply(f, 5)                                                      /* 10 */
          + hosthdr_sumFour(four)                                                    /* 10 */
          + hosthdr_sumView(view)                                                    /*  6 */
+         + hosthdr_sumConst(roView)                                                 /*  9 */
          + hosthdr_green(c)                                                         /*  7 */
          + host_visible_answer()                                                    /* 42 */
          + (hosthdr_shapes_classify(2) == hosthdr_shapes_Kind_Square ? 4 : 1000);   /*  4 */

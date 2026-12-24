@@ -4156,11 +4156,11 @@ std::string CEmitter::constArgRefusal(const SharedIdentifier& holder, size_t i, 
 // nonconst]` gates what writes through it. The positions the attribute names go in `out`; the answer is "" or why the
 // attribute is refused. Judged where the attribute is read (collectClasses, collectInterfaces) and read silently where
 // a generic is pre-registered (noteHandleParams), which runs first.
-std::string CEmitter::handleForPositions(const SharedAttribute& at, const ClassDeclarationNode* cd, std::set<size_t>& out)
+std::string CEmitter::handleForPositions(const SharedAttribute& at, const std::string& who, const SharedStringList& typeParams,
+                                        const SharedStringList& comptimeParams, std::set<size_t>& out)
 {
-    const std::string who = cd && cd->name && cd->name->value ? *cd->name->value : "this type";
     std::vector<std::string> params;
-    if (cd && cd->typeParams) for (auto& p : *cd->typeParams) if (p) params.push_back(*p);
+    if (typeParams) for (auto& p : *typeParams) if (p) params.push_back(*p);
     if (params.empty())
         return "`@handleFor(T)` names the type parameter a handle points at, and `" + who + "` has no type parameter";
     if (!at->args || at->args->empty())
@@ -4175,8 +4175,8 @@ std::string CEmitter::handleForPositions(const SharedAttribute& at, const ClassD
             return "`@handleFor` takes the names of `" + who + "`'s type parameters (" + have + "), and "
                  + (which.empty() ? std::string("this argument is not one") : "`" + which + "` is not one");
         }
-        if (cd->comptimeParams)
-            for (auto& k : *cd->comptimeParams)
+        if (comptimeParams)
+            for (auto& k : *comptimeParams)
                 if (k && *k == which)
                     return "`@handleFor(" + which + ")` names a compile-time value, and a handle points at a type";
         out.insert(i);
@@ -4184,12 +4184,14 @@ std::string CEmitter::handleForPositions(const SharedAttribute& at, const ClassD
     return "";
 }
 
-void CEmitter::noteHandleParams(const std::string& tmpl, const ClassDeclarationNode* cd)
+// A type's, a contract's or an enum's (`ViewHalves`) mark, read silently where its template is pre-registered.
+void CEmitter::noteHandleParams(const std::string& tmpl, const SharedAttributeList& attributes,
+                                const SharedStringList& typeParams, const SharedStringList& comptimeParams)
 {
-    if (!cd || !cd->attributes) return;
+    if (!attributes) return;
     std::set<size_t> pos;
-    for (auto& at : *cd->attributes)
-        if (at && at->name && *at->name == "handleFor") handleForPositions(at, cd, pos);
+    for (auto& at : *attributes)
+        if (at && at->name && *at->name == "handleFor") handleForPositions(at, tmpl, typeParams, comptimeParams, pos);
     if (pos.empty()) _handleParams.erase(tmpl);
     else _handleParams[tmpl] = pos;
 }
@@ -18118,7 +18120,7 @@ void CEmitter::collectInterfaces(SharedCompilationUnit unit)
                     ii.isViewable = true;
                 } else if (*at->name == "handleFor") {   // KR-532: recorded by noteHandleParams at pre-registration
                     std::set<size_t> pos;
-                    const std::string why = handleForPositions(at, cd, pos);
+                    const std::string why = handleForPositions(at, *cd->name->value, cd->typeParams, cd->comptimeParams, pos);
                     if (!why.empty()) unsupported(why.c_str(), cd);
                 } else {
                     unsupported(("unknown contract attribute `@" + *at->name
@@ -18524,8 +18526,14 @@ void CEmitter::collectEnums(SharedCompilationUnit unit)
                                     "name to fix — a `type extern enum` is the header's own name already", ed);
                     continue;
                 }
+                if (*at->name == "handleFor") {   // KR-532: an enum of handles (`ViewHalves`), recorded at pre-registration
+                    std::set<size_t> pos;
+                    const std::string why = handleForPositions(at, *ed->identifier->value, ed->typeParams, ed->comptimeParams, pos);
+                    if (!why.empty()) unsupported(why.c_str(), ed);
+                    continue;
+                }
                 unsupported(("unknown enum attribute `@" + *at->name + "` (expected `@generate`, `@nonExhaustive`, "
-                             "`@disjoint`, or `@linkName` on a `type expose enum`)").c_str(), ed);
+                             "`@disjoint`, `@handleFor(T)`, or `@linkName` on a `type expose enum`)").c_str(), ed);
             }
         if (hasAttr(ed->attributes, "nonExhaustive") && unit && unit->name)
             _nonExhaustiveEnums[name] = _packageResolver ? _packageResolver(*unit->name) : std::string();
@@ -19370,7 +19378,7 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                     }
                 } else if (*at->name == "handleFor") {   // KR-532: recorded by noteHandleParams at pre-registration
                     std::set<size_t> pos;
-                    const std::string why = handleForPositions(at, cd, pos);
+                    const std::string why = handleForPositions(at, *cd->name->value, cd->typeParams, cd->comptimeParams, pos);
                     if (!why.empty()) unsupported(why.c_str(), cd);
                 } else {
                     unsupported(("unknown type attribute `@" + *at->name
@@ -23550,8 +23558,10 @@ bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mang
     } else {
         auto c = _classes.find(mangled);
         if (c == _classes.end()) return false;
-        // ...a copy, as every handoff asks it: a handle over a contract is the built-in one, copied by its kind.
-        if (!(isSmartPtrClass(mangled) ? smartKind(mangled) != CollKind::Owned : c->second.copyable)) return false;
+        // ...a copy, as every handoff asks it: a handle over a contract is the built-in one, copied by its kind, and a
+        // view (`type view`) is copied as the borrow it is.
+        if (!(isSmartPtrClass(mangled) ? smartKind(mangled) != CollKind::Owned : c->second.copyable || c->second.isBorrow))
+            return false;
         for (size_t i = 0; i < form.size(); ++i) {
             if (!form[i] || !handleParam(tmpl, i)) continue;
             if (isConstTypeArg(form[i])) {
@@ -28165,6 +28175,15 @@ MethodInfo* CEmitter::pickIndexOp(ElementAccessNode* ea, bool written)
         const std::string cls = receiverClass(recv);
         MethodInfo* w = indexOpOf(cls, false);
         MethodInfo* c = indexOpOf(cls, true);
+        // R3 (KR-532): through a `const` receiver a handle is its read-only form, whose `ref T operator[]` hands back
+        // `const ref X` (R5) and reads `this` as a `const fn` does, so `const MyView<int32> c` indexes as the
+        // `MyView<const int32>` it is.
+        if (w && !c && isConstReceiver(recv)) {
+            auto f = _constFormOf.find(cls);
+            auto g = _genericTypeInstOf.find(cls);
+            if (f != _constFormOf.end() && g != _genericTypeInstOf.end() && _handleParams.count(g->second))
+                if (MethodInfo* fw = indexOpOf(f->second, false)) if (fw->isConstPlace) return fw;
+        }
         if (!w || !c) return w ? w : c;
         if (isConstReceiver(recv)) return c;
         return written || elementHoldsWritableHandle(ea) ? w : c;
@@ -28742,6 +28761,15 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         }
         MethodInfo* iterMi = findMethod(cc, "iterMut", nullptr);
         if (iterMi && !iterMi->params.empty()) iterMi = nullptr;
+        if (!iterMi) {   // ...and one its gate took away says so (`View<const T>`'s, `when [T: nonconst]`; KR-532)
+            const std::string gate = whenGateReason(container, "iterMut");
+            if (!gate.empty()) {
+                unsupported(("`foreach (ref …)` takes `" + demangleForDisplay(container) + "`'s `iterMut()`, which it does "
+                             "not have" + gate + ". Read each element in place with `foreach (const ref …)`, or iterate "
+                             "it by value").c_str(), fe);
+                *_out << "\n"; return;
+            }
+        }
         if (iterMi) {
             if (!implementsContractTemplate(cc, "IterableMut")) {   // nominal: the container must declare it
                 unsupported(("`" + container + "` must `implements IterableMut<T>` to be used in a "
@@ -38368,6 +38396,10 @@ std::string CEmitter::constRootNote(const std::string& root)
         return " — a copy constructor reads its source as a `const fn` reads `this`: it is `ref` so that a handle can be "
                "copied out of it (`copy " + root + ".h`), and it writes nothing else";
     if (!_operatorReadsThisBody || root != "this") return std::string();
+    if (_formIndexBody && _currentClass)   // KR-532: a `const` receiver of a `@handleFor` type indexes through its form
+        return " — in `" + demangleForDisplay(_currentClass->name) + "`, the read-only form beside every instance of a "
+               "`@handleFor` type, `ref T operator[]` hands back a `const ref` place and reads `this` as a `const fn` does, "
+               "since a `const` receiver indexes through it: a change to the handle itself belongs in a method";
     if (_returnIsPlace)   // the one operator that hands back a place and still reads `this`: `const ref T operator[]`
         return " — a `const ref T operator[]` reads `this` as a `const fn` does: a change belongs in the `ref T operator[]` "
                "beside it, which reads `this` writable and runs where the element is written";
@@ -39759,7 +39791,10 @@ std::string CEmitter::hostTypeName(HostHeader& h, const std::string& internal_, 
         for (auto& a : args) s += "_" + flat(a);
         return s + flat(rest);
     };
-    const std::string internal = flat(internal_);
+    std::string internal = flat(internal_);
+    // ...and a handle's read-only form spells its mark as a word: `View<const int32>` is `std_collections_View_const_int32`,
+    // its own struct beside the plain one, with the pointee `const` (KR-532). The mark itself is no C identifier.
+    for (size_t at; (at = internal.find(kConstMark)) != std::string::npos; ) internal.replace(at, 1, "const_");
     std::string module, unit;
     for (auto& kv : _unitCtx) {
         const NsCtx& c = kv.second;
@@ -49211,13 +49246,15 @@ bool CEmitter::isMutViewCType(const std::string& ct)
     return gi != _genericTypeInsts.end() && !viewTemplateKey().empty()
         && gi->second.templateKey == viewTemplateKey();
 }
-// `dst` is `ConstView<X>` and `src` is `View<X>` — the one implicit conversion between the two.
+// `dst` is `ConstView<X>` and `src` is `View<X>` — the one implicit conversion between the two — or `View<const X>`, the
+// same window spelled as `View`'s read-only form until `ConstView` folds into it (KR-532's step 3).
 bool CEmitter::constViewOf(const std::string& dstCType, const std::string& srcCType)
 {
     if (dstCType == srcCType || !isConstViewCType(dstCType) || !isMutViewCType(srcCType)) return false;
     const auto& d = _genericTypeInsts[dstCType].typeArgs;
     const auto& s = _genericTypeInsts[srcCType].typeArgs;
-    return d.size() == 1 && s.size() == 1 && d[0] && s[0] && mangleElem(d[0]) == mangleElem(s[0]);
+    if (d.size() != 1 || s.size() != 1 || !d[0] || !s[0]) return false;
+    return mangleElem(d[0]) == mangleElem(isConstTypeArg(s[0]) ? s[0]->genericArg : s[0]);
 }
 // Spell the narrowing at a sink: `View_X__narrow(<emitted>)` — the stdlib's own by-value thunk (view.kama),
 // which is why an rvalue source (`f(bytes: v.slice(…))`) is evaluated exactly once and no lvalue is needed.
@@ -61694,6 +61731,7 @@ void CEmitter::emitClassDefinitions(ClassInfo& ci)
             _returnIsPlace = mi.isPlaceReturn;
             _returnIsConstPlace = mi.isConstPlace;
             ScopedBool _rt(_operatorReadsThisBody, operatorReadsThis(d, &mi));
+            ScopedBool _fi(_formIndexBody, mi.isPlaceReturn && mi.isConstPlace && kv.first == "kama_op_index");
             emitMethodOrCtorBody(mi.cName, ret.c_str(), operatorParamList(d), mi.opDecl->body, ci,
                                  operatorReadsThis(d, &mi), mi.arity == 2, mi.isUnsafe, nullptr, mi.opDecl->attributes);
             _returnIsPlace = false;
@@ -72587,7 +72625,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                             std::vector<std::string> ps;
                             for (auto& p : *cd->typeParams) if (p) ps.push_back(*p);
                             _genericContractParams[n] = ps;
-                            noteHandleParams(n, cd);   // KR-532: `@handleFor(T)`
+                            noteHandleParams(n, cd->attributes, cd->typeParams, cd->comptimeParams);   // KR-532: `@handleFor(T)`
                             if (cd->typeDefaults) _genericContractDefaults[n] = *cd->typeDefaults;
                             _genericContractCtx[n] = _nsCtx;
                         } else _interfaces[n].name = n;
@@ -72607,7 +72645,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                         std::vector<std::string> ps;
                         for (auto& p : *cd->typeParams) if (p) ps.push_back(*p);
                         _genericTypeParams[n] = ps;
-                        noteHandleParams(n, cd);   // KR-532: `@handleFor(T)`
+                        noteHandleParams(n, cd->attributes, cd->typeParams, cd->comptimeParams);   // KR-532: `@handleFor(T)`
                         if (cd->typeDefaults) _genericTypeDefaults[n] = *cd->typeDefaults;
                         _genericTypeCtx[n] = _nsCtx;
                     } else {
@@ -72633,6 +72671,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                         std::vector<std::string> ps;
                         for (auto& p : *ed->typeParams) if (p) ps.push_back(*p);
                         _genericTypeParams[n] = ps;
+                        noteHandleParams(n, ed->attributes, ed->typeParams, ed->comptimeParams);   // KR-532: `@handleFor(T)`
                         if (ed->typeDefaults) _genericTypeDefaults[n] = *ed->typeDefaults;
                         _genericTypeCtx[n] = _nsCtx;
                     }

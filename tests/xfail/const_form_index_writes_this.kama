@@ -1,0 +1,20 @@
+// KR-532's step 3, commit 4: a `@handleFor(T)` type has its read-only form beside every instance, and a `const` receiver
+// indexes through the form's `ref T operator[]`, which hands back a `const ref` place (R5) and so reads `this` as a
+// `const fn` does. An index operator that changes the handle itself (here, its length) would change a `const` one: it
+// is refused in its own body, wherever the type is used.
+import { std::collections::DynamicArray };
+@viewable type contract WindowedMut<W> for resource { fn W winMut(); }
+@handleFor(T) type view Win<T> {
+    UnsafePtr<T> data; isize len;
+    unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; }
+    public const fn isize length() { return this.len; }
+    public unsafe ref T operator[](isize i) { this.len = 0; return this.data[i]; }   // -> REJECT
+}
+type resource Ints implements WindowedMut<Win<int32>> {
+    DynamicArray<int32> a;
+    public ctor empty() { this.a = DynamicArray.empty(); }
+    public fn void add(int32 v) { this.a.add(item: v); }
+    public unsafe fn Win<int32> winMut() { return Win::<int32>.over(at: addr(of: this.a[0]), count: this.a.length()); }
+}
+fn isize rd(const Win<int32> c) { int32 x = c[0]; return c.length(); }
+fn uint8 main() { Ints b = Ints.empty(); b.add(v: 7); b.add(v: 8); isize n = 9; borrow b.winMut() as w { n = rd(c: w); } return cast<uint8>(n); }
