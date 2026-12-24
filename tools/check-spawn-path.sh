@@ -16,7 +16,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 fail() { echo "check-spawn-path: FAIL — $*" >&2; exit 1; }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 mkdir "$tmp/sub" "$tmp/bin"
 
 cat > "$tmp/tool.kama" <<'EOF'

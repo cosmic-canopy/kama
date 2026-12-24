@@ -20,7 +20,7 @@ if [ ! -x "$KAMA" ]; then echo "check-query: $KAMA not built" >&2; exit 1; fi
 if [ ! -f "$FIXTURE" ]; then echo "check-query: missing $FIXTURE" >&2; exit 1; fi
 
 fail=0
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 
 # runq <flags>: `kama query $FIXTURE <flags>`, ONCE per distinct (fixture, flags) pair.
 #
@@ -34,7 +34,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # because several `expect`s (and the `reject`s paired with them) interrogate one output. So memoize it.
 # Keyed on fixture + flags; the cksum keeps the filename short and the sanitized prefix keeps it legible.
 # Failures are cached too, deliberately: the output IS the result, exit status was already discarded.
-qcache=$(mktemp -d); trap 'rm -rf "$tmp" "$qcache"' EXIT
+qcache=$(mktemp -d); trap 'kama_rm_tree "$tmp" "$qcache"' EXIT
 # ⚠️ Sets `_qk` instead of echoing, and that is about cost, not style: both callers wrapped this in `$(…)`,
 # so naming a cache file cost a subshell + `cksum` + `tr` — three processes — on each of 236 assertions
 # and ~131 preload writes, INCLUDING every cache hit. Setting a variable removes the subshell; `set --`

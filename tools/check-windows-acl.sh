@@ -38,7 +38,7 @@ esac
 . "$ROOT/tools/kama-bin.sh"
 command -v powershell.exe >/dev/null 2>&1 || { echo "check-windows-acl: no powershell.exe on PATH" >&2; exit 1; }
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-windows-acl: FAIL — $*" >&2; exit 1; }
 
 # The bytes the private and public files hold: a real private key where Win32-OpenSSH is present, so the same

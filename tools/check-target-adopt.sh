@@ -26,7 +26,7 @@ FIXTURE="$ROOT/tests/arith.kama"
 if [ ! -x "$KAMA" ]; then echo "check-target-adopt: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-target-adopt: FAIL — $1" >&2; [ -f "${2:-}" ] && sed 's/^/    /' "$2" >&2; exit 1; }
 
 # The SDK's place, absolute in this host's own spelling: kama.exe reads `C:/…`, and msys2 hands an environment value on

@@ -108,7 +108,8 @@ Notes:
 - A `tools/check-*.sh` is **glob-enrolled** by `tools/run-checks.sh`, which drives the guards for both
   `./dev check` and `run_tests.sh`, so a new guard joins the gate with no list to update. A new negative
   claim in the docs wants a `tests/xfail/` fixture in the same commit.
-- The guards run **in parallel**, so a guard must: work in a private `mktemp -d`, never write into the
+- The guards run **in parallel**, so a guard must: work in a private `mktemp -d` and remove it with
+  `kama_rm_tree` from `tools/kama-bin.sh` (on Windows a file it just ran can stay held after it exits), never write into the
   worktree, never `cd` outside a subshell, and reach the compiler through `$KAMA` (the runner exports an
   absolute one) rather than the `./kama` symlink — which `check-no-inheritance.sh` repoints while it
   builds. A guard that cannot honor that says `# check-heavy: yes` in its own header and is then run

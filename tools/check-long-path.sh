@@ -32,7 +32,7 @@ tmp=$(mktemp -d)
 # ⚠️ The probe removes its own tree on success, so this only has to clean up after a FAILURE — which is
 # exactly the case where a partial >260 tree is left behind. msys2's rm goes through the msys2 runtime's
 # NT-path conversion and copes with those; cmd's `rmdir /s /q` was measured to cope too.
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 bin="$tmp/lp"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) bin="$bin.exe" ;; esac

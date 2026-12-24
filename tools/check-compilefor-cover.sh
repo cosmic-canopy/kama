@@ -28,7 +28,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-compilefor-cover: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-compilefor-cover: FAIL — $1" >&2; shift; [ $# -eq 0 ] || sed 's/^/  /' "$@" >&2; exit 1; }
 
 # ---- 1 + 2: a gated-out FILE in a project --------------------------------------------------------

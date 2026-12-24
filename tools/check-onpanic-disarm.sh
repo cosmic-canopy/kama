@@ -17,7 +17,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-onpanic-disarm: $KAMA not built" >&2; exit 1; fi
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'kama_rm_tree "$TMP"' EXIT
 cat > "$TMP/isr.kama" <<'K'
 import { std::collections::DynamicArray };
 static int32 ticks = 0;

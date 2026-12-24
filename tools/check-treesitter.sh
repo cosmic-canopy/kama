@@ -147,13 +147,13 @@ fi
 command -v cc >/dev/null 2>&1 || skip "no C compiler on PATH (the CLI compiles src/parser.c on demand)"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # ---- 3. GENERATE IS A NO-OP --------------------------------------------------------------------------
 # Regenerate into a COPY, never in place: generating in the worktree would leave it dirty on failure and
 # would make this oracle depend on git. Do not "simplify" this back.
 cp -R "$G" "$tmp/g"
-rm -rf "$tmp/g/node_modules" "$tmp/g/src"
+kama_rm_tree "$tmp/g/node_modules" "$tmp/g/src"
 if ! (cd "$tmp/g" && "$TS" generate >"$tmp/gen.log" 2>&1); then
     note "'tree-sitter generate' FAILED — grammar.js does not compile:"
     sed 's/^/      /' "$tmp/gen.log" >&2

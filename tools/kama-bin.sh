@@ -1,4 +1,4 @@
-# kama-bin.sh — resolve the compiler binary in a dev checkout. SOURCED, never run:
+# kama-bin.sh — resolve the compiler binary in a dev checkout, and the guards' shared helpers. SOURCED, never run:
 #
 #   ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 #   . "$ROOT/tools/kama-bin.sh"      # sets $KAMA
@@ -38,4 +38,29 @@ kama_native_path() {
 kama_kept_c() {
     _kkc_b=$(basename -- "$1")
     printf '%s/.kama-cache/%s' "$(dirname -- "$1")" "${_kkc_b%.*}"
+}
+
+# Remove a guard's scratch trees: `trap 'kama_rm_tree "$tmp"' EXIT`, and the same for a tree removed mid-run.
+#
+# On Windows a file a guard has just run or written can stay held for a moment after the process that used it ended
+# (an image the OS has not yet released, a scanner reading a new file), and msys2's rm then says "Device or resource
+# busy". Under `set -e` that fails a guard that passed: CI #672's windows-x64 leg failed check-builtin-path so, after
+# every one of its checks had passed, on the copy of kama.exe it had just run. So this does what Go's testing.TempDir
+# cleanup does (src/testing/testing.go `removeAll`, testing_windows.go `isWindowsRetryable`): it retries the two errors
+# that pass on their own, ERROR_SHARING_VIOLATION ("Device or resource busy" here) and ERROR_ACCESS_DENIED
+# ("Permission denied"), for about 2 s, then fails with the last attempt's message. A file still held by then is a real
+# leftover, such as a process the guard left running. Any other error fails at once. Elsewhere this is `rm -rf`.
+kama_rm_tree() {
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) ;;
+        *) rm -rf "$@"; return ;;
+    esac
+    for _krt_nap in 0.01 0.02 0.04 0.08 0.16 0.32 0.64 0.8; do
+        _krt_err=$(rm -rf "$@" 2>&1) && return 0
+        case "$_krt_err" in
+            *'Device or resource busy'*|*'Permission denied'*) sleep "$_krt_nap" ;;
+            *) break ;;
+        esac
+    done
+    rm -rf "$@"
 }

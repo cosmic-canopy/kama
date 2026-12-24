@@ -19,8 +19,9 @@
 #      outside the lane, which is how the first ~20 were written. A new derived member joins MEMBERS below.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-kama-lane: FAIL — $*" >&2; exit 1; }
 
 MEMBERS='bytes|compareTo|equals|expired|format|hash|intoBytes|mergeFrom|serialize|tryUpgrade|valid'

@@ -19,8 +19,9 @@ set -eu
 exec </dev/null
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 
 if [ ! -f "$ROOT/docs/grammar.bnf" ]; then
     echo "check-grammar: FAIL — docs/grammar.bnf is missing; run tools/gen-grammar" >&2

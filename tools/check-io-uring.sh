@@ -12,7 +12,7 @@ if [ ! -x "$KAMA" ]; then echo "check-io-uring: $KAMA not built" >&2; exit 1; fi
 export KAMA   # the fixture run below uses this compiler, not the ./kama symlink another guard may be repointing
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-io-uring: FAIL — $1" >&2; [ $# -lt 2 ] || sed 's/^/  /' "$2" >&2; exit 1; }
 
 # Whether this host allows the ring at all, asked the way the scheduler's probe asks (decision 6).

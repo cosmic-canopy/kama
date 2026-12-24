@@ -22,7 +22,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-module-visibility: $KAMA not built" >&2; exit 1; fi
 
 fail=0
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 
 ok()  { echo "  ok: $1"; }
 bad() { echo "  FAIL: $1" >&2; fail=1; }
@@ -35,7 +35,7 @@ bad() { echo "  FAIL: $1" >&2; fail=1; }
 # likewise `"children"` on a LEAF is refused by `composeModules`. Both were written that way first and
 # both passed with the rung disabled — canaries, not assertions. The fail-check is what said so.
 dep() {
-    rm -rf "$tmp/geo"; mkdir -p "$tmp/geo/src/inner/nested" "$tmp/geo/src/sibling"
+    kama_rm_tree "$tmp/geo"; mkdir -p "$tmp/geo/src/inner/nested" "$tmp/geo/src/sibling"
     cat > "$tmp/geo/kama.json" <<JSON
 { "name": "geo", "version": "0.1.0", "kind": "library",
   "modules": { ".": { "visibility": "public" },
@@ -52,7 +52,7 @@ JSON
 
 # The consuming project, with `$1` as its import block body and `$2` as main's expression.
 app() {
-    rm -rf "$tmp/app"; mkdir -p "$tmp/app/src"
+    kama_rm_tree "$tmp/app"; mkdir -p "$tmp/app/src"
     cat > "$tmp/app/kama.json" <<'JSON'
 { "name": "app", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama",
   "modules": { ".": { "visibility": "internal" } },

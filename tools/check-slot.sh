@@ -23,7 +23,7 @@ if [ ! -x "$KAMA" ];   then echo "check-slot: $KAMA not built" >&2; exit 1; fi
 if [ ! -f "$FIXTURE" ]; then echo "check-slot: missing $FIXTURE" >&2; exit 1; fi
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'kama_rm_tree "$TMP"' EXIT
 OUT="$TMP/slot_drop_elided.c"
 
 "$KAMA" transpile "$FIXTURE" -o "$OUT" >/dev/null 2>&1 \

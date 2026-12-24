@@ -23,7 +23,7 @@ emcc=${EMCC:-emcc}
 command -v "$emcc" >/dev/null 2>&1 || fail "no emcc: this guard belongs to the wasm leg"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 tag=$(basename "$tmp")   # in every path this guard builds into, so a JS that names one of them names it
 p=$tmp/proj
 mkdir -p "$p/src" "$p/data"

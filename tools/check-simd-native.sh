@@ -53,7 +53,7 @@ case "$(uname -m)" in
 esac
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 "$KAMA" transpile "$PROBE" -o "$tmp/p.c" >/dev/null 2>"$tmp/transpile.err" || {
     echo "check-simd-native: FAIL — kama transpile failed on the probe" >&2

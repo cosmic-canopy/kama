@@ -29,7 +29,7 @@ if [ ! -x "$KAMA" ]; then echo "check-fixture-reach: $KAMA not built" >&2; exit 
 
 cd "$ROOT"
 fail=0
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 ok()  { echo "  ok: $1"; }
 bad() { echo "  FAIL: $1" >&2; fail=$((fail+1)); }
 

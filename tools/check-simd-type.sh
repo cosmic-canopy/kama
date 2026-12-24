@@ -33,7 +33,7 @@ if [ ! -x "$KAMA" ]; then echo "check-simd-type: $KAMA not built" >&2; exit 1; f
 if [ ! -f "$PROBE" ]; then echo "check-simd-type: missing $PROBE" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 "$KAMA" transpile "$PROBE" -o "$tmp/p.c" >/dev/null 2>"$tmp/transpile.err" || {
     echo "check-simd-type: FAIL — kama transpile failed on $PROBE" >&2

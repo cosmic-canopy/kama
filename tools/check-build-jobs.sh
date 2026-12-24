@@ -34,7 +34,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-build-jobs: $KAMA not built" >&2; exit 1; fi
 
 fail=0
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 
 ok()  { echo "  ok: $1"; }
 bad() { echo "  FAIL: $1" >&2; fail=1; }
@@ -173,7 +173,7 @@ invocations() {   # invocations <label> <expected> -- <extra kama args...>
     lab="$1"; want="$2"; shift 3
     # Native-spelled: COUNTDIR reaches the shim through the ENVIRONMENT, which msys2 does not convert
     # (see kama_native_path). The shell would otherwise count files in a directory cmd never wrote to.
-    rm -rf "$tmp/count.$lab"; mkdir -p "$tmp/count.$lab"
+    kama_rm_tree "$tmp/count.$lab"; mkdir -p "$tmp/count.$lab"
     COUNTDIR="$(kama_native_path "$tmp")/count.$lab"; export COUNTDIR
     "$KAMA" build $MULTI -o "$tmp/c_$lab" --cc "$CCOUNT" "$@" >/dev/null 2>&1 || true
     got=$(ls "$tmp/count.$lab" | wc -l | tr -d ' ')
@@ -202,7 +202,7 @@ invocations "release-j10" 1 -- --release -j 10
 # --keep-c that kept nothing would count 0 and a broken count could read 1 for any build.
 wasm_c_files() {   # wasm_c_files <label> <extra kama args...> -> how many .c a --target wasm --keep-c build left
     lab="$1"; shift
-    rm -rf "$tmp/count.$lab" "$tmp/w_$lab"; mkdir -p "$tmp/count.$lab" "$tmp/w_$lab"
+    kama_rm_tree "$tmp/count.$lab" "$tmp/w_$lab"; mkdir -p "$tmp/count.$lab" "$tmp/w_$lab"
     COUNTDIR="$(kama_native_path "$tmp")/count.$lab"; export COUNTDIR
     "$KAMA" build $MULTI -o "$tmp/w_$lab/w.js" --target wasm --keep-c --cc "$CCOUNT" "$@" >/dev/null 2>&1 || true
     unset COUNTDIR
@@ -293,7 +293,7 @@ for badj in 0 -1 x 99999; do
 done
 # ...and the long form is the same option. Counted through the shim rather than really built, so that
 # "accepted" is checked without a fifth 24-TU compile.
-rm -rf "$tmp/count.longform"; mkdir -p "$tmp/count.longform"
+kama_rm_tree "$tmp/count.longform"; mkdir -p "$tmp/count.longform"
 COUNTDIR="$(kama_native_path "$tmp")/count.longform"; export COUNTDIR
 if "$KAMA" build $MULTI -o "$tmp/z2" --cc "$CCOUNT" --jobs 4 >/dev/null 2>&1 \
    || [ "$(ls "$tmp/count.longform" | wc -l | tr -d ' ')" -gt 0 ]; then ok "--jobs is accepted as -j's long form"

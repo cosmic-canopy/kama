@@ -38,7 +38,7 @@ if ! command -v gcc >/dev/null 2>&1; then
 fi
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'kama_rm_tree "$TMP"' EXIT
 
 fail() { echo "check-cc-gcc: FAIL — $1" >&2; exit 1; }
 

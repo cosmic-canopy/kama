@@ -56,7 +56,7 @@ note() { echo "FAIL syntax: $1" >&2; fails=$((fails+1)); }
 # Run from the extension dir so the default --config (package.json) resolves, exactly as VS Code does.
 # The capture goes to a private tmp dir, not into tests/syntax/: the guards now share a machine, and a
 # guard that writes to the worktree is one `git status` away from looking like an uncommitted change.
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 snapout="$tmp/snapout"
 if ! (cd "$EXT" && "$SNAP" "$FIX/"'*.kama' >"$snapout" 2>&1); then
     note "TextMate scopes differ from the committed snapshots:"

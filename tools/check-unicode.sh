@@ -13,6 +13,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 CC=${CC:-cc}
 if ! command -v "$CC" >/dev/null 2>&1; then
     echo "SKIP check-unicode (no C compiler on PATH)"
@@ -20,7 +21,7 @@ if ! command -v "$CC" >/dev/null 2>&1; then
 fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 if ! "$CC" -std=c11 -O2 -I "$ROOT/include" "$ROOT/tests/support/unicode_conform.c" -o "$tmp/conform" 2> "$tmp/cc"; then
     echo "check-unicode: FAIL — the conformance harness does not compile against include/kama_unicode.h:" >&2

@@ -14,10 +14,10 @@
 # check-legs: native
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-KAMA=${KAMA:-$ROOT/kama}
+. "$ROOT/tools/kama-bin.sh"          # exports $KAMA (absolute; never the ./kama symlink — see AGENTS.md)
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-windows-trims: FAIL — $1" >&2; exit 1; }
 
 mkdir -p "$tmp/own" "$tmp/rel" "$tmp/user"

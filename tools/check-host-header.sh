@@ -22,7 +22,7 @@ if ! command -v "$CC" >/dev/null 2>&1 || ! command -v "$CXX" >/dev/null 2>&1; th
     exit 0
 fi
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-host-header: FAIL — $*" >&2; exit 1; }
 
 # --- 1. clean C and C++ -----------------------------------------------------------------------------------

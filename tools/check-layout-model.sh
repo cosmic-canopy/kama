@@ -18,7 +18,7 @@ FIXTURE="$ROOT/tests/comptime_layout.kama"
 if [ ! -x "$KAMA" ]; then echo "check-layout-model: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 export ZIG_GLOBAL_CACHE_DIR="$tmp/zig" ZIG_LOCAL_CACHE_DIR="$tmp/zig"
 mkdir -p "$tmp/stub"
 printf '#include <stddef.h>\nvoid *memcpy(void *, const void *, size_t); void *memmove(void *, const void *, size_t);\nvoid *memset(void *, int, size_t); int memcmp(const void *, const void *, size_t); size_t strlen(const char *);\n' > "$tmp/stub/string.h"

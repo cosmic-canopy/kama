@@ -28,7 +28,7 @@ if [ ! -x "$KAMA" ]; then echo "check-builtin-doc: $KAMA not built" >&2; exit 1;
 DOC="$ROOT/prelude/builtin.kama"
 [ -f "$DOC" ] || { echo "check-builtin-doc: missing $DOC" >&2; exit 1; }
 
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 fail=0
 say_ok()   { echo "  ok: $1"; }
 say_fail() { echo "  FAIL: $1" >&2; fail=1; }

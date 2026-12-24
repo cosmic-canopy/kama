@@ -31,7 +31,7 @@ tmp=$(mktemp -d)
 # opens in both. (The `git` URLs below stay `file://$tmp/…`: git here is msys git, measured.)
 furl="file://$tmp"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) furl="file:///$(cygpath -m "$tmp")" ;; esac
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 # Native-spelled: KAMA_STORE reaches kama through the ENVIRONMENT, which msys2 does not path-convert the
 # way it converts arguments (see kama_native_path in tools/kama-bin.sh). Left as `/tmp/…` the store landed
 # on a different drive root than the one this guard writes its fixtures to.
@@ -284,7 +284,7 @@ mv "$geo" "$geo.hidden"                       # source unreachable; the store st
 if ! "$KAMA" pkg install "$t6/kama.json" >/dev/null 2>&1 || ! cmp -s "$tmp/t6.lock" "$t6/kama.lock"; then
     echo "check-packages: FAIL — warm-store offline re-install not reproducible" >&2; mv "$geo.hidden" "$geo"; exit 1; fi
 mv "$geo.hidden" "$geo"
-rm -rf "$KAMA_STORE"                          # cold store, lock kept -> must re-fetch by the pinned commit
+kama_rm_tree "$KAMA_STORE"                          # cold store, lock kept -> must re-fetch by the pinned commit
 if ! "$KAMA" pkg install "$t6/kama.json" >"$tmp/t6b.out" 2>&1 || ! cmp -s "$tmp/t6.lock" "$t6/kama.lock"; then
     echo "check-packages: FAIL — cold-store re-fetch by pinned commit not reproducible:" >&2; sed 's/^/  /' "$tmp/t6b.out" >&2; exit 1; fi
 
@@ -1144,7 +1144,7 @@ JSON
         echo "check-packages: FAIL — --verify install of a signed package errored:" >&2; sed 's/^/  /' "$tmp/sv.out" >&2; exit 1; fi
     no_tmp_left "$KAMA_STORE" "a verified registry install"
     # 25b. tamper the signature blob in the index → --verify FAILS (cold store forces a re-fetch+re-verify).
-    rm -rf "$KAMA_STORE" "$sgp/kama.lock" "$sgp/.kama"
+    kama_rm_tree "$KAMA_STORE" "$sgp/kama.lock" "$sgp/.kama"
     awk '{ if (!done && index($0,"BEGIN SSH SIGNATURE")>0) { done=1 } print }' "$sreg/sg/index.json" >/dev/null
     # flip a character inside the armored signature body (the line after the BEGIN marker)
     sed 's/\(BEGIN SSH SIGNATURE-----\\n\)./\1Z/' "$sreg/sg/index.json" > "$tmp/idx.bad" && mv "$tmp/idx.bad" "$sreg/sg/index.json"
@@ -1152,7 +1152,7 @@ JSON
         echo "check-packages: FAIL — --verify accepted a tampered signature:" >&2; sed 's/^/  /' "$tmp/svbad.out" >&2; exit 1; fi
     grep -qi "signature verification failed" "$tmp/svbad.out" || { echo "check-packages: FAIL — tampered-signature message unclear:" >&2; sed 's/^/  /' "$tmp/svbad.out" >&2; exit 1; }
     # 25c. the same tampered signature WITHOUT --verify is warn-only: install succeeds, a warning is printed.
-    rm -rf "$KAMA_STORE" "$sgp/kama.lock" "$sgp/.kama"
+    kama_rm_tree "$KAMA_STORE" "$sgp/kama.lock" "$sgp/.kama"
     if ! "$KAMA" pkg install "$sgp/kama.json" >"$tmp/svwarn.out" 2>&1; then
         echo "check-packages: FAIL — warn-only install (bad sig, no --verify) errored:" >&2; sed 's/^/  /' "$tmp/svwarn.out" >&2; exit 1; fi
     grep -qi "signature check failed" "$tmp/svwarn.out" || { echo "check-packages: FAIL — warn-only did not warn on a bad signature:" >&2; sed 's/^/  /' "$tmp/svwarn.out" >&2; exit 1; }
@@ -1399,7 +1399,7 @@ ko_link "$kw/apps/w1/.kama/deps/rg" "$ko/rg-local"
 ko_link "$kw/apps/w2/.kama/deps/rg" "$ko/rg-mine"
 ko_run "$kw/apps/w1/kama.json" w1 51
 ko_run "$kw/apps/w2/kama.json" w2 61
-rm -rf "$kw/apps/w1/.kama"
+kama_rm_tree "$kw/apps/w1/.kama"
 "$KAMA" pkg install "$kw/apps/w1/kama.json" >"$tmp/kw2.out" 2>&1 || ko_fail "w1 installed on its own errored:" "$tmp/kw2.out"
 ko_link "$kw/apps/w1/.kama/deps/rg" "$ko/rg-local"
 "$KAMA" pkg install "$kw/loose/kama.json" >"$tmp/kw3.out" 2>&1 || ko_fail "the unlisted project's install errored:" "$tmp/kw3.out"
@@ -1837,7 +1837,7 @@ grep -q "/namedproj$nmexe\$" "$tmp/nm.out" \
          sed 's/^/  /' "$tmp/nm.out" >&2; exit 1; }
 # ...and a file that sorts BEFORE the entry must not rename it. This is the regression itself.
 printf 'export { av };\nfn int32 av() { return 0; }\n' > "$nm/src/aaa_first.kama"
-rm -rf "$nm/out"
+kama_rm_tree "$nm/out"
 "$KAMA" build "$nm/kama.json" >"$tmp/nm.out" 2>&1 \
     || { echo "check-packages: FAIL — rebuild after adding a source failed:" >&2
          sed 's/^/  /' "$tmp/nm.out" >&2; exit 1; }
@@ -2317,7 +2317,7 @@ if "$KAMA" build "$al/apps/u47/kama.json" -o "$tmp/u47-bin" >"$tmp/al-u47.b" 2>&
 grep -qF "which is this project's own name" "$tmp/al-u47.b" || { echo "check-packages: FAIL — KR-291: the build did not name the clash:" >&2; sed 's/^/  /' "$tmp/al-u47.b" >&2; exit 1; }
 # 48. A view an older kama laid out by import name is refused by name, and a fresh install replaces it — leaving the
 # path dependency's own sources intact, junctions and all (Windows removes a view with `rmdir /s /q`).
-rm -rf "$al/apps/a42/.kama/deps" && mkdir -p "$al/apps/a42/.kama/deps" && cp -R "$al/libs/north" "$al/apps/a42/.kama/deps/net"
+kama_rm_tree "$al/apps/a42/.kama/deps" && mkdir -p "$al/apps/a42/.kama/deps" && cp -R "$al/libs/north" "$al/apps/a42/.kama/deps/net"
 if "$KAMA" build "$al/apps/a42/kama.json" -o "$al/apps/a42/c/app" >"$tmp/al-stale.b" 2>&1; then echo "check-packages: FAIL — KR-291: a stale view built" >&2; exit 1; fi
 grep -qF "is the package '@north/net', so this view is out of date" "$tmp/al-stale.b" && grep -qF 'kama pkg install' "$tmp/al-stale.b" \
     || { echo "check-packages: FAIL — KR-291: the stale view was not named as such:" >&2; sed 's/^/  /' "$tmp/al-stale.b" >&2; exit 1; }

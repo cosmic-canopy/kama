@@ -28,6 +28,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 
 if ! command -v node >/dev/null 2>&1; then
     echo "check-extension-names: SKIP (no node on this host)"
@@ -35,7 +36,7 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # The extension must actually USE the module, or these rules are asserted about dead code. Same shape
 # check-editors.sh uses to keep Zed's `"lsp"` spelling honest.

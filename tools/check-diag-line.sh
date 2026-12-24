@@ -22,7 +22,7 @@ DL="$ROOT/tests/xfail/DIAGNOSTIC_LINES"
 [ -f "$DL" ] || { echo "check-diag-line: FAIL — no $DL (regenerate: KAMA_UPDATE_DIAG_LINES=1 ./dev test)" >&2; exit 1; }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # The fixtures the xfail leg actually reaches — the same two globs run_tests.sh iterates, nothing else.
 for f in "$ROOT"/tests/xfail/*.kama "$ROOT"/tests/xfail/*.d; do

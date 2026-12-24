@@ -31,7 +31,7 @@ LEXER="$ROOT/src/kama.l"
 . "$ROOT/tools/kama-bin.sh"          # exports $KAMA (absolute; never the ./kama symlink — see AGENTS.md)
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 fail=0
 note() { echo "check-doc-spelling: FAIL — $1" >&2; fail=1; }

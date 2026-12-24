@@ -30,7 +30,7 @@ REG_CEILING=640
 REQ_CEILING=2600
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 cat > "$tmp/app.kama" <<'EOF'
 import { std::collections::SortedMap };

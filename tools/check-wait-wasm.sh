@@ -15,7 +15,7 @@ fail() { echo "check-wait-wasm: FAIL — $*" >&2; exit 1; }
 command -v "${EMCC:-emcc}" >/dev/null 2>&1 || fail "no emcc: this guard belongs to the wasm leg"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 build() { "$KAMA" build "$tmp/$1.kama" --target wasm --cc "${EMCC:-emcc}" -o "$tmp/$1.js" >/dev/null 2>"$tmp/$1.err" \
               || { sed 's/^/  /' "$tmp/$1.err" >&2; fail "$1 did not build for wasm"; }; }
 run() { st=0; (cd "$tmp" && node --no-concurrent-recompilation "$1.js") >"$tmp/$1.out" 2>&1 || st=$?; }

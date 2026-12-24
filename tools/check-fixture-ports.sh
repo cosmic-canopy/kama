@@ -23,9 +23,10 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # Every spelling a port has had in this corpus: `cast<uint16>(N)`, `Nui16`, and a bare `port: N`.
 PORT_RE='cast<uint16>\([1-9][0-9]{3,4}\)|\b[1-9][0-9]{3,4}ui16\b|port: *[1-9][0-9]{3,4}\b'

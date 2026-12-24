@@ -11,7 +11,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tools/kama-bin.sh"
 [ "${KAMA_SAN:-0}" = 0 ] && [ "${KAMA_WASM:-0}" = 0 ] || { echo "SKIP check-ecs (native only)"; exit 0; }
 
-tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)"; trap 'kama_rm_tree "$tmp"' EXIT
 SRC=tests/ecs_pattern.kama
 "$KAMA" transpile "$SRC" -o "$tmp/ecs.c" >/dev/null
 

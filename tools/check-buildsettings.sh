@@ -21,7 +21,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-buildsettings: $KAMA not built" >&2; exit 1; fi
 
 fail=0
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 
 ok()  { echo "  ok: $1"; }
 bad() { echo "  FAIL: $1" >&2; fail=1; }
@@ -34,7 +34,7 @@ bad() { echo "  FAIL: $1" >&2; fail=1; }
 #   app <name> <dep>... <<'JSON' … JSON
 app() {
     d="$tmp/$1"; shift
-    rm -rf "$d"; mkdir -p "$d/src"
+    kama_rm_tree "$d"; mkdir -p "$d/src"
     names=""
     for dep in "$@"; do
         mkdir -p "$d/vendor/$dep/src"
@@ -378,7 +378,7 @@ for pair in "clang-17 clang++-17" "cc c++" "zig zig"; do
     else
         bad "the C++ driver was not derived from \`$1\` (want $want)"; head -3 "$tmp/o" "$tmp/e" >&2
     fi
-    rm -rf "$tmp/drv"
+    kama_rm_tree "$tmp/drv"
 done
 
 # A dependency's `cxxflags` is held to the same portability rule as its `cflags`.

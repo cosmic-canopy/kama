@@ -54,7 +54,7 @@ if [ "$(uname -s)" = Darwin ] && [ -z "${GITHUB_ACTIONS:-}" ] \
 fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 fail() { echo "check-lldb-formatters: FAIL — $1" >&2; shift; [ $# -eq 0 ] || sed 's/^/  /' "$@" >&2; exit 1; }
 

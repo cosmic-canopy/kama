@@ -21,7 +21,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-long-command: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-long-command: FAIL — $1" >&2; shift; [ $# -eq 0 ] || sed 's/^/  /' "$@" >&2; exit 1; }
 
 p="$tmp/proj"; out="$tmp/out"
@@ -50,7 +50,7 @@ kc=$(kama_kept_c "$exe")   # the build's own directory, where it writes its resp
 
 # Both build shapes reach the shell: the per-file `-j` pool, and `-j 1` (one job at a time, through system()).
 for jobs in 4 1; do
-    rm -rf "$out"; mkdir -p "$out"
+    kama_rm_tree "$out"; mkdir -p "$out"
     "$KAMA" build "$p/kama.json" --keep-c -j "$jobs" -o "$exe" > "$tmp/build.log" 2>&1 \
         || fail "a manifest with $N csources directories did not build at -j $jobs:" "$tmp/build.log"
     rc=0; "$exe" || rc=$?
@@ -69,7 +69,7 @@ for jobs in 4 1; do
 done
 
 # A STATIC library archives the same objects with `ar`, which is a third command line and its own code path.
-rm -rf "$out"; mkdir -p "$out"
+kama_rm_tree "$out"; mkdir -p "$out"
 lib="$out/liblongcmd.a"
 "$KAMA" build "$p/kama.json" --keep-c --select OUTPUT=STATIC -o "$lib" > "$tmp/static.log" 2>&1 \
     || fail "the same manifest did not archive as OUTPUT=STATIC:" "$tmp/static.log"

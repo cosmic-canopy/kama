@@ -45,7 +45,7 @@ w=$(cygpath -w "$tmp/tree")
 cleanup() {
     cmd //c "rmdir $w\\root\\junc_out & rmdir $w\\root\\junc_in & rmdir $w\\root\\junc_moved & rmdir $w\\root\\d1\\junc_deep & rmdir $w\\root\\d1\\d2\\junc_tree & rmdir $w\\junc_free" > /dev/null 2>&1 || true
     cmd //c "attrib -R $w\\root\\a\\ro.txt" > /dev/null 2>&1 || true
-    rm -rf "$tmp"
+    kama_rm_tree "$tmp"
 }
 trap cleanup EXIT
 fail() { echo "check-fs-root-junction: FAIL — $*" >&2; exit 1; }

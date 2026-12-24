@@ -21,7 +21,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/kama-bin.sh"        # $KAMA, absolute, for the platform that built last
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-header-scan: FAIL — $*" >&2; exit 1; }
 
 # A FLAT staged tree: `resolveRuntimeDir` tries `<exeDir>/kama_runtime.h` before the dev-tree branch, so a

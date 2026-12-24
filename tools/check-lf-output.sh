@@ -18,7 +18,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-lf-output: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-lf-output: FAIL — $1" >&2; shift; [ $# -eq 0 ] || sed 's/^/  /' "$@" >&2; exit 1; }
 # `crs <file>`: how many carriage-return BYTES it holds. ⚠️ Not `grep -c $'\r'`: msys2's grep reads a text file
 # in text mode and strips the CR at each end of line before matching, so on the one host this guard exists for

@@ -14,7 +14,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tools/kama-bin.sh"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-ladder-limit: FAIL — $1" >&2; sed -n '1,20p' "$tmp/log" >&2; exit 1; }
 
 # ladder <arms> <file>: arm k answers k (every seventh by assigning, the rest by returning), and main returns 42 when the

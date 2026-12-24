@@ -15,7 +15,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-panic-multitu: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # lib/lib.kama — a separate module (its own TU). `boom` panics from HERE, not from main's TU. It sits in
 # its OWN FOLDER because a module is a folder (SPEC.md §Modules) and a loose build names one by

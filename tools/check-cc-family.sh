@@ -25,7 +25,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-cc-family: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-cc-family: FAIL — $1" >&2; exit 1; }
 show() { sed 's/^/    /' "$1" >&2; }
 
@@ -138,7 +138,7 @@ fn uint8 main() { return cast<uint8>(run()); }
 KAMA
 printf 'int kama_test_frame(int n);\n' > "$tmp/frame/src/frame.h"
 frame_proj() {   # frame_proj <small|big>: a frame of 400 or 40,000 bytes, under the per-family guard
-    rm -rf "$tmp/f_$1" && cp -r "$tmp/frame" "$tmp/f_$1"
+    kama_rm_tree "$tmp/f_$1" && cp -r "$tmp/frame" "$tmp/f_$1"
     bytes=400; [ "$1" = big ] && bytes=40000
     printf '#include "frame.h"\n#include <string.h>\nint kama_test_frame(int n) { volatile char b[%s]; memset((char *)b, n, sizeof b); return b[n] + 39; }\n' \
         "$bytes" > "$tmp/f_$1/src/frame.c"

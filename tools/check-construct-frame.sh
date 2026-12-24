@@ -28,7 +28,7 @@ if [ ! -x "$KAMA" ]; then echo "check-construct-frame: $KAMA not built" >&2; exi
 CC_=${CC:-cc}
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-construct-frame: FAIL — $1" >&2; exit 1; }
 
 printf '#include <stdint.h>\nint64_t cfOpaque(const int64_t* p);\n' > "$tmp/cf_opaque.h"

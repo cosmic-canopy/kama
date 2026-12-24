@@ -24,7 +24,7 @@ if ! command -v arm-none-eabi-gcc >/dev/null 2>&1 || ! command -v qemu-system-ar
 fi
 if [ ! -x "$KAMA" ]; then echo "check-mcu: $KAMA not built" >&2; exit 1; fi
 
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 elf="$tmp/blink.elf"
 
 # 1. turnkey build -> a QEMU-runnable firmware (semihosting-exit harness).

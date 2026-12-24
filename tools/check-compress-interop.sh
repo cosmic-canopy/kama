@@ -25,7 +25,7 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 cat > "$tmp/iop.kama" <<'EOF'
 import { core::println, std::compress::zlib::ZlibReader, std::compress::zlib::ZlibWriter, std::compress::gzip::GzipReader,

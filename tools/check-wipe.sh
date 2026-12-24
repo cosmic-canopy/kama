@@ -21,6 +21,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 CLANG=${CLANG:-clang}
 if ! command -v "$CLANG" >/dev/null 2>&1; then
     echo "SKIP check-wipe (no clang on PATH — the guard reads clang's IR)"
@@ -28,7 +29,7 @@ if ! command -v "$CLANG" >/dev/null 2>&1; then
 fi
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT INT TERM
+trap 'kama_rm_tree "$TMP"' EXIT INT TERM
 
 cat > "$TMP/wipe.c" <<'EOF'
 #include "kama_runtime.h"

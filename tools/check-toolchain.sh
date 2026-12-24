@@ -16,7 +16,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-toolchain: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # Total isolation: a throwaway HOME (so kamaHome() = $HOME/.kama) + store; drop any inherited selector env.
 export HOME="$(kama_native_path "$tmp")/home"

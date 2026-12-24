@@ -14,7 +14,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-run-output: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 # `run`'s throwaway binary lands in the temp directory: a private one, so a leftover is this guard's to see.
 mkdir -p "$tmp/t"
 TMPDIR=$(kama_native_path "$tmp/t"); export TMPDIR
@@ -55,7 +55,7 @@ if printf '%s' "$wsout" | grep -qF "geo/kama.json"; then
     printf '%s\n' "$wsout" | sed 's/^/    /' >&2
     exit 1
 fi
-rm -rf "$tmp/ws/app"
+kama_rm_tree "$tmp/ws/app"
 printf '{ "projects": { "geo": { "optional": false } } }\n' > "$tmp/ws/kama_workspace.json"
 refuses "on a workspace of libraries" "none of them executable" "$tmp/ws/kama_workspace.json"
 

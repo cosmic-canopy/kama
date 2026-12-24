@@ -382,6 +382,12 @@ Worth knowing before debugging, because each of these produced a confident wrong
 - **A binary that has just aborted stays locked**, so the next link over the same path dies with
   "cannot open output file: Permission denied" — the running-executable rule, extended by however long
   the OS or a crash reporter holds the image. Give each build its own output path rather than retrying.
+- **A file a script has just run can stay held after the program exits**, so the `rm -rf` that removes its
+  scratch tree says "Device or resource busy". Under `set -e` that fails a guard that passed: CI #672's
+  check-builtin-path, on the copy of `kama.exe` it had just run. The guards remove their trees with
+  `kama_rm_tree` (`tools/kama-bin.sh`). Like Go's `testing.TempDir` cleanup, it retries that error and
+  "Permission denied" for about 2 s, so a file still held after that, by a process the guard left running,
+  still fails the guard.
 - **There is no `<dlfcn.h>` and no `-ldl`.** mingw-w64 ships neither, so a POSIX `dlopen` host does not
   fail at load time — it fails to COMPILE, and a guard around it reports the feature as broken when what
   broke is the harness. `LoadLibraryA`/`GetProcAddress`/`FreeLibrary` are the same three operations

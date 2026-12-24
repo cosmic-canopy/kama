@@ -42,7 +42,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-opaque-leak: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # A program with BOTH shapes the walk probes: a generic function and a generic type, neither instantiated,
 # each reaching through its parameter so the opaque is actually exercised rather than merely minted.

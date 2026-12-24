@@ -17,11 +17,12 @@
 # property of arbitrary pairs.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) echo "check-header-order: skipped (Windows has its own include-order contract)"; exit 0;; esac
 CC=${CC:-cc}
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # The runtime headers a generated unit may include (kama_runtime.h is always first), and the libc headers that
 # declare what they hand-declare. kama_lldb.py is not C.

@@ -15,9 +15,10 @@ set -eu
 exec </dev/null
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 MATH="$ROOT/lib/std/math"
 
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 mkdir "$tmp/out"
 
 sh "$ROOT/tools/gen-math" "$tmp/out" 2>"$tmp/generr" || {

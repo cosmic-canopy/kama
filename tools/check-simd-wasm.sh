@@ -59,7 +59,7 @@ TYPE_PROBE="$ROOT/tests/support/simd_type_probe.kama"
 [ -f "$TYPE_PROBE" ] || { echo "check-simd-wasm: missing $TYPE_PROBE" >&2; exit 1; }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # ---- the positive: what a user's `--release --target wasm` build actually contains -------------------
 "$KAMA" build "$PROBE" -o "$tmp/probe" --target wasm --release >"$tmp/build.log" 2>&1 || {

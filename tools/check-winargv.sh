@@ -14,6 +14,7 @@
 # check-legs: native
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) ;;
@@ -23,7 +24,7 @@ CC=${CC:-clang}
 command -v "$CC" >/dev/null 2>&1 || { echo "check-winargv: no $CC on PATH" >&2; exit 1; }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 "$CC" -std=c11 -I"$ROOT/include" "$ROOT/tests/support/winargv_probe.c" -o "$tmp/probe.exe" -lshell32 \
     > "$tmp/build.log" 2>&1 || { echo "check-winargv: FAIL — the probe did not build" >&2; sed -n '1,20p' "$tmp/build.log" >&2; exit 1; }

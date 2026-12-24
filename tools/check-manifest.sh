@@ -21,7 +21,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-manifest: $KAMA not built" >&2; exit 1; fi
 
 fail=0
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 
 ok()  { echo "  ok: $1"; }
 bad() { echo "  FAIL: $1" >&2; fail=1; }
@@ -29,7 +29,7 @@ bad() { echo "  FAIL: $1" >&2; fail=1; }
 # A project tree with one buildable source file and the manifest given on stdin.
 #   proj <name> <<'JSON' … JSON
 proj() {
-    d="$tmp/$1"; rm -rf "$d"; mkdir -p "$d/src"
+    d="$tmp/$1"; kama_rm_tree "$d"; mkdir -p "$d/src"
     printf 'fn uint8 main() { return 7; }\n' > "$d/src/app.kama"
     cat > "$d/kama.json"
 }
@@ -550,7 +550,7 @@ reject nest 'projects do not nest' "a kama.json inside \`source\` is refused"
 
 # The passing twin, and the whole reason `source` may not be "." — a vendored project BESIDE the source
 # root is a separate project, not a nested one, and needs no exemption to stay legal.
-rm -rf "$tmp/nest/src/inner"
+kama_rm_tree "$tmp/nest/src/inner"
 mkdir -p "$tmp/nest/vendor/inner/src"
 printf '{ "name": "inner", "version": "0.1.0", "kind": "library", "modules": { ".": { "visibility": "public" } } }\n' > "$tmp/nest/vendor/inner/kama.json"
 printf 'export { w };\nfn int32 w() { return 1; }\n' > "$tmp/nest/vendor/inner/src/inner.kama"
@@ -582,7 +582,7 @@ reject oldws 'now lives in kama_workspace.json' "\`projects\` in a kama.json nam
 # TRANSITIVE request from `net` for the workspace to be what permits it.
 ws="$tmp/ws"
 mkws() {   # mkws <<'JSON' … JSON   — rebuild the tree, workspace file from stdin
-    rm -rf "$ws"; mkdir -p "$ws/libs/geom/src" "$ws/libs/net/src" "$ws/libs/app/src"
+    kama_rm_tree "$ws"; mkdir -p "$ws/libs/geom/src" "$ws/libs/net/src" "$ws/libs/app/src"
     printf '{ "name": "geom", "version": "0.1.0", "kind": "library", "modules": { ".": { "visibility": "public" } } }\n' > "$ws/libs/geom/kama.json"
     printf 'export { v };\nfn int32 v() { return 7; }\n' > "$ws/libs/geom/src/geom.kama"
     printf '%s\n' '{ "name": "net", "version": "0.1.0", "kind": "library",' \

@@ -64,7 +64,7 @@ PLATFORM=$(sh "$ROOT/tools/platform.sh")   # the shared derivation, not a copy â
 ASAN="out/$PLATFORM-asan/kama"        # the Makefile picks this directory itself when KAMA_ASAN=1
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT             # a private dir, NOT a fixed /tmp path: two worktrees would collide
+trap 'kama_rm_tree "$tmp"' EXIT             # a private dir, NOT a fixed /tmp path: two worktrees would collide
 
 # LeakSanitizer exists on Linux and not on macOS. `exitcode=86` is a distinctive value so an ASan report
 # is unambiguous; ASan on Darwin defaults to abort_on_error=1 and aborts (rc 134) BEFORE consulting it,

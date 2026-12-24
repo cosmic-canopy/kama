@@ -24,7 +24,7 @@ if [ ! -x "$KAMA" ]; then echo "check-fill-frame: $KAMA not built" >&2; exit 1; 
 CC_=${CC:-cc}
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-fill-frame: FAIL — $1" >&2; exit 1; }
 
 cat > "$tmp/fill.kama" <<'KAMA'

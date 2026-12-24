@@ -30,7 +30,7 @@ if [ ! -x "$KAMA" ]; then echo "check-sigpipe: $KAMA not built" >&2; exit 1; fi
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) echo "SKIP check-sigpipe (Windows has no SIGPIPE)"; exit 0;; esac
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail=0
 bad() { echo "  FAIL: $*" >&2; fail=1; }
 ok()  { echo "  ok: $*"; }

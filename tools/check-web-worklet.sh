@@ -21,7 +21,7 @@ command -v "$emcc" >/dev/null 2>&1 || fail "no emcc: this guard belongs to the w
 command -v node >/dev/null 2>&1 || fail "no node: this guard belongs to the wasm leg"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 mods='"SINGLE_FILE": 1, "MODULARIZE": 1, "EXPORT_ES6": 1, "INVOKE_RUN": 0'
 
 # A package declaring a worklet target, which preloads a file of its own into every build.

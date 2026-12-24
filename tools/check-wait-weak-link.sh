@@ -19,7 +19,7 @@ case "$(uname -s)" in Darwin) ;; *) echo "check-wait-weak-link: skipped (macOS o
 fail() { echo "check-wait-weak-link: FAIL — $*" >&2; exit 1; }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 cat > "$tmp/w.kama" <<'EOF'
 import { std::concurrent::Atomic };
 fn uint8 main() {

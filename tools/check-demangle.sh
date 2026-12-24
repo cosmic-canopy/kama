@@ -31,7 +31,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-demangle: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # The file STEM is what mints the file-private scope (`dm.kama` -> `kF_dm`), so the name here is load
 # bearing and the expectations below spell it.

@@ -10,6 +10,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 LEXER="$ROOT/src/kama.l"
 GRAMMAR="$ROOT/editor/vscode/syntaxes/kama.tmLanguage.json"
 
@@ -34,7 +35,7 @@ grammar_tokens() {
 }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 lexer_keywords  | sort -u > "$tmp/lex"
 grammar_tokens  | sort -u > "$tmp/gram"
 missing=$(comm -23 "$tmp/lex" "$tmp/gram")

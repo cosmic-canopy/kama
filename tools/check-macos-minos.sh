@@ -14,7 +14,7 @@ if [ "$(uname -s)" != Darwin ]; then echo "check-macos-minos: SKIP (macOS only)"
 if [ ! -x "$KAMA" ]; then echo "check-macos-minos: $KAMA not built" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-macos-minos: FAIL — $1" >&2; [ $# -lt 2 ] || sed 's/^/  /' "$2" >&2; exit 1; }
 
 cat > "$tmp/hello.kama" <<'KAMA'

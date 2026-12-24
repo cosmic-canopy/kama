@@ -27,6 +27,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 CC_BIN=${CC:-cc}
 
 if ! command -v "$CC_BIN" >/dev/null 2>&1; then
@@ -34,7 +35,7 @@ if ! command -v "$CC_BIN" >/dev/null 2>&1; then
 fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # The scanner: every macro visible after preprocessing $1, one name per line.
 macros_of() { "$CC_BIN" -std=c11 -dM -E -I "$ROOT/include" "$1" 2>/dev/null | awk '{print $2}' | sed 's/(.*//'; }

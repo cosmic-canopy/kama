@@ -27,7 +27,7 @@ if [ ! -x "$KAMA" ]; then echo "check-win32-games: $KAMA not built" >&2; exit 1;
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *) echo "check-win32-games: skipped (the Games partition is the Windows SDK's)"; exit 0 ;; esac
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # Visual Studio's toolset, found as kama finds it (the developer prompt's variable, else vswhere).
 tools=${VCToolsInstallDir:-}

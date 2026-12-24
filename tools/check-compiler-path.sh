@@ -59,7 +59,7 @@ if [ ! -f "$FIXTURE" ]; then echo "check-compiler-path: missing $FIXTURE" >&2; e
 tmp=$(mktemp -d)
 # ⚠️ This trap owns the cleanup, including the >260 tree and the program the probe has just run (Windows
 # keeps a just-exited image open a moment, which is why the probe does not remove it). msys2's rm copes.
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 bin="$tmp/cp"; suffix=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) bin="$bin.exe"; suffix=".exe" ;; esac

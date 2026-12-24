@@ -22,6 +22,7 @@
 set -u
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 LEXER="$ROOT/src/kama.l"
 SPEC="$ROOT/docs/SPEC.md"
 
@@ -31,7 +32,7 @@ fail() { echo "check-keyword-list: FAIL — $1" >&2; exit 1; }
 [ -f "$SPEC" ]  || fail "no docs/SPEC.md"
 
 tmp=$(mktemp -d) || fail "mktemp"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+trap 'kama_rm_tree "$tmp"' EXIT INT TERM
 
 # The compiler's truth: the `{"word", TOKEN}` rows of the keyword table.
 sed -n '/static struct name_value keywords/,/};/p' "$LEXER" \

@@ -25,7 +25,7 @@ command -v node >/dev/null 2>&1 || { echo "check-registry-site: OK (no node, ski
 command -v git >/dev/null 2>&1 || { echo "check-registry-site: OK (no git, skipped)"; exit 0; }
 
 tmp=$(mktemp -d) || { echo "check-registry-site: FAIL — mktemp" >&2; exit 1; }
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-registry-site: FAIL — $*" >&2; exit 1; }
 
 reg="$(kama_native_path "$tmp")/reg"; mkdir -p "$reg"

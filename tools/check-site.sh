@@ -23,6 +23,7 @@
 set -u
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 
 command -v node >/dev/null 2>&1 || { echo "check-site: OK (no node, skipped)"; exit 0; }
 [ -d "$ROOT/node_modules/marked" ] || {
@@ -33,7 +34,7 @@ command -v node >/dev/null 2>&1 || { echo "check-site: OK (no node, skipped)"; e
 # Its own mktemp: guards run in parallel and may not write into the worktree. KAMA_SITE_OUT is read by
 # tools/site/build.mjs; without it the build would land in the repo's own _site/.
 tmp=$(mktemp -d) || { echo "check-site: FAIL — mktemp" >&2; exit 1; }
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 if ! KAMA_SITE_OUT="$tmp/site" node "$ROOT/tools/site/build.mjs" >"$tmp/log" 2>&1; then
     echo "check-site: FAIL — the site no longer builds from docs/." >&2

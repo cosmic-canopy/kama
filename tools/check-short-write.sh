@@ -23,7 +23,7 @@ esac
 command -v bash > /dev/null 2>&1 || { echo "SKIP check-short-write (no bash: its \`ulimit -f\` unit is 1 KiB)"; exit 0; }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-short-write: FAIL — $1" >&2; shift; [ $# -eq 0 ] || sed 's/^/  /' "$@" >&2; exit 1; }
 
 # Exit 10 = Err (what a short write must be); 20 + n/100 = Ok(n), so a short Ok is told apart from a whole one.

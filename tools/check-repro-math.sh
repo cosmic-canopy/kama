@@ -14,7 +14,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tools/kama-bin.sh"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fix="$ROOT/tests/repro_math.d/kama.json"
 fail() { echo "check-repro-math: FAIL — $1" >&2; sed -n '1,32p' "$tmp/log" >&2; exit 1; }
 

@@ -33,7 +33,7 @@ if [ ! -x "$KAMA" ];    then echo "check-path-unicode: $KAMA not built" >&2; exi
 if [ ! -f "$FIXTURE" ]; then echo "check-path-unicode: missing $FIXTURE" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 bin="$tmp/up"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) bin="$bin.exe" ;; esac

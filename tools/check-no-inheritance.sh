@@ -46,7 +46,7 @@ OUT="out/$PLATFORM-noinherit"        # the Makefile picks this itself when KAMA_
 NOINH="$OUT/kama"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 LOG="$tmp/noinh.build.log"           # NOT a fixed /tmp path: two worktrees would clobber each other's build log
 
 # 1. BUILDS. `make` also repoints the root ./kama symlink at whatever built last, so put it back after.

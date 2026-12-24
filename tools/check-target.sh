@@ -19,7 +19,7 @@ if [ ! -x "$KAMA" ]; then echo "check-target: $KAMA not built" >&2; exit 1; fi
 if [ ! -f "$FIXTURE" ]; then echo "check-target: missing $FIXTURE" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # ⚠️ A "cross" triple has to be derived from THIS host, never hardcoded. Two assertions below used to
 # hardcode `x86_64-linux-gnu` and `x86_64-windows-gnu`, and each of those IS the host triple on one of the

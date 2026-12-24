@@ -28,7 +28,7 @@ if [ ! -x "$KAMA" ];  then echo "check-binding-widen: $KAMA not built" >&2; exit
 if [ ! -f "$FIXTURE" ]; then echo "check-binding-widen: missing $FIXTURE" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 out="$tmp/bw.c"
 
 "$KAMA" transpile --no-line "$FIXTURE" -o "$out" >/dev/null

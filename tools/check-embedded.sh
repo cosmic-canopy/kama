@@ -19,7 +19,7 @@ if [ ! -x "$KAMA" ]; then echo "check-embedded: $KAMA not built" >&2; exit 1; fi
 if [ ! -f "$FIXTURE" ]; then echo "check-embedded: missing $FIXTURE" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 cfile="$tmp/blink.c"
 obj="$tmp/blink.o"
 

@@ -23,6 +23,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 SRC="$ROOT/src/kama.cemit.cpp"
 
 [ -f "$SRC" ] || { echo "check-scan-parity: FAIL — no $SRC" >&2; exit 1; }
@@ -42,7 +43,7 @@ EXEMPT="scanExprForCollections:IdentifierNode
 scanExprForGenerics:SizeofNode"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 fail=0
 

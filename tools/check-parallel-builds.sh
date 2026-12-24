@@ -22,7 +22,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tools/kama-bin.sh"
 if [ ! -x "$KAMA" ]; then echo "check-parallel-builds: $KAMA not built" >&2; exit 1; fi
 
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-parallel-builds: FAIL — $*" >&2; exit 1; }
 
 for d in x y; do
@@ -43,7 +43,7 @@ EOF
 
 # pair <label> <out dir> — builds $XARGS -o <out>/x and $YARGS -o <out>/y at once; x must exit 11 and y 22.
 pair() {
-    out=$2; rm -rf "$out"; mkdir -p "$out"
+    out=$2; kama_rm_tree "$out"; mkdir -p "$out"
     # shellcheck disable=SC2086  # the arguments are words, paths under mktemp's directory
     "$KAMA" build $XARGS -o "$out/x" > "$out.x.log" 2>&1 & px=$!
     "$KAMA" build $YARGS -o "$out/y" > "$out.y.log" 2>&1 & py=$!

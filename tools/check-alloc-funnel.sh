@@ -18,8 +18,9 @@
 # names (`freeaddrinfo`, `LocalFree`, `FreeEnvironmentStringsW`) passes, and must stay paired with its own source.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/kama-bin.sh"          # kama_rm_tree
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-alloc-funnel: FAIL — $*" >&2; exit 1; }
 
 NAMES='malloc|calloc|realloc|free|strdup|_strdup|strndup|aligned_alloc|_aligned_malloc|_aligned_free|posix_memalign'

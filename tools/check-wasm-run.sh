@@ -39,7 +39,7 @@ fail() { echo "check-wasm-run: FAIL — $*" >&2; exit 1; }
 command -v "${EMCC:-emcc}" >/dev/null 2>&1 || fail "no emcc: this guard belongs to the wasm leg"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 # Every run's directory lands in this TMPDIR, so "the run left nothing" is "it is empty", and the browser processes a
 # run started are the ones whose command line names it.
 mkdir "$tmp/runs"
@@ -631,7 +631,7 @@ if [ "$windows" = 0 ]; then
     [ "$st" = 143 ] || fail "a run ended by SIGTERM exited $st, not 143"
     [ -z "$(ls -A "$tmp/runs")" ] || fail "a run ended by SIGTERM left its run directory behind"
 fi
-rm -rf "$tmp/runs"/*
+kama_rm_tree "$tmp/runs"/*
 
 # A browser that starts and never asks for the page ends the run within 60 s, naming it, instead of leaving the run to
 # wait silently for a harness's limit (an unzipped Chrome for Testing lost its first navigation this way). The stand-in
@@ -647,7 +647,7 @@ st=0; $TO env KAMA_BROWSER="$mute" "$KAMA" run "$tmp/lines/kama.json" --target W
     || { sed 's/^/  /' "$tmp/mute.run" >&2; fail "a browser that never asked for the page did not end the run by name (status $st)"; }
 sleep 1
 s=$(survivors); [ "$s" = 0 ] || fail "a browser that never asked for the page was left running ($s process(es))"
-rm -rf "$tmp/runs"/*
+kama_rm_tree "$tmp/runs"/*
 
 # The refusals, before anything is built.
 st=0; KAMA_BROWSER="$tmp/no-such-browser" "$KAMA" run "$tmp/lines/kama.json" --target WASM 2>"$tmp/r1.err" >/dev/null || st=$?

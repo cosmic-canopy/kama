@@ -17,7 +17,7 @@ if [ ! -x "$KAMA" ]; then echo "check-comptime: $KAMA not built" >&2; exit 1; fi
 if [ ! -f "$FIXTURE" ]; then echo "check-comptime: missing $FIXTURE" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 cfile="$tmp/crc.c"
 
 "$KAMA" transpile "$FIXTURE" -o "$cfile" >/dev/null

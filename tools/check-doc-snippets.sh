@@ -26,7 +26,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tools/kama-bin.sh"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # The site's pages, derived, plus the three read outside it: the repo front page, the migration page
 # (linked from the tour, not in the sidebar), and the AGENTS.md the binary installs into every project.

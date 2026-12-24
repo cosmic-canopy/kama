@@ -27,7 +27,7 @@ if [ ! -x "$KAMA" ]; then echo "check-argv-env: $KAMA not built" >&2; exit 1; fi
 if [ ! -f "$FIXTURE" ]; then echo "check-argv-env: missing $FIXTURE" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 cfile="$tmp/probe.c"
 bin="$tmp/probe"
 

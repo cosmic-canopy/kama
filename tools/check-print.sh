@@ -18,7 +18,7 @@ if [ ! -x "$KAMA" ]; then echo "check-print: $KAMA not built" >&2; exit 1; fi
 if [ ! -f "$FIXTURE" ]; then echo "check-print: missing $FIXTURE" >&2; exit 1; fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kama_rm_tree "$tmp"' EXIT
 
 # 1. STDOUT — build the harness fixture, run, check the stdout bytes.
 "$KAMA" build "$FIXTURE" -o "$tmp/demo" >/dev/null 2>"$tmp/build.err" || {
