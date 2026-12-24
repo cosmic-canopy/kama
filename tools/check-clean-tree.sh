@@ -192,5 +192,41 @@ else
     echo "  skip: case 7 (no zig on PATH)"
 fi
 
+
+# 8. `kama transpile` that fails writes nothing, and leaves an older output as it was, as `kama build` (case 3) and gcc do
+#    (KR-665). Through 0.9.1323 one type error left the whole program's C at `-o`, over a good one there, and beside the
+#    source with no `-o`; a project left its shared header and a `.c.tmp` per unit. The sources are written here, as in
+#    case 5: the error has to be one the emitter finds, after it has written C, and a project needs three units.
+TBAD='fn uint8 main() { int32 x = "no"; return 0; }'
+mkdir -p "$tmp/c8/d" "$tmp/c8b"
+printf '%s\n' "$TBAD" > "$tmp/c8/bad.kama"
+printf 'fn uint8 main() { return 0; }\n' > "$tmp/c8/good.kama"
+if ( cd "$tmp/c8" && "$KAMA" transpile bad.kama -o d/x.c >/dev/null 2>&1 ); then
+    bad "case 8: the bad program TRANSPILED — pick another error, this case proves nothing now"
+fi
+expect_listing "$tmp/c8/d" "" "case 8: a FAILED transpile wrote its -o"
+( cd "$tmp/c8" && "$KAMA" transpile good.kama -o d/x.c >/dev/null 2>&1 ) || bad "case 8: a good transpile failed"
+cp "$tmp/c8/d/x.c" "$tmp/c8/good.c"
+( cd "$tmp/c8" && "$KAMA" transpile bad.kama -o d/x.c >/dev/null 2>&1 ) || true
+cmp -s "$tmp/c8/d/x.c" "$tmp/c8/good.c" || bad "case 8: a FAILED transpile wrote over the good -o an earlier one left"
+printf '%s\n' "$TBAD" > "$tmp/c8b/bad.kama"
+( cd "$tmp/c8b" && "$KAMA" transpile bad.kama >/dev/null 2>&1 ) || true
+expect_listing "$tmp/c8b" "bad.kama " "case 8: a FAILED no--o transpile wrote its C beside the source"
+
+# 8b. ...and a project of three units, whose units are written apart and folded into the one `-o`.
+mkdir -p "$tmp/c8p/src/geo" "$tmp/c8p/src/util" "$tmp/c8p/d"
+printf '{ "name": "p", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama",\n  "modules": { ".": { "visibility": "internal" }, "geo": { "visibility": "internal" }, "util": { "visibility": "internal" } } }\n' > "$tmp/c8p/kama.json"
+printf 'import { p::geo::area, p::util::three };\nfn uint8 main() { return cast<uint8>(area() + three()); }\n' > "$tmp/c8p/src/main.kama"
+printf 'export { three };\nfn int32 three() { return 3; }\n' > "$tmp/c8p/src/util/util.kama"
+printf 'export { area };\nfn int32 area() { int32 x = "no"; return 7; }\n' > "$tmp/c8p/src/geo/geo.kama"
+( cd "$tmp/c8p" && "$KAMA" transpile kama.json -o d/x.c >/dev/null 2>&1 ) || true
+expect_listing "$tmp/c8p/d" "" "case 8b: a FAILED project transpile left its header or unit temporaries"
+printf 'export { area };\nfn int32 area() { return 7; }\n' > "$tmp/c8p/src/geo/geo.kama"
+( cd "$tmp/c8p" && "$KAMA" transpile kama.json -o d/x.c >/dev/null 2>&1 ) || bad "case 8b: a good project transpile failed"
+cp "$tmp/c8p/d/x.c" "$tmp/c8p/good.c"
+printf 'export { area };\nfn int32 area() { int32 x = "no"; return 7; }\n' > "$tmp/c8p/src/geo/geo.kama"
+( cd "$tmp/c8p" && "$KAMA" transpile kama.json -o d/x.c >/dev/null 2>&1 ) || true
+expect_listing "$tmp/c8p/d" "x.c " "case 8b: a FAILED project transpile left its header or unit temporaries beside a good -o"
+cmp -s "$tmp/c8p/d/x.c" "$tmp/c8p/good.c" || bad "case 8b: a FAILED project transpile wrote over the good -o"
 if [ "$fail" -ne 0 ]; then exit 1; fi
-echo "check-clean-tree: PASS (a build writes only its output: -o, no--o, FAILED, --keep-c, multi-unit, --no-cache, zig cc)"
+echo "check-clean-tree: PASS (a build writes only its output: -o, no--o, FAILED, --keep-c, multi-unit, --no-cache, zig cc; a FAILED transpile writes nothing)"

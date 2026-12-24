@@ -9779,16 +9779,11 @@ int transpileUnitToFile(SharedCompilationUnit unit, const std::string& srcPath,
                         bool* externsNetWeb = nullptr, bool* externsAppRunner = nullptr, bool* externsApp = nullptr,
                         bool* externsIsolate = nullptr)
 {
-    std::ofstream out(osp(outPath), std::ios::binary);   // LF on every host
-    if (!out) {
-        fprintf(stderr, "kama: error: cannot write '%s'\n", outPath.c_str());
-        return 1;
-    }
     std::ostringstream text;   // held until the program is whole, so what it never reaches can be left out
     CEmitter emitter(text, srcPath, emitLines);
     configureEmitter(emitter);
     int unsupported = emitter.emit(unit);
-    out << emitter.elideCallAccesses(emitter.pruneUnreached(text.str()));
+    const std::string c = emitter.elideCallAccesses(emitter.pruneUnreached(text.str()));
     if (externsMathH) *externsMathH = emitter.externsHeader("<math.h>") || emitter.externsHeader("kama_math.h");   // -> the driver appends -lm
     if (externsNetWeb) *externsNetWeb = emitter.externsHeader("kama_net_web.h");   // -> wasm --js-library
     if (externsAppRunner) *externsAppRunner = emitter.externsHeader("kama_app_runner.h");   // -> wasm --js-library
@@ -9800,12 +9795,20 @@ int transpileUnitToFile(SharedCompilationUnit unit, const std::string& srcPath,
                                           || emitter.externsHeader("kama_locked.h") || emitter.externsHeader("kama_fiber.h")
                                           || emitter.externsHeader("kama_sched.h") || emitter.externsHeader("kama_wait.h")
                                           || emitter.externsHeader("kama_arena.h"));
-    out.close();
     for (const auto& d : emitter.diagnostics()) renderDiagnostic(stderr, d);
     if (unsupported > 0) {
         fprintf(stderr, "kama: %d unlowered construct(s) — see the errors above.\n", unsupported);
         return 1;   // a construct kama couldn't lower (incl. a safety-gate violation) is a hard error
     }
+    // Written only once the emitter has accepted the program, so a failed transpile leaves an older output as it was,
+    // as a failed `kama build` leaves its binary (and gcc its `-o`). Through 0.9.1323 the C was written first: one type
+    // error left the whole program's C at `-o`, over a good one there, or beside the source with no `-o` (KR-665).
+    std::ofstream out(osp(outPath), std::ios::binary);   // LF on every host
+    if (!(out << c)) {
+        fprintf(stderr, "kama: error: cannot write '%s'\n", outPath.c_str());
+        return 1;
+    }
+    out.close();
     return writeHostHeaderIfExposed(emitter);
 }
 
@@ -9825,19 +9828,13 @@ int emitProgramUnits(const std::vector<SharedCompilationUnit>& units,
                      const std::string& slotsPath = "", // OUTPUT=STATIC: where the runtime's slots go (KR-381)...
                      bool* wroteSlots = nullptr)        // ...written only when the program has no `main`
 {
-    std::ofstream header(osp(headerPath), std::ios::binary);   // LF on every host
-    if (!header) { fprintf(stderr, "kama: error: cannot write '%s'\n", headerPath.c_str()); return 1; }
-
-    // Each module's text is held until the program is whole, so what it never reaches can be left out (KR-130).
-    std::vector<std::unique_ptr<std::ofstream>> moduleFiles;
+    // Each module's text is held until the program is whole, so what it never reaches can be left out (KR-130), and
+    // until the emitter has accepted it, so a failed one writes no file (KR-665).
     std::vector<std::unique_ptr<std::ostringstream>> moduleTexts;
     std::vector<std::ostream*> moduleStreams;
-    for (auto& cp : cPaths) {
-        auto f = std::unique_ptr<std::ofstream>(new std::ofstream(osp(cp), std::ios::binary));
-        if (!*f) { fprintf(stderr, "kama: error: cannot write '%s'\n", cp.c_str()); return 1; }
+    for (size_t i = 0; i < cPaths.size(); ++i) {
         moduleTexts.push_back(std::unique_ptr<std::ostringstream>(new std::ostringstream));
         moduleStreams.push_back(moduleTexts.back().get());
-        moduleFiles.push_back(std::move(f));
     }
 
     // The shared header is held too, and takes the same last pass as every module: a generic instance's body lives
@@ -9849,9 +9846,9 @@ int emitProgramUnits(const std::vector<SharedCompilationUnit>& units,
     configureEmitter(emitter);
     emitter.setOneTranslationUnit(oneTranslationUnit);
     int unsupported = emitter.emitProgram(units, headerName, headerText, moduleStreams, sourcePaths);
-    header << emitter.elideCallAccesses(headerText.str());
-    for (size_t i = 0; i < moduleFiles.size(); ++i)
-        *moduleFiles[i] << emitter.elideCallAccesses(emitter.pruneUnreached(moduleTexts[i]->str()));
+    std::vector<std::pair<std::string, std::string>> files{ { headerPath, emitter.elideCallAccesses(headerText.str()) } };
+    for (size_t i = 0; i < cPaths.size(); ++i)
+        files.push_back({ cPaths[i], emitter.elideCallAccesses(emitter.pruneUnreached(moduleTexts[i]->str())) });
     if (externsMathH) *externsMathH = emitter.externsHeader("<math.h>") || emitter.externsHeader("kama_math.h");   // -> the driver appends -lm
     if (externsNetWeb) *externsNetWeb = emitter.externsHeader("kama_net_web.h");   // -> wasm --js-library
     if (externsAppRunner) *externsAppRunner = emitter.externsHeader("kama_app_runner.h");   // -> wasm --js-library
@@ -9863,13 +9860,15 @@ int emitProgramUnits(const std::vector<SharedCompilationUnit>& units,
                                           || emitter.externsHeader("kama_locked.h") || emitter.externsHeader("kama_fiber.h")
                                           || emitter.externsHeader("kama_sched.h") || emitter.externsHeader("kama_wait.h")
                                           || emitter.externsHeader("kama_arena.h"));
-    header.close();
-    for (auto& f : moduleFiles) f->close();
 
     for (const auto& d : emitter.diagnostics()) renderDiagnostic(stderr, d);
     if (unsupported > 0) {
         fprintf(stderr, "kama: %d unlowered construct(s) — see the errors above.\n", unsupported);
         return 1;
+    }
+    for (const auto& f : files) {
+        std::ofstream out(osp(f.first), std::ios::binary);   // LF on every host
+        if (!(out << f.second)) { fprintf(stderr, "kama: error: cannot write '%s'\n", f.first.c_str()); return 1; }
     }
     if (!slotsPath.empty()) {
         const std::string slots = emitter.runtimeSlotsUnit(headerName);
@@ -9908,9 +9907,16 @@ int transpileProgramToSingleFile(const std::vector<SharedCompilationUnit>& units
         cPaths.push_back(dir + "/" + stem + "__u" + std::to_string(i) + ".c.tmp");
     const std::string slotsTmp = slotsPath.empty() ? "" : dir + "/" + stem + "__slots.c.tmp";
     bool slots = false;
+    // The parts are temporaries beside `-o`, gone however this ends: a failed program writes none (emitProgramUnits), and
+    // one that fails to be written leaves none either.
+    auto removeParts = [&] {
+        remove(osp(headerPath).c_str());
+        for (auto& cp : cPaths) remove(osp(cp).c_str());
+        if (!slotsTmp.empty()) remove(osp(slotsTmp).c_str());
+    };
     if (emitProgramUnits(units, unitPaths, headerPath, headerName, cPaths, emitLines,
                          externsMathH, externsNetWeb, externsAppRunner, externsApp, externsIsolate,
-                         /*oneTranslationUnit=*/true, slotsTmp, &slots) != 0) return 1;
+                         /*oneTranslationUnit=*/true, slotsTmp, &slots) != 0) { removeParts(); return 1; }
 
     // The header verbatim, then each listed unit with its `#include` of that header dropped. A unit `minsize` names has
     // its body inside a region that marks every function defined there for size (KR-332): only bodies, never the header,
@@ -9939,9 +9945,7 @@ int transpileProgramToSingleFile(const std::vector<SharedCompilationUnit>& units
         return true;
     };
     bool ok = fold(outPath, cPaths, minsize) && (!slots || fold(slotsPath, { slotsTmp }, nullptr));
-    remove(osp(headerPath).c_str());
-    for (auto& cp : cPaths) remove(osp(cp).c_str());
-    if (slots) remove(osp(slotsTmp).c_str());
+    removeParts();
     if (wroteSlots) *wroteSlots = slots;
     return ok ? 0 : 1;
 }

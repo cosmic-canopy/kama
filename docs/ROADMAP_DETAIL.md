@@ -13331,27 +13331,6 @@ tens of milliseconds, so the risk is a request made in the first 1.5 s that paus
   Bugzilla refused an automated search. Firefox's macOS headless widget is the place to read. If it is a Firefox defect,
   report it upstream; either way, kama needs one of the above until a fixed Firefox is the floor.
 
-<a id="s10-transpile-failed-output"></a>
-
-### A failed `kama transpile` leaves its output behind (KR-665)
-
-**Found 2026-12-23 on `0.9.1275`, and the same on `0.9.1277`.** Not about `const`. A program with one type error (`int32 x = "no";`):
-
-| command | exit | what it leaves |
-|---|---|---|
-| `kama transpile bad.kama -o d/x.c` | 1 | `d/x.c`, the whole program's C, the refused construct a `/* TODO(kama): unsupported … */` comment beside its lowering; a good `d/x.c` from an earlier run is overwritten |
-| `kama transpile bad.kama`, outside a project | 1 | `bad.c` beside the source |
-| `kama transpile kama.json -o d/x.c`, a project of three units | 1 | `d/x.gen.h` and `d/x__u0.c.tmp` to `d/x__u2.c.tmp`; a good `d/x.c` from an earlier run is left as it was |
-| `kama build` of either, `-o d/x` | 1 | nothing (the project's build, its `.kama-cache`) |
-
-- **Why it is wrong.** Two tools disagree: `kama build` leaves nothing for the same error. What `transpile` leaves reads
-  as its answer, a `.c` that a later step compiles or one that no longer matches the source, and in a loose build it
-  is files among the sources that the author did not write. clang 18 removes its `-o` on an error, a good one already
-  there included; gcc 13 writes none and leaves an older one as it was.
-- **Where to look.** `transpileUnitToFile` (`src/kama.driver.cpp`) writes the output before it asks whether the emitter
-  failed. `transpileProgramToSingleFile` returns on `emitProgramUnits`' failure before the lines that remove its header
-  and unit temps, so it never folds a new `x.c` and leaves the temps. **Size:** S.
-
 <a id="s10-wgpu-fetch"></a>
 
 ### A released kama fetches the wgpu-native SDK a package names (KR-519)
