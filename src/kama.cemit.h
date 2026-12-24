@@ -1724,8 +1724,14 @@ private:
     std::set<std::string> _borrowedMatchBindings;
     // Why a borrowed-`match` alias reads as moved: the subject place written, and the line (KR-181).
     std::map<std::string, std::pair<std::string, int>> _staleAlias;
-    void noteSubjectWrite(SharedExpression target, int line);
-    void notePlaceWritten(const std::vector<std::string>& p, int line);   // ends the payload aliases into `p`
+    // Why a view that stands somewhere inside its roots (a call made it, KR-704) reads as moved: the place written, and
+    // the line.
+    std::map<std::string, std::pair<std::string, int>> _staleView;
+    // `method`: a non-`const fn` called on `target`, which may write its elements, where a store into a bare view
+    // binding only reseats it.
+    void noteSubjectWrite(SharedExpression target, int line, bool method = false, bool refused = false);
+    // ends the payload aliases into `p`, and, where `frees`, the views a call made that may view storage inside it
+    void notePlaceWritten(const std::vector<std::string>& p, int line, bool frees = true);
     // ONE name's entry in EVERY per-name local table above (and `_constLocals`/`_constLocalVals` below),
     // so a scoped binding can be undone at scope exit. Those tables are flat maps with no scope of their
     // own; until a `Scope` owned the bindings it introduced, a block-declared local lived to the end of its
@@ -3038,7 +3044,8 @@ private:
                    // `exact`: every view stored into it is one exactViewPlace names, `exactAt` (`d` for `d.viewMut()`, a
                    // window's host), so its elements are that place's; else they are somewhere in `places`.
                    struct ViewStorage { std::vector<std::vector<std::string>> places; bool known = true; bool exact = true;
-                                        std::vector<std::vector<std::string>> exactAt; };
+                                        std::vector<std::vector<std::string>> exactAt;
+                                        bool refused = false; };   // its declaration or a store into it was refused
                    std::map<std::string, ViewStorage> viewStorage;
                    // LSP (M3.4), analysis mode only: the bindings this scope declares, with the index key
                    // each was given. Deliberately PARALLEL to `declaredNames` rather than folded into it —
@@ -5668,6 +5675,7 @@ private:
     // `hold`: what holds `place` still (a loop over it), where a view named whole over elements that own nothing holds
     // the buffer it covers alone; a write of one whole writes its elements.
     std::vector<AliasSubject> payloadSubjects(const std::vector<std::string>& place, bool exact = true, bool hold = false);
+    void endInsideViews(const std::vector<AliasSubject>& at, int line);   // KR-704: a write ends the views a call made
     bool viewOfPlain(const std::string& vt);   // a view type over elements that own nothing
     bool writesPlainOnly(SharedExpression target);   // a write that frees and moves no storage
     bool exactPlace(ASTNode* n);   // names, fields and elements alone: elemPlaces gives the place itself
@@ -5757,6 +5765,7 @@ private:
     bool mutViewWritesOwners(const std::string& ct, int depth = 0);
     void judgeViewArgWrites(SharedExpression arg, const std::string& paramCType, const std::string& callee,
                             const std::string& param, int line);
+    std::vector<std::pair<std::vector<std::string>, int>> _viewArgWrites;   // noted once the call's arguments have run
     // Every PLACE a statement uses — `c`, `c.f`, a method's receiver, an element's container — at its widest
     // nameable extent, so a disjoint sibling field is told apart (see emitScope's child-borrow check).
     // `writesOnly`: just the places the statement WRITES — an assignment or `++`/`--` target, a non-`const fn`

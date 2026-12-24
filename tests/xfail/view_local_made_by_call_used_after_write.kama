@@ -1,0 +1,99 @@
+// A view a call made from a view may view any storage its roots reach, an element's own buffer included, and nothing
+// held what it views while it lived (KR-704). A write that may free storage inside its roots now ends it, and a use after
+// that is refused; through 0.9.1327 each of these built and read the row the write freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
+fn isize idxReset(ref DynamicArray<int32> x) { x = mk(); return 2; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn ConstView<int32> row0(View<DynamicArray<int32>> rows) { return rows[0].view(); }
+fn ConstView<int32> crow0(ConstView<DynamicArray<int32>> rows) { return rows[0].view(); }
+
+type resource Box { DynamicArray<int32> buf; public ctor make() { this.buf = mk(); } public fn ref DynamicArray<int32> items() { return this.buf; } public fn int32 reset() { this.buf = mk(); return 1; } }
+fn View<int32> firstItems(View<Shared<Box>> v) { return v[0].items().viewMut(); }
+
+fn int32 overParam(View<DynamicArray<int32>> p) {
+    View<int32> q = firstOf(v: p);
+    p[0] = mk();
+    return q[2];   // ERROR: `q` may view the row `p[0] = mk()` freed
+}
+fn int32 aliasElementWritten() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as v { View<int32> q = firstOf(v: v); v[0] = mk(); r = q[2]; }   // ERROR
+    return r;
+}
+fn int32 hostElementWritten() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as v { View<int32> q = firstOf(v: v); xs[0] = mk(); r = q[2]; }   // ERROR
+    return r;
+}
+fn int32 elementHandedByRef() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as v { View<int32> q = firstOf(v: v); int32 k = reset(x: ref v[0]); r = q[2] + k; }   // ERROR
+    return r;
+}
+fn int32 constViewLocal(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    borrow a.viewMut() as av { ConstView<int32> v = row0(rows: av); av[0] = mk(); r = v[2]; }   // ERROR
+    return r;
+}
+fn int32 overPart() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    int32 r = 0;
+    match (a.viewMut().splitAt(index: 1)) { case Halves(before: l, after: x): {
+        View<int32> q = firstOf(v: x); x[0] = mk(); r = q[2];   // ERROR: through a split's part
+    } };
+    return r;
+}
+fn int32 partsOfSplit() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    int32 r = 0;
+    match (a.viewMut().splitAt(index: 1)) { case Halves(before: l, after: x): {
+        match (firstOf(v: x).splitAt(index: 1)) { case Halves(before: p, after: q): { x[0] = mk(); r = q[2]; } };   // ERROR
+    } };
+    return r;
+}
+fn int32 partsOfSplitInWindow(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        match (firstOf(v: av).splitAt(index: 1)) { case Halves(before: l, after: x): { av[0] = mk(); r = x[2]; } };   // ERROR
+    }
+    return r;
+}
+fn int32 sharedElement() {
+    Shared<Box> h = new Box.make();
+    DynamicArray<Shared<Box>> row = DynamicArray.empty(); row.add(item: copy h); row.add(item: copy h);
+    int32 r = 0;
+    borrow row.viewMut() as v { View<int32> q = firstItems(v: v); int32 k = v[1].reset(); r = q[2] + k; }   // ERROR: `v[1]` may hold `v[0]`'s `Box`
+    return r;
+}
+fn int32 inLoop() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        foreach (ref DynamicArray<int32> c in w) { View<int32> q = firstOf(v: w); xs[0] = mk(); r = r + q[2]; }   // ERROR
+    }
+    return r;
+}
+fn int32 usedEarlierInLoop(View<DynamicArray<int32>> p) {
+    View<int32> q = firstOf(v: p);
+    int32 r = 0;
+    for (int32 i = 0; i < 2; i++) { r = r + q[2]; p[0] = mk(); }   // ERROR: the next pass reads `q` after the write
+    return r;
+}
+fn int32 receiverOfSlice() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    int32 r = 0;
+    borrow a.view() as av { ConstView<int32> s = crow0(rows: av); r = s.slice(from: idxReset(x: ref a[0]), count: 2)[0]; }   // ERROR
+    return r;
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    return cast<uint8>(overParam(p: a.viewMut()) + aliasElementWritten() + hostElementWritten() + elementHandedByRef()
+                       + constViewLocal(a: ref a) + overPart() + partsOfSplit() + partsOfSplitInWindow(a: ref a)
+                       + sharedElement() + inLoop() + usedEarlierInLoop(p: a.viewMut()) + receiverOfSlice());
+}

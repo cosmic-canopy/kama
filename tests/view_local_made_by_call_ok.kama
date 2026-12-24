@@ -1,0 +1,44 @@
+// A view a call made from a view is ended by a write that may free what it views, and only a use after that write is
+// refused (KR-704). These build: the view read before the write; written through the view itself; made again after the
+// write; beside a write that frees nothing (data that owns nothing, a std mint); and on the branch that does not write
+// when the read is on that branch alone.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 4; i++) { d.add(item: 10 + i); } return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn View<DynamicArray<int32>> same(View<DynamicArray<int32>> v) { return v; }
+fn int32 setFirst(View<int32> v) { v[0] = 7; return v[0]; }
+
+fn int32 readFirst(View<DynamicArray<int32>> p) {
+    View<int32> q = firstOf(v: p);
+    int32 r = q[2];          // 12
+    p[0] = mk();
+    return r;
+}
+fn int32 throughItself(View<DynamicArray<int32>> p) {
+    View<DynamicArray<int32>> s = same(v: p);
+    s[0] = mk();
+    return s[0][1];          // 11
+}
+fn int32 madeAgain(View<DynamicArray<int32>> p) {
+    View<int32> q = firstOf(v: p);
+    int32 r = q[0];          // 10
+    p[0] = mk();
+    q = firstOf(v: p);
+    return r + q[3];         // 10 + 13
+}
+fn int32 freesNothing(View<DynamicArray<int32>> p) {
+    View<int32> q = firstOf(v: p);
+    p[0][1] = 5;             // an `int32` in place
+    int32 k = setFirst(v: p[1].viewMut());
+    return q[1] + k;         // 5 + 7
+}
+fn int32 otherBranch(View<DynamicArray<int32>> p, bool c) {
+    View<int32> q = firstOf(v: p);
+    if (c) { p[0] = mk(); return 0; }
+    return q[3];             // 13
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty(); xs.add(item: mk()); xs.add(item: mk());
+    return cast<uint8>(readFirst(p: xs.viewMut()) + throughItself(p: xs.viewMut()) + madeAgain(p: xs.viewMut())
+                       + freesNothing(p: xs.viewMut()) + otherBranch(p: xs.viewMut(), c: false));   // 12 + 11 + 23 + 12 + 13
+}

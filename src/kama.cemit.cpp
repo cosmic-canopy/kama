@@ -12679,6 +12679,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     Scope::ViewStorage vs;   // ...and the buffer it covers, which every later store widens (KR-487)
                     vs.known = viewStoragePlaces(d->initializer, vs.places);
                     noteViewSource(vs, d->initializer);
+                    vs.refused = dd == kViewUnbounded;   // said here, and not again where a write would end it
                     _scopes.back().viewStorage[nm] = vs;
                     if (dd == kViewUnbounded)
                         unsupported(("`" + nm + "` is a view of storage that nothing bounds — a view "
@@ -25204,8 +25205,8 @@ std::string CEmitter::emitPlace(SharedExpression e)
                     return "0";
                 }
                 if (!contiguousElemColl(rc)) {
-                    rejectFrozenWrite(recv, ea->line);
-                    noteSubjectWrite(recv, ea->line);
+                    const bool frozen = rejectFrozenWrite(recv, ea->line);
+                    noteSubjectWrite(recv, ea->line, /*method=*/true, frozen);
                 }
             }
             // `this` is already `self` (a pointer) — pass it directly; any other lvalue's address is `&place`.
@@ -25777,7 +25778,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
             *_out << "\n"; return false;
         }
         if (rejectFrozenWrite(fe->expression, fe->line)) { *_out << "\n"; return false; }
-        noteSubjectWrite(fe->expression, fe->line);
+        noteSubjectWrite(fe->expression, fe->line, /*method=*/true);
         return true;
     };
     std::string iterCType, iterInit, nextCall, hasNextCall, optC;
@@ -25816,7 +25817,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
                 *_out << "\n"; return false;
             }
             if (rejectFrozenWrite(fe->expression, fe->line)) { *_out << "\n"; return false; }
-            noteSubjectWrite(fe->expression, fe->line);
+            noteSubjectWrite(fe->expression, fe->line, /*method=*/true);
             inPlace = true;
         }
         iterInit = emitIterable();
@@ -27795,9 +27796,9 @@ void CEmitter::markMoved(const std::string& cVar)
     _moveSrc = nullptr;   // one judgment, one move
     // A `give` of a `match` subject, or of what it is in, takes the payload a binding points into (through 0.9.1242 the
     // binding read it after `eat(x: give e)` freed it).
-    notePlaceWritten(place, _curLine);
-    noteContractMoved(place, cVar, _curLine);
     const Scope::FrozenPlace* f = frozenConflict(place);
+    notePlaceWritten(place, _curLine, /*frees=*/!f);   // a move refused below is said once, not again where a view reads
+    noteContractMoved(place, cVar, _curLine);
     if (f && f->fromChild)
         unsupported(("cannot `give` `" + cVar + "` — " + f->who + " at line " + std::to_string(f->line)
                      + " borrows it until this `scope` joins it, and moving it would take that storage out "
@@ -28144,6 +28145,14 @@ void CEmitter::checkNotMoved(const std::string& cVar, int line)
                          + cVar + "` before writing `" + st->second.first + "`, or `match` it again").c_str(), line);
             return;
         }
+        auto sv = _staleView.find(cVar);
+        if (sv != _staleView.end()) {   // KR-704
+            unsupported(("`" + cVar + "` is a view a call made, and the write of `" + sv->second.first + "` at line "
+                         + std::to_string(sv->second.second) + (it->second == MoveState::MaybeMoved ? ", on some paths," : "")
+                         + " may have freed what it views: the call's signature does not say which buffer that is. Read "
+                         "what you need from `" + cVar + "` before that write, or make the view again after it").c_str(), line);
+            return;
+        }
         auto cg = _contractGone.find(cVar);
         if (cg != _contractGone.end()) {
             unsupported(("`" + cVar + "` borrows `" + cg->second.first + "`, which was given away at line "
@@ -28160,17 +28169,24 @@ void CEmitter::checkNotMoved(const std::string& cVar, int line)
 // owning aliases point into: `case A(xs: a): { u = U::B(…); n = a[0]; }` read freed memory (exit 139). The
 // write itself stays legal — `state = …` is the commonest arm there is — so it is the alias that dies: it
 // reads as MOVED from here, and the move tracker's branch merge and loop rearm decide every later read.
-void CEmitter::noteSubjectWrite(SharedExpression target, int line)
+void CEmitter::noteSubjectWrite(SharedExpression target, int line, bool method, bool refused)
 {
     // Element-aware: `arr[0] = …`, `junk(e: ref arr[0])` and a call's place write what they are in. Through 0.9.1242 a
     // write with no name of its own (`placePath` is empty for both) ended no alias, and the arm read a retagged payload.
     std::vector<std::vector<std::string>> ps;
     std::vector<std::string> p = placePath(target);
     if (!p.empty()) ps.push_back(p); else elemPlaces(target, ps);
-    for (auto& q : ps) notePlaceWritten(q, line);
+    // What a write frees: nothing when it stores data that owns nothing, nor when it reseats a view binding, which
+    // leaves what the old view covered where it was. A write a hold refused is said once, at the write, so the views it
+    // would end are not said again where they are read.
+    auto* id = dynamic_cast<IdentifierNode*>(target.get());
+    const bool reseat = !method && id && id->value && (!id->qualifier || id->qualifier->empty())
+                     && isViewCType(typeOfExpr(target));
+    const bool frees = !refused && !reseat && !writesPlainOnly(target);
+    for (auto& q : ps) notePlaceWritten(q, line, frees);
 }
 
-void CEmitter::notePlaceWritten(const std::vector<std::string>& p, int line)
+void CEmitter::notePlaceWritten(const std::vector<std::string>& p, int line, bool frees)
 {
     if (p.empty()) return;
     // What a binding written through stands at is written too: `c = E::B(…)` under `foreach (ref E c in xs)` writes an
@@ -28201,6 +28217,53 @@ void CEmitter::notePlaceWritten(const std::vector<std::string>& p, int line)
                 _moveState[pa.alias] = MoveState::Moved;
                 _staleAlias[pa.alias] = { placeText(pa.subject), line };
             }
+    if (frees) endInsideViews(at, line);
+}
+
+// A view a call made from a view may view any storage its roots reach (*Views compose*), an element's own buffer
+// included, so it stands somewhere strictly inside them, and nothing holds that while it lives: through 0.9.1327
+// `View<int32> q = firstOf(v: p); p[0] = mk(); return q[2];` read the row `p[0] = mk()` freed (ASan heap-use-after-free),
+// and so did a part of a split of such a view, in a window or out of one (KR-704). A write that may free storage inside
+// such a view's roots ends it, as a write of a `match` subject ends its payload aliases: the write stays legal, and a use
+// of the view after it is refused, on every path it may have taken (the move tracker's merge). A write through the view
+// itself ends nothing of it. Inside a loop, a use that comes first in the text runs after the write on the next pass, so
+// a loop between the view's declaration and the write that uses it anywhere is refused at the write, as
+// rejectSubjectWriteInLoop does for a payload alias.
+void CEmitter::endInsideViews(const std::vector<AliasSubject>& at, int line)
+{
+    for (int i = (int)_scopes.size() - 1; i >= 0; --i)
+        for (auto& vs : _scopes[i].viewStorage) {
+            const std::string& nm = vs.first;
+            auto ms = _moveState.find(nm);
+            if (vs.second.refused || (ms != _moveState.end() && ms->second == MoveState::Moved)) continue;
+            std::vector<std::vector<std::string>> host;
+            bool exact = false;
+            const bool known_ = viewLocalHost(nm, host, exact);
+            if (!known_ || exact || host.empty()) continue;
+            const AliasSubject* hit = nullptr;
+            for (const AliasSubject& a : at) {
+                if (a.place.empty() || a.place[0] == nm || a.via.count(nm)) continue;
+                for (auto& h : host) if (placesConflict(h, a.place)) { hit = &a; break; }
+                if (hit) break;
+            }
+            if (!hit) continue;
+            for (int k = i + 1; k < (int)_scopes.size(); ++k) {
+                if (!_scopes[k].isLoopBoundary || !_scopes[k].loopNode) continue;
+                auto* loop = dynamic_cast<StatementNode*>(const_cast<ASTNode*>(_scopes[k].loopNode));
+                int uLine = 0;
+                if (loop)
+                    forEachPlaceUse(SharedStatement(SharedStatement(), loop), [&](const std::vector<std::string>& p, int ln) {
+                        if (!uLine && !p.empty() && p[0] == nm) uLine = ln; });
+                if (uLine)
+                    unsupported(("`" + placeText(hit->place) + "` is written inside this loop while `" + nm + "`, a view a "
+                                 "call made of storage it may free, is used in the same loop (line " + std::to_string(uLine)
+                                 + "), so the next pass would read what the write may have freed. Make `" + nm + "` inside "
+                                 "the loop, after the write, or read what the loop needs from it before the loop").c_str(), line);
+                break;   // the outermost loop alone: one inside it that uses `nm` is a use in it
+            }
+            _moveState[nm] = MoveState::Moved;
+            _staleView[nm] = { placeText(hit->place), line };
+        }
 }
 
 // The one order `noteSubjectWrite` cannot see: inside a LOOP, a use that comes first in the text runs after
@@ -37505,6 +37568,18 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
 {
     const bool leadInFlight = _inFlightLead;   // this call's own receiver; a call among its arguments is another's
     _inFlightLead = false;
+    // What this call's writable view arguments let the callee write is written when it runs, after every argument and
+    // everything this emits of them (KR-710): noted as this returns.
+    struct ViewArgWrites {
+        CEmitter& e; size_t at;
+        ~ViewArgWrites() {
+            if (e._viewArgWrites.size() <= at) return;
+            const std::vector<std::pair<std::vector<std::string>, int>> ws(e._viewArgWrites.begin() + (long)at,
+                                                                           e._viewArgWrites.end());
+            e._viewArgWrites.resize(at);
+            for (auto& w : ws) e.notePlaceWritten(w.first, w.second);
+        }
+    } viewArgWrites{ *this, _viewArgWrites.size() };
     // KR-395: a call of a `shared fn` that the call rule accepted. Marked in the C, where scanCBodies reads it; taken
     // here so no call among the arguments inherits it.
     const std::string sharedMark = _sharedCallOk ? "/*kama:sh*/" : "";
@@ -40431,7 +40506,15 @@ void CEmitter::checkViewStore(SharedExpression lhs, SharedExpression rhs, bool p
     if (!plainStore && !isViewCType(exprClass(rhs))) return;   // `v += n`: what is stored is the operator's, not `n`
     if (target == kViewUnbounded) return;                      // its declaration was refused already
     const int got = viewDepthOf(rhs);
+    // A store refused here is said once: a write that would end the view is not said again where it is read (KR-704).
+    auto refused = [&] {
+        for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+            auto it = _scopes[i].viewStorage.find(nm);
+            if (it != _scopes[i].viewStorage.end()) { it->second.refused = true; return; }
+        }
+    };
     if (got == kViewUnbounded) {
+        refused();
         unsupported(("this store makes `" + nm + "` a view of storage that nothing bounds — a view borrows a buffer it "
                      "does not own, so it may only hold one where that buffer is held still. Open a window: `borrow "
                      "<container>.<mint>() as w { … }`, and store `w`, or a derive of it, into a view declared inside "
@@ -40444,6 +40527,7 @@ void CEmitter::checkViewStore(SharedExpression lhs, SharedExpression rhs, bool p
         if (f.fromBorrow && !f.placeAlias) { win = "the `borrow` window `" + f.alias + "`"; at = std::to_string(f.line); break; }
         else if (f.fromMatchWindow) { win = "the `match` arm that binds `" + f.alias + "`"; at = std::to_string(f.line); break; }
     const bool param = _viewParams.count(nm) > 0;
+    refused();
     unsupported(("`" + nm + "` outlives what this stores into it: the view roots in " + win
                  + (at.empty() ? std::string() : " (opened at line " + at + ")") + ", which closes before `" + nm
                  + "` stops being readable — " + (field ? std::string("it is a field of a view held outside that window")
@@ -41427,8 +41511,10 @@ void CEmitter::judgeViewArgWrites(SharedExpression arg, const std::string& param
     if (ws.empty()) return;
     const std::string shown = "an element of what `" + unparseExpr(arg) + "` views, which `" + callee + "` may replace "
                               "in place through its writable view `" + param + "`,";
-    rejectFrozenPlaces(ws, arg, line, false, false, std::string(), inside, shown);
-    for (auto& w : ws) notePlaceWritten(w, line);
+    // The callee writes when it runs, after every argument: what the write ends is noted once they are all written, so a
+    // later argument still reads a view the write would end (`run(rows: rv, first: rw[0].viewMut())`).
+    if (rejectFrozenPlaces(ws, arg, line, false, false, std::string(), inside, shown)) return;
+    for (auto& w : ws) _viewArgWrites.push_back({ w, line });
 }
 
 // The root a view-CONSTRUCTOR's borrowed pointer argument comes from, tracing through the safe
@@ -43075,8 +43161,8 @@ void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
     if (refuseTernaryWrite(target, srcLine)) return;   // a `?:` is read and never written (KR-585)
     // The window's freeze rides this helper for the same reason the const rules do: it is on every write
     // path there is. Independent of the const arms below, so a write that is both gets both sentences.
-    rejectFrozenWrite(target, srcLine);
-    noteSubjectWrite(target, srcLine);
+    const bool frozen = rejectFrozenWrite(target, srcLine);
+    noteSubjectWrite(target, srcLine, false, frozen);
     recordStaticWrite(target);   // the foreign-entry walk's write fact rides the same "every write path" helper
     std::string root = rootBinding(target);
     // A comptime parameter is a compile-time value, not storage — `F = 3` used to emit
@@ -63173,6 +63259,10 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
         } else {
             viewRootPlaces(receiver, rin);
             rexact = viewReadsExactly(receiver, rin);
+            // ...and a view held in a local, a binding or a contract local reads what it stands for, as a view argument
+            // does (KR-704): through 0.9.1327 `s.slice(from: idxReset(x: ref a[0]), count: 2)` with `s = crow0(rows: av)`
+            // stood at `s` alone, and read the row `idxReset` freed.
+            addStorageOf(rin);
             rstrict = !rin.empty() && heldAtRunTime(receiver, true);
         }
         for (auto& a : *call->args) {
@@ -63419,15 +63509,22 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         // at the freed buffer. `const fn` is what makes this precise rather than "any method call": the
         // stdlib marks 247 of them, so a read inside a window stays free.
         // An element receiver (`arr[0].add(…)`) has no place of its own, and is judged by its container's (elemPlaces).
-        if (rmi && !rmi->isConst) { rejectFrozenWrite(receiver, call->line, /*reader=*/false, isSyncHandle(mcls)); noteSubjectWrite(receiver, call->line); }
+        if (rmi && !rmi->isConst) {
+            const bool frozen = rejectFrozenWrite(receiver, call->line, /*reader=*/false, isSyncHandle(mcls));
+            // std's mint (`viewMut()`, `iterMut()`) hands out a view of its receiver and frees nothing of it, so it ends
+            // no view a call made (KR-704); a program's own may write its fields first.
+            const bool mint = (!call->args || call->args->empty()) && rmi->cName.compare(0, 5, "std__") == 0
+                           && grantedMint(_classes[mcls], method);
+            noteSubjectWrite(receiver, call->line, /*method=*/true, frozen || mint);
+        }
         else if (!rmi && isInterface(mcls))   // a contract's member that is not `const` writes the object it borrows
             for (auto& im : _interfaces[mcls].methods)
                 if (im.name == method && !im.isConst) {
                     // ...under a window's freeze too (KR-632): through 0.9.1304 `borrow k.arr().view() as w { k.junk(); }`
                     // built and read the array `junk` replaced. A contract local's write was judged through the places it
                     // borrows above (checkConstWrite), so it is not judged twice.
-                    if (!contractLocalPlaces(receiver)) rejectFrozenWrite(receiver, call->line);
-                    noteSubjectWrite(receiver, call->line);
+                    const bool frozen = !contractLocalPlaces(receiver) && rejectFrozenWrite(receiver, call->line);
+                    noteSubjectWrite(receiver, call->line, /*method=*/true, frozen);
                     break;
                 }
         judgeReceiverArgs(call, receiver, cls, mcls, rmi, method, nullptr, recvSaid, recvMoved);

@@ -2265,6 +2265,11 @@ refused in the arm, while a write through a part of data that owns nothing (`x[1
 A split minted on a binding or an alias holds what that stands for, as a window over it would: in <!-- xfail: match_window_binding_mint -->
 `foreach (ref … c in xs)`, `xs[0] = mk()` is refused in an arm of `match (c.viewMut().splitAt(index: 1))`, and so is <!-- xfail: match_window_binding_mint -->
 `o = Optional::None` in one over a split of `o`'s payload binding; a write through a part builds. <!-- test: match_window_binding_mint_ok -->
+A view a call made from a view, held in a local or bound by an arm over its split, stands somewhere inside what it was <!-- xfail: view_local_made_by_call_used_after_write -->
+made from, so a write that may free storage there ends it, as a write of a `match` subject ends its payload aliases:
+in `View<int32> q = firstOf(v: p); p[0] = mk(); return q[2];` the read of `q` is refused, and inside a loop a use <!-- xfail: view_local_made_by_call_used_after_write -->
+anywhere in it is refused at the write. The view read before the write, written through itself, or made again after <!-- test: view_local_made_by_call_ok -->
+it builds, and so does a write that frees nothing: data that owns nothing, or std's mint of another view.
 A place that cannot move is not refused (`put(p: ref this.n, v: this.bump())`, `this.items.add(item: this.grow())`), <!-- test: arg_place_later_write_ok -->
 nor is an element written in place beside one (`a[0].add(by: a[1].bump())`: `a[1]` may be `a[0]`, which stays where
 it is), a `?:` over values, which is copied where it is written, or a later argument that only reads. A view of an <!-- test: inline_array_view_later_write -->

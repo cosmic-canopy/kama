@@ -4136,6 +4136,11 @@ may cover: what each `Optional::Some(value: …)` (or variant) built into the lo
 for every view stored into it (`viewLocalHost`), and for unnameable storage when a store into the value is not a
 variant built from a view the compiler names (a call's result, a parameter); a window over its element then freezes
 that, judged inexactly. `k07` and `k08` become xfail cases; the same through a by-value `View` local stays legal.
+
+The same gap over-refuses since `0.9.1328`: a local `Optional<View<…>> o = Optional::Some(value: rv)` over a window's
+alias stands inside `rv`'s roots, not at them, since the variant names no exact place, so a writable view of `rv`'s
+elements handed to a call ends `o`, and a later `match (o)` is refused, where it views `rv`'s own slots, which an element
+replaced in place leaves put. The fix above, `o` standing for what each variant stored into it was made from, lifts it.
 **Size:** M.
 
 <a id="s2-contract-local-loop-store"></a>
@@ -4182,63 +4187,6 @@ materialized for the call. **Fix:** a case without payload of any enum is a cons
 (`static const`), so `useC(c: E::B)`, `t = E::B` and `Ctr u = E::B` build as they do for an enum without payloads, with
 `e21`, `e24`–`e27` as an `_ok` fixture. A case with a payload stays a value: as an argument it is materialized for the
 call, and into a contract local it is refused as any temporary is. **Size:** S.
-
-<a id="s2-call-view-local-window"></a>
-
-### A view a call makes from a view is held by nothing (KR-704)
-
-Found by the second review of this batch (2026-12-22, probe `r56`, and `q3` with a `slice` receiver). It predates the
-batch: `0.9.1314` reads the freed row the same way.
-
-```kama fragment
-borrow a.viewMut() as av {
-    ConstView<int32> v = row0(rows: av);   // row0 hands back rows[0].view()
-    av[0] = mk();                          // frees the row v views
-    r = v[2];                              // ASan: heap-use-after-free
-}
-```
-
-A window holds its host's own buffer still, and a view local is legal inside it because what the local views is that
-buffer: `View<…> t = av` builds, and `ConstView<int32> v = av[0].view()` is refused as a view of storage that nothing
-bounds, since `a[0]`'s row is a buffer of its own. A view a call made over `av` roots at `av` (*Views compose*), so it
-passes that test, though it may view any row of `a`, which an element of `a` written in place frees. Since `0.9.1321`
-such a local stands somewhere strictly inside `a` (AliasSubject `inside`), which tells the rules that read it where it
-is, but nothing holds what it views while it lives.
-
-The parts of a split of such a view have the same hole (the third review, probe `d06`): inside the window,
-`match (row0m(rows: av).splitAt(index: 1)) { case Halves(before: l, after: x): { av[0] = mk(); r = x[2]; } }` reads
-the freed row. Outside a window the arm holds what its parts are in (`split_of_call_view`), but inside one the
-subject is bounded by the window, so the arm makes no hold of its own.
-
-**Fix (recommended):** while a view local made by a call is live, it holds what it covers as a window over a call-rooted
-payload does (*a window over it refuses any write inside them, an element written in place too*): a write through the
-alias or the host that can move a buffer inside the local's roots is refused until the local's last use, and a write
-through the local itself stays legal (`alias_write_in_place_ok`'s `callViewElement` writes `s[0]` and reads it back).
-A split's parts over such a view hold the same way for the arm, a write through a part staying legal (`callViewParts`).
-Refusing the local outright, as the direct spelling is, would also refuse that fixture's loop and element forms, which
-are sound. `r56`, `q3` and `d06` become xfail cases.
-
-The fourth review of this batch (2026-12-22, probes `o_03`–`o_05`, `o_08`–`o_10`, `o_16`, `c2_49`) found the hole is
-not the window's: a view a call makes from any view is held by nothing. Over a plain view parameter, with no window at
-all:
-
-```kama fragment
-fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
-fn int32 f(View<DynamicArray<int32>> p) {
-    View<int32> q = firstOf(v: p);   // accepted: every view handed to the call was bounded
-    p[0] = mk();                     // frees the row q views
-    return q[2];                     // ASan: heap-use-after-free
-}
-```
-
-`p[0].viewMut()` spelled there is refused as a view nothing bounds; through the call it passes, since the rule that
-bounds a call's view asks only that each view handed to it was bounded. A `Shared` element's view made the same way
-(`firstItems(v: v)` beside `v[1].reset()`) is the same hole. A view local of this kind freezes nothing, so a read after
-the write meets no hold but an enclosing one, and in this batch an enclosing hold over a call-made view or a loop over a
-view local stands in for it only where the elements own storage (KR-708).
-
-The fix above covers this whole family: while a view a call made from a view is live, as a local, a split's part or a
-loop's operand, it holds what it covers, inside the call's roots, until its last use. **Size:** S–M.
 
 <a id="s2-disjoint-shared-handles"></a>
 
@@ -4345,7 +4293,7 @@ borrow xs.viewMut() as w {
 ```
 
 Since `0.9.1321` a view local a call made stands somewhere strictly inside the call's roots (AliasSubject `inside`),
-because the signature does not say where the view is: `row0(rows: av)` views a row, not `xs`'s own buffer (KR-704). So
+because the signature does not say where the view is: `row0(rows: av)` views a row, not `xs`'s own buffer. So
 a write that overlaps the local is judged as if it may move what the local reads, an element written in place too. Here
 it cannot: `xs[0]` replaced in place leaves the slots of `xs` put, and a `View<DynamicArray<int32>>` over `xs`'s roots
 can only be a view of those slots, since no other storage `xs` reaches holds a `DynamicArray<int32>`.
@@ -4367,12 +4315,13 @@ elements it covers as well as their buffer, and a `match` arm over a split of a 
 storage against writes through the parts too, so with elements that own storage `xs[0] = mk()` inside
 `foreach (ref … row in t)` over `t = w` or over a part `l`, and `x[0] = mk(); l[0] = mk()` in
 `match (rowsOf(rows: a.viewMut()).splitAt(index: 1))`, are refused; `0.9.1314` built and ran each. Letting those
-through re-admitted 21 crashes: a view a call made from the loop's element or a part (KR-704), and a window over a split
-of a binding's mint (held since `0.9.1327`), read what the write freed. Over elements that own nothing the loop holds the buffer alone
+through re-admitted 21 crashes: a view a call made from the loop's element or a part (ended by such a write since
+`0.9.1328`), and a window over a split of a binding's mint (held since `0.9.1327`), read what the write freed. Over
+elements that own nothing the loop holds the buffer alone
 and a write through a part passes (`window_through_alias_ok`, `alias_write_in_place_ok`), since such a write frees
-nothing. Once KR-704 holds what those views read, as the arm's window over a binding's mint does since `0.9.1327`, both
-widen to every element: the probes `t1`, `t4`, `d12`, `v11` and `z_fesp_*_rhost` become positive cases. **Size:** S,
-after KR-704.
+nothing. Both holds now widen to every element, since a view a call made is ended by a write that may free what it views
+(`0.9.1328`) and the arm's window over a binding's mint holds what the binding stands for (`0.9.1327`): the probes `t1`,
+`t4`, `d12`, `v11` and `z_fesp_*_rhost` become positive cases. **Size:** S.
 
 <a id="s2-contract-value-index"></a>
 
