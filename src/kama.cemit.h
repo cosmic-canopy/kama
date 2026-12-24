@@ -3883,6 +3883,17 @@ private:
     bool indexValueC(SharedExpression ix, const std::string& dst, int line, std::string& c);   // an index's C (KR-674)
     bool intFits(const std::string& dst, const std::string& src) const;   // every `src` value is a `dst` one, here
     MethodInfo* pickIndexOp(ElementAccessNode* ea, bool written);    // the one `ea` calls (KR-579)
+    // One outermost query of a place's constness (chainThroughConstPlace, pickIndexOp) answers each node of it once:
+    // they ask each other down a chain of `[]`s, and a chain `n.kids[0].kids[0]…` grew tenfold a level. Nothing a query
+    // reads changes while it runs, and the answers go when the outermost one returns.
+    struct ConstQuery {
+        CEmitter& e;
+        explicit ConstQuery(CEmitter& e) : e(e) { ++e._constQueryDepth; }
+        ~ConstQuery() { if (!--e._constQueryDepth) { e._pickMemo.clear(); e._constPlaceMemo.clear(); } }
+    };
+    int _constQueryDepth = 0;
+    std::map<std::pair<const ElementAccessNode*, bool>, MethodInfo*> _pickMemo;
+    std::map<const ASTNode*, bool> _constPlaceMemo;
     bool elementHoldsWritableHandle(ElementAccessNode* ea);          // ...the writable one on a writable receiver
     bool holdsTypedMutRawPtr(const std::string& ct, std::set<std::string>& seen);   // ...as R3 reads one
     std::map<std::string, bool> _elemHoldsHandle;                     // its answer, per element type
@@ -4427,6 +4438,7 @@ private:
     bool        isTypedMutRawCType(const std::string& ct); // a writable `T*` with a nameable pointee, not the opaque `void*` (R3)
     bool        chainThroughConstRawPtr(SharedExpression e);   // some `[i]` step of the place derefs a const raw pointer
     bool        chainThroughConstPlace(SharedExpression e);    // some step of the place is a `const ref T` call / `operator[]` / a `?:`
+    bool        chainThroughConstPlaceWalk(SharedExpression e);
     bool        ternaryIsPlace(TernaryExpressionNode* t);           // borrowed, and an arm is a place: one of two places
     bool        callIsFreshValue(SharedExpression e);               // a by-value call, read through nothing `const`
     TernaryExpressionNode* ternaryPlaceIn(SharedExpression e);   // KR-585: the borrowed `?:` a place goes through, or null

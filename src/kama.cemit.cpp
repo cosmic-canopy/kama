@@ -28065,14 +28065,24 @@ MethodInfo* CEmitter::userIndexOp(const std::string& cls)
 // off the place use while scanning (forEachPlaceUse), which the same contexts set.
 MethodInfo* CEmitter::pickIndexOp(ElementAccessNode* ea, bool written)
 {
-    SharedExpression recv = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
-    if (!recv) return nullptr;
-    const std::string cls = receiverClass(recv);
-    MethodInfo* w = indexOpOf(cls, false);
-    MethodInfo* c = indexOpOf(cls, true);
-    if (!w || !c) return w ? w : c;
-    if (isConstReceiver(recv)) return c;
-    return written || elementHoldsWritableHandle(ea) ? w : c;
+    // Asked once a query (ConstQuery): a pick asks whether its receiver is read-only, which asks the pick of every `[]`
+    // under it.
+    const std::pair<const ElementAccessNode*, bool> key(ea, written);
+    if (_constQueryDepth) { auto m = _pickMemo.find(key); if (m != _pickMemo.end()) return m->second; }
+    const ConstQuery query(*this);
+    auto pick = [&]() -> MethodInfo* {
+        SharedExpression recv = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+        if (!recv) return nullptr;
+        const std::string cls = receiverClass(recv);
+        MethodInfo* w = indexOpOf(cls, false);
+        MethodInfo* c = indexOpOf(cls, true);
+        if (!w || !c) return w ? w : c;
+        if (isConstReceiver(recv)) return c;
+        return written || elementHoldsWritableHandle(ea) ? w : c;
+    };
+    MethodInfo* r = pick();
+    _pickMemo[key] = r;
+    return r;
 }
 
 // An element holding a handle that can write what it holds is reached through the writable `operator[]` on a writable
@@ -47095,6 +47105,16 @@ bool CEmitter::invocationIsConstPlace(InvocationNode* iv)
 bool CEmitter::chainThroughConstPlace(SharedExpression e)
 {
     if (!e) return false;
+    // Asked once a query (ConstQuery): the place's every `[]` asks it again of its receiver, through the pick.
+    if (_constQueryDepth) { auto m = _constPlaceMemo.find(e.get()); if (m != _constPlaceMemo.end()) return m->second; }
+    const ConstQuery query(*this);
+    const bool r = chainThroughConstPlaceWalk(e);
+    _constPlaceMemo[e.get()] = r;
+    return r;
+}
+
+bool CEmitter::chainThroughConstPlaceWalk(SharedExpression e)
+{
     ASTNode* n = e.get();
     if (chainLinkIsFreshValue(n)) return false;
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return ternaryIsPlace(t);
