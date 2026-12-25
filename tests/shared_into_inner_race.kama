@@ -10,7 +10,7 @@ type immutable value Leaf {
     public ctor make(int32 x) { this.x = x; }
 }
 
-fn void race(Shared<Leaf> s, int32 want, ref Atomic<int32> somes) {
+fn void race(Shared<Leaf> s, int32 want, const ref Atomic<int32> somes) {
     match (give s.intoInner()) {
         case Some(value: l): { if (l.x == want) { somes.fetchAdd(delta: 1i32); } }
         case None: { }

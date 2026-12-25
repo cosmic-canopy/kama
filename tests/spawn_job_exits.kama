@@ -15,7 +15,7 @@ fn int32 early(int32 k) {
     return a.n + b.n - 3;                             // 0
 }
 
-fn void run(int32 rounds, ref Atomic<int32> sum) {
+fn void run(int32 rounds, const ref Atomic<int32> sum) {
     int32 total = 0;
     for (int32 r = 0; r < rounds; r = r + 1) {
         if (early(k: r) == (r % 2 == 0 ? r : 0)) { total = total + 1; }

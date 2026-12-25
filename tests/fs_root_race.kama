@@ -10,7 +10,7 @@ import { std::fs::Root, std::fs::File, std::fs::OpenMode, std::fs::symlink, std:
          std::fs::createDirAll, std::fs::removeDirAll, std::fs::exists, std::io::IoError, std::concurrent::Isolate,
          std::concurrent::Atomic };
 
-fn void flip(string dir, ref Atomic<int32> done) {
+fn void flip(string dir, const ref Atomic<int32> done) {
     string swap = dir + "/root/swap";
     string held = dir + "/root/held";
     int32 i = 0;
@@ -32,7 +32,7 @@ fn int32 readThrough(const ref Root root) {
     };
 }
 
-fn void watch(string dir, ref Atomic<int32> done, ref Atomic<int32> leaked, ref Atomic<int32> reads) {
+fn void watch(string dir, const ref Atomic<int32> done, const ref Atomic<int32> leaked, const ref Atomic<int32> reads) {
     match (Root.open(path: dir + "/root")) {
         case Ok(value: root): {
             while (done.load() == 0) {

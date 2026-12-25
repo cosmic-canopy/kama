@@ -1261,7 +1261,7 @@ local_scope_shadow_match_cond_move	local_scope_shadow_match_cond_move.kama:17:4
 local_scope_sibling_slot_cond_move	local_scope_sibling_slot_cond_move.kama:21:0
 lock_group_place_before_locks	lock_group_place_before_locks.kama:12:0
 lock_group_sibling_receiver	lock_group_sibling_receiver.kama:12:4
-lock_guard_from_operator	lock_guard_from_operator.kama:10:0 lock_guard_from_operator.kama:10:51
+lock_guard_from_operator	lock_guard_from_operator.kama:11:0
 lock_mint_call_in_place	lock_mint_call_in_place.kama:9:61
 lock_mint_generic_instance	lock_mint_generic_instance.kama:14:61
 lock_mint_index_operator	lock_mint_index_operator.kama:15:49 lock_mint_index_operator.kama:26:49
@@ -1572,6 +1572,7 @@ onpanic_recover_case_other	onpanic_recover_case_other.kama:5:0
 onpanic_recover_case_payload	onpanic_recover_case_payload.kama:4:0
 onpanic_recover_place	onpanic_recover_place.kama:4:0
 onpanic_recover_range	onpanic_recover_range.kama:4:0
+onpanic_ref_atomic	onpanic_ref_atomic.kama:7:0
 onpanic_ref_param	onpanic_ref_param.kama:7:0
 onpanic_scope_join	onpanic_scope_join.kama:7:0
 onpanic_shared_input	onpanic_shared_input.kama:18:0 onpanic_shared_input.kama:18:44
@@ -1674,6 +1675,8 @@ packager_input_unknown	-
 packed_takes_no_arguments	packed_takes_no_arguments.kama:3:0
 panic_handler_hosted	panic_handler_hosted.kama:3:14
 panic_handler_old_signature	panic_handler_old_signature.kama:5:27
+parallel_for_atomic_replaced	parallel_for_atomic_replaced.kama:11:4
+parallel_spawn_atomic_replaced	parallel_spawn_atomic_replaced.kama:12:8
 parallel_spawn_body_use	parallel_spawn_body_use.kama:10:0 parallel_spawn_body_use.kama:9:0
 parallel_spawn_capture_handle	parallel_spawn_capture_handle.kama:11:8
 parallel_spawn_capture_spawn	parallel_spawn_capture_spawn.kama:11:8
@@ -1967,6 +1970,7 @@ reserved_type_name	reserved_type_name.kama:3:11
 reserved_word_as_name	reserved_word_as_name.kama:17:10
 result_given_element	result_given_element.kama:3:33 result_given_element.kama:4:34 result_given_element.kama:6:4
 same_object_owned	same_object_owned.kama:11:0
+scope_atomic_replaced	scope_atomic_replaced.kama:10:40
 scope_borrow_element	scope_borrow_element.kama:20:0 scope_borrow_element.kama:20:8
 scope_borrow_escape	scope_borrow_escape.kama:27:12
 scope_borrow_nested_prefix	scope_borrow_nested_prefix.kama:26:8

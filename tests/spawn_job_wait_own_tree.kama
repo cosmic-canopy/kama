@@ -19,7 +19,7 @@ fn void inner() {
     InlineArray<uint32>#(2) xs = [1ui32, 2ui32];
     parallel_for (ref uint32 e in xs, chunks: 2) { spin(e: ref e); }
 }
-fn void reads(ref DynamicArray<UnixStream> ends, ref Atomic<int32> got) {
+fn void reads(ref DynamicArray<UnixStream> ends, const ref Atomic<int32> got) {
     parallel_for (View<UnixStream> part in ends, chunks: 2) {
         parallel_for (ref UnixStream s in part, chunks: 2) {
             InlineArray<uint8>#(1) b = [0ui8];

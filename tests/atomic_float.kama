@@ -4,7 +4,7 @@
 // is `fetchAdd`/`fetchSub` (tests/xfail/atomic_float_fetch_add): no hardware has a lock-free float add,
 // and the shim would add the raw bit patterns. The idiom is a `compareExchange` loop, shown here.
 import { std::concurrent::Atomic };
-fn void addTo(ref Atomic<float64> cell, float64 delta) {
+fn void addTo(const ref Atomic<float64> cell, float64 delta) {
     float64 seen = cell.load();
     while (!cell.compareExchange(expected: ref seen, desired: seen + delta)) { }
 }

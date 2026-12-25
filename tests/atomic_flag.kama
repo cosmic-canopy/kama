@@ -3,7 +3,7 @@
 // Covers the non-arithmetic ops (store, load, swap) that also apply to an `UnsafePtr` cell. 1 + 1 + 5 = 7.
 import { std::concurrent::Atomic };
 
-fn void setter(ref Atomic<int32> f) { f.store(value: 1i32); }
+fn void setter(const ref Atomic<int32> f) { f.store(value: 1i32); }
 
 fn uint8 main() {
     Atomic<int32> flag = Atomic.make(value: 0i32);

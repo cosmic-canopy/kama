@@ -4,7 +4,7 @@
 // no lost updates, TSan-clean). Then main exercises the store/swap/CAS explicit variants single-threaded.
 import { std::concurrent::Atomic, std::concurrent::MemoryOrder };
 
-fn void bumpRelaxed(ref Atomic<int32> c) {
+fn void bumpRelaxed(const ref Atomic<int32> c) {
     int32 i = 0;
     while (i < 25) { c.fetchAddExplicit(delta: 1i32, order: MemoryOrder::Relaxed); i = i + 1; }
 }

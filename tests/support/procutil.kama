@@ -63,7 +63,7 @@ unsafe fn int32 parseIntArg(string s) {
 }
 
 // `lines`: each isolate takes the next letter from the shared counter and prints its line 2000 times.
-unsafe fn void printLines(ref Atomic<int32> next) {
+unsafe fn void printLines(const ref Atomic<int32> next) {
     string letter = next.fetchAdd(delta: 1i32) == 0 ? "a" : "b";
     string line = "";
     int32 k = 0;

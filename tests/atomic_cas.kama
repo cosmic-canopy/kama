@@ -4,7 +4,7 @@
 // (no lost updates) — TSan-clean. Exercises the CAS write-back contract under real contention.
 import { std::concurrent::Atomic };
 
-fn void casInc(ref Atomic<int32> c) {
+fn void casInc(const ref Atomic<int32> c) {
     int32 n = 0;
     while (n < 50) {
         int32 cur = c.load();

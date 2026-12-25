@@ -25,7 +25,7 @@ fn int64 parseInt(const ref string s) {
     return v;
 }
 
-fn void ponger(ref Atomic<uint32> ping, ref Atomic<uint32> pong, uint32 rounds, bool slow) {
+fn void ponger(const ref Atomic<uint32> ping, const ref Atomic<uint32> pong, uint32 rounds, bool slow) {
     uint32 i = 0;
     while (i < rounds) {
         _ = ping.wait(whileEquals: i);

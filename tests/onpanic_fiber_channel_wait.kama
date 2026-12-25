@@ -19,8 +19,8 @@ fn void sendsBy(Sender<Sender<int32>> tx, Sender<int32> item, Sender<int32> rep)
     _ = tx.sendTimeout(item: give item, timeout: ms(n: 5000i64));
     _ = rep.send(item: 9);
 }
-fn void waits(ref Atomic<uint32> c, Sender<int32> rep) { _ = c.wait(whileEquals: 0); _ = rep.send(item: 9); }
-fn void waitsBy(ref Atomic<uint32> c, Sender<int32> rep) {
+fn void waits(const ref Atomic<uint32> c, Sender<int32> rep) { _ = c.wait(whileEquals: 0); _ = rep.send(item: 9); }
+fn void waitsBy(const ref Atomic<uint32> c, Sender<int32> rep) {
     _ = c.waitUntil(whileEquals: 0, deadline: monotonicNow() + ms(n: 5000i64));
     _ = rep.send(item: 9);
 }
@@ -96,7 +96,7 @@ fn void handsOnItem(Sender<int32> got, Sender<int32> a, int32 z) {
 }
 
 // 4. The same for an `Atomic`: `notifyOne` wakes the fiber, queued first, and it wakes the thread.
-fn void seeChange(ref Atomic<uint32> c, Sender<int32> got) {
+fn void seeChange(const ref Atomic<uint32> c, Sender<int32> got) {
     match (c.waitUntil(whileEquals: 0, deadline: monotonicNow() + ms(n: 5000i64))) {
         case Ok(value: v): { _ = got.send(item: cast<int32>(v)); }
         case Err(error: e): { _ = got.send(item: -1); }

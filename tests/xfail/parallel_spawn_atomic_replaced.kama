@@ -1,0 +1,15 @@
+// The `scope` body replaces an `Atomic` that `parallel_spawn`'s workers are using (KR-730). Through 0.9.1338 an
+// `Atomic` capture was not frozen for the workers' extent, so the body's plain store of the whole cell raced their
+// atomic adds. It is frozen as any capture is: the body may use its `const fn`s beside the workers, and not replace it.
+import { std::concurrent::Atomic, std::collections::DynamicArray };
+fn uint8 main() {
+    Atomic<int32> counter = Atomic.make(value: 0);
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1); xs.add(item: 2);
+    scope {
+        parallel_spawn (ref int32 w in xs) { counter.fetchAdd(delta: w); }
+        counter.fetchAdd(delta: 10);
+        counter = Atomic.make(value: 7);
+    }
+    return cast<uint8>(counter.load() & 1);
+}

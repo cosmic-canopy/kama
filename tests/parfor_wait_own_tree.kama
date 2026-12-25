@@ -31,7 +31,7 @@ unsafe fn void writer(DynamicArray<UnixStream> ends) {
     }
 }
 
-unsafe fn void reader(DynamicArray<UnixStream> ends, ref Atomic<int32> got) {
+unsafe fn void reader(DynamicArray<UnixStream> ends, const ref Atomic<int32> got) {
     for (int32 r = 0; r < ROUNDS; r = r + 1) {
         parallel_for (View<UnixStream> part in ends, chunks: 2) {
             parallel_for (ref UnixStream s in part, chunks: 2) {

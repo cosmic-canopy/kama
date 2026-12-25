@@ -1,7 +1,7 @@
 // What a region may take in (KR-502 D11e, D11f), each recovered with the caller's state whole: a `const ref` value that
 // holds no writable handle; a `Shared` over a deeply `immutable` object, which nothing can write; a `Shared` the region
 // makes itself, which nobody outside holds; a contract value whose contract requires `Sendable` of every implementor; a
-// `ref` to an `Atomic`, whole at every instant (D11a); a `const fn` region, which reads its receiver, and a `give fn`
+// `const ref` to an `Atomic`, whose every operation is a `const fn`, whole at every instant (D11a); a `const fn` region, which reads its receiver, and a `give fn`
 // one, which owns it. A destructor the region reaches may write a module `static`: it runs with recovery off (D10), so
 // no recovery stops it part-way.
 import { std::concurrent::Atomic, std::memory::Shared };
@@ -35,7 +35,7 @@ fn int32 build(int32 d) { Ticket t = Ticket.make(id: 1); Shared<Node> n = new No
 @onPanic(recover: -1)
 fn int32 sample(const ref Gauge g, int32 d) { return g.read() / d; }
 @onPanic(recover: -1)
-fn int32 count(ref Atomic<int32> a, int32 d) { a.fetchAdd(delta: 1i32); return 10 / d; }
+fn int32 count(const ref Atomic<int32> a, int32 d) { a.fetchAdd(delta: 1i32); return 10 / d; }
 
 fn uint8 main() {
     Pt p = Pt.make(x: 3, y: 5);

@@ -10,7 +10,7 @@ fn int64 sizeOf(string path) {
     return match (readFile(path: path)) { case Ok(value: b): cast<int64>(b.length()); case Err(error: e): -1i64; };
 }
 fn void bump(ref int32 n) { n = n + 1; }
-fn void work(int32 x, Scale f, Locked<int32> total, ref Atomic<int32> seen) {
+fn void work(int32 x, Scale f, Locked<int32> total, const ref Atomic<int32> seen) {
     sleep(d: Duration.fromMillis(ms: 1));
     int64 n = sizeOf(path: "/nonexistent/kama-spawn-job-reach");         // -1
     Channel<int32> c = Channel.bounded(capacity: 1);

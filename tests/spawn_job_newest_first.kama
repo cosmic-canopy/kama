@@ -3,12 +3,12 @@
 // worker held, and the program hung. The caller reaches the brace once the worker has started, so it is the worker's. Returns 42.
 import { std::concurrent::setJobThreads, std::concurrent::Atomic };
 
-fn void oldest(ref Atomic<int32> started, ref Atomic<int32> go, ref int32 done) {
+fn void oldest(const ref Atomic<int32> started, const ref Atomic<int32> go, ref int32 done) {
     _ = started.fetchAdd(delta: 1);
     while (go.load() == 0) { }
     done = done + 1;
 }
-fn void newest(ref Atomic<int32> go, ref int32 done) { go.store(value: 1); done = done + 1; }
+fn void newest(const ref Atomic<int32> go, ref int32 done) { go.store(value: 1); done = done + 1; }
 
 fn uint8 main() {
     match (setJobThreads(count: 2)) { case Ok(value: u): { } case Err(error: e): { return 1; } };

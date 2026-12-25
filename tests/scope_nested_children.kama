@@ -6,8 +6,8 @@ import { std::concurrent::Isolate, std::concurrent::Atomic, std::concurrent::Loc
 type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
 type value Pair implements Sendable { public Cell x; public Cell y; public ctor make() { this.x = Cell.make(n: 0); this.y = Cell.make(n: 0); } }
 fn void bump(ref Cell c) { c.n = c.n + 1; }
-fn void look(const ref Cell c, ref Atomic<int32> sum) { sum.fetchAdd(delta: c.n); }
-fn void num(int32 n, ref Atomic<int32> sum) { sum.fetchAdd(delta: n); }
+fn void look(const ref Cell c, const ref Atomic<int32> sum) { sum.fetchAdd(delta: c.n); }
+fn void num(int32 n, const ref Atomic<int32> sum) { sum.fetchAdd(delta: n); }
 fn void lockAdd(const ref Locked<int32> m, int32 by) { Locked<int32> t = copy m; borrow t.lock().value() as v { v = v + by; } }
 
 fn uint8 main() {

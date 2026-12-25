@@ -87,7 +87,7 @@ fn void drive(ref DynamicArray<uint32> xs, ref DynamicArray<int64> t, Loop l) {
 }
 
 // The caller of the BENCH_BLOCKERS shape, beside it: each of `held`'s elements is a chunk that sleeps `ms` in the OS.
-fn void block(const ref DynamicArray<uint32> held, ref Atomic<bool> done, int64 ms, bool stack) {
+fn void block(const ref DynamicArray<uint32> held, const ref Atomic<bool> done, int64 ms, bool stack) {
     int32 k = cast<int32>(held.length());
     while (!done.load()) {
         if (stack) {

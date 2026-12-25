@@ -522,17 +522,17 @@ type resource BTreeNode<K: Comparable<K>, V, A: Allocator = GlobalAllocator> imp
         return this.kidsConst()[i].contains(key: key);         // descend the rightmost child
     }
 
-    public fn Optional<V> get(const ref K key) when [V: Copyable<V>] {
+    public const fn Optional<V> get(const ref K key) when [V: Copyable<V>] {
         isize i = 0; isize n = this.keys.length();
         while (i < n) {
             Ordering o = this.cmpKeys(a: this.keys[i], b: key);
             int32 d = match (o) { case Equal: 0; case Greater: 1; case Less: 2; };
             if (d == 0) { return Optional::Some(value: copy this.vals[i]); }
-            if (d == 1) { if (this.isLeaf()) { return Optional::None; } return this.kids()[i].get(key: key); }
+            if (d == 1) { if (this.isLeaf()) { return Optional::None; } return this.kidsConst()[i].get(key: key); }
             i = i + 1;
         }
         if (this.isLeaf()) { return Optional::None; }
-        return this.kids()[i].get(key: key);
+        return this.kidsConst()[i].get(key: key);
     }
 
     // Borrow the stored value for `key` IN PLACE (any V — no Copyable bound), the read/mutate accessor that
@@ -1014,7 +1014,7 @@ type resource SortedMap<K: Comparable<K>, V, A: Allocator = GlobalAllocator>
     public const fn isize length() { return this.len; }
     public const fn bool isEmpty() { return this.len == 0; }
     public const fn bool contains(const ref K key) { return this.root.contains(key: key); }
-    public fn Optional<V> get(const ref K key) when [V: Copyable<V>] { return this.root.get(key: key); }
+    public const fn Optional<V> get(const ref K key) when [V: Copyable<V>] { return this.root.get(key: key); }
     @trackCaller
     public const fn const ref V getRef(const ref K key) { return this.root.getRef(key: key); }   // read-only place
     public fn ref V getRefMut(const ref K key) { return this.root.getRefMut(key: key); }        // the writable twin

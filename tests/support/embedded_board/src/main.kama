@@ -16,7 +16,7 @@ type resource ReadClock implements MonotonicClock {
     public fn uint32 count() { return this.reads.load(); }
 }
 
-fn void step(ref int32 n, ref Atomic<int32> next) { n = next.fetchAdd(delta: 1); }
+fn void step(ref int32 n, const ref Atomic<int32> next) { n = next.fetchAdd(delta: 1); }
 
 fn uint8 main() {
     Instant start = monotonicNow();

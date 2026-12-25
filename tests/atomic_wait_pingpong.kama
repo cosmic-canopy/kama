@@ -3,7 +3,7 @@
 // stale count — hangs this fixture rather than fail it, which the harness reports as a timeout.
 import { std::concurrent::Atomic };
 
-fn void ponger(ref Atomic<uint32> ping, ref Atomic<uint32> pong, uint32 rounds) {
+fn void ponger(const ref Atomic<uint32> ping, const ref Atomic<uint32> pong, uint32 rounds) {
     uint32 i = 0;
     while (i < rounds) {
         uint32 seen = ping.wait(whileEquals: i);

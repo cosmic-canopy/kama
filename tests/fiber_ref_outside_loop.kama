@@ -13,7 +13,7 @@ type resource Tally {
 }
 
 fn void addStep(const ref Config c) { if (c.step != 3) { panic(msg: "the config changed under its readers"); } }
-fn void bump(ref Atomic<int32> hits) { hits.fetchAdd(delta: 1); }
+fn void bump(const ref Atomic<int32> hits) { hits.fetchAdd(delta: 1); }
 fn void fill(ref Tally t) { t.add(by: 40); }
 
 fn uint8 main() {

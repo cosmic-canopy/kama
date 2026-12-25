@@ -42,7 +42,7 @@ fn DynamicArray<uint8> archive() {
     };
 }
 
-fn void flip(string dir, ref Atomic<int32> done) {
+fn void flip(string dir, const ref Atomic<int32> done) {
     string d = dir + "/dest/d";
     string held = dir + "/dest/held";
     while (done.load() == 0) {
@@ -56,7 +56,7 @@ fn void flip(string dir, ref Atomic<int32> done) {
 // Extracts into a fresh `dest` until two thousand rounds have run or one has written outside; `reached` counts the
 // rounds that got past the destination's check. A round mostly ends early, at a swap (`UnderALink`, or `d` made again
 // while it was away), so the race is many short rounds.
-fn void extract(string dir, ref Atomic<int32> done, ref Atomic<int32> reached) {
+fn void extract(string dir, const ref Atomic<int32> done, const ref Atomic<int32> reached) {
     DynamicArray<uint8> tar = archive();
     string dest = dir + "/dest";
     for (int32 round = 0; round < 2000 && empty(path: dir + "/outside"); round = round + 1) {

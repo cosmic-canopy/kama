@@ -2,7 +2,7 @@
 // so one binary runs serial or parallel. Each job records when it ran, and the caller checks between the lines. Returns 42.
 import { std::concurrent::setJobThreads, std::concurrent::Atomic };
 
-fn void step(ref Atomic<int32> clock, ref int32 at) { at = clock.fetchAdd(delta: 1); }
+fn void step(const ref Atomic<int32> clock, ref int32 at) { at = clock.fetchAdd(delta: 1); }
 
 fn uint8 main() {
     match (setJobThreads(count: 1)) { case Ok(value: u): { } case Err(error: e): { return 1; } };

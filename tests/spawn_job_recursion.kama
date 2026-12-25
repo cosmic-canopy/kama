@@ -12,7 +12,7 @@ fn void fib(int32 n, ref int32 to) {
     }
     to = a + b;
 }
-fn void mixed(int32 n, ref Atomic<int32> sum) {
+fn void mixed(int32 n, const ref Atomic<int32> sum) {
     if (n == 0) { _ = sum.fetchAdd(delta: 1); return; }
     DynamicArray<int32> xs = DynamicArray.empty();
     xs.add(item: 1); xs.add(item: 2); xs.add(item: 3);

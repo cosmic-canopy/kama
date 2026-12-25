@@ -14,7 +14,7 @@ fn void integrate(ref Cell p, const ref Cell v, int32 dt) { p.n = p.n + v.n * dt
 fn void steer(ref Cell a, const ref Cell v) { a.n = v.n + 1; }                        // 4
 fn void mix(ref Cell e) { e.n = 5; }                                                  // one place: no record
 fn void idle() { }                                                                    // nothing: no record
-fn void owned(DynamicArray<int32> xs, ref Atomic<int32> sum) { foreach (int32 x in xs) { sum.fetchAdd(delta: x); } }
+fn void owned(DynamicArray<int32> xs, const ref Atomic<int32> sum) { foreach (int32 x in xs) { sum.fetchAdd(delta: x); } }
 fn void put<T: Sendable + Copyable<T>>(ref T to, T from) { to = from; }
 fn void inner(ref Cell a, ref Cell b) {
     scope {                                                                           // a job's own scope: on its worker's deque

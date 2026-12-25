@@ -10,7 +10,7 @@ type resource Ledger {
     public const fn int32 value() { return this.total; }
 }
 
-fn void bumpBy(ref Atomic<int32> into) { into.fetchAdd(delta: 1); }
+fn void bumpBy(const ref Atomic<int32> into) { into.fetchAdd(delta: 1); }
 fn void consume(Ledger l) { if (l.value() != 9) { panic(msg: "the ledger arrived changed"); } }
 fn void measure(string s) { if (s.length() != 5) { panic(msg: "the copied string arrived changed"); } }
 fn void tick(int32 n) { if (n != 7) { panic(msg: "the literal arrived changed"); } }

@@ -4,7 +4,7 @@
 // element it wrote, after the others have grown, so a shared record shows as a mismatch. Run on the TSan leg too.
 import { std::concurrent::Isolate, std::concurrent::Atomic, std::collections::Arena, std::collections::DynamicArray,
          std::collections::BumpAllocator };
-fn void churn(int32 id, ref Atomic<int32> bad) {
+fn void churn(int32 id, const ref Atomic<int32> bad) {
     int32 round = 0;
     while (round < 2000) {
         Arena zone = Arena.make(capacity: 2048);

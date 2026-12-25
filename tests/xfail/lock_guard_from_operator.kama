@@ -1,7 +1,8 @@
 // An operator is never a mint, so it returns no view that closes its window (KR-124). Through 0.9.1216 operators were
 // not held to the rule: `(~w).value().n` took the lock outside any `borrow`, nothing dropped the guard, and the lock
 // stayed taken, so a worker that needed it hung and a later `borrow` on this thread trapped.
-// Since 0.9.1283 `this.inner.lock()` is refused here too: an operator reads `this` as `const` (KR-579).
+// From 0.9.1283 to 0.9.1338 `this.inner.lock()` was refused here too, an operator reading `this` as `const` (KR-579);
+// since 0.9.1340 `lock()` is a `const fn` (KR-726), and the refusal is the return's alone.
 import { std::concurrent::Locked, std::concurrent::LockGuard };
 type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
 type resource Wrap {

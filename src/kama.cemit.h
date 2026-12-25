@@ -5629,7 +5629,7 @@ private:
     // A child's hold on a place, once it is known to outlive the scope: the loop rule, the moved check, the scope's
     // disjointness and the record the body is held to. A `ref` argument and a view argument share it (bundleBorrow).
     bool childView(IsolateNode* iso, ArgumentNode* argNode, const ParamSig& p, const std::string& fname);
-    bool childHold(IsolateNode* iso, const std::vector<std::string>& place, bool reads, bool atomic,
+    bool childHold(IsolateNode* iso, const std::vector<std::string>& place, bool reads,
                    SharedExpression readerArg, const std::string& how);
     // The innermost enclosing `borrow` whose frozen host overlaps `p`, or null. Walks `_scopes` back to
     // front, exactly as `markMoved` does for its own scope-shaped question.

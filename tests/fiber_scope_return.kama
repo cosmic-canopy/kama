@@ -2,9 +2,9 @@
 // spawns them, both run the closing brace's wait first, so no fiber outlives the place it borrows.
 import { std::concurrent::Fiber, std::concurrent::Atomic };
 
-fn void bump(ref Atomic<int32> n) { n.fetchAdd(delta: 1); }
+fn void bump(const ref Atomic<int32> n) { n.fetchAdd(delta: 1); }
 
-fn int32 early(ref Atomic<int32> n) {
+fn int32 early(const ref Atomic<int32> n) {
     scope {
         for (int32 i = 0; i < 10; i = i + 1) {
             if (i == 6) { return 7; }   // six fibers started; the return waits for them

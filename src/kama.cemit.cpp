@@ -8804,10 +8804,10 @@ void CEmitter::checkRegionInputs(const std::string& display, SharedParameterList
         const std::string nm = *p->identifier->value;
         const std::string ct = cType(p->type);
         const bool byRef = p->modifier && p->modifier->value && *p->modifier->value == "ref";
-        // An `Atomic` is whole at every instant (D11a, as Rust makes atomics unwind safe), and a synchronized handle's
-        // every write is made under its lock, which a fault never recovers from (D6): a `ref` to one writes nothing
-        // half-way. A `static` cannot hold one (it holds values), so a `ref` is how a region reaches a shared counter.
-        if (byRef && !p->isConst && !isAtomicClass(ct) && !isSyncHandle(ct)) {
+        // A synchronized handle's every write is made under its lock, which a fault never recovers from (D6): a `ref` to
+        // one writes nothing half-way. An `Atomic` is reached `const ref` (KR-726: its every operation is a `const fn`,
+        // whole at every instant, D11a), so a region's `ref` to one is refused as any other: it could replace the cell.
+        if (byRef && !p->isConst && !isSyncHandle(ct)) {
             refuse("`" + display + "` is `@onPanic`, but it takes `ref " + nm + "` — a recovered panic could leave what "
                    "it points at half-written for the caller. " + fix);
             continue;
@@ -10658,7 +10658,10 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             const std::string recvC = emitPlace(mrecv);
             _hoistOK = mh;
             flushHoisted(depth + 1);
-            std::string recvAt = "&(" + recvC + ")";
+            // A receiver read through a `const ref T operator[]` is a `T const*` in C, and a mint that is a `const fn` (a
+            // synchronized handle's, KR-726) takes `T*`: the cast restates what the front end judged, as the one-mint
+            // window's emission and the F5 branch below do.
+            std::string recvAt = "(" + mcls + "*)&(" + recvC + ")";
             if (head >= 0) {   // F5: the receiver is reached, and what it dropped ends, before the window opens (D6)
                 recvAt = "kama_lr" + std::to_string(_tempCounter++);
                 indent(depth + 1); *_out << mcls << "* " << recvAt << " = (" << mcls << "*)&(" << recvC << ");\n";
@@ -11514,7 +11517,13 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         c.name      = nm;
         c.className = _localTypes.count(nm)  ? _localTypes[nm]  : "";
         c.cType     = _localCTypes.count(nm) ? _localCTypes[nm] : c.className;
-        if (capWrites[nm] && !isAtomicClass(c.className))
+        // An `Atomic` capture is used through its `const fn`s, which write nothing the scan counts; replacing it is a write
+        // like any other, and races with a worker using it (KR-730).
+        if (capWrites[nm] && isAtomicClass(c.className))
+            unsupported((KW + " body replaces captured `" + nm + "`, an `Atomic` every worker uses at once — a store of "
+                         "the whole cell races with their atomic operations; write it through its own (`store`, `swap`, "
+                         "`compareExchange`), which are `const fn`s").c_str(), pf);
+        else if (capWrites[nm])
             unsupported((KW + " body writes to captured `" + nm + "` — a non-atomic capture is shared "
                          "across all workers and would race; make it an `Atomic<T>`, `copy` a `Locked<T>` handle in "
                          "the body, or write only through " + through).c_str(), pf);
@@ -11526,7 +11535,9 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
                                                  "as the captured local `" + nm + "` of a `" + KW + "`" });
         caps.push_back(c);
         // `parallel_spawn`'s workers read a capture until the scope's brace, as a `const ref` child reads its place.
-        if (pf->deferJoin && !isAtomicClass(c.className)) {
+        // An `Atomic` too: the scope's body uses it through its `const fn`s, which a freeze lets through as reads, and
+        // replacing it beside the workers is refused (KR-730).
+        if (pf->deferJoin) {
             Scope::FrozenPlace fp;
             fp.place = { nm }; fp.line = pf->line; fp.fromBorrow = false; fp.fromChild = true; fp.reads = true;
             fp.who = "the workers `parallel_spawn` started";
@@ -11622,7 +11633,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
             // built and raced: a `ref` argument written without its optional marker, a member that is not `const`
             // called on a captured contract value or through a captured `Owned`. As a `const` place, the capture is
             // refused by every write path there is.
-            if (!capWrites[c.name] && !isAtomicClass(c.className) && !isSyncHandle(c.className)) {
+            if (!capWrites[c.name] && !isSyncHandle(c.className)) {
                 _constLocals.insert(c.name);
                 _parCaptures[c.name] = KW + " body writes to captured `" + c.name + "` — a non-atomic capture is shared "
                     "across all workers and would race; make it an `Atomic<T>`, `copy` a `Locked<T>` handle in "
@@ -28974,14 +28985,13 @@ bool CEmitter::childView(IsolateNode* iso, ArgumentNode* argNode, const ParamSig
     }
     const bool reads = !carriesMutView(p.className);
     for (auto& place : places)   // a payload of a call over several places holds each of them (KR-459)
-        if (!childHold(iso, place, reads, false, nullptr, reads ? "as a `ConstView`" : "as a `View`")) return false;
+        if (!childHold(iso, place, reads, nullptr, reads ? "as a `ConstView`" : "as a `View`")) return false;
     return true;
 }
 
 bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const ParamSig& p, const std::string& fname)
 {
     const std::string kw = "`" + spawnText(iso) + "`";
-    const std::string& cls = p.className;
     // The argument must be `ref <place>`. A `give`/`copy` (HandoffNode) or a bare value would not
     // match the `ref T` parameter.
     //
@@ -29053,10 +29063,10 @@ bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const Param
                      "child; declare it in the `scope` itself or an outer scope").c_str(), iso);
         return false;
     }
-    return childHold(iso, place, p.isConst, isAtomicClass(cls), p.isConst ? argNode->expression : nullptr, "by `ref`");
+    return childHold(iso, place, p.isConst, p.isConst ? argNode->expression : nullptr, "by `ref`");
 }
 
-bool CEmitter::childHold(IsolateNode* iso, const std::vector<std::string>& place, bool reads, bool atomic,
+bool CEmitter::childHold(IsolateNode* iso, const std::vector<std::string>& place, bool reads,
                          SharedExpression readerArg, const std::string& how)
 {
     const std::string kw = "`" + spawnText(iso) + "`";
@@ -29065,12 +29075,12 @@ bool CEmitter::childHold(IsolateNode* iso, const std::vector<std::string>& place
     // A fiber spawned in a LOOP starts a child on every pass, and every one borrows this one place.
     int loopAt = -1;
     for (int k = ti + 1; k < (int)_scopes.size() && loopAt < 0; ++k) if (_scopes[k].isLoopBoundary) loopAt = k;
-    if (loopAt >= 0 && !atomic) {
+    if (loopAt >= 0) {
         if (!reads) {
             unsupported((kw + " in a loop borrows `" + placeText(place) + "` " + how + ", so every fiber the loop "
                          "starts would hold that one place at once — " + (view ? "hand it a `ConstView`, or split the "
-                         "view with `splitAt` and start one child per half" : "borrow it `const ref`, make it an "
-                         "`Atomic<T>`, or move a value in")).c_str(), iso);
+                         "view with `splitAt` and start one child per half" : "borrow it `const ref` (an `Atomic<T>` "
+                         "too: its operations are `const fn`s), or move a value in")).c_str(), iso);
             return false;
         }
         // `const ref`: the children only read it, but a later pass of the loop could write it while they do.
@@ -29110,49 +29120,49 @@ bool CEmitter::childHold(IsolateNode* iso, const std::vector<std::string>& place
     // either is still caught. Overlapping index-ranges of one buffer remain M6/`parallel_for`.
     // Two READERS share (KR-288): `const` is deep, so nothing either can call writes the place, and what a `const fn`
     // does write — a `Shared` count, through `unsafe` — the bundle's `Sendable` gate answers, as for `parallel_for`.
-    // EXEMPTION (M6): an `Atomic<T>` is the sanctioned shared-mutable cell — its ops are race-free, so
-    // several children borrowing the SAME atomic place is exactly the intended use, not a data race.
-    if (!atomic) {
-        // What the child holds is the place and what it stands for, through a `foreach (ref …)` binding, a `match` payload
-        // binding, a `borrow` alias or a view local (payloadSubjects): through 0.9.1322 `spawn count(d: ref c)`, `c` an
-        // element of `dd`, held `[c]`, and the scope body's `dd[0] = mk()` freed the array the child read (KR-702).
-        std::vector<std::vector<std::string>> held{ place };
-        for (const AliasSubject& a : payloadSubjects(place))
-            if (std::find(held.begin(), held.end(), a.place) == held.end()) held.push_back(a.place);
-        // Every ENCLOSING scope's children too: they run until their own scope's brace, past this one's (0.9.1044 asked
-        // the innermost scope alone, and a nested `scope` could start a second writer of a place).
-        Scope* ts = innermostTaskScope();
-        for (auto& sc : _scopes)
-            for (auto& prev : sc.borrowedPlaces)
-                for (auto& q : held)
-                    if (placesConflict(prev.place, q) && !(prev.reads && reads)) {
-                        unsupported(((&sc == ts ? "two children in this `scope` borrow overlapping places (`"
-                                                : "a child of this `scope` and one of a scope around it borrow overlapping places (`")
-                                     + placeText(prev.place) + "` and `" + placeText(q) + "`), and one of them may write, "
-                                     "which would race; borrow disjoint fields or distinct locals, take the place `const ref` "
-                                     "in every child that only reads it, or use an `Atomic<T>`").c_str(), iso);
-                        return false;   // one fault, one report: the lowering below would call the same overlap a write
-                    }
-        for (auto& q : held) ts->borrowedPlaces.push_back({ q, reads });
-        // ...and against the scope BODY, which runs beside the child until the closing brace joins it. A
-        // `ref` child may write the place, so the body may not use it at all (checked by emitScope over
-        // the statements that follow); a `const ref` child only reads it, so the body may read it too and
-        // is frozen against writes only — the same freeze a `borrow` window applies to its host.
-        const std::string who = iso->fiber ? "the fiber spawned" : iso->job ? "the job spawned" : "the child `spawn`ed";
-        for (auto& q : held) {
-            if (reads) {
-                Scope::FrozenPlace fp;
-                fp.place = q; fp.line = iso->line; fp.fromBorrow = false; fp.fromChild = true; fp.reads = true;
-                if (iso->job) fp.who = "the job spawned";
-                ts->frozen.push_back(fp);
-            } else {
-                const bool nested = innermostTaskScopeIndex() != (int)_scopes.size() - 1;
-                Scope::ChildBorrow cb{ q, iso->line, who, how, nested ? iso : nullptr };
-                ts->childBorrows.push_back(cb);
-            }
-            // ...and what the statements after it CALL, which the body rule cannot see, when it is a module `static`.
-            noteStaticLend(q, reads, iso->line, who);
+    // An `Atomic<T>`'s children share it so: its every operation is a `const fn` (KR-726). Through 0.9.1338 it was exempt
+    // from this rule, and a `ref` child could replace the whole cell beside another using it, a plain store racing an
+    // atomic one (KR-730).
+    // What the child holds is the place and what it stands for, through a `foreach (ref …)` binding, a `match` payload
+    // binding, a `borrow` alias or a view local (payloadSubjects): through 0.9.1322 `spawn count(d: ref c)`, `c` an
+    // element of `dd`, held `[c]`, and the scope body's `dd[0] = mk()` freed the array the child read (KR-702).
+    std::vector<std::vector<std::string>> held{ place };
+    for (const AliasSubject& a : payloadSubjects(place))
+        if (std::find(held.begin(), held.end(), a.place) == held.end()) held.push_back(a.place);
+    // Every ENCLOSING scope's children too: they run until their own scope's brace, past this one's (0.9.1044 asked
+    // the innermost scope alone, and a nested `scope` could start a second writer of a place).
+    Scope* ts = innermostTaskScope();
+    for (auto& sc : _scopes)
+        for (auto& prev : sc.borrowedPlaces)
+            for (auto& q : held)
+                if (placesConflict(prev.place, q) && !(prev.reads && reads)) {
+                    unsupported(((&sc == ts ? "two children in this `scope` borrow overlapping places (`"
+                                            : "a child of this `scope` and one of a scope around it borrow overlapping places (`")
+                                 + placeText(prev.place) + "` and `" + placeText(q) + "`), and one of them may write, "
+                                 "which would race; borrow disjoint fields or distinct locals, or take the place `const ref` "
+                                 "in every child that only reads it, as every child of one `Atomic<T>` does: its "
+                                 "operations are `const fn`s").c_str(), iso);
+                    return false;   // one fault, one report: the lowering below would call the same overlap a write
+                }
+    for (auto& q : held) ts->borrowedPlaces.push_back({ q, reads });
+    // ...and against the scope BODY, which runs beside the child until the closing brace joins it. A
+    // `ref` child may write the place, so the body may not use it at all (checked by emitScope over
+    // the statements that follow); a `const ref` child only reads it, so the body may read it too and
+    // is frozen against writes only — the same freeze a `borrow` window applies to its host.
+    const std::string who = iso->fiber ? "the fiber spawned" : iso->job ? "the job spawned" : "the child `spawn`ed";
+    for (auto& q : held) {
+        if (reads) {
+            Scope::FrozenPlace fp;
+            fp.place = q; fp.line = iso->line; fp.fromBorrow = false; fp.fromChild = true; fp.reads = true;
+            if (iso->job) fp.who = "the job spawned";
+            ts->frozen.push_back(fp);
+        } else {
+            const bool nested = innermostTaskScopeIndex() != (int)_scopes.size() - 1;
+            Scope::ChildBorrow cb{ q, iso->line, who, how, nested ? iso : nullptr };
+            ts->childBorrows.push_back(cb);
         }
+        // ...and what the statements after it CALL, which the body rule cannot see, when it is a module `static`.
+        noteStaticLend(q, reads, iso->line, who);
     }
 
     return true;
@@ -42451,6 +42461,11 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
     if (!e) return false;
     ASTNode* n = e.get();
     if (chainLinkIsFreshValue(n)) return false;
+    // What a synchronized handle's method hands out lies in the cell, under its synchronization, not in the handle's
+    // storage, so a `const` handle reached through a `const` element locks and writes its payload as one reached through
+    // a `const ref` does (KR-726). Through 0.9.1338 `a[0].lock().value()` over a `const` array answered `const`, and a
+    // `const fn` of `ConcurrentMap` could not write a shard.
+    if (inSyncCell(e)) return false;
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return ternaryIsPlace(t);
     if (auto* h = dynamic_cast<HandoffNode*>(n)) return chainThroughConstPlace(h->value);
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
@@ -43557,6 +43572,9 @@ bool CEmitter::isConstReceiver(SharedExpression receiver)
 void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
 {
     if (!e) return;
+    // What a synchronized handle's `const fn` hands out (a lock's guard, a value copied under a shard's lock, a channel's
+    // end) lies in its cell, not in the place it was called on, as chainThroughConstPlace answers too (KR-726).
+    if (inSyncCell(e)) return;
     ASTNode* n = e.get();
     if (auto* h = dynamic_cast<HandoffNode*>(n)) { constSources(h->value, viaThis, viaOther); return; }
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) {

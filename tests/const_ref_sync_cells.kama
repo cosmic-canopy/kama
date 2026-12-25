@@ -1,0 +1,104 @@
+// A synchronized cell is used through a `const` place (KR-726): every operation of `Atomic`, `Locked`,
+// `ReadWriteLocked`, `ConcurrentMap`, `Sender` and `Receiver` whose every effect the cell synchronizes is a `const fn`,
+// as Rust's take `&self`, so a `const ref` holder reads and writes them, and `scope` children that take one `const ref`
+// share it as readers share any place. `SortedMap.get` is a `const fn` beside `contains`. Through 0.9.1338 each of
+// these calls was refused, "cannot call non-const method … on a const receiver", and a `const` holder reached a
+// `Locked` or a `ConcurrentMap` only by copying the handle.
+import { std::concurrent::Atomic, std::concurrent::Locked, std::concurrent::ReadWriteLocked,
+         std::concurrent::ConcurrentMap, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver,
+         std::concurrent::Isolate, std::collections::SortedMap };
+
+fn int32 atomics(const ref Atomic<int32> a) {
+    a.store(value: 10);
+    int32 was = a.fetchAdd(delta: 5);          // 10, now 15
+    _ = a.fetchSub(delta: 1);                  // now 14
+    int32 old = a.swap(value: 20);             // 14, now 20
+    int32 seen = 20;
+    bool swapped = a.compareExchange(expected: ref seen, desired: 21);
+    a.notifyAll();
+    return swapped && was == 10 && old == 14 ? a.load() : -1;   // 21
+}
+
+fn void bumpLocked(const ref Locked<int32> l) { borrow l.lock().value() as v { v = v + 1; } }
+
+fn int32 readWrite(const ref ReadWriteLocked<int32> r) {
+    borrow r.lock().value() as v { v = v + 2; }
+    int32 got = 0;
+    borrow r.lockShared().value() as v { got = v; }
+    return got;
+}
+
+fn int32 mapOps(const ref ConcurrentMap<int32, int32> m) {
+    m.put(key: 1, value: 100);
+    m.put(key: 2, value: 200);
+    int32 held = m.getOrPut(key: 3, value: 300);
+    bool cas = m.compareAndSwap(key: 1, expected: 100, desired: 101);
+    int32 one = match (m.get(key: 1)) { case Some(value: v): v; case None: -1; };
+    Optional<int32> gone = m.remove(key: 2);
+    int32 keys = cast<int32>(m.keys().length());
+    bool ok = cas && held == 300 && one == 101 && gone.isSome() && !m.contains(key: 2) && m.length() == 2 && keys == 2;
+    m.clear();
+    return ok && m.length() == 0 ? 1 : 0;
+}
+
+fn int32 send(const ref Sender<int32> s) {
+    return match (s.send(item: 7)) { case Ok(value: _): 1; case Err(error: _): 0; };
+}
+fn int32 receive(const ref Receiver<int32> r) {
+    return match (r.recv()) { case Some(value: v): v; case None: -1; };
+}
+
+fn int32 sorted(const ref SortedMap<int32, int32> m) {
+    return match (m.get(key: 2)) { case Some(value: v): v; case None: -1; };
+}
+
+// Children reading one cell each: every child takes `const ref`, so all of them may hold it at once.
+fn void countUp(const ref Atomic<int32> c, const ref Locked<int32> l, const ref ConcurrentMap<int32, int32> m, int32 from) {
+    int32 i = 0;
+    while (i < 1000) {
+        _ = c.fetchAdd(delta: 1);
+        borrow l.lock().value() as v { v = v + 1; }
+        m.put(key: from + i, value: i);
+        i = i + 1;
+    }
+}
+
+fn uint8 main() {
+    Atomic<int32> a = Atomic.make(value: 0);
+    if (atomics(a: ref a) != 21) { return 1; }
+
+    Locked<int32> l = Locked.make(value: 0);
+    bumpLocked(l: ref l);
+    int32 lv = 0;
+    borrow l.lock().value() as v { lv = v; }
+    if (lv != 1) { return 2; }
+
+    ReadWriteLocked<int32> rw = ReadWriteLocked.make(value: 1);
+    if (readWrite(r: ref rw) != 3) { return 3; }
+
+    ConcurrentMap<int32, int32> m = ConcurrentMap.withShards(count: 4);
+    if (mapOps(m: ref m) != 1) { return 4; }
+
+    Channel<int32> ch = Channel.bounded(capacity: 4);
+    Sender<int32> tx = ch.sender();
+    Receiver<int32> rx = ch.receiver();
+    if (send(s: ref tx) != 1) { return 5; }
+    if (receive(r: ref rx) != 7) { return 6; }
+
+    SortedMap<int32, int32> sm = SortedMap.empty();
+    sm.put(key: 1, value: 10); sm.put(key: 2, value: 20); sm.put(key: 3, value: 30);
+    if (sorted(m: ref sm) != 20) { return 7; }
+
+    Atomic<int32> c = Atomic.make(value: 0);
+    Locked<int32> counted = Locked.make(value: 0);
+    ConcurrentMap<int32, int32> seen = ConcurrentMap.withShards(count: 8);
+    scope {
+        spawn countUp(c: ref c, l: ref counted, m: ref seen, from: 0);
+        spawn countUp(c: ref c, l: ref counted, m: ref seen, from: 1000);
+        spawn countUp(c: ref c, l: ref counted, m: ref seen, from: 2000);
+    }
+    int32 total = 0;
+    borrow counted.lock().value() as v { total = v; }
+    if (c.load() != 3000 || total != 3000 || seen.length() != 3000) { return 8; }
+    return 42;
+}

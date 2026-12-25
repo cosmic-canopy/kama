@@ -17,13 +17,15 @@ export { Atomic, MemoryOrder, WaitError };
 // ref seen, desired: seen + d)) {}`), whose compare is BITWISE (`-0.0` and `+0.0` are different cells).
 //
 // Sharing model: an `Atomic<T>` is a move-only `resource` (no silent copies — a copy would be a SECOND,
-// independent cell, defeating the point). Cross-isolate sharing is by `ref`-borrow inside a `scope`: the
-// scope joins every child before the cell's owner drops it, so the borrow can't dangle, and — uniquely for
-// `Atomic` — SEVERAL children may borrow the SAME cell (the sanctioned shared-mutable case, exempted from
-// the disjoint-borrow rule that governs ordinary locals):
+// independent cell, defeating the point). Every operation is a `const fn`: each writes the cell only by an atomic
+// instruction, so it is safe through a `const` place, as Rust's take `&self`. Cross-isolate sharing is therefore by
+// `const ref` inside a `scope`, as readers share any place: the scope joins every child before the cell's owner drops
+// it, so the borrow can't dangle, and any number of children may read the SAME cell. What `const` refuses is the one
+// write that is not atomic, replacing the whole cell (`c = Atomic.make(…)`): that needs `ref`, which no reader beside it
+// may hold (KR-730).
 //
-//     import std::concurrent;
-//     fn void bump(ref Atomic<int32> c) { c.fetchAdd(delta: 1i32); }
+//     import { std::concurrent::Atomic, std::concurrent::Isolate };
+//     fn void bump(const ref Atomic<int32> c) { c.fetchAdd(delta: 1i32); }
 //     fn int main() {
 //         Atomic<int32> counter = Atomic.make(value: 0i32);
 //         scope {
@@ -97,7 +99,7 @@ type enum WaitError implements Error {
     }
 }
 
-type resource Atomic<T> implements Sendable {   // one lock-free word: sendable outright, and shareable by `ref`
+type resource Atomic<T> implements Sendable {   // one lock-free word: sendable outright, and shareable by `const ref`
     T value;   // the one shared cell; naturally aligned (a single-field struct), so the ops are lock-free
 
     // Build a cell holding `value`. The only constructor — an `Atomic` is always created initialized.
@@ -106,34 +108,34 @@ type resource Atomic<T> implements Sendable {   // one lock-free word: sendable 
     }
 
     // Atomically read the current value (seq-cst). `loadExplicit` takes a weaker ordering.
-    public fn T load() { return this.loadExplicit(order: MemoryOrder::SeqCst); }
-    public fn T loadExplicit(MemoryOrder order) {
+    public const fn T load() { return this.loadExplicit(order: MemoryOrder::SeqCst); }
+    public const fn T loadExplicit(MemoryOrder order) {
         slot T result;
         this.loadInto(order: order, dst: out result);
         return result;
     }
     // The `out` boundary over the type-erased C call: `kama_atomic_load` IS an out-parameter, just spelled
     // `void*`. Naming it that way is what lets the caller's hole be filled the one way a `slot` allows.
-    unsafe fn void loadInto(MemoryOrder order, out T dst) {
+    unsafe const fn void loadInto(MemoryOrder order, out T dst) {
         kama_atomic_load(cell: cast<UnsafePtr>(addr(of: this.value)), dst: cast<UnsafePtr>(addr(of: dst)),
                          width: sizeof(T), mo: orderBits(o: order));
     }
 
     // Atomically replace the value (seq-cst). `storeExplicit` takes a weaker ordering.
-    public fn void store(T value) { this.storeExplicit(value: value, order: MemoryOrder::SeqCst); }
-    public unsafe fn void storeExplicit(T value, MemoryOrder order) {
+    public const fn void store(T value) { this.storeExplicit(value: value, order: MemoryOrder::SeqCst); }
+    public unsafe const fn void storeExplicit(T value, MemoryOrder order) {
         kama_atomic_store(cell: cast<UnsafePtr>(addr(of: this.value)), val: cast<UnsafePtr>(addr(of: value)),
                           width: sizeof(T), mo: orderBits(o: order));
     }
 
     // Atomically store `value` and return the PRIOR value (atomic exchange, seq-cst).
-    public fn T swap(T value) { return this.swapExplicit(value: value, order: MemoryOrder::SeqCst); }
-    public fn T swapExplicit(T value, MemoryOrder order) {
+    public const fn T swap(T value) { return this.swapExplicit(value: value, order: MemoryOrder::SeqCst); }
+    public const fn T swapExplicit(T value, MemoryOrder order) {
         slot T result;
         this.swapInto(value: value, order: order, dst: out result);
         return result;
     }
-    unsafe fn void swapInto(T value, MemoryOrder order, out T dst) {
+    unsafe const fn void swapInto(T value, MemoryOrder order, out T dst) {
         kama_atomic_swap(cell: cast<UnsafePtr>(addr(of: this.value)), val: cast<UnsafePtr>(addr(of: value)),
                          dst: cast<UnsafePtr>(addr(of: dst)), width: sizeof(T), mo: orderBits(o: order));
     }
@@ -145,11 +147,11 @@ type resource Atomic<T> implements Sendable {   // one lock-free word: sendable 
     //     while (!a.compareExchange(expected: ref cur, desired: cur + 1i32)) { }   // cur is refreshed on failure
     // `compareExchangeExplicit` takes distinct success/failure orderings (the failure order must be no
     // stronger than success, and never Release/AcqRel — a failed CAS performs only a load, as in C11).
-    public fn bool compareExchange(ref T expected, T desired) {
+    public const fn bool compareExchange(ref T expected, T desired) {
         return this.compareExchangeExplicit(expected: ref expected, desired: desired,
                                             success: MemoryOrder::SeqCst, failure: MemoryOrder::SeqCst);
     }
-    public unsafe fn bool compareExchangeExplicit(ref T expected, T desired, MemoryOrder success, MemoryOrder failure) {
+    public unsafe const fn bool compareExchangeExplicit(ref T expected, T desired, MemoryOrder success, MemoryOrder failure) {
         int32 ok = 0i32;
         ok = kama_atomic_cas(cell: cast<UnsafePtr>(addr(of: this.value)), expected: cast<UnsafePtr>(addr(of: expected)),
                              desired: cast<UnsafePtr>(addr(of: desired)), width: sizeof(T),
@@ -164,26 +166,26 @@ type resource Atomic<T> implements Sendable {   // one lock-free word: sendable 
     // narrowing `cast` truncated; since it TRAPS, `Atomic<int8>` aborted on any negative prior and any
     // negative delta. Moving `sizeof(T)` bytes converts nothing — and it leaves no `cast<T>` in this type,
     // which is what lets an uninstantiated `Atomic<T>` be checked as thoroughly as an instantiated one.
-    public fn T fetchAdd(T delta) { return this.fetchAddExplicit(delta: delta, order: MemoryOrder::SeqCst); }
-    public fn T fetchAddExplicit(T delta, MemoryOrder order) {
+    public const fn T fetchAdd(T delta) { return this.fetchAddExplicit(delta: delta, order: MemoryOrder::SeqCst); }
+    public const fn T fetchAddExplicit(T delta, MemoryOrder order) {
         slot T result;
         this.fetchAddInto(delta: delta, order: order, dst: out result);
         return result;
     }
-    unsafe fn void fetchAddInto(T delta, MemoryOrder order, out T dst) {
+    unsafe const fn void fetchAddInto(T delta, MemoryOrder order, out T dst) {
         kama_atomic_fetch_add(cell: cast<UnsafePtr>(addr(of: this.value)),
                               delta: cast<UnsafePtr>(addr(of: delta)), dst: cast<UnsafePtr>(addr(of: dst)),
                               width: sizeof(T), mo: orderBits(o: order));
     }
 
     // Atomically subtract `delta` and return the PRIOR value (integer elements; seq-cst). Wraps two's-complement.
-    public fn T fetchSub(T delta) { return this.fetchSubExplicit(delta: delta, order: MemoryOrder::SeqCst); }
-    public fn T fetchSubExplicit(T delta, MemoryOrder order) {
+    public const fn T fetchSub(T delta) { return this.fetchSubExplicit(delta: delta, order: MemoryOrder::SeqCst); }
+    public const fn T fetchSubExplicit(T delta, MemoryOrder order) {
         slot T result;
         this.fetchSubInto(delta: delta, order: order, dst: out result);
         return result;
     }
-    unsafe fn void fetchSubInto(T delta, MemoryOrder order, out T dst) {
+    unsafe const fn void fetchSubInto(T delta, MemoryOrder order, out T dst) {
         kama_atomic_fetch_sub(cell: cast<UnsafePtr>(addr(of: this.value)),
                               delta: cast<UnsafePtr>(addr(of: delta)), dst: cast<UnsafePtr>(addr(of: dst)),
                               width: sizeof(T), mo: orderBits(o: order));
@@ -194,7 +196,7 @@ type resource Atomic<T> implements Sendable {   // one lock-free word: sendable 
     // between two looks go unseen, as in C++; a counter that only moves forward cannot meet that. The compare is
     // bitwise, as `compareExchange`'s is. A thread polls the cell for a microsecond before it sleeps; on an isolate
     // that runs fibers only this fiber parks, and the others run.
-    public fn T wait(T whileEquals) {
+    public const fn T wait(T whileEquals) {
         slot T seen;
         this.waitInto(whileEquals: whileEquals, seen: out seen);
         return seen;
@@ -211,7 +213,7 @@ type resource Atomic<T> implements Sendable {   // one lock-free word: sendable 
     //         };
     //     }
     // A deadline already past is one look.
-    public fn Result<T, WaitError> waitUntil(T whileEquals, Instant deadline) {
+    public const fn Result<T, WaitError> waitUntil(T whileEquals, Instant deadline) {
         slot T seen;
         int32 r = this.waitUntilInto(whileEquals: whileEquals, deadline: deadline.rawNanos, seen: out seen);
         if (r == 0) { return Result::Ok(value: seen); }
@@ -221,21 +223,21 @@ type resource Atomic<T> implements Sendable {   // one lock-free word: sendable 
     // The seams the two waits go through, and what a lock window may not reach. Two, so that a wait with no deadline
     // never reaches the clock, which on bare metal is the board's to supply (KR-341).
     @parks
-    unsafe fn void waitInto(T whileEquals, out T seen) {
+    unsafe const fn void waitInto(T whileEquals, out T seen) {
         kama_atomic_wait(cell: cast<UnsafePtr>(addr(of: this.value)), old: cast<UnsafePtr>(addr(of: whileEquals)),
                          seen: cast<UnsafePtr>(addr(of: seen)), width: sizeof(T));
     }
     @parks
-    unsafe fn int32 waitUntilInto(T whileEquals, uint64 deadline, out T seen) {
+    unsafe const fn int32 waitUntilInto(T whileEquals, uint64 deadline, out T seen) {
         return kama_atomic_wait_until(cell: cast<UnsafePtr>(addr(of: this.value)), old: cast<UnsafePtr>(addr(of: whileEquals)),
                                       seen: cast<UnsafePtr>(addr(of: seen)), width: sizeof(T), deadline: deadline);
     }
 
     // Wake one task waiting on this cell, or every one. Change the cell first: a waiter that wakes to the value it
     // waited on waits again.
-    public fn void notifyOne() { this.notifyInto(all: 0); }
-    public fn void notifyAll() { this.notifyInto(all: 1); }
-    unsafe fn void notifyInto(int32 all) {
+    public const fn void notifyOne() { this.notifyInto(all: 0); }
+    public const fn void notifyAll() { this.notifyInto(all: 1); }
+    unsafe const fn void notifyInto(int32 all) {
         kama_atomic_notify(cell: cast<UnsafePtr>(addr(of: this.value)), all: all);
     }
 

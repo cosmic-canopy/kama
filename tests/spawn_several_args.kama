@@ -37,9 +37,9 @@ fn void integrate(ref DynamicArray<int64> p, const ref DynamicArray<int64> v, in
     for (isize i = 0; i < p.length(); i = i + 1) { p[i] = p[i] + v[i] * dt; }
 }
 
-fn void consume(Job j, ref Atomic<int64> into) { into.fetchAdd(delta: j.value()); }
-fn void named(string s, int64 times, ref Atomic<int64> into) { into.fetchAdd(delta: cast<int64>(s.length()) * times); }
-fn void both(const ref DynamicArray<int64> a, const ref DynamicArray<int64> b, ref Atomic<int64> into) {
+fn void consume(Job j, const ref Atomic<int64> into) { into.fetchAdd(delta: j.value()); }
+fn void named(string s, int64 times, const ref Atomic<int64> into) { into.fetchAdd(delta: cast<int64>(s.length()) * times); }
+fn void both(const ref DynamicArray<int64> a, const ref DynamicArray<int64> b, const ref Atomic<int64> into) {
     into.fetchAdd(delta: cast<int64>(a.length() + b.length()));
 }
 fn void pair(Job a, Job b, int64 want) { if (a.value() + b.value() != want) { panic(msg: "a held isolate lost an argument"); } }

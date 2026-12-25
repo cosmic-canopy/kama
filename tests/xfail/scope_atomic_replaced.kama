@@ -1,0 +1,12 @@
+// Two `scope` children share one `Atomic`, and one of them replaces the whole cell (KR-730). Through 0.9.1338 an
+// `Atomic` was exempt from the children's disjointness rule, so this built: `reset` lowered to a plain C struct store
+// racing `bump`'s `__atomic_fetch_add` on the same bytes, a data race in safe code. An `Atomic`'s every operation is a
+// `const fn` now, so its children take it `const ref` and share it as readers; a `ref` child holds it alone.
+import { std::concurrent::Atomic, std::concurrent::Isolate };
+fn void bump(const ref Atomic<int32> c) { int32 i = 0; while (i < 1000) { c.fetchAdd(delta: 1); i = i + 1; } }
+fn void reset(ref Atomic<int32> c) { int32 i = 0; while (i < 1000) { c = Atomic.make(value: 0); i = i + 1; } }
+fn uint8 main() {
+    Atomic<int32> counter = Atomic.make(value: 0);
+    scope { spawn bump(c: ref counter); spawn reset(c: ref counter); }
+    return cast<uint8>(counter.load() & 1);
+}

@@ -5,7 +5,7 @@
 // way through.)
 import { std::concurrent::Fiber, std::concurrent::Atomic };
 
-fn void count(ref Atomic<int64> n) { n.fetchAdd(delta: 1); }
+fn void count(const ref Atomic<int64> n) { n.fetchAdd(delta: 1); }
 
 fn uint8 main() {
     Atomic<int64> n = Atomic.make(value: 0);

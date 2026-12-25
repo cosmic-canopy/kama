@@ -9,7 +9,7 @@ type resource Work implements Sendable {
     public const fn int32 value() { return this.done; }
 }
 
-fn void bump(ref Atomic<int32> n) { n.fetchAdd(delta: 1); }
+fn void bump(const ref Atomic<int32> n) { n.fetchAdd(delta: 1); }
 fn void core(ref Work w) {
     Atomic<int32> n = Atomic.make(value: 0);
     scope {

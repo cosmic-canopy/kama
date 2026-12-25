@@ -2,7 +2,7 @@
 // is still a fiber's entry (it is only never an isolate's — xfail/spawn_named_fiber).
 import { std::concurrent::Fiber, std::concurrent::Atomic };
 
-fn void fiber(ref Atomic<int32> n) { n.fetchAdd(delta: 42); }
+fn void fiber(const ref Atomic<int32> n) { n.fetchAdd(delta: 42); }
 
 fn uint8 main() {
     Atomic<int32> n = Atomic.make(value: 0);

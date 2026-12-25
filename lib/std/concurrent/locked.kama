@@ -41,7 +41,9 @@ unsafe fn Optional<T> intoInnerOf<T>(UnsafePtr cell, UnsafePtr<T> payload) {
     return Optional::Some(value: give value);
 }
 
-// The mints: `lock()` grants the writable window, `lockShared()` the read-only one.
+// The mints: `lock()` grants the writable window, `lockShared()` the read-only one. Both are `const fn`: taking a lock
+// writes nothing of the handle, and what the window writes is the payload, which the lock synchronizes (KR-726), so a
+// `const ref` holder locks as Rust's `Mutex::lock(&self)` does.
 @viewable type contract Lockable<G> for resource { fn G lock(); }
 @viewable type contract LockableShared<G> for resource { fn G lockShared(); }
 
@@ -81,7 +83,7 @@ type resource Locked<T: Sendable> implements Sendable, Copyable<This>(bare: give
         this.payload = source.payload;
     }
     // Acquires; the window that holds the guard releases.
-    public unsafe fn LockGuard<T> lock() {
+    public unsafe const fn LockGuard<T> lock() {
         kama_locked_acquire(cell: this.cell);
         return LockGuard.over(cell: this.cell, payload: this.payload);
     }
@@ -102,9 +104,10 @@ type resource Locked<T: Sendable> implements Sendable, Copyable<This>(bare: give
     }
 }
 
-// A value a reader/writer lock guards: `lock()` is the one writer, `lockShared()` one of any number of readers, and a
-// `const ref ReadWriteLocked` can read but not write. Reach for it only when reads are long or dominate: for a short
-// critical section the readers' shared count costs more than an exclusive lock does.
+// A value a reader/writer lock guards: `lock()` is the one writer, `lockShared()` one of any number of readers. Which
+// window a holder opens is what says whether it writes, not whether it holds the handle `const`: both mints are `const
+// fn`, as `Locked.lock` is. Reach for it only when reads are long or dominate: for a short critical section the readers'
+// shared count costs more than an exclusive lock does.
 type resource ReadWriteLocked<T: Sendable> implements Sendable, Copyable<This>(bare: give), Lockable<LockGuard<T>>,
                                                       LockableShared<SharedLockGuard<T>> {
     UnsafePtr cell;
@@ -119,7 +122,7 @@ type resource ReadWriteLocked<T: Sendable> implements Sendable, Copyable<This>(b
         this.cell = source.cell;
         this.payload = source.payload;
     }
-    public unsafe fn LockGuard<T> lock() {
+    public unsafe const fn LockGuard<T> lock() {
         kama_locked_acquire(cell: this.cell);
         return LockGuard.over(cell: this.cell, payload: this.payload);
     }

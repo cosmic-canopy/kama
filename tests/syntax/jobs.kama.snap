@@ -39,24 +39,26 @@
 >}
 #^^ source.kama
 >
->fn void bump(ref Atomic<int32> n) { n.fetchAdd(delta: 1); }
+>fn void bump(const ref Atomic<int32> n) { n.fetchAdd(delta: 1); }
 #^^ source.kama keyword.other.kama
 #  ^ source.kama
 #   ^^^^ source.kama storage.type.primitive.kama
 #       ^ source.kama
 #        ^^^^ source.kama entity.name.function.kama
 #            ^ source.kama
-#             ^^^ source.kama keyword.other.modifier.kama
-#                ^ source.kama
-#                 ^^^^^^ source.kama entity.name.type.kama
-#                       ^ source.kama keyword.operator.relational.kama
-#                        ^^^^^ source.kama storage.type.primitive.kama
+#             ^^^^^ source.kama keyword.other.modifier.kama
+#                  ^ source.kama
+#                   ^^^ source.kama keyword.other.modifier.kama
+#                      ^ source.kama
+#                       ^^^^^^ source.kama entity.name.type.kama
 #                             ^ source.kama keyword.operator.relational.kama
-#                              ^^^^^^^^ source.kama
-#                                      ^^^^^^^^ source.kama entity.name.function.kama
-#                                              ^^^^^^^^ source.kama
-#                                                      ^ source.kama constant.numeric.integer.kama
-#                                                       ^^^^^ source.kama
+#                              ^^^^^ source.kama storage.type.primitive.kama
+#                                   ^ source.kama keyword.operator.relational.kama
+#                                    ^^^^^^^^ source.kama
+#                                            ^^^^^^^^ source.kama entity.name.function.kama
+#                                                    ^^^^^^^^ source.kama
+#                                                            ^ source.kama constant.numeric.integer.kama
+#                                                             ^^^^^ source.kama
 >
 >fn uint8 main() {
 #^^ source.kama keyword.other.kama

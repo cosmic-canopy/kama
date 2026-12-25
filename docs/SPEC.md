@@ -1506,9 +1506,10 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
 - **A region writes only what it owns**, so a recovery leaves nothing half-written that outlives it. State comes in
   by value and goes back through the return value, which `recover:` fills on a fault (`recover: Optional::None`), or
   behind an `UnsafePtr`, where `unsafe` vouches for it. Refused, each with the reason and the way out:
-  - a writable `ref` parameter, as `out` is. An `Atomic` is the exception, whole at every instant, and so is a <!-- xfail: onpanic_ref_param -->
-    synchronized handle (`Locked`, `ReadWriteLocked`, `ConcurrentMap`, `Waker`), whose writes are made under a lock
-    a fault is never recovered from (below);
+  - a writable `ref` parameter, as `out` is. A synchronized handle is the exception (`Locked`, `ReadWriteLocked`, <!-- xfail: onpanic_ref_param -->
+    `ConcurrentMap`, `Waker`), whose writes are made under a lock a fault is never recovered from (below). An `Atomic`
+    is taken `const ref`, whole at every instant, since its every operation is a `const fn`; a `ref` one is refused as <!-- xfail: onpanic_ref_atomic -->
+    any other, since it could replace the cell (through `0.9.1338` it was exempt);
   - a writable view, at any depth of an input (inside an `Optional`, a field of a `type view`, a receiver's), and an <!-- xfail: onpanic_writable_view, onpanic_view_in_optional -->
     iterator that writes (`DynamicArrayIterMut`, `MapValueIterMut`, any view that implements `IteratorMut` or hands <!-- xfail: onpanic_iter_mut_input -->
     out a writable place);
@@ -7125,6 +7126,18 @@ type resource Holder {
 Shared<Leaf> w = h.handle(); w.bump();          // fine: `h` is held mutably
 ```
 
+**The synchronized cells write through `const`.** The one safe interior mutability is std's synchronized cells:
+`Atomic<T>`, `Locked<T>`, `ReadWriteLocked<T>`, `ConcurrentMap`, `Channel`, `Sender`, `Receiver` and `Waker`. Every
+operation of theirs whose each effect the cell synchronizes, by an atomic instruction or by the cell's own lock, is a
+`const fn`, as Rust's take `&self`: a `const` holder loads and updates an `Atomic`, locks a `Locked` and writes its
+payload, puts into a `ConcurrentMap`, sends and receives, and readers that share one cell may all use it. <!-- test: const_ref_sync_cells -->
+What a lock's mint hands out is the payload inside the cell, under the lock, not a place of the handle, so its window
+is as writable through a `const` handle as through a writable one, an element of a `const` collection included. What
+`const` still refuses is every write no cell synchronizes: replacing the cell or the handle itself (`c =
+Atomic.make(value: 0)`), and `intoInner`, which consumes it. A program's own type writes through `const` only in an
+`unsafe const fn`, by casting a pointer; that is the trusted boundary, and its obligation is the cells': each write such
+a body makes is synchronized, since readers on several isolates may run it at once.
+
 **`const fn` is ABI-neutral.** It is a front-end rule only — the emitted C signature is identical either
 way, so marking a method costs nothing and changes no generated code.
 
@@ -9569,21 +9582,20 @@ A held `Isolate` takes no `ref` argument, beside a moved one or not, since it ma
 A bare contract value, which may borrow for a window the child could outlive, is refused as an argument; <!-- xfail: spawn_contract_arg -->
 a view is held by its storage (*What a child may borrow*).
 
-**How state reaches an isolate — the whole surface, in four rows.**
+**How state reaches an isolate — the whole surface, in five rows.**
 
 | | who may touch it | lifetime | why it is sound |
 | --- | --- | --- | --- |
 | a moved `resource` | the child, exclusively | unbounded | ownership transferred |
 | `ref T`, **disjoint** places | one child per place | the `scope` | no two children see the same bytes; the join orders the parent's read |
-| `const ref T`, the **same** place | every child that only reads it | the `scope` | `const` is deep, so nothing a reader can call writes it |
-| `ref Atomic<T>`, the **same** place | every child | the `scope` | atomic operations do not race |
+| `const ref T`, the **same** place | every child that only reads it | the `scope` | `const` is deep, so nothing a reader can call writes it but a synchronized cell (an `Atomic<T>`'s operations, a lock's window), which synchronizes the write |
 | `Shared<immutable T>` | every isolate | unbounded | nothing can change |
 | a copy of a `Locked<T>` handle | every isolate, one window at a time | unbounded | the value is reachable only inside a window that holds the lock |
 
-Rows 2 to 4 are what a `scope` licenses, and they are the reason it exists: its closing brace
+Rows 2 and 3 are what a `scope` licenses, and they are the reason it exists: its closing brace
 joins **every** child before any local declared in it drops, so a borrow provably cannot dangle,
 the child's writes are ordered against the parent's next read with no atomic at all, and the scope
-is the domain over which "no two children overlap" is decided. Rows 1 and 5 need no scope because
+is the domain over which "no two children overlap" is decided. Rows 1 and 4 need no scope because
 they are self-sufficient — one transfers exclusivity, the other removes writing from the picture.
 
 **The scope body is one more party.** It runs beside its children until the closing brace, so a place a
@@ -9782,8 +9794,9 @@ beside `spawn step(a: ref w.springs)` gives two children two disjoint fields of 
 <!-- test: scope_borrow_disjoint_fields --> Two children may not borrow **overlapping** places when
 either may write, and two places overlap exactly when one is a prefix of the other, so `ref w` beside `ref w.bodies`
 is refused <!-- xfail: scope_borrow_nested_prefix --> and so is the same local twice.
-<!-- xfail: scope_borrow_same_root --> An `Atomic<T>` is exempt — it is the sanctioned shared-mutable
-cell, so several children may share one.
+<!-- xfail: scope_borrow_same_root --> An `Atomic<T>` is no exception: its children take it `const ref`, and share it as
+readers do, since its every operation is a `const fn`; a `ref` child may replace the whole cell, a plain store, so it holds
+the cell alone (through `0.9.1338` an `Atomic` was exempt, and a `ref` child replaced it beside another using it, KR-730). <!-- xfail: scope_atomic_replaced -->
 
 **A child holds its place until its own `scope`'s brace,** so everything that starts before that brace is judged against it:
 a later child of the same scope, a child of a nested `scope`, isolate or fiber, <!-- xfail: scope_borrow_outer_child, scope_borrow_outer_child_reader, scope_borrow_outer_child_fiber -->
@@ -9793,6 +9806,8 @@ may not take the one, and neither a child nor the scope's body may write the oth
 Through `0.9.1044` a child was judged against its own scope's `ref` children alone. What only reads is shared, as below, and
 a `Locked<T>`, a `ReadWriteLocked<T>`, a `ConcurrentMap` or a `Waker` that a child reads to `copy` its handle may be used by <!-- test: scope_nested_children -->
 the body beside it, since their methods synchronize; replacing the handle is a write. <!-- xfail: parallel_spawn_capture_handle -->
+An `Atomic<T>` the workers capture is frozen the same way: the body uses its `const fn`s beside them, and replacing it is a <!-- xfail: parallel_spawn_atomic_replaced -->
+write.
 
 **Readers share.** Children whose entries take a place `const ref` may all hold it at once, and a reader of `w` may sit
 beside a reader of `w.bodies`. <!-- test: scope_shared_readers --> <!-- test: fiber_shared_readers --> The spawn still
@@ -9801,9 +9816,12 @@ reader is refused in either order, <!-- xfail: scope_borrow_reader_writer --> <!
 and so is a writer of a field beside a reader of the whole. <!-- xfail: scope_borrow_reader_field_writer -->
 A reader also shares with a window or a loop that only reads, and is refused inside one that may write. <!-- xfail: scope_borrow_reader_window -->
 It is sound because `const` is deep: a write through `const this` or a `const ref`, to a collection's element too, is refused, <!-- xfail: const_this_write, const_ref_write, const_ref_index_write -->
-and the only safe interior mutability is `Atomic<T>` and `Locked<T>`, both safe to share. What a `const fn` may still
-write — a `Shared` count — is answered by the `Sendable` gate, which a `const ref` argument meets too. <!-- xfail: sendable_undeclared_spawn_ref -->
-Rust needs a second trait for this (`Sync`), because its safe code can mutate through `&`; kama's cannot.
+and the only safe interior mutability is std's synchronized cells (*`const fn`*, **The synchronized cells write through
+`const`**), whose every write through `const` is synchronized, so readers that share one may all use it. What a `const fn`
+may still write — a `Shared` count — is answered by the `Sendable` gate, which a `const ref` argument meets too. <!-- xfail: sendable_undeclared_spawn_ref -->
+Rust needs a second trait for this (`Sync`), because its safe code can mutate through `&` with a cell that does not
+synchronize (`Cell<T>`); kama has none, and a program's own write through `const` is an `unsafe const fn`'s, which
+synchronizes it.
 
 **A view is held by its storage** (KR-3 decision 17). A child of every `spawn` form may take a `View` or a `ConstView`, <!-- test: spawn_view_children -->
 given by a name whose storage the compiler can tell apart: a `borrow` alias, which stands for its window's host; a view
@@ -9964,7 +9982,8 @@ argument, so each faces the same sendability gate: a user element type must decl
 (a primitive needs nothing — see *Channels* below for the whole rule), and `parallel_spawn` shares the gate. <!-- test: ecs_pattern, parallel_spawn_pool -->
 
 A body reads a capture wherever a local can be named: a `match` arm, an interpolation hole, an index, a nested form. <!-- test: parfor_capture_shapes -->
-It writes none but an `Atomic<T>`. An assignment, `++`, a non-`const` method, a `ref` argument, a `foreach (ref …)`, a mutable view, a nested
+It writes none but an `Atomic<T>`, through its operations, which are `const fn`s; replacing the whole cell is a write like <!-- xfail: parallel_for_atomic_replaced -->
+any other, which another worker's atomic operation would race (through `0.9.1338` an `Atomic` capture was exempt, KR-730). An assignment, `++`, a non-`const` method, a `ref` argument, a `foreach (ref …)`, a mutable view, a nested
 `parallel_for (ref …)` and a `give` each write what they reach, since every worker would reach the same place, and each is refused. <!-- xfail: parfor_write_capture, parfor_write_capture_arm, parfor_foreach_ref_capture, parfor_viewmut_capture, parfor_nested_ref_capture, parfor_give_capture -->
 In the body a capture is a place that is only read, as a `const` one is, so a write of any other spelling is refused too: <!-- xfail: parfor_ref_unmarked_capture, parallel_spawn_ref_unmarked_capture -->
 a `ref` argument written without its optional marker, and a member that is not `const` called on a captured contract <!-- xfail: parfor_contract_capture -->

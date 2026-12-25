@@ -6,7 +6,7 @@ import { std::concurrent::Atomic, std::concurrent::Locked, std::time::sleep, std
 
 type value Tally implements Sendable { public int32 n; public ctor zero() { this.n = 0; } }
 
-fn void waiter(ref Atomic<uint32> epoch, ref Atomic<uint32> ready, ref Atomic<uint32> woke) {
+fn void waiter(const ref Atomic<uint32> epoch, const ref Atomic<uint32> ready, const ref Atomic<uint32> woke) {
     ready.fetchAdd(delta: 1);
     ready.notifyAll();
     if (epoch.wait(whileEquals: 0) == 1) { woke.fetchAdd(delta: 1); }
@@ -16,7 +16,7 @@ fn void waiter(ref Atomic<uint32> epoch, ref Atomic<uint32> ready, ref Atomic<ui
 }
 
 // Wait until `ready` reaches `n`, however many changes that takes.
-fn void until(ref Atomic<uint32> ready, uint32 n) {
+fn void until(const ref Atomic<uint32> ready, uint32 n) {
     uint32 seen = ready.load();
     while (seen < n) { seen = ready.wait(whileEquals: seen); }
 }

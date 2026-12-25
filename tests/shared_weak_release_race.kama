@@ -16,11 +16,11 @@ type immutable resource Node {
     public const fn int32 value() { return this.v; }
 }
 
-fn void letStrong(Shared<Node> s, ref Atomic<int32> gate) {
+fn void letStrong(Shared<Node> s, const ref Atomic<int32> gate) {
     gate.fetchAdd(delta: 1i32);
     while (gate.load() < 2i32) { }
 }
-fn void takeStrong(Shared<Node> s, int32 want, ref Atomic<int32> gate, ref Atomic<int32> got) {
+fn void takeStrong(Shared<Node> s, int32 want, const ref Atomic<int32> gate, const ref Atomic<int32> got) {
     gate.fetchAdd(delta: 1i32);
     while (gate.load() < 2i32) { }
     match (give s.intoInner()) {
@@ -28,7 +28,7 @@ fn void takeStrong(Shared<Node> s, int32 want, ref Atomic<int32> gate, ref Atomi
         case None: { }
     };
 }
-fn void letWeak(Weak<Node> w, ref Atomic<int32> gate) {
+fn void letWeak(Weak<Node> w, const ref Atomic<int32> gate) {
     gate.fetchAdd(delta: 1i32);
     while (gate.load() < 2i32) { }
 }

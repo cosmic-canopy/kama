@@ -113,7 +113,7 @@ type resource Waker implements Sendable, Copyable<This>(bare: give) {
     // End the Poller's wait, now or at its next one. It cannot fail short of the OS running out of the resources to
     // take the signal, which panics as running out of memory does. A wake already on its way, or a Poller that is
     // gone, makes no system call and is no error.
-    public unsafe fn void wake() { kama_waker_wake(w: this.state); }
+    public unsafe const fn void wake() { kama_waker_wake(w: this.state); }
 
     unsafe ~Waker() { kama_waker_release(w: this.state); }
 }
@@ -177,7 +177,7 @@ type resource Sender<T: Sendable> implements Sendable {
     // caller owns it again and can re-route or drop it cleanly. The caller's `give` at the call site already
     // suppressed its drop, so exactly one owning copy survives either way.
     @parks
-    public unsafe fn Result<Unit, Undelivered<T>> send(T item) {
+    public unsafe const fn Result<Unit, Undelivered<T>> send(T item) {
         int32 r = kama_channel_send(ch: this.handle, elem: cast<UnsafePtr>(addr(of: item)));
         if (r == 0) {
             forget(value: give item);
@@ -190,7 +190,7 @@ type resource Sender<T: Sendable> implements Sendable {
     // a broadcaster uses so a slow reader misses an item instead of holding every other reader. `Err(Full(item))` when
     // the ring is full, `Err(Closed(item))` when every receiver is gone; either way the item comes back, as `send`'s
     // does. A rendezvous channel (capacity 0) has room only for a receive already waiting, which then takes the item.
-    public unsafe fn Result<Unit, SendError<T>> trySend(T item) {
+    public unsafe const fn Result<Unit, SendError<T>> trySend(T item) {
         int32 r = kama_channel_try_send(ch: this.handle, elem: cast<UnsafePtr>(addr(of: item)));
         return this.answer(r: r, item: give item);
     }
@@ -200,14 +200,14 @@ type resource Sender<T: Sendable> implements Sendable {
     // taken on the monotonic clock; a zero or negative `timeout` is a `trySend`. On a fiber the wait parks with the
     // deadline on the scheduler's timer. A rendezvous send waits for its item to be taken, and keeps it if it is not.
     @parks
-    public unsafe fn Result<Unit, SendError<T>> sendTimeout(T item, Duration timeout) {
+    public unsafe const fn Result<Unit, SendError<T>> sendTimeout(T item, Duration timeout) {
         int32 r = kama_channel_send_timeout(ch: this.handle, elem: cast<UnsafePtr>(addr(of: item)), nanos: timeout.asNanos());
         return this.answer(r: r, item: give item);
     }
 
     // The C calls' three answers as a `Result`: on `Ok` the bytes now live in the queue, so `item` is forgotten, not
     // dropped; otherwise nothing was copied and it goes back to the caller.
-    unsafe fn Result<Unit, SendError<T>> answer(int32 r, T item) {
+    unsafe const fn Result<Unit, SendError<T>> answer(int32 r, T item) {
         if (r == 0) {
             forget(value: give item);
             return Result::Ok(value: Unit::Unit);
@@ -238,7 +238,7 @@ type resource Receiver<T: Sendable> implements Sendable {
     // Wait for the next value: on an isolate that runs fibers only this fiber parks, elsewhere the thread blocks (KR-3
     // step 6). Returns `Some(v)` (v is the sole owning copy, relocated out of the queue) or `None` once the channel is
     // closed AND drained (all senders dropped, no buffered items).
-    public fn Optional<T> recv() {
+    public const fn Optional<T> recv() {
         slot T dst;
         int32 r = this.recvInto(dst: out dst);
         if (r == 0) { return Optional::Some(value: give dst); }   // `give` suppresses dst's drop (moved into Some)
@@ -248,13 +248,13 @@ type resource Receiver<T: Sendable> implements Sendable {
 
     // The `out` boundary over the type-erased C call — the blocking sibling of `tryPopInto`.
     @parks
-    unsafe fn int32 recvInto(out T dst) {
+    unsafe const fn int32 recvInto(out T dst) {
         return kama_channel_recv(ch: this.handle, dst: cast<UnsafePtr>(addr(of: dst)));
     }
 
     // Take a value if one is buffered, without waiting. `Err(Empty)` when none is but a sender is live;
     // `Err(Closed)` when every sender is gone and the queue is drained.
-    public fn Result<T, RecvError> tryRecv() {
+    public const fn Result<T, RecvError> tryRecv() {
         slot T dst;
         int32 r = this.tryRecvInto(dst: out dst);
         return this.answer(r: r, dst: give dst);
@@ -264,7 +264,7 @@ type resource Receiver<T: Sendable> implements Sendable {
     // deadline rather than block forever. `Err(Empty)` when the deadline passes first, `Err(Closed)` as for `tryRecv`. The
     // deadline is taken on the monotonic clock, so moving the wall clock neither stretches nor cuts it; a zero or
     // negative `timeout` is a `tryRecv`. On a fiber the wait parks with the deadline on the scheduler's timer.
-    public fn Result<T, RecvError> recvTimeout(Duration timeout) {
+    public const fn Result<T, RecvError> recvTimeout(Duration timeout) {
         slot T dst;
         int32 r = this.recvTimeoutInto(dst: out dst, nanos: timeout.asNanos());
         return this.answer(r: r, dst: give dst);
@@ -272,7 +272,7 @@ type resource Receiver<T: Sendable> implements Sendable {
 
     // The C calls' three answers as a `Result`: `dst` is handed to `Ok`, or forgotten when the call left it
     // unfilled — given on every path, so nothing drops a slot that holds nothing of its own.
-    unsafe fn Result<T, RecvError> answer(int32 r, T dst) {
+    unsafe const fn Result<T, RecvError> answer(int32 r, T dst) {
         if (r == 0) { return Result::Ok(value: give dst); }
         forget(value: give dst);
         if (r > 0) { return Result::Err(error: RecvError::Empty); }
@@ -283,13 +283,13 @@ type resource Receiver<T: Sendable> implements Sendable {
     // non-empty triggers `waker`, and so does the last sender's close. The loop then drains with `tryRecv` until
     // `Empty` (or `Closed`); a send that lands mid-drain wakes it again. Items already queued wake it at once. The
     // channel keeps its own reference to the waker, and a second call replaces the first.
-    public unsafe fn void wakeOnSend(Waker waker) { kama_channel_set_waker(ch: this.handle, waker: waker.state); }
+    public unsafe const fn void wakeOnSend(Waker waker) { kama_channel_set_waker(ch: this.handle, waker: waker.state); }
 
-    unsafe fn int32 tryRecvInto(out T dst) {
+    unsafe const fn int32 tryRecvInto(out T dst) {
         return kama_channel_try_recv(ch: this.handle, dst: cast<UnsafePtr>(addr(of: dst)));
     }
     @parks
-    unsafe fn int32 recvTimeoutInto(out T dst, int64 nanos) {
+    unsafe const fn int32 recvTimeoutInto(out T dst, int64 nanos) {
         return kama_channel_recv_timeout(ch: this.handle, dst: cast<UnsafePtr>(addr(of: dst)), nanos: nanos);
     }
 
@@ -323,12 +323,12 @@ type resource Channel<T: Sendable> implements Sendable {
 
     // Register before wrapping: the endpoint may be moved to another isolate and dropped there, and a
     // drop that outran its own registration would decrement a count it was never counted in.
-    public unsafe fn Sender<T> sender() {
+    public unsafe const fn Sender<T> sender() {
         kama_channel_add_sender(ch: this.handle);
         return Sender::<T>.make(handle: this.handle);
     }
 
-    public unsafe fn Receiver<T> receiver() {
+    public unsafe const fn Receiver<T> receiver() {
         kama_channel_add_receiver(ch: this.handle);
         return Receiver::<T>.make(handle: this.handle);
     }

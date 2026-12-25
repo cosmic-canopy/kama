@@ -9,7 +9,7 @@ type resource Job implements Sendable {
     public const fn int64 value() { return this.n; }
 }
 
-fn void add(ref Atomic<int64> into, int64 by, const ref DynamicArray<int64> xs) {
+fn void add(const ref Atomic<int64> into, int64 by, const ref DynamicArray<int64> xs) {
     into.fetchAdd(delta: by * cast<int64>(xs.length()));
 }
 fn int64 mul(int64 a, int64 b, Job j) { return a * b + j.value(); }

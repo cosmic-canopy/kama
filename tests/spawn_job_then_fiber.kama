@@ -10,7 +10,7 @@ fn bool isSet(const ref Locked<int32> flag) {
     borrow f.lock().value() as x { v = x; }
     return v != 0;
 }
-fn void held(Locked<int32> flag, ref Atomic<int32> started, ref int32 to) {
+fn void held(Locked<int32> flag, const ref Atomic<int32> started, ref int32 to) {
     _ = started.fetchAdd(delta: 1);
     while (!isSet(flag: ref flag)) { }
     to = 20;

@@ -4,7 +4,7 @@
 import { std::concurrent::setJobThreads, std::concurrent::Atomic, std::time::sleep, std::time::Duration,
          std::time::monotonicNow, std::time::Instant };
 
-fn void begin(ref Atomic<int32> started) { started.store(value: 1); }
+fn void begin(const ref Atomic<int32> started) { started.store(value: 1); }
 
 fn uint8 main() {
     match (setJobThreads(count: 2)) { case Ok(value: u): { } case Err(error: e): { return 1; } };

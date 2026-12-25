@@ -18,13 +18,13 @@ type resource Crew {
 }
 fn void walk(ref int32 to) { Shared<Crew> c = new Crew.make(); to = c.run(); }   // 1
 
-fn void chunk(ref Atomic<int32> sum) {
+fn void chunk(const ref Atomic<int32> sum) {
     DynamicArray<int32> xs = DynamicArray::<int32>.empty();
     xs.add(item: 0);
     parallel_for (ref int32 x in xs, chunks: 1) { walk(to: ref x); }
     _ = sum.fetchAdd(delta: xs[0]);
 }
-fn void job(ref Atomic<int32> sum) {
+fn void job(const ref Atomic<int32> sum) {
     int32 a = 0;
     scope { spawn job walk(to: ref a); }
     _ = sum.fetchAdd(delta: a);

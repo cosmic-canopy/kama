@@ -6,7 +6,7 @@
 import { std::concurrent::Atomic, std::concurrent::WaitError, std::time::sleep, std::time::Duration,
          std::time::Instant, std::time::monotonicNow };
 
-fn void checkIn(ref Atomic<uint32> pending, int64 afterMs) {
+fn void checkIn(const ref Atomic<uint32> pending, int64 afterMs) {
     sleep(d: Duration.fromMillis(ms: afterMs));
     pending.fetchSub(delta: 1);
     pending.notifyAll();

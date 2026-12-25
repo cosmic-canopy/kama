@@ -7,7 +7,7 @@ fn int64 down(int64 n) {
     if (n == 0) { return 0; }
     return down(n: n - 1) + 1;
 }
-fn void deep(ref Atomic<int32> started, ref int64 out) {
+fn void deep(const ref Atomic<int32> started, ref int64 out) {
     started.store(value: 1);
     out = down(n: 1000000000);
 }

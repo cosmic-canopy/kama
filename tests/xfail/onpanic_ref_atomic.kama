@@ -1,0 +1,8 @@
+// An `@onPanic` region may not take an `Atomic` by `ref` (KR-730). Through 0.9.1338 an `Atomic` was exempt from the
+// region's writable-`ref` rule, as "whole at every instant", so the region could replace the caller's cell, a write of
+// what it does not own. Its every operation is a `const fn` now, so `const ref` is the spelling that reaches a shared
+// counter (tests/onpanic_inputs.kama), and a `ref` is refused as any other writable one is.
+import { std::concurrent::Atomic };
+@onPanic(recover: -1)
+fn int32 count(ref Atomic<int32> a, int32 d) { a = Atomic.make(value: 1i32); return 10 / d; }
+fn uint8 main() { Atomic<int32> a = Atomic.make(value: 0i32); return cast<uint8>(count(a: ref a, d: 2)); }

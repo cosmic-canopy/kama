@@ -1,0 +1,16 @@
+// A `parallel_for` body replaces an `Atomic` it captures while every worker uses it (KR-730). Through 0.9.1338 an
+// `Atomic` capture was exempt from the capture-write rule, so `counter = Atomic.make(…)`, a plain store of the whole
+// cell, raced the other workers' atomic adds. Its operations are `const fn`s, which the rule lets through; the store is
+// refused, naming them.
+import { std::concurrent::Atomic, std::collections::DynamicArray };
+fn uint8 main() {
+    Atomic<int32> counter = Atomic.make(value: 0);
+    DynamicArray<int32> xs = DynamicArray.empty();
+    int32 i = 0;
+    while (i < 1000) { xs.add(item: i); i = i + 1; }
+    parallel_for (const ref int32 x in xs, chunks: 4) {
+        counter.fetchAdd(delta: 1);
+        counter = Atomic.make(value: x);
+    }
+    return cast<uint8>(counter.load() & 1);
+}

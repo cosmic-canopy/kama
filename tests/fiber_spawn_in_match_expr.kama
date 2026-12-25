@@ -3,9 +3,9 @@
 // a `scope`": in an initializer, an assignment and a `return` alike.
 import { std::concurrent::Fiber, std::concurrent::Atomic };
 type enum Res { Ok(int64 value), Err(int32 code) }
-fn void add(ref Atomic<int64> into, int64 by) { into.fetchAdd(delta: by); }
+fn void add(const ref Atomic<int64> into, int64 by) { into.fetchAdd(delta: by); }
 
-fn int64 inReturn(ref Atomic<int64> total) {
+fn int64 inReturn(const ref Atomic<int64> total) {
     Res r = Res::Ok(value: 4i64);
     scope {
         return match (r) { case Ok(value: v): { spawn fiber add(into: ref total, by: v); := v; } case Err(code: c): 0i64; };
