@@ -9777,6 +9777,47 @@ the GitHub release.
   (… built against the GDK and makepkg packed it, its validator passing; not run: this machine has no Gaming
   Services)". The leg passed all 4,548 assertions and 135 guards.
 
+<a id="s5-no-modules"></a>
+
+### A library with no kama modules of its own (KR-723)
+
+**Filed 2026-12-25, at the maintainer's ask,** from the registry publish of `@kama/gdk_windows` (KR-463).
+
+**What happens today** (0.9.1331; 0.9.1232 the same). The project being checked or built needs a `source` directory
+that exists and a `modules` map that is not empty, both since August 2026, before 0.9.440: neither is asked of a
+dependency's manifest. `@kama/gdk_windows` 0.1.0's library is its `GDK_WINDOWS` target, `c/run.cpp`,
+`platform/kama_platform.h` and `packager/`, a kama project of its own; it has no `.kama` file and no map. A game that
+depends on it and adopts its target checks and builds. `kama check` on the package itself refuses it (`` `source` is
+"src", but src does not exist ``, and then "no `modules`"), and the registry's publish runs that check before it
+uploads, so 0.1.0 could not be published there. 0.1.1 added `src/gdk_windows.kama`, holding a comment, and
+`"modules": { ".": { "visibility": "internal" } }`: a module that exists for the rule alone. A `GDK_WINDOWS` build of the
+package's `examples/hello`, through a compiler that only records its calls, makes the same four calls with it as
+without it.
+
+**Why the rules exist, and why they do not fit here.** Both tell an accident from an intent. A source root that is not
+on disk is a project that builds for its author and is empty to everyone else. A project with no map has folders that
+name no module, which is better said at the manifest than as "cannot resolve module" at a consumer's first import, and
+an empty map is refused because a key that decides nothing would meet the rule as decoration. A platform library has
+no modules on purpose, and for it the rules ask for exactly that decoration.
+
+**The direction (the maintainer, 2026-12-25): the manifest says so.** Making `source` and `modules` optional would let a
+library that lost its `src/` check clean, the accident both rules close. So a library with no kama modules states it,
+and kama checks what it has instead.
+
+**Decisions for the maintainer:**
+
+1. **The spelling.** (a) `"modules": false`, with `source` then refused: the key stays required, and `false` is an
+   answer where `{}` was refused as a non-answer. (b) `"source": false`. (c) A kind of its own, `"kind": "platform"`.
+   Recommended: (a), one key with one meaning, still required; a kind would make a platform package unlike every other
+   library for one property, and a library of C sources alone wants the same answer.
+2. **What such a library must have instead,** so that it is not empty: at least one of `csources`, `cincludes`, or a
+   `select.TARGET` entry it declares. Recommended: refuse one with none of them, saying that a library with no modules
+   gives nothing else either.
+3. **An import of it** names nothing to import, so it is refused, its message saying the package declares no modules.
+4. **An executable is not touched:** it has an `entry`, so the rules stay as they are for it.
+
+Size: S.
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)

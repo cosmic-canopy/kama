@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-723**
+**Next id: KR-724**
 
 **Three machines work this list** (the Mac, a Linux box and a Windows box). A row one of them is building starts with *Claimed: <machine>, <date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is released.
 
@@ -214,6 +214,7 @@ Sized and unblocked, but not next; unordered within an arc.
 | KR-562 | **An isolate handle cannot ask whether its isolate has ended without waiting** — `Process` has `wait()` and `tryWait()`, a non-blocking reap; an `Isolate` has only `join()`, which waits (Rust: `JoinHandle::is_finished`). KR-502's naming ruling keeps `tryJoin()` for it. Verdict: scheduled, after KR-502 step 2 | — | [§1](ROADMAP_DETAIL.md#s1-isolate-try-join) |
 | KR-563 | *Claimed: Mac, 2026-12-18, after KR-502's step 2.* **A job under an isolate's boundary** — a boundary joins its isolate children as it lands (KR-502 step 2), but a `parallel_for` or a `spawn job` there is still refused as in a region: the landing cannot withdraw the chunks no thread has taken, and a chunk that panics on a pool thread ends the process. Verdict: scheduled, after KR-502 step 2; a brief before code | — | [§1](ROADMAP_DETAIL.md#s1-boundary-jobs) |
 | KR-565 | *Claimed: Mac, 2026-12-18, after KR-502's step 2.* **A `scope` keeps only the first of its children's panics** — when two isolate children of a `scope` panic, its brace raises the first (KR-502's S5) and the other was written to stderr where it happened, in no `Panicked` a program can read: a test, a supervisor or a boundary's spawner sees one failure of several. Kotlin attaches the others to the first as suppressed, Python's `TaskGroup` raises them all in an `ExceptionGroup`, Rust's `thread::scope` raises one panic. Verdict: scheduled, after KR-502 step 2; a brief before code | — | [§1](ROADMAP_DETAIL.md#s1-scope-panics) |
+| KR-723 | **A library with no kama modules of its own, declared as such** — `kama check` refuses a library with no `source` directory and no `modules` map, so a platform package whose library is a target, C sources, a header and a packager project of its own (`@kama/gdk_windows`) checks, and so publishes, only with an empty module added for the rule; a game that depends on it builds it without one. The maintainer's direction (2026-12-25): the manifest says the library has none, so a lost `src/` is still refused. A brief first: the spelling | — | [§5](ROADMAP_DETAIL.md#s5-no-modules) |
 
 ## LATER — tooling & ecosystem
 
