@@ -6354,8 +6354,9 @@ the one case this rule cannot close, and it is a bug to report rather than a haz
 (`+ - * / %`, bitwise, shifts, comparisons, `&& || !`, ternary `?:`), assignment ops (`= += …`), `++`/`--`,
 casts. Branching on an enum is done with **`match`** (see Enums & `match` below); arbitrary-integer branching
 is done with `if` / `else if`. There is no `switch` statement: `match` on an enum, `if`/`else if` on an integer — one construct per concept (GOALS 4). A value pattern (`case 1:`) and a `match` over an integer, a string or a bool are refused, naming that rule. <!-- xfail: match_integer_pattern, match_integer_subject -->
-An assignment used as a value (`a = b = mk()`, `R m = (b = mkR())`) is refused when what it stores has a drop: it <!-- xfail: assignment_owning_value_used -->
-would have two owners. Whether a number's assignment is a value is not yet ruled (KR-682).
+**An assignment is a statement**, whatever it stores: it has no value, so `a = b = 0`, `int32 m = (x = 5)` and <!-- xfail: assignment_used_as_value -->
+`if ((x += 1) > 0)` are refused, and C's `if (x = 5)` cannot be written. Two stores are two statements, the one way
+to write them; a value with a drop would otherwise have two owners. A `for` clause's store is a statement.
 `&&`, `||` and `?:` evaluate an operand only when the result needs it, so `n > 0 && a[0].isEmpty()` never
 indexes an empty `a`, and the arm `?:` does not choose never runs — its calls, its temporaries, its drops. <!-- test: short_circuit_hoist -->
 

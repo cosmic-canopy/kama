@@ -1,0 +1,28 @@
+// An assignment is a statement, whatever it stores: its value cannot be used. Through 0.9.1297 `a = b = mk(n: 5)` on
+// strings, resources and collections built, and the stored value was dropped by both `a` and `b` (a double free) while
+// `b`'s old value leaked; so did `R m = (b = mkR())`. Through 0.9.1331 a number's chained store built, and
+// `int32 m = (ia[2] = 5)` over an `InlineArray` passed kama and reached clang as a `void` setter call. A `for` clause's
+// store is a statement, and stays legal.
+static int32 live = 0;
+type resource R { int32 n; public ctor make(int32 n) { this.n = n; live = live + 1; } ~R() { live = live - 1; } }
+fn R mkR() { return R.make(n: 1); }
+fn string mk(int32 n) { return "a name long enough to live on the heap ${n}"; }
+comptime fn int32 both(int32 n) { int32 a = 0; int32 b = 0; a = b = n; return a + b; }
+comptime int32 K = both(n: 1);
+fn uint8 main() {
+    string a = "x";
+    string b = "y";
+    a = b = mk(n: 5);
+    R r1 = R.make(n: 2);
+    R r2 = R.make(n: 3);
+    r1 = r2 = mkR();
+    R m = (r2 = mkR());
+    int32 x = 0;
+    int32 y = 0;
+    x = y = 4;
+    InlineArray<int32>#(3) ia = [1, 2, 3];
+    int32 e = (ia[2] = 5);
+    if ((x += 6) > 0) { y = 1; }
+    for (int32 i = 0; i < 2; i = i + 1) { y = y + i; }
+    return cast<uint8>(x + y + e + K);
+}

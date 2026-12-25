@@ -5140,6 +5140,7 @@ private:
     bool _placeAddressOnly = false;
     void armReceiverAccess(SharedExpression recvExpr, const MethodInfo* mi);
     const ASTNode* _writeChecked = nullptr;    // the write whose access is checked already, in this emission of it
+    const ASTNode* _storeDiscarded = nullptr;  // a store whose value nothing reads: a `for` clause's (KR-682)
     std::string writeAccessC(SharedExpression target, int line);
     // A mutating method of a payload class asks once, at entry, whether its object is clean (`kama_tclean`, KR-211):
     // a callee's accesses close before it returns, so the answer holds for its writes through `this` outside its own

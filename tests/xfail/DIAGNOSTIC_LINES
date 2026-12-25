@@ -83,7 +83,7 @@ assign_call_result	assign_call_result.kama:4:18
 assign_kind_int_from_string	assign_kind_int_from_string.kama:7:4
 assign_str_bare	assign_str_bare.kama:2:52
 assign_ternary_value	assign_ternary_value.kama:3:33
-assignment_owning_value_used	assignment_owning_value_used.kama:11:8 assignment_owning_value_used.kama:14:9 assignment_owning_value_used.kama:15:11
+assignment_used_as_value	assignment_used_as_value.kama:10:64 assignment_used_as_value.kama:15:8 assignment_used_as_value.kama:18:9 assignment_used_as_value.kama:19:11 assignment_used_as_value.kama:22:8 assignment_used_as_value.kama:24:15 assignment_used_as_value.kama:25:9
 atomic_bool_fetch_add	atomic_bool_fetch_add.kama:6:17
 atomic_float_fetch_add	atomic_float_fetch_add.kama:4:78
 atomic_nonscalar	atomic_nonscalar.kama:12:0 atomic_nonscalar.kama:12:24
@@ -2089,7 +2089,7 @@ simd_shuffle_oob	simd_shuffle_oob.kama:5:26
 simd_shuffle_runtime	simd_shuffle_runtime.kama:9:26
 sizeof_label	sizeof_label.kama:2:53
 sizeof_ptr_not_pointer	sizeof_ptr_not_pointer.kama:4:14
-slot_assign_nested	slot_assign_nested.kama:6:0
+slot_assign_nested	slot_assign_nested.kama:6:0 slot_assign_nested.kama:6:15
 slot_assignment_fill	slot_assignment_fill.kama:8:0
 slot_conditional_fill	slot_conditional_fill.kama:10:0
 slot_field_read	slot_field_read.kama:13:0 slot_field_read.kama:14:0 slot_field_read.kama:15:0 slot_field_read.kama:16:0 slot_field_read.kama:17:0 slot_field_read.kama:18:0 slot_field_read.kama:19:0

@@ -3794,47 +3794,6 @@ Nothing holds the body to the refcount: any field of the source may be written, 
 **Ruled 2026-12-23: answer 1.** The source reads as `const` in a `copy` constructor's body, a handle copy in it
 excepted; the signature keeps `ref This`.
 
-<a id="s2-assignment-value"></a>
-
-### Whether an assignment is a value (KR-682)
-
-**The problem.** kama's grammar takes an assignment where a value goes, and SPEC says nothing about its value. Two
-defects came from that:
-
-- `a = b = mk()` on a string, a resource or a collection stored one value in both `a` and `b`, each of which dropped
-  it: a double free, and `b`'s old value leaked (probes `a02`/`a04`/`a05` of the 0.9.1286–1293 review and `c08`/`c10`/
-  `c27` of the 0.9.1295–1297 one, every version). `0.9.1298` refuses an assignment used as a value whenever what it
-  stores has a drop (`assignment_owning_value_used`), so that is closed.
-- `int32 m = (ia[2] = 5);` and `x = ia[1] = 7;` over an `InlineArray` pass `kama check`, and clang refuses them
-  ("initializing `int32_t` with an expression of incompatible type `void`"): that store lowers to a `void` setter
-  call (`0.9.1297`). The same over a local (`x = y = 0`) builds and works.
-
-**What other languages do** (read 2026-12-22):
-
-- Go (spec, grammar): an `Assignment` is a `SimpleStmt`, and `Expression = UnaryExpr | Expression binary_op Expression`
-  has no assignment case, so `a = b = c` is not Go.
-- Rust (Reference, *Assignment expressions*): "An assignment expression always produces the unit value", so
-  `a = (b = c)` assigns `()`, which type-checks only for a `()` place.
-- C# (*Assignment operators*): "The result of an assignment expression is the value assigned to the left-hand operand",
-  and `=` is right-associative, so `a = b = c` is `a = (b = c)`.
-- Swift's and Zig's pages could not be read this session; they are not cited.
-
-**Two answers:**
-
-1. **An assignment is a statement** (Go, and Rust in effect): `a = b = 0` and `int32 m = (x = 5)` are refused with one
-   rule, whatever the type, and the owning rule of `0.9.1298` becomes a case of it. One way to write two stores (GOALS:
-   one way to do a thing), and `if (x = 5)`, C's classic slip, cannot be written.
-2. **An assignment is its target's value after the store, for a type without a drop** (C#, restricted): `x = y = 0`
-   keeps working, and the `InlineArray` store lowers to an expression that yields the element.
-
-**Recommendation: 1.** kama already refuses the owning half, and a number-only chained store is a second spelling of
-two statements. A grep of `lib/`, `prelude/`, `tests/`, `examples/` and `bench/` (2026-12-22) finds an assignment used
-as a value only in the two fixtures that refuse one (`slot_assign_nested`, `assignment_owning_value_used`), so answer
-1 costs the corpus nothing. **Size:** S.
-
-**Ruled 2026-12-23: answer 1.** An assignment is a statement: `a = b = 0` and `int32 m = (x = 5)` are refused,
-whatever the type.
-
 <a id="s2-ref-base-slice"></a>
 
 ### A whole value written through a `ref B` that borrows a `D` (KR-684)

@@ -7606,20 +7606,15 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<AssignmentNode*>(n)) {
-        // A store whose value is used (`a = b = mkR()`, `R m = (b = mkR())`) hands on what it stored, and a value with a
-        // drop has one owner: the store's target and the second destination each held it and dropped it, and `b`'s old
-        // value was never dropped (a double free and a leak, every version). A statement's own store is `_writeChecked`.
-        if (v != _writeChecked && !_ctCheck) {
-            const std::string tc = typeOfExpr(v->unaryExpression);
-            if (tc == "kama_string" || ownsByValue(tc) || isSmartPtrClass(tc)
-                || (_classes.count(tc) && _classes[tc].destructible)) {
-                const std::string t = unparseExpr(v->unaryExpression);
-                unsupported(("`" + t + " " + assignmentOperator(v->token) + " …` is used as a value here, and what it "
-                             "stores in `" + t + "`, " + aOrAn(demangleForDisplay(tc)) + ", has one owner: handing it on "
-                             "as well would own it twice. Write the store as its own statement, then use `" + t + "` (`copy "
-                             + t + "` for a second owner)").c_str(), v->line);
-                return "0";
-            }
+        // An assignment is a statement, whatever it stores (KR-682): `a = b = 0`, `int32 m = (x = 5)` and `if ((x = 5) > 0)`
+        // are refused. Through 0.9.1297 `a = b = mkR()` stored one value in both, each of which dropped it (a double
+        // free, and `b`'s old value leaked), and through 0.9.1331 `int32 m = (ia[2] = 5)` passed kama and reached clang as
+        // a `void` setter call. A statement's own store is `_writeChecked`; a `for` clause's is `_storeDiscarded`.
+        if (v != _writeChecked && v != _storeDiscarded) {
+            const std::string t = unparseExpr(v->unaryExpression);
+            unsupported(("`" + t + " " + assignmentOperator(v->token) + " …` is used as a value here, and an assignment "
+                         "is a statement: it has no value. Write the store on its own, then use `" + t + "`").c_str(), v->line);
+            return "0";
         }
         markIndexWrite(v->unaryExpression);   // a `[]` it writes through is the writable one (KR-579)
         const std::unique_ptr<HeldScope> heldTarget(holdStoreTarget(v));   // the store's holder (KR-644)
@@ -15254,7 +15249,11 @@ std::string CEmitter::inlineStatement(SharedStatement stmt)
         if (isDiscardedResult(e))
             unsupported("a `for` clause would discard the `Result` this call returns — call it in the loop body and "
                         "handle it with `match`, or drop it with `_ = …;`", n);
-        return discardPlace(e, emitExpression(e));
+        const ASTNode* saved = _storeDiscarded;
+        if (dynamic_cast<AssignmentNode*>(n)) _storeDiscarded = n;   // a clause's store is a statement (KR-682)
+        std::string s = discardPlace(e, emitExpression(e));
+        _storeDiscarded = saved;
+        return s;
     }
 
     unsupported("for-clause statement", n);
