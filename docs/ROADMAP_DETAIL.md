@@ -4632,19 +4632,22 @@ assignment's value in the emitter with no grammar edit, the message in kama's wo
    meet the refusal once. *Deletes:* the increment nodes' value paths, the place operator's post variant, the contract
    `operator++` member, and the leak class `operator_unary_result_drop` guards (`++a;` leaked through `0.9.1296`).
 
-**Recommendation: 4, changed after the peer review** (the first draft recommended 3). Every answer refuses the value form, for
-the reasons `0.9.1334`'s ruling gives and because on a program's type it either hands back the wrong value (today) or
-costs a hidden copy (answer 1). Between the statement answers, the case for 3 rested on two things the review showed
-false: that it was the smaller change (it needs the grammar change too, and 4 needs none), and that a type-level "next
-value" operator earns its place (no std type declares one; kama iterates with `next()` and `foreach`, where Carbon's
-reason assumes C++'s `++it`; a named step method is the explicit spelling). Once `x++` is a statement it is `x += 1`
-on every number, so 4 is GOALS 4 with no exception, and it deletes code. **Not certain:** this is a fork between GOALS
-4 and the C-family habit, and Go and Carbon, both designed for clarity, kept the statement; answer 3 is defensible.
+**Recommendation: 3** (the first draft recommended 3, the peer review 4; back to 3 on 2026-12-25 when the maintainer
+asked what a removal is for). Every answer refuses the value form, for the reasons `0.9.1334`'s ruling gives and
+because on a program's type it either hands back the wrong value (today) or costs a hidden copy (answer 1); that alone
+fixes the defect. What is left is no defect, only whether `x++;` beside `x += 1;` is redundant syntax (GOALS 4), and
+the review's two further reasons for 4 do not survive this repo's own rules: that 4 is the smaller change (AGENTS.md:
+size is never a reason) and that no std type declares a "next value" operator (a "no consumer yet" verdict, which
+*Working style* refuses). Against it, GOALS opens with "a C-family language with C#-like syntax", whose loop is
+`for (…; i++)`, and the two clarity-first languages with statement-only steps, Go and Carbon, each kept exactly one form
+of it. So 3: one form of the step (postfix, Go's, which is about 95% of the corpus), a program's type stepped by
+`void operator++()` as a number is (C# 14's instance form). **A fork:** 4 is defensible (Swift removed them), and costs
+the C-family habit with no safety gain.
 
 **Decisions:**
 - **D1.** A value `++`/`--` is refused (answers 2–4 against 1). Recommended: refused. A defect today (a program's `c++`
   hands back the new value where a number's hands back the old), so this half is fixed whatever D2 decides.
-- **D2.** The statement forms: both (2), postfix only (3), or none (4). Recommended: none. A real fork.
+- **D2.** The statement forms: both (2), postfix only (3), or none (4). Recommended: postfix only. A fork against 4.
 - **D3.** With 3: `void operator++()` and its grammar change; with 4: `operator++` / `operator--` are no longer
   declarable, a contract's included. Follows from D2.
 
@@ -4730,9 +4733,17 @@ modes, and the contract operand already borrows.
   operand at every call (2 hidden deep copies in `a + b + c`); "keep it until a big-number type exists" is a deferral
   for want of a consumer, which AGENTS.md's *Working style* refuses, and a later change breaks every implementer.
   `Equatable` and `Comparable` in the same file already borrow. *Cost:* about 20 std `value` implementers rewritten to
-  `const ref`. *Unmeasured:* whether the vector, `Duration` and `Fixed` operators lose speed through a pointer (an
-  inlined call should not); measure before and after, and if a cost shows, let conformance accept a by-value operand
-  from a `value` or `intrinsic` implementer instead. **Not certain** until that measurement.
+  `const ref`. *Measured 2026-12-25 on `0.9.1338`* (arm64, clang `-O2`, `--release`, which folds the program into one
+  translation unit so std inlines into its callers; methods stand in for operators, since `const ref` does not parse in
+  an operator yet, and both lower to the same C call with `this` already passed by pointer): a 12-byte operand
+  (`F32Vec3`'s shape) and a 32-byte one, by value against `const ref`, in a 200M-iteration loop. The loops' code is
+  identical but for its labels; six interleaved rounds time alike within the box's noise (12-byte 117–131 ms by value,
+  117–135 ms by `const ref`; 32-byte 117–145 against 117–134). Where a call is not inlined, the 32-byte body is the same
+  function either way, because AAPCS64 hands a composite over 16 bytes through a pointer to a copy the caller makes, so
+  by value is `const ref` plus that copy; the 12-byte one arrives in registers by value and is loaded through the
+  pointer by `const ref`, 8 instructions against 6. x86-64 is not measured (SysV also passes up to 16 bytes in
+  registers and larger composites in memory). So no cost shows, and the fallback (conformance accepting a by-value
+  operand from a `value` implementer) is not needed.
 
 **Size:** M (the grammar's four artifacts, the operand's lowering, the messages, the contracts' implementers).
 
