@@ -1,0 +1,38 @@
+// `operator[]` takes a `string` key: a lookup builds no text, and the rule that refuses an operator a `string` operand
+// is about text. Through 0.9.1331 `operator[](string name)` was refused as "an operator cannot take a `string`", where
+// a `Key` value type indexed, so `string` was the one key type a program could not use. The key is the operator's
+// argument, handed over as a call's is: a literal and an interpolation are fresh, a named `string` is given or copied.
+// A generic's `operator[](K k)` takes one where an instance makes `K` a `string`.
+import { std::collections::DynamicArray };
+type resource Names {
+    DynamicArray<string> keys;
+    DynamicArray<int32> vals;
+    public ctor make() {
+        this.keys = DynamicArray.empty(); this.vals = DynamicArray.empty();
+        this.keys.add(item: "age"); this.vals.add(item: 30);
+        this.keys.add(item: "id7"); this.vals.add(item: 7);
+    }
+    public const ref int32 operator[](string name) {
+        for (isize i = 0; i < this.keys.length(); i++) { if (this.keys[i] == name) { return this.vals[i]; } }
+        return this.vals[0];
+    }
+    public ref int32 operator[](string name) {
+        for (isize i = 0; i < this.keys.length(); i++) { if (this.keys[i] == name) { return this.vals[i]; } }
+        return this.vals[0];
+    }
+}
+type value Tagged<K> {
+    public int32 n;
+    public ctor of(int32 n) { this.n = n; }
+    public const ref int32 operator[](K k) { return this.n; }
+}
+fn int32 read(const ref Names n, string k) { return n[give k]; }
+fn uint8 main() {
+    Names n = Names.make();
+    string k = "age";
+    int32 x = 7;
+    n["id7"] += 1;                                   // the writable form, through a literal key
+    int32 r = n[copy k] + n["id${x}"] + read(n: n, k: copy k) - 60;   // 30 + 8 + 30 - 60
+    Tagged<string> t = Tagged.of(n: 34);
+    return cast<uint8>(r + t["any"]);                // 8 + 34
+}

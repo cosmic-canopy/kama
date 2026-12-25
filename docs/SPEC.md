@@ -138,7 +138,8 @@ ships — all compiler intrinsics on the primitive (no import), byte-oriented li
   operands must be `string` (`string + <number>` is a compile error — **string interpolation** is the one way <!-- xfail: string_plus_number -->
   to mix values into text; see below). An interpolation counts as a `string` operand (`name == "hi ${x}"`).
   For the same reason a type's operator cannot take a `string` operand (`V operator+(string s)` is refused; <!-- xfail: operator_string_operand -->
-  give the operation a method that names it, `path.join(part: "dir")`).
+  give the operation a method that names it, `path.join(part: "dir")`). `operator[]` is the exception: a lookup <!-- test: operator_index_string_key -->
+  builds no text, so `operator[](string name)` takes a `string` key.
   Chains and compose: `a + b + c`, `s.trim() == "x"`. `s += t` appends `t` to `s` in place, growing its buffer <!-- test: string_plus_assign -->
   as a builder does, and is the one compound assignment a string has: `s -= t` and `s++` are refused. <!-- xfail: string_compound_minus, string_increment -->
 - **slice** — `substring(start:, end:)` copies the byte range `[start, end)` into an owned string. A
@@ -8469,7 +8470,8 @@ operator[](isize i)`** returns a read-only place (§ `const fn`), so `cv[i].meth
 methods and `cv[i] = v` is refused whatever the receiver's own constness. Bounds safety is the operator's responsibility — a <!-- xfail: const_ref_index_write -->
 `InlineArray`/collection-backed body is auto-checked; a raw `UnsafePtr<T>` body is `unsafe`. The index is the operator's <!-- test: operator_index_argument -->
 argument, handed over as a call's is: a contract value borrows its object, for writing unless the parameter is <!-- xfail: operator_index_argument -->
-written `const` (`operator[](const Key k)`), and a resource moves unless it is `Copyable`. Through 0.9.1283 it was
+written `const` (`operator[](const Key k)`), a resource moves unless it is `Copyable`, and a `string` key is a
+literal, an interpolation, or a named `string` given or copied (`n[copy k]`). Through 0.9.1283 it was
 passed bare, so `t[k]` over a `Key` contract reached the C compiler and a resource key was dropped twice. The same place-return
 works for a **named method** — `public fn ref T at(usize i) { … }` — so `v.at(i) = x` too. It also
 works on a **free function** and a **`static` method** — `fn ref int32 at(ref Buf b, usize i) { return

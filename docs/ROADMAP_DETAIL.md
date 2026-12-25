@@ -4493,44 +4493,6 @@ place-returning named members already work through one (`b.at(i: 1) = 7`, `b.at(
 call, with the writable or the read-only member picked as a type's index pair is (`pickIndexOp`), and every place rule
 that reads an index (the write scan, the argument rule, holds, a view's roots) reading it as that call. **Size:** M.
 
-<a id="s2-string-index-key"></a>
-
-### A `string`-keyed `operator[]` is refused by the rule for text (KR-675)
-
-**Found 2026-12-21** on `0.9.1283`, probing a user `operator[]`'s index.
-
-```kama
-type resource Names {
-    int32 v;
-    public ctor make() { this.v = 42; }
-    public const ref int32 operator[](string name) { return this.v; }   // refused
-}
-```
-
-`refuseStringOperand` refuses every operator that takes a `string`, ruled 2026-11-14 against `V operator+(string s)`:
-`string`'s `+`, `==` and `!=` are the compiler's own, and interpolation is the one way to put a value into text, so a
-type's `+` taking text would be a second way, and one that converts a value to text at a `+`. An index key builds no
-text, and the same operator over a `Key` value type is accepted, so `string` is the one key type refused. The message
-also prints the operator as `operator/*?op*/` (KR-615).
-
-std's `Map` declares no `operator[]`, by its own choice: a lookup can miss, and `getRef` names that where `m[k]` would
-hide it (`lib/std/collections/map.kama`). That is std's API, not a language rule.
-
-**What other languages do** (read 2026-12-23): C# (*Indexers*): "Indexers don't require an integer index value; it's
-up to you how to define the specific look-up mechanism." Swift (*Subscripts*): "Subscripts can take any number of input
-parameters, and these input parameters can be of any type", and its `Dictionary` "uses an optional subscript type to
-model the fact that not every key will have a value". Go (spec, *Index expressions*): for a map, "x's type must be
-assignable to the key type of M", and a missing entry reads as "the zero value for the element type of M". C++
-(cppreference, `std::map::operator[]`): "performing an insertion if such key does not already exist". All four take a
-text key; they differ on a miss, which is what std's `Map` names with `getRef`.
-
-**Options.** (a) Keep the refusal for `[]` too, with a message that says why for an index. (b) Let `operator[]` alone
-take a `string` key, since the 2026-11-14 reason is about building text; `+`, `==` and the rest keep the refusal.
-Recommendation: (b), because the refusal then has one reason everywhere it applies. **Size:** S.
-
-**Ruled 2026-12-23: (b).** `operator[]` alone takes a `string` key; every other operator keeps the refusal.
-
-
 <a id="s2-raw-element-untyped"></a>
 
 ### An element read through a typed raw pointer is not type-checked (KR-659)

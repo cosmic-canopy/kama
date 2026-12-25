@@ -5701,7 +5701,8 @@ std::string CEmitter::operatorName(const ClassOperatorDeclaratorNode* d, int ari
 // instance makes a parameter operand a `string` (`G<string>`'s `operator*(T s)`).
 bool CEmitter::refuseStringOperand(ClassOperatorDeclaratorNode* d, const std::string& where, int line)
 {
-    if (!d) return false;
+    // `operator[]` takes a `string` key (KR-675): a lookup builds no text, which is all this rule is about.
+    if (!d || d->opToken == LEFT_BRACKET) return false;
     for (const SharedIdentifier& t : { d->param1Type, d->param2Type }) {
         if (!t || cType(t) != "kama_string") continue;
         unsupported(("`operator" + binaryOperator(d->opToken) + "` on `" + where + "` takes a `string`, and an operator "
