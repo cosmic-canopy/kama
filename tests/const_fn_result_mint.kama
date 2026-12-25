@@ -2,7 +2,7 @@
 // read through a read-only view. Both members are `const fn`, so the program is legal, but their C took the receiver's
 // bare address, a `T const*` where the member takes `T*`, and clang refused it. Every receiver's address is now formed
 // in one place, which casts a read-only place as method dispatch always did (`const fn` is ABI-neutral).
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 
 type resource H {
     DynamicArray<int32> xs;
@@ -18,9 +18,9 @@ fn int32 viaIter(const ref H h) {
     }
 }
 
-fn int32 elemView(ConstView<DynamicArray<int32>> lent) { borrow lent[0].view() as v { return v[1]; } }
+fn int32 elemView(View<const DynamicArray<int32>> lent) { borrow lent[0].view() as v { return v[1]; } }
 
-fn int32 elemIter(ConstView<DynamicArray<int32>> lent) {
+fn int32 elemIter(View<const DynamicArray<int32>> lent) {
     borrow lent[0].iterator() as it {
         match (it.next()) { case Some(value: x): { return x; } case None: { return 0; } };
     }

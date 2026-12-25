@@ -754,8 +754,9 @@ module.exports = grammar({
         $.const_type,
       ),
 
-    // kama.y — `const X` as a type argument, for what a raw pointer points at (KR-532): `UnsafePtr<const int32>` is
-    // C's `const int32_t*`, and `UnsafePtr<const void>` C's `const void*` (`void` only after `const`).
+    // kama.y — `const X` as a type argument, for what a handle points at (KR-532): `UnsafePtr<const int32>` is C's
+    // `const int32_t*`, `UnsafePtr<const void>` C's `const void*` (`void` only after `const`), and `View<const T>` the
+    // read-only window.
     const_type: ($) => seq('const', choice($._type, $.void_type)),
 
     _qualified_name: ($) => seq($.identifier, repeat(seq('::', $.identifier))),
@@ -926,7 +927,7 @@ module.exports = grammar({
       ),
 
     // kama.y — the binding is an element's place, `ref` (each worker writes its slice) or `const ref` (each only
-    // reads it), or with neither a CHUNK, `View<T> part` or `ConstView<T> part`, which the compiler checks (KR-3
+    // reads it), or with neither a CHUNK, `View<T> part` or `View<const T> part`, which the compiler checks (KR-3
     // decision 16). The body must be a block, because those braces ARE the join barrier.
     parallel_for_statement: ($) =>
       seq(

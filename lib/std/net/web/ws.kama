@@ -2,7 +2,7 @@ file @compileFor(HOSTED);
 // WebSocket through the host's transport: hosted targets only (KR-341).
 import {
     std::io::IoError, std::io::IoErrorKind,
-    std::collections::View, std::collections::ConstView,
+    std::collections::View,
     std::net::ReliableStream,
     std::url::Url, std::url::UrlHost,
 };
@@ -81,7 +81,7 @@ type resource WsConnection implements ReliableStream {   // a `Reader` and a `Wr
 
     // `Writer` primitive: send `bytes` as ONE binary message; returns the byte count. Callers wanting a stream
     // of bytes use the free `std::io::writeAll` (each call = one message here). `flush` is a no-op.
-    public unsafe fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public unsafe fn Result<isize, IoError> write(View<const uint8> bytes) {
         if (bytes.length() == 0) { return Result::Ok(value: 0); }
         if (kama_ws_send(h: this.handle, buf: bytes.dataPtr(), n: cast<usize>(bytes.length())) != 0) {
             return Result::Err(error: IoError.make(kind: IoErrorKind::Other));

@@ -22,7 +22,7 @@ file @compileFor(HOSTED);
 //   empty path, a longer one, or one holding a NUL is `InvalidInput` before the OS is asked.
 import {
     std::io::IoError, std::io::IoErrorKind, std::io::lastError,
-    std::collections::View, std::collections::ConstView,
+    std::collections::View,
     std::encoding::utf8::decode, std::encoding::utf8::Utf8Error,
     std::io::Descriptor, std::io::DescriptorKind, std::collections::DynamicArray, std::collections::FixedArray,
     std::io::Reader, std::io::Writer,
@@ -83,7 +83,7 @@ extern fn int32 kama_net_adopt_mode(isize fd);
 // descriptors are CONSUMED: each is closed once the peer holds its own, when `descriptors` drops at return.
 // `io`, `mode` and `by` are the socket's wait (kama_os.h), which the caller has made ready.
 @parks
-unsafe fn Result<usize, IoError> sendWith(isize fd, UnsafePtr io, int32 mode, uint64 by, ConstView<uint8> bytes, DynamicArray<Descriptor> descriptors) {
+unsafe fn Result<usize, IoError> sendWith(isize fd, UnsafePtr io, int32 mode, uint64 by, View<const uint8> bytes, DynamicArray<Descriptor> descriptors) {
     isize count = descriptors.length();
     if (bytes.length() == 0 || count == 0 || count > 253) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }
     FixedArray<isize> hs = FixedArray.make(size: count);
@@ -165,7 +165,7 @@ unsafe fn int32 addrConnect(isize fd, const ref UnixAddr a) {
     return kama_connect_unix(fd: fd, path: addr(of: b[0]), n: cast<usize>(a.len), kind: a.kind);
 }
 @parks
-unsafe fn isize addrSendTo(isize fd, int32 mode, ConstView<uint8> bytes, const ref UnixAddr a) {
+unsafe fn isize addrSendTo(isize fd, int32 mode, View<const uint8> bytes, const ref UnixAddr a) {
     InlineArray<uint8>#(108) b = a.name;
     return kama_sendto_unix(fd: fd, buf: bytes.dataPtr(), n: cast<usize>(bytes.length()), path: addr(of: b[0]),
                             pn: cast<usize>(a.len), kind: a.kind, mode: mode);
@@ -352,7 +352,7 @@ type resource UnixStream implements ReliableStream, Sendable {   // a `Reader` a
     // `Writer` primitive: one send, possibly short (`std::io::writeAll` loops it). A write to a peer that has
     // gone is `BrokenPipe`, never SIGPIPE. EINTR-retried.
     @parks
-    public unsafe fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public unsafe fn Result<isize, IoError> write(View<const uint8> bytes) {
         if (bytes.length() == 0) { return Result::Ok(value: 0); }
         isize n = kama_net_write(fd: this.fd, io: addr(of: this.io), mode: addr(of: this.mode), by: this.writeBy, buf: bytes.dataPtr(), n: cast<usize>(bytes.length()));
         if (n < 0) { return Result::Err(error: lastError()); }
@@ -414,7 +414,7 @@ type resource UnixStream implements ReliableStream, Sendable {   // a `Reader` a
     // Send `bytes` (at least one) with `descriptors` — open files, sockets, streams — which the peer receives with
     // `recvDescriptors`. CONSUMES them: each is closed here once the peer holds its own, so send
     // `x.duplicateDescriptor()` to keep `x`. At most 253 per message. On Windows the peer must be kama too.
-    public unsafe fn Result<usize, IoError> sendDescriptors(ConstView<uint8> bytes, DynamicArray<Descriptor> descriptors) {
+    public unsafe fn Result<usize, IoError> sendDescriptors(View<const uint8> bytes, DynamicArray<Descriptor> descriptors) {
         if (kama_net_ready(fd: this.fd, io: addr(of: this.io), mode: addr(of: this.mode), by: this.writeBy) != 0) { return Result::Err(error: lastError()); }
         return sendWith(fd: this.fd, io: this.io, mode: this.mode, by: this.writeBy, bytes: bytes, descriptors: give descriptors);
     }
@@ -499,9 +499,9 @@ type resource UnixWriter implements Writer {
     friend UnixStream::reunite[cell];
 
     @parks
-    public unsafe fn Result<isize, IoError> write(ConstView<uint8> bytes) { return this.cell[0].write(bytes: bytes); }
+    public unsafe fn Result<isize, IoError> write(View<const uint8> bytes) { return this.cell[0].write(bytes: bytes); }
     public unsafe fn Result<Unit, IoError> flush() { return this.cell[0].flush(); }
-    public unsafe fn Result<usize, IoError> sendDescriptors(ConstView<uint8> bytes, DynamicArray<Descriptor> descriptors) {
+    public unsafe fn Result<usize, IoError> sendDescriptors(View<const uint8> bytes, DynamicArray<Descriptor> descriptors) {
         return this.cell[0].sendDescriptors(bytes: bytes, descriptors: give descriptors);
     }
     public unsafe fn void setWriteDeadline(Optional<Instant> at) { this.cell[0].setWriteDeadline(at: at); }
@@ -701,7 +701,7 @@ type resource UnixDatagram implements DatagramSocket<UnixAddr>, Sendable {
         return Result::Ok(value: Unit::Unit);
     }
     // Send one datagram to `to`. EINTR-retried. `MessageTooLong` past the socket's limit.
-    public unsafe fn Result<usize, IoError> sendTo(ConstView<uint8> bytes, const ref UnixAddr to) {
+    public unsafe fn Result<usize, IoError> sendTo(View<const uint8> bytes, const ref UnixAddr to) {
         if (!addrNamed(a: to)) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }
         if (kama_net_ready(fd: this.fd, io: addr(of: this.io), mode: addr(of: this.mode), by: this.writeBy) != 0) { return Result::Err(error: lastError()); }
         while (true) {
@@ -722,7 +722,7 @@ type resource UnixDatagram implements DatagramSocket<UnixAddr>, Sendable {
         };
     }
     @parks
-    public unsafe fn Result<usize, IoError> send(ConstView<uint8> bytes) {
+    public unsafe fn Result<usize, IoError> send(View<const uint8> bytes) {
         if (kama_net_ready(fd: this.fd, io: addr(of: this.io), mode: addr(of: this.mode), by: this.writeBy) != 0) { return Result::Err(error: lastError()); }
         while (true) {
             isize n = kama_send(fd: this.fd, buf: bytes.dataPtr(), n: cast<usize>(bytes.length()), mode: this.mode);
@@ -785,7 +785,7 @@ type resource UnixDatagram implements DatagramSocket<UnixAddr>, Sendable {
     // Send `bytes` (at least one) with `descriptors` — open files, sockets, streams — which the peer receives with
     // `recvDescriptors`. CONSUMES them: each is closed here once the peer holds its own, so send
     // `x.duplicateDescriptor()` to keep `x`. At most 253 per message. On Windows the peer must be kama too.
-    public unsafe fn Result<usize, IoError> sendDescriptors(ConstView<uint8> bytes, DynamicArray<Descriptor> descriptors) {
+    public unsafe fn Result<usize, IoError> sendDescriptors(View<const uint8> bytes, DynamicArray<Descriptor> descriptors) {
         if (kama_net_ready(fd: this.fd, io: addr(of: this.io), mode: addr(of: this.mode), by: this.writeBy) != 0) { return Result::Err(error: lastError()); }
         return sendWith(fd: this.fd, io: this.io, mode: this.mode, by: this.writeBy, bytes: bytes, descriptors: give descriptors);
     }
@@ -881,10 +881,10 @@ type resource UnixDatagramSender {
     friend UnixDatagram::reunite[cell];
 
     @parks
-    public unsafe fn Result<usize, IoError> send(ConstView<uint8> bytes) { return this.cell[0].send(bytes: bytes); }
+    public unsafe fn Result<usize, IoError> send(View<const uint8> bytes) { return this.cell[0].send(bytes: bytes); }
     @parks
-    public unsafe fn Result<usize, IoError> sendTo(ConstView<uint8> bytes, const ref UnixAddr to) { return this.cell[0].sendTo(bytes: bytes, to: to); }
-    public unsafe fn Result<usize, IoError> sendDescriptors(ConstView<uint8> bytes, DynamicArray<Descriptor> descriptors) {
+    public unsafe fn Result<usize, IoError> sendTo(View<const uint8> bytes, const ref UnixAddr to) { return this.cell[0].sendTo(bytes: bytes, to: to); }
+    public unsafe fn Result<usize, IoError> sendDescriptors(View<const uint8> bytes, DynamicArray<Descriptor> descriptors) {
         return this.cell[0].sendDescriptors(bytes: bytes, descriptors: give descriptors);
     }
     public unsafe fn void setWriteDeadline(Optional<Instant> at) { this.cell[0].setWriteDeadline(at: at); }

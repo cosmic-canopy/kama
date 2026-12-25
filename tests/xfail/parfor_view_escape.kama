@@ -2,9 +2,9 @@
 // never. Through 0.9.889 a `parallel_for` anywhere before the `return` forgot that, since its body is outlined into a
 // function of its own and the binding's operand was not restored after it, so `e` read as a real `ref` parameter and the
 // caller got a view of freed memory.
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 
-fn ConstView<int32> leak(ref DynamicArray<int32> fallback) {
+fn View<const int32> leak(ref DynamicArray<int32> fallback) {
     DynamicArray<DynamicArray<int32>> outer = DynamicArray.empty();
     DynamicArray<int32> row = DynamicArray.empty();
     row.add(item: 7);

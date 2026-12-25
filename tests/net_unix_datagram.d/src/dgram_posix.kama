@@ -10,12 +10,11 @@ file @compileFor(!OS_WINDOWS);
 import {
     std::net::UnixDatagram, std::net::UnixDatagramPair, std::net::UnixAddr, std::net::RecvFrom, std::net::DatagramSocket,
     std::net::UdpSocket, std::net::SocketAddr,
-    std::io::IoError, std::io::IoErrorKind, std::collections::FixedArray, std::collections::ConstView,
-    std::collections::View, std::fs::exists,
+    std::io::IoError, std::io::IoErrorKind, std::collections::FixedArray, std::collections::View, std::fs::exists,
 };
 export { datagrams };
 
-fn usize emit<S: DatagramSocket<A>, A>(ref S s, ConstView<uint8> line, const ref A to) {
+fn usize emit<S: DatagramSocket<A>, A>(ref S s, View<const uint8> line, const ref A to) {
     return match (s.sendTo(bytes: line, to: to)) { case Ok(value: n): n; case Err(error: e): 0; };
 }
 

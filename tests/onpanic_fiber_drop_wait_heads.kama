@@ -13,7 +13,7 @@
 // after the landing, which must not happen. A `Token` reports 1000 when it is dropped: what the landing must still drop.
 import { std::memory::replace, std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Channel,
          std::concurrent::Sender, std::concurrent::Receiver, std::concurrent::Locked, std::collections::DynamicArray,
-         std::collections::View, std::collections::ConstView,
+         std::collections::View,
          std::time::sleep, std::time::Duration, std::serialization::text::json::deserializeJsonBuffer };
 
 fn void nap(int64 ms) { sleep(d: Duration.fromMillis(ms: ms)); }
@@ -181,9 +181,9 @@ type view RefSteps implements IteratorMut<int32> {
     public fn ref int32 next() { int64 p = this.i; this.i = this.i + 1; return this.w[p]; }
 }
 type view ConstSteps implements IteratorConst<int32> {
-    ConstView<int32> w;
+    View<const int32> w;
     int64 i;
-    public ctor over(ConstView<int32> w) { this.w = w; this.i = 0i64; }
+    public ctor over(View<const int32> w) { this.w = w; this.i = 0i64; }
     public fn bool hasNext() { Slow s = Slow.make(tx: Optional::None, tag: 0); return cast<isize>(this.i) < this.w.length(); }
     public fn const ref int32 next() { int64 p = this.i; this.i = this.i + 1; return this.w[p]; }
 }

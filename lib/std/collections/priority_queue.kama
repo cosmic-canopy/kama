@@ -1,4 +1,4 @@
-import { std::memory::AllocError, CapacityFull, DynamicArray, ConstView };
+import { std::memory::AllocError, CapacityFull, DynamicArray, View };
 export { PriorityQueue, PopOrder };
 
 // Which element a `PriorityQueue` hands out first (KR-366): the SMALLEST — the fit for cost and time priorities, A* by
@@ -24,7 +24,7 @@ type enum PopOrder implements Sendable { SmallestFirst, LargestFirst }
 // isn't `Iterable`; drain it with repeated `pop`, or read the stored order through `view()`.
 type resource PriorityQueue<T: Comparable<T>, A: Allocator = GlobalAllocator> implements Copyable<This>(bare: give) when [T: Copyable<T>],
                                                                                   Sendable when [T: Sendable, A: Sendable],
-                                                                                  Viewable<ConstView<T>>,
+                                                                                  Viewable<View<const T>>,
                                                                                   Serializable when [T: Serializable],
                                                                                   Deserializable<This> when [T: Deserializable<T>, A: default],
                                                                                   Formattable when [T: Formattable] {
@@ -61,7 +61,7 @@ type resource PriorityQueue<T: Comparable<T>, A: Allocator = GlobalAllocator> im
     // The backing array, read-only and in stored order (Rust's `as_slice`, C#'s `UnorderedItems`): what a state hash
     // folds and an inspector lists without draining the queue. It is the heap's order, not the pop order, and it is
     // what `serialize` writes, so two queues that hash alike serialize alike. Valid only until the next `push`/`pop`.
-    public const fn ConstView<T> view() { return this.data.view(); }
+    public const fn View<const T> view() { return this.data.view(); }
     // Which end comes out first. With `view()` it is the whole of a queue's state (Java's `comparator()`, C#'s `Comparer`).
     public const fn PopOrder order() { return this.popOrder; }
 

@@ -23,7 +23,7 @@
 # The matrix is every `pos` x every `leaf` x every `op` of that leaf, named `<pos>.<leaf>.<op>`.
 # A WRITE must be refused through `const`, a READ accepted; tests/const_matrix/expected.txt lists the rest.
 
-import std::collections::DynamicArray std::collections::View std::collections::ConstView
+import std::collections::DynamicArray std::collections::View
 import std::collections::DynamicArrayIter std::collections::FixedArray
 head type resource Leaf {
 head     int32 n;
@@ -213,12 +213,12 @@ pos window-constfn
 pos view
   place v[0]
   source v
-  decl  fn int32 probe{N}({{ConstView|View}}<{T}> v) { {OP} return 0; }
+  decl  fn int32 probe{N}(View<{{const }}{T}> v) { {OP} return 0; }
   drive DynamicArray<{T}> xs = DynamicArray.empty(); xs.add(item: {I}); probe{N}(v: xs.{{view|viewMut}}());
 pos view-narrowed
   place v[0]
   source v
-  decl  fn int32 probe{N}({{ConstView|View}}<{T}> v) { {OP} return 0; }
+  decl  fn int32 probe{N}(View<{{const }}{T}> v) { {OP} return 0; }
   drive DynamicArray<{T}> xs = DynamicArray.empty(); xs.add(item: {I}); probe{N}(v: xs.viewMut());
 
 # ---- written whole: what the matrix cannot say (views, raw pointers, `shared const fn`, a contract value, a generic body,
@@ -231,9 +231,9 @@ cell contract.value write type contract Shape{N} for value { fn int32 area(); } 
 cell generic.constparam write type contract Bumper{N} for value { fn int32 bump(); } type value B2{N} implements Bumper{N} { int32 s; public ctor make() { this.s = 1; } public fn int32 bump() { this.s = 2; return 1; } } fn int32 f{N}<T: Bumper{N}>({{const }}ref T x) { return x.bump(); } fn uint8 drive{N}() { B2{N} q = B2{N}.make(); f{N}(x: ref q); return 0; }
 cell view.constbinding write fn int32 f{N}({{const }}View<int32> v) { v[0] = 1; return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
 cell view.constbinding.pass write fn int32 f{N}({{const }}View<int32> v) { return fillView(v: v); } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
-cell view.twin write fn int32 f{N}({{ConstView|View}}<int32> v) { v[0] = 1; return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
-cell view.twin.pass write fn int32 f{N}({{ConstView|View}}<int32> v) { return fillView(v: v); } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
-cell view.narrow read fn int32 rd{N}(ConstView<int32> v) { return v[0]; } fn int32 f{N}(View<int32> v) { return rd{N}(v: v); } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
+cell view.twin write fn int32 f{N}(View<{{const }}int32> v) { v[0] = 1; return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
+cell view.twin.pass write fn int32 f{N}(View<{{const }}int32> v) { return fillView(v: v); } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
+cell view.narrow read fn int32 rd{N}(View<const int32> v) { return v[0]; } fn int32 f{N}(View<int32> v) { return rd{N}(v: v); } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
 cell view.ofconst write fn int32 f{N}({{const ref|ref}} DynamicArray<int32> a) { borrow a.{{view|viewMut}}() as v { fillView(v: v); } return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); f{N}(a: ref a); return 0; }
 cell ptr.constbinding write unsafe fn int32 f{N}({{const }}UnsafePtr<int32> p) { p[0] = 1; return 0; } unsafe fn int32 go{N}() { DynamicArray<int32> a = mkArr(); return f{N}(p: a.dataPtrMut()); } fn uint8 drive{N}() { go{N}(); return 0; }
 cell ptr.constbinding.copy write unsafe fn int32 f{N}({{const }}UnsafePtr<int32> p) { UnsafePtr<int32> q = p; q[0] = 1; return 0; } unsafe fn int32 go{N}() { DynamicArray<int32> a = mkArr(); return f{N}(p: a.dataPtrMut()); } fn uint8 drive{N}() { go{N}(); return 0; }
@@ -548,7 +548,7 @@ import std::collections::ViewHalves
 cell stdview.index.write write fn int32 f{N}(View<{{const }}int32> v) { v[0] = 2; return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(v: w); } return 0; }
 cell stdview.index.refarg write fn int32 f{N}(View<{{const }}int32> v) { return takeRefInt(v: ref v[0]); } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(v: w); } return 0; }
 cell stdview.swap write fn int32 f{N}(View<{{const }}int32> v) { v.swap(i: 0, j: 0); return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(v: w); } return 0; }
-cell stdview.copyfrom write fn int32 f{N}(View<{{const }}int32> v, ConstView<int32> s) { v.copyFrom(source: s); return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); DynamicArray<int32> b = mkArr(); borrow a.viewMut() as w { f{N}(v: w, s: b.view()); } return 0; }
+cell stdview.copyfrom write fn int32 f{N}(View<{{const }}int32> v, View<const int32> s) { v.copyFrom(source: s); return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); DynamicArray<int32> b = mkArr(); borrow a.viewMut() as w { f{N}(v: w, s: b.view()); } return 0; }
 cell stdview.copywithin write fn int32 f{N}(View<{{const }}int32> v) { v.copyWithin(from: 0, to: 0, count: 1); return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(v: w); } return 0; }
 cell stdview.reverse write fn int32 f{N}(View<{{const }}int32> v) { v.reverse(); return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(v: w); } return 0; }
 cell stdview.itermut write fn int32 f{N}(View<{{const }}int32> v) { foreach (ref int32 x in v) { x = 2; } return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(v: w); } return 0; }
@@ -566,11 +566,14 @@ cell stdview.halves.read read fn int32 r{N}(View<const int32> v) { return v[0]; 
 cell stdview.index.read read fn int32 f{N}(View<{{const }}int32> v) { return v[0]; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(v: w); } return 0; }
 cell stdview.derive.read read fn int32 f{N}(View<{{const }}int32> v) { int32 s = 0; foreach (int32 x in v) { s = s + x; } foreach (const ref int32 y in v) { s = s + y; } match (v.splitAt(index: 0)) { case Halves(before: l, after: r): { s = s + r[0]; } }; return s + v.slice(from: 0, count: 1)[0] + cast<int32>(v.length()); } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(v: w); } return 0; }
 cell stdview.recv.read read fn int32 f{N}({{const }}View<int32> c) { View<const int32> e = c; return e[0] + c[0]; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(c: w); } return 0; }
-cell stdview.narrow.read read fn int32 r{N}(ConstView<int32> s) { return s[0]; } fn int32 f{N}({{const }}View<int32> c) { ConstView<int32> k = c.view(); return r{N}(s: c) + k[0]; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(c: w); } return 0; }
+cell stdview.narrow.read read fn int32 r{N}(View<const int32> s) { return s[0]; } fn int32 f{N}({{const }}View<int32> c) { View<const int32> k = c.view(); return r{N}(s: c) + k[0]; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(c: w); } return 0; }
 cell stdview.sh.read read fn int32 f{N}({{const }}View<Shared<Leaf>> c) { Shared<const Leaf> p = c[0]; int32 s = 0; foreach (Shared<{{const }}Leaf> q in c) { s = s + q.get(); } return p.get() + s; } fn uint8 drive{N}() { DynamicArray<Shared<Leaf>> a = mkShs(); borrow a.viewMut() as w { f{N}(c: w); } return 0; }
-cell stdview.sh.narrow read fn int32 r{N}(ConstView<Shared<{{const }}Leaf>> s) { return s[0].get(); } fn int32 f{N}({{const }}View<Shared<Leaf>> c) { return r{N}(s: c); } fn uint8 drive{N}() { DynamicArray<Shared<Leaf>> a = mkShs(); borrow a.viewMut() as w { f{N}(c: w); } return 0; }
-cell stdview.sh.narrowdeep read fn int32 r{N}(ConstView<Shared<const Leaf>> s) { return s[0].get(); } fn int32 f{N}(View<Shared<Leaf>> c) { return r{N}(s: c); } fn uint8 drive{N}() { DynamicArray<Shared<Leaf>> a = mkShs(); borrow a.viewMut() as w { f{N}(c: w); } return 0; }
+cell stdview.sh.narrow read fn int32 r{N}(View<const Shared<{{const }}Leaf>> s) { return s[0].get(); } fn int32 f{N}({{const }}View<Shared<Leaf>> c) { return r{N}(s: c); } fn uint8 drive{N}() { DynamicArray<Shared<Leaf>> a = mkShs(); borrow a.viewMut() as w { f{N}(c: w); } return 0; }
+cell stdview.sh.narrowdeep read fn int32 r{N}(View<const Shared<const Leaf>> s) { return s[0].get(); } fn int32 f{N}(View<Shared<Leaf>> c) { return r{N}(s: c); } fn uint8 drive{N}() { DynamicArray<Shared<Leaf>> a = mkShs(); borrow a.viewMut() as w { f{N}(c: w); } return 0; }
 cell ownhandle.recv.read read @viewable type contract Vr{N}<W> for resource { fn W winMut(); } @handleFor(T) type view Wr{N}<T> { UnsafePtr<T> data; isize len; unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; } public unsafe ref T operator[](isize i) { return this.data[i]; } } type resource Br{N} implements Vr{N}<Wr{N}<int32>> { DynamicArray<int32> a; public ctor make() { this.a = DynamicArray.empty(); this.a.add(item: 1); } public unsafe fn Wr{N}<int32> winMut() { return Wr{N}::<int32>.over(at: addr(of: this.a[0]), count: this.a.length()); } } fn int32 f{N}({{const }}Wr{N}<int32> v) { return v[0]; } fn uint8 drive{N}() { Br{N} b = Br{N}.make(); borrow b.winMut() as w { f{N}(v: w); } return 0; }
 cell ownhandle.index.writesthis write @viewable type contract Vt{N}<W> for resource { fn W winMut(); } @handleFor(T) type view Wt{N}<T> { UnsafePtr<T> data; isize len; unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; } public unsafe ref T operator[](isize i) { {{this.len = 0; }}return this.data[i]; } } type resource Bt{N} implements Vt{N}<Wt{N}<int32>> { DynamicArray<int32> a; public ctor make() { this.a = DynamicArray.empty(); this.a.add(item: 1); } public unsafe fn Wt{N}<int32> winMut() { return Wt{N}::<int32>.over(at: addr(of: this.a[0]), count: this.a.length()); } } fn int32 f{N}(const Wt{N}<int32> v) { return v[0]; } fn uint8 drive{N}() { Bt{N} b = Bt{N}.make(); borrow b.winMut() as w { f{N}(v: w); } return 0; }
 cell stdview.argwin.read read fn int32 g{N}(View<const DynamicArray<int32>> q) { return q[0][0]; } fn int32 f{N}(View<DynamicArray<int32>> v) { int32 s = 0; {{borrow v[0].view() as w { s = w[0] + g{N}(q: v); }|s = g{N}(q: v);}} return s; } fn uint8 drive{N}() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mkArr()); borrow d.viewMut() as w { f{N}(v: w); } return 0; }
 cell ownhandle.argwin.read read @viewable type contract Va{N}<W> for resource { fn W winMut(); } @handleFor(T) type view Wa{N}<T> { UnsafePtr<T> data; isize len; unsafe ctor over(UnsafePtr<T> at, isize count) { this.data = at; this.len = count; } public unsafe ref T operator[](isize i) { return this.data[i]; } } type resource Ba{N} implements Va{N}<Wa{N}<int32>> { DynamicArray<int32> a; public ctor make() { this.a = DynamicArray.empty(); this.a.add(item: 1); } public unsafe fn Wa{N}<int32> winMut() { return Wa{N}::<int32>.over(at: addr(of: this.a[0]), count: this.a.length()); } } fn int32 g{N}(Wa{N}<const int32> v) { return v[0]; } fn Wa{N}<const int32> ro{N}(Wa{N}<int32> v) { return v; } fn uint8 drive{N}() { Ba{N} b = Ba{N}.make(); borrow b.winMut() as w { g{N}(v: {{ro{N}(v: w)|w}}); } return 0; }
+cell stdview.slice.write write fn int32 f{N}({{const }}View<int32> c) { c.slice(from: 0, count: 1)[0] = 2; return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(c: w); } return 0; }
+cell stdview.slice.read read fn int32 f{N}({{const }}View<int32> c) { View<const int32> s = c.slice(from: 0, count: 1); return s[0]; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(c: w); } return 0; }
+cell stdview.split.write write fn int32 f{N}({{const }}View<int32> c) { match (c.splitAt(index: 0)) { case Halves(before: l, after: r): { r[0] = 2; } }; return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as w { f{N}(c: w); } return 0; }

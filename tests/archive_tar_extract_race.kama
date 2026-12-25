@@ -7,14 +7,14 @@
 // is not held, as SPEC says. Returns 42.
 import { std::archive::tar::TarWriter, std::archive::tar::TarReader, std::archive::tar::TarHeader, std::archive::tar::TarKind,
          std::archive::tar::TarOwner, std::archive::tar::TarEndMarker, std::archive::tar::extractInto, std::archive::tar::TarExtractError,
-         std::archive::tar::TarRefusal, std::collections::DynamicArray, std::collections::ConstView, std::io::Writer, std::io::SliceReader,
+         std::archive::tar::TarRefusal, std::collections::DynamicArray, std::collections::View, std::io::Writer, std::io::SliceReader,
          std::io::IoError, std::time::Timestamp, std::fs::rename, std::fs::symlink, std::fs::remove, std::fs::createDirAll,
          std::fs::removeDirAll, std::fs::readDir, std::fs::exists, std::concurrent::Isolate, std::concurrent::Atomic };
 
 type resource Sink implements Writer {
     DynamicArray<uint8> got;
     public ctor make() { this.got = DynamicArray.empty(); }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         for (isize k = 0; k < bytes.length(); k = k + 1) { this.got.add(item: bytes[k]); }
         return Result::Ok(value: bytes.length());
     }

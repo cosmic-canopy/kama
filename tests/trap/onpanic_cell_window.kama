@@ -1,7 +1,7 @@
 // KR-734: a write in a loop is many steps, here a store into each element of a window over a field. The second turn of
 // the loop faults after the first stored, so `set` runs with recovery off and the process ends at the fault. In
 // 0.9.1340–0.9.1342 the region recovered with one cell stored.
-import { std::concurrent::Atomic, std::collections::ConstView };
+import { std::concurrent::Atomic, std::collections::View };
 type resource Row {
     InlineArray<Atomic<int32>>#(2) cells;
     public ctor make() { this.cells = [Atomic.make(value: 0), Atomic.make(value: 0)]; }

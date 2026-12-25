@@ -1,4 +1,4 @@
-import { std::collections::DynamicArray, std::collections::ConstView,
+import { std::collections::DynamicArray, std::collections::View,
          std::encoding::utf8::decode as utf8Decode, std::encoding::utf8::Utf8Error };
 export { encode, decode, FormField, DecodeError };
 
@@ -161,7 +161,7 @@ fn void put(ref DynamicArray<uint8> out, const ref string s) {
 
 // `name=value` for each field, joined by `&`.
 @compileFor(!NOHEAP)
-unsafe fn string encode(ConstView<FormField> fields) {
+unsafe fn string encode(View<const FormField> fields) {
     DynamicArray<uint8> out = DynamicArray.empty();
     isize i = 0;
     while (i < fields.length()) {

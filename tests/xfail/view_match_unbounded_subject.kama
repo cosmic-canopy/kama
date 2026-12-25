@@ -1,6 +1,6 @@
 // A `match` binds a view payload as a view local rooted where the subject roots (KR-225 decision 4), and an arm that
 // binds one over a subject nothing else bounds holds the subject's roots still (KR-234): here `d` would grow under `w`.
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn uint8 main() {
     DynamicArray<uint8> d = DynamicArray.withCapacity(capacity: 1);
     d.add(item: 1);

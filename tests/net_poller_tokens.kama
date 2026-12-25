@@ -8,7 +8,7 @@
 // the number of the failed check.
 import {
     std::net::TcpListener, std::net::TcpStream, std::net::UnixStreamPair, std::net::UnixStream, std::net::Poller, std::net::Interest, std::net::Event, std::net::Events,
-    std::io::IoError, std::io::IoErrorKind, std::collections::DynamicArray, std::collections::ConstView,
+    std::io::IoError, std::io::IoErrorKind, std::collections::DynamicArray, std::collections::View,
     std::fs::File, std::fs::OpenMode, std::fs::remove, std::concurrent::Channel, std::time::sleep, std::time::Duration,
 };
 

@@ -8,10 +8,19 @@
 # It rewrites `*.kama` files in place, and lists every other file that still names an old type, for a hand
 # edit: in prose the old name often means the whole family, which no mechanical rule can tell.
 #
-#   UnsafeConstPtr<T>    ->  UnsafePtr<const T>
-#   UnsafeConstPtr       ->  UnsafePtr<const void>    (bare: C's `const void*`)
+#   UnsafeConstPtr<T>                  ->  UnsafePtr<const T>
+#   UnsafeConstPtr                     ->  UnsafePtr<const void>    (bare: C's `const void*`)
+#   ConstView<T>, ConstView::<T>       ->  View<const T>, View::<const T>
+#   ConstViewHalves<T>                 ->  ViewHalves<const T>
+#   ConstViewHalves::Halves            ->  ViewHalves::Halves      (the same case, named through the type)
+#   std::collections::ConstView        ->  std::collections::View   (an import's entry; a repeat it makes goes)
+#   std::collections::ConstViewHalves  ->  std::collections::ViewHalves
 #
-# Idempotent, so running it twice is harmless. POSIX sh and sed (GNU, BSD/macOS and busybox alike).
+# A bare `ConstView` anywhere else is left and listed: a program may declare its own type of that name, and an
+# import that renames std's (`std::collections::ConstView as Span`) has no one-line answer, since `Span<T>` then
+# means `View<const T>`.
+#
+# Idempotent, so running it twice is harmless. POSIX sh, sed and awk (GNU, BSD/macOS and busybox alike).
 set -eu
 
 [ $# -gt 0 ] || { echo "usage: sh tools/respell-const.sh <dir-or-file>…" >&2; exit 2; }
@@ -20,8 +29,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # A name is matched only between non-identifier characters. Each rule loops (`t`), because one match consumes the
-# character the next nested one needs before it (`UnsafeConstPtr<UnsafeConstPtr<int8>>`). The generic form goes
-# first: once it is rewritten, any old name left is the bare one.
+# character the next nested one needs before it (`UnsafeConstPtr<UnsafeConstPtr<int8>>`). The generic forms go
+# first: once they are rewritten, any old name left is a bare one, and a qualified generic
+# (`std::collections::ConstView<T>`) has kept its `const`.
 cat > "$tmp/rules.sed" <<'EOF'
 s/^UnsafeConstPtr[[:space:]]*</UnsafePtr<const /
 :generic
@@ -33,19 +43,72 @@ s/\([^A-Za-z0-9_]\)UnsafeConstPtr$/\1UnsafePtr<const void>/
 :bare
 s/\([^A-Za-z0-9_]\)UnsafeConstPtr\([^A-Za-z0-9_]\)/\1UnsafePtr<const void>\2/
 t bare
+s/^ConstViewHalves[[:space:]]*</ViewHalves<const /
+s/^ConstViewHalves::</ViewHalves::<const /
+s/^ConstView[[:space:]]*</View<const /
+s/^ConstView::</View::<const /
+:views
+s/\([^A-Za-z0-9_]\)ConstViewHalves[[:space:]]*</\1ViewHalves<const /
+t views
+s/\([^A-Za-z0-9_]\)ConstViewHalves::</\1ViewHalves::<const /
+t views
+s/\([^A-Za-z0-9_]\)ConstView[[:space:]]*</\1View<const /
+t views
+s/\([^A-Za-z0-9_]\)ConstView::</\1View::<const /
+t views
+s/^ConstViewHalves::\([A-Za-z_]\)/ViewHalves::\1/
+:cases
+s/\([^A-Za-z0-9_]\)ConstViewHalves::\([A-Za-z_]\)/\1ViewHalves::\2/
+t cases
+:entry
+s/std::collections::ConstViewHalves\([[:space:]]*[,};]\)/std::collections::ViewHalves\1/
+t entry
+s/std::collections::ConstViewHalves[[:space:]]*$/std::collections::ViewHalves/
+s/std::collections::ConstView\([[:space:]]*[,};]\)/std::collections::View\1/
+t entry
+s/std::collections::ConstView[[:space:]]*$/std::collections::View/
 EOF
 
-OLD='UnsafeConstPtr'
+# An import block names each symbol once, so the entry the rename makes beside one already there goes, with the
+# comma before it: `{ std::collections::View, std::collections::ConstView }` is `{ std::collections::View }`. A block
+# may span lines.
+cat > "$tmp/dedupe.awk" <<'EOF'
+function lastcomma(s,   i) { for (i = length(s); i > 0; i--) if (substr(s, i, 1) == ",") return i; return 0 }
+function dedupe(b,   names, n, i, name, pat, out, rest, c) {
+    n = split("View ViewHalves", names, " ")
+    for (i = 1; i <= n; i++) {
+        name = "std::collections::" names[i]
+        pat = name "[ \t\n]*[,}]"
+        if (!match(b, pat)) continue
+        out = substr(b, 1, RSTART + length(name) - 1)
+        rest = substr(b, RSTART + length(name))
+        while (match(rest, pat)) {
+            c = lastcomma(substr(rest, 1, RSTART - 1))
+            rest = substr(rest, 1, c - 1) substr(rest, RSTART + length(name))
+        }
+        b = out rest
+    }
+    return b
+}
+inblock { block = block "\n" $0; if (index($0, "}")) { print dedupe(block); inblock = 0 } ; next }
+/^[ \t]*import[ \t]*\{/ { block = $0; if (index($0, "}")) print dedupe(block); else inblock = 1; next }
+{ print }
+END { if (inblock) print block }
+EOF
+
+OLD='UnsafeConstPtr|ConstView'
 changed=0
 for root in "$@"; do
     find "$root" \( -name .git -o -name out -o -name node_modules \) -prune -o -type f -name '*.kama' -print
 done > "$tmp/files"
 while IFS= read -r f; do
-    grep -q "$OLD" "$f" || continue
+    grep -qE "$OLD" "$f" || continue
     # A bare name in a comment is prose, which usually means the whole family (`UnsafePtr<const T>`), not C's
     # `const void*`: it is rewritten like code, and the line listed to be read.
-    grep -nE "//.*(^|[^A-Za-z0-9_])$OLD([^A-Za-z0-9_<[:space:]]|$)" "$f" | sed "s|^|check by hand: $f:|" || true
-    sed -f "$tmp/rules.sed" "$f" > "$tmp/out"
+    grep -nE "//.*(^|[^A-Za-z0-9_])UnsafeConstPtr([^A-Za-z0-9_<[:space:]]|$)" "$f" | sed "s|^|check by hand: $f:|" || true
+    sed -f "$tmp/rules.sed" "$f" | awk -f "$tmp/dedupe.awk" > "$tmp/out"
+    # What is left of `ConstView` is bare: a program's own type of that name, a renaming import, or prose.
+    grep -nE "(^|[^A-Za-z0-9_])ConstView" "$tmp/out" | sed "s|^|check by hand: $f:|" || true
     cmp -s "$tmp/out" "$f" && continue
     cat "$tmp/out" > "$f"   # keeps the file's own mode
     echo "respelled: $f"
@@ -55,7 +118,7 @@ done < "$tmp/files"
 for root in "$@"; do
     find "$root" \( -name .git -o -name out -o -name node_modules \) -prune -o -type f ! -name '*.kama' -print
 done | while IFS= read -r f; do
-    grep -l "$OLD" "$f" 2>/dev/null | sed 's/^/edit by hand: /' || true
+    grep -lE "$OLD" "$f" 2>/dev/null | sed 's/^/edit by hand: /' || true
 done
 
 echo "respell-const: $changed file(s) respelled"

@@ -2,9 +2,9 @@
 // refuses any write of what it views beside it, an element written in place included. `sumv(v: this.items.view(), k:
 // set(x: ref this.items[1]))` built through 0.9.1253 and returned 42 when `HV` was clean, and trapped when it was not
 // (called while a window over `this.other` was open). Compute the argument into a local first.
-import { std::memory::Shared, std::collections::DynamicArray, std::collections::ConstView };
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::View };
 fn int32 set(ref int32 x) { x = 7; return 2; }
-fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 sumv(View<const int32> v, int32 k) { return v[0] + k; }
 type resource HV { DynamicArray<int32> items;
   public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); this.items.add(item: 0); }
   public fn int32 sib() { return sumv(v: this.items.view(), k: set(x: ref this.items[1])); } }

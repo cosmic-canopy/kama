@@ -1,10 +1,10 @@
-// `View.splitAt` and `ConstView.splitAt`: a view in two at an index, taken apart by `match`, recursed over by a plain
+// `View.splitAt`, over a writable view and a read-only one: a view in two at an index, taken apart by `match`, recursed over by a plain
 // caller and a generic one, on one thread. Every element is counted once, a write through one half lands in the buffer,
 // and the split at either end gives an empty half.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView,
-         std::collections::ViewHalves, std::collections::ConstViewHalves };
+import { std::collections::DynamicArray, std::collections::View,
+         std::collections::ViewHalves };
 
-fn int64 sum(ConstView<int32> v) {
+fn int64 sum(View<const int32> v) {
     if (v.length() <= 2) { int64 s = 0; foreach (int32 e in v) { s = s + cast<int64>(e); } return s; }
     return match (v.splitAt(index: v.length() / 2)) { case Halves(before: l, after: r): sum(v: l) + sum(v: r); };
 }

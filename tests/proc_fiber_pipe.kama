@@ -17,7 +17,7 @@
 // own end is synchronous there, so its read in 128 holds its core. Returns 0; else the failed cases' bits.
 import { core::env::envOr, std::process::Command, std::process::Process, std::process::Stdio, std::process::Output,
          std::process::ExitStatus, std::fs::File, std::io::IoError, std::io::Descriptor, std::collections::DynamicArray,
-         std::collections::FixedArray, std::collections::ConstView, std::concurrent::Fiber, std::time::sleep,
+         std::collections::FixedArray, std::collections::View, std::concurrent::Fiber, std::time::sleep,
          std::time::Duration, std::encoding::utf8::decode, std::encoding::utf8::Utf8Error };
 
 // The child's end of its stdin: a pipe kama parks on everywhere but Windows, where the child's end is the synchronous one.
@@ -25,7 +25,7 @@ import { core::env::envOr, std::process::Command, std::process::Process, std::pr
 @compileFor(!OS_WINDOWS) fn bool childParks() { return true; }
 
 fn string util() { return envOr(name: "KAMA_PROCUTIL", dflt: "procutil"); }
-fn string text(ConstView<uint8> b) { Result<string, Utf8Error> t = decode(bytes: b); return match (give t) { case Ok(value: s): { := give s; } case Err(error: e): { := "?"; } }; }
+fn string text(View<const uint8> b) { Result<string, Utf8Error> t = decode(bytes: b); return match (give t) { case Ok(value: s): { := give s; } case Err(error: e): { := "?"; } }; }
 
 static bool done = false;
 static int32 ticks = 0;

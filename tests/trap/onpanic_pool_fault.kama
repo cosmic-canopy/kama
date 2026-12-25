@@ -14,7 +14,7 @@ import { std::concurrent::Atomic, std::collections::DynamicArray };
         isize check = 1024 / (cast<isize>(bytes) - 777);     // a fault while the lock is held (any bounds/overflow would do)
         this.bumped.store(value: slot + 1);
         this.release();
-        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
+        UnsafePtr<const uint64> p = addr(of: this.storage[0]);
         return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
     }
     public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }

@@ -1,4 +1,4 @@
-import { std::collections::ConstView, std::collections::View };
+import { std::collections::View };
 
 // Byte-order reversal (endian swap) for the unsigned integer widths and the floats. A `byteswap*` is a
 // pure VALUE transform — it reverses the byte lanes of the number, independent of host endianness — so it
@@ -36,7 +36,7 @@ fn void checkRange(isize n, isize at, isize width) {
 }
 
 @trackCaller
-fn uint64 loadWidth(ConstView<uint8> from, isize at, isize width, ByteOrder order) {
+fn uint64 loadWidth(View<const uint8> from, isize at, isize width, ByteOrder order) {
     checkRange(n: from.length(), at: at, width: width);
     uint64 v = 0ui64;
     isize i = 0;
@@ -61,11 +61,11 @@ fn void storeWidth(View<uint8> into, isize at, isize width, uint64 value, ByteOr
 
 // The number at byte `at` of `from`, in `order`.
 @trackCaller
-fn uint16 loadU16(ConstView<uint8> from, isize at, ByteOrder order) { return truncate<uint16>(loadWidth(from: from, at: at, width: 2, order: order)); }
+fn uint16 loadU16(View<const uint8> from, isize at, ByteOrder order) { return truncate<uint16>(loadWidth(from: from, at: at, width: 2, order: order)); }
 @trackCaller
-fn uint32 loadU32(ConstView<uint8> from, isize at, ByteOrder order) { return truncate<uint32>(loadWidth(from: from, at: at, width: 4, order: order)); }
+fn uint32 loadU32(View<const uint8> from, isize at, ByteOrder order) { return truncate<uint32>(loadWidth(from: from, at: at, width: 4, order: order)); }
 @trackCaller
-fn uint64 loadU64(ConstView<uint8> from, isize at, ByteOrder order) { return loadWidth(from: from, at: at, width: 8, order: order); }
+fn uint64 loadU64(View<const uint8> from, isize at, ByteOrder order) { return loadWidth(from: from, at: at, width: 8, order: order); }
 
 // `value` written at byte `at` of `into`, in `order`.
 @trackCaller

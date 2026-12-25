@@ -32,8 +32,8 @@ fn bool isLive(uint8 tag) { return (tag & 129ui8) != 0ui8; }
 fn uint8 tagOf(uint64 hash) { return truncate<uint8>(hash >> 48ui64) | 128ui8; }
 
 // The group of tags at `g`, the first slot's in the low byte. A table's tags sit at a multiple of 8 (see `tableBytes`).
-unsafe fn uint64 groupAt(UnsafeConstPtr<uint8> tags, isize g) {
-    UnsafeConstPtr<uint64> word = cast<UnsafeConstPtr<uint64>>(cast<UnsafeConstPtr>(addr(of: tags[g])));
+unsafe fn uint64 groupAt(UnsafePtr<const uint8> tags, isize g) {
+    UnsafePtr<const uint64> word = cast<UnsafePtr<const uint64>>(cast<UnsafePtr<const void>>(addr(of: tags[g])));
     return lowFirst(word: word[0]);
 }
 @compileFor(LITTLE_ENDIAN) fn uint64 lowFirst(uint64 word) { return word; }

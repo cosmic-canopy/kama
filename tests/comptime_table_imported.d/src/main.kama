@@ -2,7 +2,7 @@
 // iterated, and `.view()`ed. It was typed only in its own file, because the lookups that type a module-level
 // name resolved it as THIS file's own: indexing fell to the raw-pointer path ("requires an
 // `unsafe fn`", then clang), `.view()` had no receiver, and a `foreach` lost the table's `const`.
-import { std::collections::ConstView, RANGES, tables::gen::WEIGHTS };
+import { std::collections::View, RANGES, tables::gen::WEIGHTS };
 
 fn uint32 last() { return RANGES[3]; }
 fn isize count() { return RANGES.view().length(); }

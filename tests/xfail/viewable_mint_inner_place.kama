@@ -3,16 +3,16 @@
 // element written in place, beside the view as an argument, a window, a payload or a loop, and freed the row the view
 // read (ASan heap-use-after-free, KR-706). A mint whose body is anything but `return this.<fields>.<mint>();` views
 // somewhere inside its receiver, and a write there is refused, as beside a window over a view a call made.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
 fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
-fn int32 useV(ConstView<int32> v, int32 k) { return v[2] + k; }
+fn int32 useV(View<const int32> v, int32 k) { return v[2] + k; }
 fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
 fn int32 zap(View<DynamicArray<int32>> p) { p[1] = mk(); return 1; }
-type enum P { Both(ConstView<int32> v, int32 k), Neither }
+type enum P { Both(View<const int32> v, int32 k), Neither }
 fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[2] + k; case Neither: 0; }; }
 
-type resource H implements Viewable<ConstView<int32>> {
+type resource H implements Viewable<View<const int32>> {
     friend argument[rows];
     friend window[rows];
     friend payload[rows];
@@ -20,7 +20,7 @@ type resource H implements Viewable<ConstView<int32>> {
     friend element[rows];
     DynamicArray<DynamicArray<int32>> rows;
     public ctor make() { this.rows = mk2(); }
-    public const fn ConstView<int32> view() { return this.rows[0].view(); }
+    public const fn View<const int32> view() { return this.rows[0].view(); }
     public fn int32 ownMethod() { return useV(v: this.view(), k: reset(x: ref this.rows[0])); }   // ERROR: in what `this.view()` views
 }
 fn int32 argument(ref H h) { return useV(v: h.view(), k: reset(x: ref h.rows[0])); }   // ERROR: in what `h.view()` views

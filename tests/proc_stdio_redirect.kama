@@ -3,11 +3,11 @@
 // only what was left unset, and leaves the `Command` as it was. A `Handle` serves one `start()`. Returns 42.
 import { core::env::envOr, std::process::Command, std::process::Process, std::process::Stdio, std::process::Output,
          std::process::ExitStatus, std::fs::File, std::fs::OpenMode, std::fs::readText, std::fs::writeText, std::fs::remove,
-         std::io::IoError, std::io::Descriptor, std::io::DescriptorKind, std::collections::DynamicArray, std::collections::ConstView,
+         std::io::IoError, std::io::Descriptor, std::io::DescriptorKind, std::collections::DynamicArray, std::collections::View,
          std::encoding::utf8::decode, std::encoding::utf8::Utf8Error };
 
 fn string util() { return envOr(name: "KAMA_PROCUTIL", dflt: "procutil"); }
-fn string text(ConstView<uint8> b) { Result<string, Utf8Error> t = decode(bytes: b); return match (give t) { case Ok(value: s): { := give s; } case Err(error: e): { := "?"; } }; }
+fn string text(View<const uint8> b) { Result<string, Utf8Error> t = decode(bytes: b); return match (give t) { case Ok(value: s): { := give s; } case Err(error: e): { := "?"; } }; }
 fn string fileText(const ref string path) { Result<string, IoError> r = readText(path: path); return match (give r) { case Ok(value: s): { := give s; } case Err(error: e): { := "?"; } }; }
 unsafe fn Descriptor opened(const ref string path, OpenMode mode) {   // an empty one (-1) if the open failed
     Result<File, IoError> r = File.open(path: path, mode: mode);

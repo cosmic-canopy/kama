@@ -14,7 +14,7 @@ file @compileFor(HOSTED);
 // lives in that OS's type rather than behind a conditional inside one.
 import {
     std::io::IoError, std::io::IoErrorKind, std::io::lastError,
-    std::collections::FixedArray, std::collections::DynamicArray, std::collections::ConstView,
+    std::collections::FixedArray, std::collections::DynamicArray, std::collections::View,
     std::encoding::utf8::decode, std::encoding::utf8::Utf8Error, core::env::env, std::time::Timestamp,
     std::path::join, std::path::isAbsolute,
 };
@@ -247,7 +247,7 @@ unsafe fn Result<Unit, IoError> setCurrentDirectory(const ref string path) {
 }
 
 // Account text off the OS is outside input: it is UTF-8 on every system kama targets, and checked as such.
-fn Result<string, IoError> textOf(ConstView<uint8> bytes) {
+fn Result<string, IoError> textOf(View<const uint8> bytes) {
     Result<string, Utf8Error> r = decode(bytes: bytes);
     return match (give r) { case Ok(value: s): Result::Ok(value: give s); case Err(error: e): Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); };
 }
@@ -300,7 +300,7 @@ type value GroupId implements Equatable<This>, Formattable, Sendable {
 // A security identifier as the OS hands it over: revision 1, 1..15 sub-authorities, 8 + 4n bytes (at most 68).
 // Anything else is `InvalidInput` — the bytes arrive from outside, so they are checked, not trusted.
 @compileFor(WIN32)
-fn bool sidValid(ConstView<uint8> bytes) {
+fn bool sidValid(View<const uint8> bytes) {
     isize n = bytes.length();
     if (n < 8 || n > 68 || bytes[0] != 1ui8) { return false; }
     return n == 8 + 4 * cast<isize>(bytes[1]);
@@ -366,7 +366,7 @@ unsafe fn Result<string, IoError> sidAccount(const ref InlineArray<uint8>#(68) b
 type value UserId implements Equatable<This>, Formattable, Sendable {
     InlineArray<uint8>#(68) sidBytes;
     int32 sidLen;
-    public ctor Result<UserId, IoError> fromSid(ConstView<uint8> bytes) {
+    public ctor Result<UserId, IoError> fromSid(View<const uint8> bytes) {
         if (!sidValid(bytes: bytes)) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }
         InlineArray<uint8>#(68) b = [0; 68];
         isize i = 0;
@@ -387,7 +387,7 @@ type value UserId implements Equatable<This>, Formattable, Sendable {
 type value GroupId implements Equatable<This>, Formattable, Sendable {
     InlineArray<uint8>#(68) sidBytes;
     int32 sidLen;
-    public ctor Result<GroupId, IoError> fromSid(ConstView<uint8> bytes) {
+    public ctor Result<GroupId, IoError> fromSid(View<const uint8> bytes) {
         if (!sidValid(bytes: bytes)) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }
         InlineArray<uint8>#(68) b = [0; 68];
         isize i = 0;

@@ -2,9 +2,9 @@
 // start / the cursor / the end, `readAt`/`writeAt` at an offset — which leave the cursor where it was, on every OS —
 // and `setLength`. Returns 42.
 import { std::fs::File, std::fs::OpenMode, std::fs::SeekFrom, std::fs::remove, std::fs::Permissions, std::io::IoError,
-         std::collections::FixedArray, std::collections::ConstView, std::encoding::utf8::decode, std::encoding::utf8::Utf8Error };
+         std::collections::FixedArray, std::collections::View, std::encoding::utf8::decode, std::encoding::utf8::Utf8Error };
 
-fn string text(ConstView<uint8> b) { Result<string, Utf8Error> t = decode(bytes: b); return match (give t) { case Ok(value: s): { := give s; } case Err(error: e): { := "?"; } }; }
+fn string text(View<const uint8> b) { Result<string, Utf8Error> t = decode(bytes: b); return match (give t) { case Ok(value: s): { := give s; } case Err(error: e): { := "?"; } }; }
 
 unsafe fn string take(ref File f, isize n) {          // read n bytes at the cursor, as text
     FixedArray<uint8> b = FixedArray.make(size: n);

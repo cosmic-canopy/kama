@@ -11,7 +11,7 @@ import {
     std::serialization::binary::kbin::serializeKbinNumberedBuffer,
     std::serialization::binary::kbin::deserializeKbinNumberedBuffer,
     std::collections::DynamicArray,
-    std::collections::ConstView,
+    std::collections::View,
     std::memory::Shared,
 };
 
@@ -29,7 +29,7 @@ type resource Aardvark { @field int32 x; public ctor make() { this.x = 0; } }
 @generate(Serializable, Deserializable)
 type resource Zoo { @field Shared<Aardvark> a; public ctor make() { Shared<Aardvark> a = new Aardvark.make(); this.a = give a; } }
 
-fn DynamicArray<uint8> bytesOf(ConstView<uint8> v) {
+fn DynamicArray<uint8> bytesOf(View<const uint8> v) {
     DynamicArray<uint8> b = DynamicArray.empty();
     for (isize i = 0; i < v.length(); i += 1) { b.add(item: v[i]); }
     return b;

@@ -17,7 +17,7 @@
 // (`refElement`), a read-only one (`refElementRead`), a window over it through a `borrow` alias (`refWindowElement`), a
 // view parameter (`refViewParam`), as a contract argument (`contractElement`), and beside a `type view` receiver
 // (`refBesideReceiver`).
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn int32 run(View<DynamicArray<int32>> rows, View<int32> first) { rows[0] = DynamicArray.empty(); return first[0]; }
 fn int32 windowAndElement(ref DynamicArray<DynamicArray<int32>> g) {
     borrow g.viewMut() as rv { return run(rows: rv, first: rv[0].viewMut()); }
@@ -88,8 +88,8 @@ fn View<int32> firstOf(ref DynamicArray<int32> r) { return r.viewMut(); }
 fn int32 refArg(ref DynamicArray<DynamicArray<int32>> g) {
     borrow g.viewMut() as rv { return run(rows: rv, first: firstOf(r: ref rv[0])); }
 }
-fn int32 runRead(View<DynamicArray<int32>> rows, ConstView<int32> first) { rows[0] = DynamicArray.empty(); return first[0]; }
-fn ConstView<int32> peek(const ref DynamicArray<int32> r) { return r.view(); }
+fn int32 runRead(View<DynamicArray<int32>> rows, View<const int32> first) { rows[0] = DynamicArray.empty(); return first[0]; }
+fn View<const int32> peek(const ref DynamicArray<int32> r) { return r.view(); }
 fn int32 constRefArg(ref DynamicArray<DynamicArray<int32>> g) {
     borrow g.viewMut() as rv { return runRead(rows: rv, first: peek(r: rv[0])); }
 }
@@ -111,7 +111,7 @@ fn int32 borrowPlace(ref DynamicArray<DynamicArray<int32>> g) {
 fn int32 runR(View<DynamicArray<int32>> rows, ref DynamicArray<int32> first) {
     borrow first.viewMut() as f { rows[0] = DynamicArray.empty(); return f[0]; }
 }
-fn int32 runC(ConstView<DynamicArray<int32>> rows, ref DynamicArray<int32> first) {
+fn int32 runC(View<const DynamicArray<int32>> rows, ref DynamicArray<int32> first) {
     borrow rows[0].view() as rr { first = DynamicArray.empty(); return rr[0]; }
 }
 fn int32 refElement(ref DynamicArray<DynamicArray<int32>> g) { return runR(rows: g.viewMut(), first: ref g[0]); }

@@ -3,13 +3,13 @@
 // entries. A name of exactly 100 bytes fits its field, and 101 takes a pax record named `PaxHeader`; a body may end on a block or not; and
 // an executable and a plain file differ only in their modes. A pin that fails is a broken promise, so it is never updated to pass. Returns 42.
 import { std::archive::tar::TarWriter, std::archive::tar::TarHeader, std::archive::tar::TarKind, std::archive::tar::TarOwner,
-         std::compress::gzip::GzipWriter, std::compress::deflate::DeflateLevel, std::collections::DynamicArray, std::collections::ConstView,
+         std::compress::gzip::GzipWriter, std::compress::deflate::DeflateLevel, std::collections::DynamicArray, std::collections::View,
          std::io::Writer, std::io::IoError, std::digest::sha256::sha256, std::encoding::hex::encode, std::time::Timestamp };
 
 type resource Sink implements Writer {
     DynamicArray<uint8> got;
     public ctor make() { this.got = DynamicArray.empty(); }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         for (isize k = 0; k < bytes.length(); k = k + 1) { this.got.add(item: bytes[k]); }
         return Result::Ok(value: bytes.length());
     }

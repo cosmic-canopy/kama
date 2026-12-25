@@ -485,7 +485,7 @@ struct ClassInfo {
     bool                              genComparable = false;
     // `@generate(BytesViewable|Blittable)` (KR-127) — a byte view of a plain `value`: `bytes()`, and with Blittable
     // `bytesMut()`, verified to have no padding and (Blittable) only numbers. Registered late, once
-    // `std::collections::ConstView` is known (registerByteViewMembers); `byteViewsDone` once it has been.
+    // `std::collections::View` is known (registerByteViewMembers); `byteViewsDone` once it has been.
     bool                              genBytesViewable = false;
     bool                              genBlittable = false;
     bool                              byteViewsDone = false;
@@ -3261,7 +3261,7 @@ private:
                                         // view, so assigning to it writes through it rather than reseating it.
                                         bool placeAlias = false;
                                         // Its holder only reads the place — a `const ref` child, a window over a
-                                        // `ConstView`, a `foreach` that writes nothing — so a child that only reads
+                                        // `View<const T>`, a `foreach` that writes nothing — so a child that only reads
                                         // it too shares it (KR-288).
                                         bool reads = false;
                                         // The storage itself. False: a call's roots, or what a binding over them
@@ -3840,7 +3840,7 @@ private:
     void registerOptionalOfName(const std::string& sharedName);    // Optional<sharedName> — a library `Rc_<elem>` partner
     void emitWeakTryUpgrade(const CollectionInfo& info);           // the tryUpgrade wrapper (builds the Optional)
     void emitStringFind(const CollectionInfo& info);
-    void emitStringBytes(const CollectionInfo& info);              // string.bytes() -> ConstView<uint8>
+    void emitStringBytes(const CollectionInfo& info);              // string.bytes() -> View<const uint8>
     void emitStringIntoBytes(const CollectionInfo& info);          // give string.intoBytes() -> DynamicArray<uint8> (KR-273)
     void emitFixedView(const CollectionInfo& info);                // InlineArray<T,N>.view() -> View<T>               // `.find()` wrapper: kama_string__find_raw -> Optional<usize>
     void emitSharedToWeakDowngrade(const CollectionInfo& info);    // a library `Rc<Shape>`'s downgrade() (Shared IFACE -> Weak partner)
@@ -3975,7 +3975,6 @@ private:
     SharedIdentifier viewQualifiedNode(const std::string& tmplKey);   // "a__b__View" -> `a::b::View` node
     SharedIdentifier findMethodReturn(ClassInfo& ci, const std::string& member);   // one method's return type
     const std::string& viewTemplateKey();       // the stdlib `type view View<T>` template key (cached)
-    const std::string& constViewTemplateKey();  // ...and its read-only twin, `ConstView<T>`
     // Why an intrinsic's stdlib-typed accessor is missing, when it is: "" unless `method` on `cls` is one that
     // registerIntrinsicViews would have added, had the program the `std::collections` type it returns.
     std::string missingStdTypeCause(const std::string& cls, const std::string& method);
@@ -4370,9 +4369,10 @@ private:
     void emitMergeFieldRead(SharedIdentifier ty, const std::string& dst, int depth, const std::string& resultCType);
     bool mergesInPlace(const std::string& cls);   // a derived record: its merge joins the caller's commit log
     bool byteViewElemOK(SharedIdentifier elem, bool writable);   // a run of `elem` is plain bytes, at both widths
-    void registerViewByteViews(const std::string& inst);         // `bytes()`/`bytesMut()` on a `View`/`ConstView`
-    SharedIdentifier byteViewNode(const std::string& tmpl, bool registerInst);   // `ConstView<uint8>`/`View<uint8>`
-    std::string byteViewInstName(bool writable);           // `BytesViewable<ConstView<uint8>>` / `Blittable<…>`'s key
+    void registerViewByteViews(const std::string& inst);         // `bytes()`/`bytesMut()` on a `View`
+    SharedIdentifier byteViewNode(bool readOnly, bool registerInst);   // `View<const uint8>`/`View<uint8>`
+    SharedIdentifier stdViewOf(SharedIdentifier elem, bool readOnly, bool registerInst);   // `View<const X>`/`View<X>`
+    std::string byteViewInstName(bool writable);           // `BytesViewable<View<const uint8>>` / `Blittable<…>`'s key
     // 0 before the adapter pre-scan; 1 once the bound-visible names are noted there (an instance minted now notes
     // its own); 2 once registerIntrinsicViews has registered the members (an instance minted now registers itself).
     int _byteViewPhase = 0;
@@ -4472,17 +4472,11 @@ private:
     // No-op inside one. Returns true if it rejected.
     bool grantedMint(const ClassInfo& ci, const std::string& member) const;  // `member` is a nullary member of a `@viewable` contract `ci` implements
     bool declaresViewable(const ClassInfo& ci) const;   // the host of a `parallel_for` declared it hands out a WRITABLE view — `grantedMint(ci, "viewMut")`
-    // The two stdlib windows, told apart by TEMPLATE (both are `isBorrow`, so isViewCType cannot): `ConstView<T>`
-    // is the read-only half, `View<T>` the writable one. `constViewOf` is the one implicit conversion between
-    // them — `View<X>` narrows to `ConstView<X>` at every sink — and `narrowViewValue` spells it (a by-value
-    // call to the stdlib's own `View<X>.narrow`, so an rvalue source is evaluated once). The reverse is
-    // refused in rejectClassIdentityMismatch, naming `viewMut()`.
-    bool isConstViewCType(const std::string& ct);   // a read-only window: `ConstView<X>` or `View<const X>`
-    bool isMutViewCType(const std::string& ct);     // a writable one: `View<X>`
-    bool isConstViewTemplateCType(const std::string& ct);   // `ConstView<X>` alone, and `View`'s template alone: until
-    bool isViewTemplateCType(const std::string& ct);        // the rename, for what is said or narrowed by name
-    bool constViewOf(const std::string& dstCType, const std::string& srcCType);
-    std::string narrowViewValue(const std::string& dstCType, SharedExpression src, const std::string& emitted, int line);
+    // std's one window, told apart by its `const` argument (isViewCType cannot: every view is `isBorrow`). A `View<X>`
+    // narrows to `View<const X>` at every sink by the rule every read-only form follows; the reverse is refused in
+    // rejectClassIdentityMismatch, naming `viewMut()`.
+    bool isConstViewCType(const std::string& ct);   // the read-only window: `View<const X>`
+    bool isMutViewCType(const std::string& ct);     // the writable one: `View<X>`
     bool rejectRawOutsideUnsafe(const char* what, int line);
     // The signature half: a declaration NAMING a raw pointer (return type or any parameter) must be
     // `unsafe`. Applied only where a body exists — an `abstract` member and a `contract` member are
@@ -4737,7 +4731,7 @@ private:
     // std::concurrent's channel-family generic-template keys, captured at collection (like the memory
     // triad above). Used by checkChannelSendability to find every `channel<T>` instantiation site.
     std::string _channelTmpl, _senderTmpl, _receiverTmpl;
-    // std::collections' buffer containers (`DynamicArray`, `FixedArray`, `InlineDynamicArray`, `View`, `ConstView`, and
+    // std::collections' buffer containers (`DynamicArray`, `FixedArray`, `InlineDynamicArray`, `View`, and
     // `Deque`, a ring of the same slots), whose elements are siblings in one buffer: element `i` never owns element `j`, so
     // two elements handed to one call overlap exactly when their address ranges do (contiguousElemColl, the call-argument
     // alias check), and their writable `operator[]` hands out a slot and moves nothing (KR-579).
@@ -4750,7 +4744,7 @@ private:
     std::vector<ParamSig> paramSigsOf(SharedParameterList params);
     void refreshStaleParamTypes();   // re-mangle a className computed before a comptime const was folded
     // The same list for a generic function INSTANTIATION — the template's parameters with its type
-    // arguments bound, so a call site sees `ConstView_int32`, not the symbolic `ConstView_T` the template's
+    // arguments bound, so a call site sees `View_const_int32`, not the symbolic `View_const_T` the template's
     // own FuncSig carries. Cached per mangled name.
     const std::vector<ParamSig>& instParamSigs(const GenericInst& gi);
     std::map<std::string, std::vector<ParamSig>> _instParamSigs;
@@ -5475,7 +5469,7 @@ private:
     void emitBorrow(BorrowNode* bn, int depth);      // `borrow h as v { }` — the lexical window a view is minted into
     void emitParallelFor(ParallelForNode* pf, int depth);   // `parallel_for (ref T e in coll) { }` — disjoint-slice data-parallel (M6.3)
     SharedIdentifier parforViewType(SharedIdentifier elem);  // synthesize the `View<elem>` type node the loop iterates (M6.3)
-    bool parforReads(ParallelForNode* pf);   // its workers only read what it splits: `const ref T e`, or a `ConstView<T>` chunk
+    bool parforReads(ParallelForNode* pf);   // its workers only read what it splits: `const ref T e`, or a `View<const T>` chunk
     Scope* innermostTaskScope();                     // nearest enclosing `scope { }`, or null
     int    innermostTaskScopeIndex();                // its _scopes index, or -1
     bool   loopInsideTaskScope();                    // a loop body lies between that scope and here

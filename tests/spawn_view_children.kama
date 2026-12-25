@@ -1,10 +1,10 @@
-// Decision 17: a view goes to a child of every form. A window's view to a job, a fiber and an isolate; two `ConstView`
+// Decision 17: a view goes to a child of every form. A window's view to a job, a fiber and an isolate; two `View<const T>`
 // readers of one view at once; a split split again, three writers, one per range. Returns 42.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView,
+import { std::collections::DynamicArray, std::collections::View,
          std::collections::ViewHalves, std::concurrent::Isolate, std::concurrent::Fiber };
 
 fn void fill(View<int32> v, int32 with) { foreach (ref int32 e in v) { e = with; } }
-fn void total(ConstView<int32> v, ref int64 out) {
+fn void total(View<const int32> v, ref int64 out) {
     int64 s = 0;
     foreach (int32 e in v) { s = s + cast<int64>(e); }
     out = s;

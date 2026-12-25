@@ -1,9 +1,9 @@
-// A read-only raw pointer reads, as the `ConstView` it is the field of does (KR-694's rule, readonly_view_type_ok): a
+// A read-only raw pointer reads, as the `View<const T>` it is the field of does (readonly_view_type_ok): a
 // program's own `type view` over `UnsafePtr<const T>` reads what it covers, and so does a marked view's read-only form,
 // whose `UnsafePtr<T>` is `UnsafePtr<const X>` there, and std's `View<const X>`, the read-only window spelled as `View`'s
 // form (KR-532). Through 0.9.1448 each was a writer: the first call refused as two views of `h`, one written, the
 // other two as a write of an element a window views (a writable view handed beside one, view_argument_writes_elements).
-import { std::collections::DynamicArray, std::collections::ConstView, std::collections::View };
+import { std::collections::DynamicArray, std::collections::View };
 type view RP {
     UnsafePtr<const int32> p; isize n;
     unsafe ctor over(UnsafePtr<const int32> p, isize n) { this.p = p; this.n = n; }
@@ -14,9 +14,9 @@ type resource H implements Seen<RP> {
     DynamicArray<int32> items;
     public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
     public unsafe const fn RP see() { return RP.over(p: addr(of: this.items[0]), n: this.items.length()); }
-    public const fn ConstView<int32> look() { return this.items.view(); }
+    public const fn View<const int32> look() { return this.items.view(); }
 }
-fn int32 twoArgs(RP a, ConstView<int32> b) { return a.first() + b[0] - 38; }
+fn int32 twoArgs(RP a, View<const int32> b) { return a.first() + b[0] - 38; }
 
 fn int32 firsts(View<const DynamicArray<int32>> q) { return q[0][0] + q[1][0]; }
 fn int32 outer(View<DynamicArray<int32>> v) { int32 s = 0; borrow v[0].view() as w { s = w[0] + firsts(q: v); } return s; }

@@ -1,7 +1,7 @@
 // A view argument into an element and a mutable argument naming that element's container hand the callee a window
 // into storage it may free (`d[0] = …` drops the buffer `v` views; ASan through 0.9.727).
-import { std::collections::DynamicArray, std::collections::ConstView };
-fn int32 g(ConstView<int32> v, ref DynamicArray<DynamicArray<int32>> d) { DynamicArray<int32> e = DynamicArray.empty(); d[0] = give e; return v[0]; }
+import { std::collections::DynamicArray, std::collections::View };
+fn int32 g(View<const int32> v, ref DynamicArray<DynamicArray<int32>> d) { DynamicArray<int32> e = DynamicArray.empty(); d[0] = give e; return v[0]; }
 fn uint8 main()
 {
     DynamicArray<DynamicArray<int32>> arr = DynamicArray.empty();

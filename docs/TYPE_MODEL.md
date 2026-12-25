@@ -120,11 +120,11 @@ type resource Token { }   // owns nothing, but move-only by *identity* — a cap
 
 A `view` is a **non-owning, second-class borrow** of a contiguous run of memory — a slice / span. The
 flagship is the stdlib pair `View<T>` (`{ UnsafePtr<T> data; isize len }`) and its read-only half
-`ConstView<T>` (`{ UnsafePtr<const T> data; isize len }`), but the kind is general: an engine can
+`View<const T>` (`{ UnsafePtr<const T> data; isize len }`), but the kind is general: an engine can
 declare its own `type view StridedView<T>`, `type view Grid2D<T>`, `type view EcsQuery { UnsafePtr<World> world; … }`
 — a view borrows through raw pointers, since a field is never a `ref`, or through other views it holds: a type
-that holds a view is a view, so a zero-copy tokenizer is `type view Tokens { ConstView<uint8> rest; … }`, with a
-public constructor because it holds no raw pointer, and `Optional<ConstView<uint8>>` is a view too (SPEC *Views
+that holds a view is a view, so a zero-copy tokenizer is `type view Tokens { View<const uint8> rest; … }`, with a
+public constructor because it holds no raw pointer, and `Optional<View<const uint8>>` is a view too (SPEC *Views
 compose*).
 It is kama's answer to a **safe span without a borrow checker** — the same shape as C# `ref struct`
 (`Span<T>`, `ReadOnlySpan<T>`, `Utf8JsonDeserializer`).
@@ -138,7 +138,7 @@ type view View<T> {                               // a slice/span over a buffer 
 }
 
 DynamicArray<float32> verts = …;
-uploadToGpu(window: verts.slice(from: 2, count: 6));   // zero copy, no ownership transfer — a read-only `ConstView`
+uploadToGpu(window: verts.slice(from: 2, count: 6));   // zero copy, no ownership transfer — a read-only `View<const float32>`
 ```
 
 A view's constructor is **always private**: a view is handed out by the container that owns the buffer
@@ -157,7 +157,7 @@ A view's constructor is **always private**: a view is handed out by the containe
   **returned only when it borrows `this` or a `ref`/view parameter** (so the buffer outlives the call, the
   same structural rule as a `ref T` / `const ref T` place-return). A `view` over a *local* can't be returned — it would
   dangle. To hand back data, **own it** (copy into a `DynamicArray`). Read-only intent at a call site is a
-  `ConstView<T>` parameter, which a `View<T>` narrows to implicitly. No lifetime tracking is needed — the
+  `View<const T>` parameter, which a `View<T>` narrows to implicitly. No lifetime tracking is needed — the
   escape check is purely structural.
 
 ### `contract` — a public-only guarantee

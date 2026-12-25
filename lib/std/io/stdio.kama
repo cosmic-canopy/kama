@@ -1,6 +1,6 @@
 file @compileFor(HOSTED);
 // The process's standard streams: hosted targets only (KR-341); a board writes to its own UART.
-import { IoError, lastError, Reader, Writer, std::collections::View, std::collections::ConstView };
+import { IoError, lastError, Reader, Writer, std::collections::View };
 
 export { StdIn, StdOut, StdErr, stdin, stdout, stderr };
 
@@ -59,7 +59,7 @@ type resource StdOut implements Writer {
     public const fn int32 rawFd() { return this.fd; }
 
     @parks
-    public unsafe fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public unsafe fn Result<isize, IoError> write(View<const uint8> bytes) {
         if (bytes.length() == 0) { return Result::Ok(value: 0); }
         isize n = kama_stream_write(fd: this.fd, mode: addr(of: this.mode), buf: bytes.dataPtr(), n: cast<usize>(bytes.length()));
         if (n < 0) { return Result::Err(error: lastError()); }
@@ -81,7 +81,7 @@ type resource StdErr implements Writer {
     public const fn int32 rawFd() { return this.fd; }
 
     @parks
-    public unsafe fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public unsafe fn Result<isize, IoError> write(View<const uint8> bytes) {
         if (bytes.length() == 0) { return Result::Ok(value: 0); }
         isize n = kama_stream_write(fd: this.fd, mode: addr(of: this.mode), buf: bytes.dataPtr(), n: cast<usize>(bytes.length()));
         if (n < 0) { return Result::Err(error: lastError()); }

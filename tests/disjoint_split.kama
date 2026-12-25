@@ -1,12 +1,12 @@
 // KR-459: a package's own split of its storage, claimed by `@disjoint` on the enum and checked when a case is built. Its
 // `View`s go to two children: from a method on a place (a grid by rows), from a free function over a `ref` argument, as
-// four parts of one case, and through a parameter of the enum. An enum of two `ConstView`s needs no claim: two readers
+// four parts of one case, and through a parameter of the enum. An enum of two `View<const T>`s needs no claim: two readers
 // share. Returns 42.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 
 @disjoint type enum RowHalves { Halves(View<int32> top, View<int32> bottom); }
 @disjoint type enum Quads { Four(View<int32> a, View<int32> b, View<int32> c, View<int32> d); }
-type enum Reads { Two(ConstView<int32> x, ConstView<int32> y); }
+type enum Reads { Two(View<const int32> x, View<const int32> y); }
 
 type resource Grid {
     DynamicArray<int32> cells;
@@ -25,7 +25,7 @@ type resource Grid {
 }
 
 fn void add(View<int32> v, int32 k) { foreach (ref int32 e in v) { e = e + k; } }
-fn void total(ConstView<int32> v, ref int64 out) { int64 s = 0; foreach (int32 e in v) { s = s + cast<int64>(e); } out = s; }
+fn void total(View<const int32> v, ref int64 out) { int64 s = 0; foreach (int32 e in v) { s = s + cast<int64>(e); } out = s; }
 
 fn Quads quarters(ref DynamicArray<int32> d) {
     isize q = d.length() / 4;

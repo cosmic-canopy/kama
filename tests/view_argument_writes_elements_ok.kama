@@ -1,13 +1,13 @@
 // A writable view handed to a call is a write of its elements only where they own storage, and only against a hold
-// over one of them (KR-710). These build: the window's own alias handed over, which the window is for; a `ConstView`,
+// over one of them (KR-710). These build: the window's own alias handed over, which the window is for; a `View<const T>`,
 // which writes nothing; a view of elements that own nothing, whose replacement frees nothing; a payload read before the
 // call that retags it; and a view handed over with nothing held.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { d.add(item: 40 + i); } return give d; }
 fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
 fn int32 zap(View<DynamicArray<int32>> p) { p[0] = mk(); return 1; }
 fn int32 zapI(View<int32> p) { p[0] = 9; return 1; }
-fn int32 firstOfFirst(ConstView<DynamicArray<int32>> rows) { return rows[0][1]; }
+fn int32 firstOfFirst(View<const DynamicArray<int32>> rows) { return rows[0][1]; }
 
 type enum E { A(DynamicArray<int32> d), B(int64 q) }
 fn int32 zapE(View<E> p) { p[0] = E::B(q: 7); return 1; }

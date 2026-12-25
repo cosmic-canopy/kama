@@ -1266,7 +1266,7 @@ echo "check-query: generics — type and comptime parameters, bounds, calls thro
 FIXTURE="$ROOT/tests/query/coverage/generics.kama"
 expect --def 8:31  -- "generics.kama:8:11"     # `T` in the signature
 expect --def 8:42  -- "generics.kama:8:11"     # `T` declaring a local in the body
-expect --def 9:62  -- "generics.kama:9:11"     # `foreach (T x in …)`
+expect --def 9:63  -- "generics.kama:9:11"     # `foreach (T x in …)`
 expect --def 12:40 -- "generics.kama:10:40"    # a comptime parameter read as a value
 expect --def 8:86  -- "generics.kama:5:47"     # through the bound — though `f<Sq>` reaches `Sq.area`
 expect --def 12:57 -- "generics.kama:5:47"     # through the bound, in a generic nothing instantiates
@@ -1277,7 +1277,7 @@ expect --refs 5:14 -- "generics.kama:8:14"     # a bound is a reference to its c
 expect --refs 8:11 -- "generics.kama:8:73"     # `sizeof(T)`
 reject --refs 8:11 -- "generics.kama:9:31"     # `h`'s `T` is another declaration
 expect --impl 5:47 -- "generics.kama:6:99"     # go-to-implementation: `Sq.area` implements `Shape.area`
-expect --impl 9:85 -- "generics.kama:6:99"     # …and from a call through the bound
+expect --impl 9:86 -- "generics.kama:6:99"     # …and from a call through the bound
 
 # KR-134 — go-to-implementation reaches every kind that can implement a contract: a value, a view, a payload-less
 # enum's method and a `type adapter` block over primitives. Each was indexed nowhere before (the enum's method and the

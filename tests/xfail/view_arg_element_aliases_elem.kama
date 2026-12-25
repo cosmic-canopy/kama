@@ -1,6 +1,6 @@
 // Two indices of one container are not proven apart: `d: ref arr[1]` may be `arr[0]`, whose buffer `v` views.
-import { std::collections::DynamicArray, std::collections::ConstView };
-fn int32 g(ConstView<int32> v, ref DynamicArray<int32> d) { DynamicArray<int32> e = DynamicArray.empty(); d = give e; return v[0]; }
+import { std::collections::DynamicArray, std::collections::View };
+fn int32 g(View<const int32> v, ref DynamicArray<int32> d) { DynamicArray<int32> e = DynamicArray.empty(); d = give e; return v[0]; }
 fn uint8 main()
 {
     DynamicArray<DynamicArray<int32>> arr = DynamicArray.empty();

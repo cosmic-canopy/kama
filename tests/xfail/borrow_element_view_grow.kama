@@ -1,6 +1,6 @@
 // A window over an element's storage freezes that element: `arr[0].add` may grow the buffer `w` views. Through
 // 0.9.727 an element had no place, so the write went unchecked and `w[0]` read freed memory (ASan).
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 
 fn uint8 main()
 {

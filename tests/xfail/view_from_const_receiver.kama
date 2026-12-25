@@ -1,7 +1,7 @@
 // A `const ref` container can open only the read-only window: `viewMut()` is not a `const fn`, and a
 // `borrow` is a mint CALL on its receiver, so it answers to deep const like any other call. `view()` —
-// `const fn`, `ConstView<T>` — is the window a const receiver hands out.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+// `const fn`, `View<const T>` — is the window a const receiver hands out.
+import { std::collections::DynamicArray, std::collections::View };
 
 fn isize count(const ref DynamicArray<int32> d) {
     borrow d.viewMut() as v {   // -> REJECT

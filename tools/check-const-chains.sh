@@ -86,11 +86,30 @@ function alt(s, which,    o, i, j, a, k) {
     }
     return o s
 }
-function words(n,    s, i) {
+# What follows the line's first `n` fields. A field runs to a blank outside angle brackets, so a type that holds one
+# (`View<const {X}>`) is one field.
+function words(n,    s, i, k, d, c) {
     s = $0
-    for (i = 0; i < n; i++) sub(/^[ \t]*[^ \t]+/, "", s)
+    for (k = 0; k < n; k++) {
+        sub(/^[ \t]+/, "", s); d = 0
+        for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1)
+            if ((c == " " || c == "\t") && d == 0) break
+            if (c == "<") d++; else if (c == ">") d--
+        }
+        s = substr(s, i)
+    }
     sub(/^[ \t]+/, "", s)
     return s
+}
+function field(k,    s, i, d, c) {   # the line's `k`th field, read as words reads one
+    s = words(k - 1); d = 0
+    for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if ((c == " " || c == "\t") && d == 0) break
+        if (c == "<") d++; else if (c == ">") d--
+    }
+    return substr(s, 1, i - 1)
 }
 # Does type `t` match pattern `p`? A pattern holds at most one `{X}`; what it matched is left in MX.
 function match_t(p, t,    i, pre, suf) {
@@ -111,15 +130,15 @@ phase == "steps" {
     k = $1
     if (k == "import") { for (i = 2; i <= NF; i++) imports = imports (imports == "" ? "" : ", ") $i; next }
     if (k == "head")   { head = head words(1) "\n"; nhead++; next }
-    if (k == "target") { cur = "t"; tn = ++nt; tname[tn] = $2; ttype[tn] = $3; next }
+    if (k == "target") { cur = "t"; tn = ++nt; tname[tn] = $2; ttype[tn] = field(3); next }
     if (k == "make" || k == "value" || k == "watch") { if (cur != "t") die("`" k "` outside a `target`"); tpart[tn, k] = words(1); next }
     if (k == "unsafe") { if (cur != "t") die("`unsafe` outside a `target`"); tunsafe[tn] = 1; next }
-    if (k == "wrap")   { cur = "w"; wn = ++nw; wname[wn] = $2; wtype[wn] = $3; wexpr[wn] = words(3); next }
+    if (k == "wrap")   { cur = "w"; wn = ++nw; wname[wn] = $2; wtype[wn] = field(3); wexpr[wn] = words(3); next }
     if (k == "bound")  { cur = "b"; bn = ++nb; bname[bn] = $2; next }
     if (k == "when" || k == "as" || k == "chain" || k == "call" || k == "entry") {
                          if (cur != "b") die("`" k "` outside a `bound`"); bpart[bn, k] = words(1); next }
-    if (k == "move")   { cur = "m"; mn = ++nm; mname[mn] = $2; mfrom[mn] = $3; mto[mn] = $4; mtext[mn] = words(4); next }
-    if (k == "sink")   { cur = "s"; sn = ++ns; sname[sn] = $2; stype[sn] = $3; stext[sn] = words(3); next }
+    if (k == "move")   { cur = "m"; mn = ++nm; mname[mn] = $2; mfrom[mn] = field(3); mto[mn] = field(4); mtext[mn] = words(4); next }
+    if (k == "sink")   { cur = "s"; sn = ++ns; sname[sn] = $2; stype[sn] = field(3); stext[sn] = words(3); next }
     if (k == "decl")   { if (cur == "w") wdecl[wn] = wdecl[wn] words(1) " "
                          else if (cur == "m") mdecl[mn] = mdecl[mn] words(1) " "
                          else if (cur == "s") sdecl[sn] = sdecl[sn] words(1) " "

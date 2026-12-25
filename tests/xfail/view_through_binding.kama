@@ -6,7 +6,7 @@
 // later `ref dd[0]` was let go as the loop's to judge, though the loop lets an element written in place through. So
 // were a view argument through a payload binding beside a later `ref` of its subject, and a `ref` of a `borrow` place
 // alias beside a reader of its host (KR-669, KR-668). Must fail.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<Optional<DynamicArray<int32>>> mkRows() {
     DynamicArray<Optional<DynamicArray<int32>>> d = DynamicArray.empty();
     DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 42);
@@ -16,14 +16,14 @@ fn DynamicArray<Optional<DynamicArray<int32>>> mkRows() {
 type enum Nest { Halves(View<Optional<DynamicArray<int32>>> top, View<int32> bottom); }
 @disjoint type enum DNest { Halves(View<Optional<DynamicArray<int32>>> top, View<int32> bottom); }
 type enum Rows2 { Halves(View<Optional<DynamicArray<int32>>> top, View<Optional<DynamicArray<int32>>> bottom); }
-type enum P { Both(ConstView<int32> v, int32 k), None }
+type enum P { Both(View<const int32> v, int32 k), None }
 fn int32 useNest(Nest t) { return match (t) { case Halves(top: a, bottom: b): b[0]; }; }
 fn int32 useDNest(DNest t) { return match (t) { case Halves(top: a, bottom: b): b[0]; }; }
 fn int32 useRows(Rows2 t) { return match (t) { case Halves(top: a, bottom: b): 0; }; }
 fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[0] + k; case None: 0; }; }
 fn int32 inner2(View<int32> b, View<Optional<DynamicArray<int32>>> a) { a[0] = Optional::None; return b[0]; }
 fn int32 rows2(View<Optional<DynamicArray<int32>>> a, View<Optional<DynamicArray<int32>>> b) { return 0; }
-fn int32 useV(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 useV(View<const int32> v, int32 k) { return v[0] + k; }
 fn int32 reset(ref DynamicArray<int32> x) { x = DynamicArray.empty(); return 2; }
 
 fn int32 payloadCall() {
@@ -68,12 +68,12 @@ fn int32 foreachRef() {
     return r;
 }
 
-type contract Seer for resource { const fn ConstView<int32> see(); fn View<Optional<DynamicArray<int32>>> rows(); }
+type contract Seer for resource { const fn View<const int32> see(); fn View<Optional<DynamicArray<int32>>> rows(); }
 type resource H implements Seer {
     DynamicArray<int32> d;
     DynamicArray<Optional<DynamicArray<int32>>> e;
     public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); this.e = mkRows(); }
-    public const fn ConstView<int32> see() { return this.d.view(); }
+    public const fn View<const int32> see() { return this.d.view(); }
     public fn View<Optional<DynamicArray<int32>>> rows() { return this.e.viewMut(); }
     public fn int32 grow() { int32 i = 0; while (i < 100) { this.d.add(item: 0); i = i + 1; } return 2; }
 }
@@ -87,7 +87,7 @@ fn int32 contractLocal() {
     return r;
 }
 
-fn int32 clearO(ConstView<int32> v, ref Optional<DynamicArray<int32>> o) { o = Optional::None; return v[0]; }
+fn int32 clearO(View<const int32> v, ref Optional<DynamicArray<int32>> o) { o = Optional::None; return v[0]; }
 fn int32 payloadBesideSubject() {
     DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 42);
     Optional<DynamicArray<int32>> o1 = Optional::Some(value: give x);

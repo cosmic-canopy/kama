@@ -1,12 +1,12 @@
-// KR-694: a program's own `type view` whose fields are each a reader (a `ConstView`, a `type view` that is one) or a
-// plain scalar (a payload-less enum among them) reads what it covers, so it shares a buffer with a `ConstView` of it,
+// KR-694: a program's own `type view` whose fields are each a reader (a `View<const T>`, a `type view` that is one) or a
+// plain scalar (a payload-less enum among them) reads what it covers, so it shares a buffer with a `View<const T>` of it,
 // as an argument, a payload, or through a `Shared`. Through 0.9.1318 every program's own view type counted as a writer,
 // and each call here was refused as two views of `d`, one written. One holding a `View` still writes (xfail
 // readonly_view_type_writer).
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 type view RO {
-    ConstView<int32> v;
-    public ctor over(ConstView<int32> v) { this.v = v; }
+    View<const int32> v;
+    public ctor over(View<const int32> v) { this.v = v; }
     public const fn int32 first() { return this.v[0]; }
 }
 type enum Mode { Fast, Slow }
@@ -17,15 +17,15 @@ type view RO2 {
     public ctor over(RO r) { this.inner = r; this.flag = true; this.mode = Mode::Fast; }
     public const fn int32 first() { return this.inner.first(); }
 }
-type enum E2 { Two(RO a, ConstView<int32> b) }
+type enum E2 { Two(RO a, View<const int32> b) }
 type resource H {
     DynamicArray<int32> items;
     public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
-    public const fn ConstView<int32> see() { return this.items.view(); }
+    public const fn View<const int32> see() { return this.items.view(); }
 }
 fn int32 useE(E2 e) { return match (e) { case Two(a: a, b: b): a.first() + b[0] - 38; }; }
-fn int32 twoArgs(RO a, ConstView<int32> b) { return a.first() + b[0] - 38; }
-fn int32 nested(RO2 a, ConstView<int32> b) { return a.first() + b[0] - 38; }
+fn int32 twoArgs(RO a, View<const int32> b) { return a.first() + b[0] - 38; }
+fn int32 nested(RO2 a, View<const int32> b) { return a.first() + b[0] - 38; }
 fn uint8 main() {
     DynamicArray<int32> d = DynamicArray.empty();
     d.add(item: 40);

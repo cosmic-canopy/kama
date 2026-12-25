@@ -7,7 +7,7 @@
 // It lowers to `T const*`, so the C compiler agrees with the front end.
 //
 // The negative half is tests/xfail/const_ref_*.kama. The type-level consumer this exists for is a
-// read-only view (`ConstView<T>`), whose shape `ConstWindow` below is: a `type view` over an
+// read-only view (`View<const T>`), whose shape `ConstWindow` below is: a `type view` over an
 // `UnsafePtr<const T>` whose `operator[]` hands out a read-only place for ANY element type, copyable or not.
 import { std::collections::DynamicArray };
 

@@ -2,7 +2,7 @@
 // elements, hands a full `add`'s item back to the caller (who drops or keeps it), deep-copies through `copy` when the
 // element is `Copyable`, and keeps `DynamicArray`'s surface — insert, remove, swap, clear, contains/indexOf/equals —
 // with `addAll` adding all of a run or none of it. `dropped` counts each `H` exactly once.
-import { std::collections::InlineDynamicArray, std::collections::CapacityFull, std::collections::ConstView, core::eprintln };
+import { std::collections::InlineDynamicArray, std::collections::CapacityFull, std::collections::View, core::eprintln };
 
 static int32 dropped = 0;
 type resource H {

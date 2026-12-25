@@ -1,13 +1,12 @@
 // KR-532's step 3, commit 4: std's `View` is marked `@handleFor(T)`, so `View<const T>` is its read-only form, and a
 // `View<T>` read through a `const` place is one (R3). A form reads by index, by value, in place and through its derives
-// (`slice`, `splitAt`'s halves, a `ViewHalves<const T>`), and a writable view narrows to it at every sink. Until
-// `ConstView` folds into it, the form narrows to the `ConstView` it spells. Through 0.9.1447 `View<const int32>` named no
-// type, a `const View<int32>` handed to a `ConstView<int32>` parameter was refused by the copy rule ("take a
+// (`slice`, `splitAt`'s halves, a `ViewHalves<const T>`), and a writable view narrows to it at every sink. Since
+// `0.9.1450` it is std's one read-only window. Through 0.9.1447 `View<const int32>` named no type, a `const View<int32>` handed to a `View<const int32>` parameter was refused by the copy rule ("take a
 // `ConstView`"), and so was a copy of one into `View<const int32>`.
 // A program's own `@handleFor(T)` view that declares only `ref T operator[]` is indexed through a `const` receiver as
 // its form, whose operator hands back a `const ref` place (R5): through 0.9.1447 that was refused, naming a
 // `const ref T operator[]` to add.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::memory::Shared };
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
 type resource Pane {
     int32 order;
     public ctor make(int32 order) { this.order = order; }
@@ -46,21 +45,24 @@ fn int32 sinks(View<int32> w) {
     j = w;
     return sum(v: w) + i[0] + j[0] + back(v: w)[0];
 }
-// a `const` view is the form: indexed by either operator, copied into the form, and narrowed to the `ConstView` it spells
-fn int32 rd(ConstView<int32> v) { return v[0]; }
+// a `const` view is the form: indexed by either operator, copied into the form, and asked for its `view()`
+fn int32 rd(View<const int32> v) { return v[0]; }
 fn int32 viaConst(const View<int32> c) {
     View<const int32> e = c;
-    ConstView<int32> k = c.view();
+    View<const int32> k = c.view();
     return c[1] + e[1] + rd(v: c) + rd(v: e) + k[0];
 }
-// over handles: through `const`, the elements are read-only handles, and the window is a `ConstView` of them
-fn int32 rr(ConstView<Shared<const Pane>> v) { return v[0].rank(); }
+// over handles: through `const`, the elements are read-only handles, and the window is a `View<const Shared<const Pane>>`
+fn int32 rr(View<const Shared<const Pane>> v) { return v[0].rank(); }
 fn int32 panes(const View<Shared<Pane>> c) {
     Shared<const Pane> p = c[0];
     int32 s = 0;
     foreach (Shared<const Pane> q in c) { s = s + q.rank(); }
     return p.rank() + s + rr(v: c);
 }
+// a container's `view()` over handles is `View<const T>` with `T` as bound, read-only slots of writable handles, and it
+// narrows to the deep `View<const Shared<Pane>>` a reader spells (never back); through 0.9.1449 the two never met
+fn int32 deep(View<const Shared<Pane>> v) { Shared<const Pane> p = v[0]; return p.rank(); }
 // a program's own view with one operator, indexed through a `const` receiver
 fn int32 own(const Win<int32> c) { return c[0]; }
 
@@ -72,8 +74,9 @@ fn uint8 main() {
     DynamicArray<Shared<Pane>> ps = DynamicArray.empty();
     ps.add(item: new Pane.make(order: 5));
     borrow ps.viewMut() as v { x = x + panes(c: v); }              // 5 + 5 + 5 = 15
+    borrow ps.view() as r { x = x + deep(v: r); }                  // 5
     Ints b = Ints.empty();
     b.add(v: 9);
     borrow b.winMut() as u { x = x + own(c: u); }                  // 9
-    return cast<uint8>(x);                                          // 39 + 15 + 9 = 63
+    return cast<uint8>(x);                                          // 39 + 15 + 5 + 9 = 68
 }

@@ -1,6 +1,6 @@
 // While an element has a name, the container may not be written through another index: `arr[0].add` beside
 // `e` (which IS `arr[0]`) would grow the buffer `w` views through `e` — one storage takes one name.
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 
 fn uint8 main()
 {

@@ -4133,7 +4133,8 @@ the order, this arc's filings out as they are made, and KR-329 held with it; on 
 audit's 2 and 3, and [the representation](#s2-const-representation)'s three decisions; on 2026-12-19, point h's 1, 2 (as
 (a), GUT's rule whole), 5 and 7; on 2026-12-20, the bare read-only pointer's spelling, `UnsafePtr<const void>`, and
 [step 2's decisions](#s2-const-step2-decisions) A to F (decisions 4, 6 and 8, finding 9, a conditional's arms, and a
-member's parameters in a read-only form); on 2026-12-24, S2 as recommended (*Step 3, prepared*).
+member's parameters in a read-only form); on 2026-12-24, S2 as recommended (*Step 3, prepared*), and S3, the shallow
+form narrowing to the deep one and never back (*Done in a twenty-second session*).
 
 **Open, and what each holds up:**
 
@@ -4971,6 +4972,70 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     today). And `parallel_for (View<const int32> part in xs, …)` is refused on both builds, since the chunks are made
     `ConstView<int32>` by name: once `view()` hands back `View<const T>`, that binding is the read-only chunk.
 
+- **Step 3's commit 5: the rename (`0.9.1450`).** `ConstView<T>` is `View<const T>` and `ConstViewHalves<T>` is
+  `ViewHalves<const T>`: std's two read-only types are deleted. `View` gains `dataPtr()`, and its `slice` and `splitAt`
+  are `const fn`s, as `Shared.downgrade()` is, so a `const` view slices to a read-only one (`p59` 11, `p59c` 4, `p59e`
+  4; `p59d` refused) and a writable one's slices stay writable (`p60` 24). For that the escape check sees through a
+  pointer cast (`borrowArgRoot`).
+  - *The tool.* `tools/respell-const.sh` rewrites the generic forms, the turbofish, `ConstViewHalves::Halves` and an
+    import's entry, and drops the repeat that makes in the import block, which may span lines. It lists a bare
+    `ConstView` (a program's own, a renaming import) and is idempotent. It respelled std (34 files), the tests (213),
+    bench, prelude, agents, the docs' code and the guards' embedded sources, and a copy of the twelve packages (72).
+    An import of either old name is refused naming the new spelling (`xfail/constview_renamed`), at the import, since
+    it is std's name and a program may have its own (`view_name_own_type`).
+  - *The compiler.* The byte and intrinsic views mint `View` over a `const` argument through one helper
+    (`stdViewOf`), each cast to the one struct both forms share. `constViewOf`, `narrowViewValue`, inference's
+    `viewPair` and the template test are deleted, dead with the type. `parallel_for` takes a `View<const T>` chunk,
+    and refuses one bound `ref` at its own line. `@disjoint`'s claim counts writable views. S2's host name is
+    `View_const_int32` throughout, and the lldb printer and the messages are respelled.
+  - *Ruled on the way (S3, 2026-12-24, as recommended):* the shallow form narrows to the deep one, never back, R2's one
+    exception (GUT's covariance where the result is read-only; C#'s `IReadOnlyList<out T>`, Kotlin's `List<out E>`,
+    Javari's `? readonly`). Without it a container's `view()` over handles, `View<const T>` with `T` as bound, reached
+    no reader that spells `View<const Shared<Pane>>`, which only a `viewMut()` could feed: the matrix's `view` position
+    refused `view.sh.read` and three more. `constNarrows` takes it, and `rejectConstWiden` refuses only the reverse.
+  - *Found and fixed with it, each needed by the rename:*
+    - A marked instance never had a read-only form (`registerReadOnlyForm` returned on the mark), so the shallow form
+      read through `const` was not the deep one, and a `const fn` returning `View<const T>` over a handle was refused as
+      its read-only caller sees it: every program over a list of handles, through `DynamicArray.view()`. A mixed
+      instance's copy out of `const` (`p61`) is refused by R3's type now, where R6 refused it.
+    - A `when` clause asked its bound of a `const` argument as written, and `primKey(const int32)` named nothing:
+      `View<const int32>` was not `Formattable`, on commit 4 too. Both see through `const` now, but `nonconst`.
+    - `@disjoint` counted a `View<const T>` payload as a writer.
+    - **A defect of the held arc, since step 2.** A ctor's drops of what it built are bracketed by two bytes, cut out
+      where its storage was never made, and the open byte was `\x01`, the read-only mark: a read-only form's name in a
+      ctor body's C cut its statement (`ZlibWriter.make`'s `none.view().slice(…)`, which `check-compress-interop` and
+      `check-packages` refused). The markers are `\x1c` and `\x1d`; fixture `ctor_readonly_form_arg`.
+    - `plainTypeOf` dropped a raw pointer's own `const` with a form's, so `View<const UnsafePtr<const Tree>>`'s plain
+      was taken for `View<UnsafePtr<Tree>>`, and its constructor's argument was cast to `Tree**` where the function
+      takes `Tree const**`. Every program over a list of a recursive enum (`DynamicArray<JsonValue>`) or of read-only raw
+      pointers failed in the C: 125 fixtures, at the suite's first run, which `kama check` had accepted, so the
+      corpus check did not see them. `UnsafePtr<const T>` is a C type of its own and keeps its `const`.
+    - The generator split a type field at its blank (`View<const {X}>`), so its `view` bound made no chain. A field
+      runs to a blank outside angle brackets now.
+    - The deletions took `parallel_for`'s refusal of a read-only window bound `ref` with them, and the loop it
+      synthesizes then refused it at `1:0`. It is kept for `View<const T>`, at its own line again.
+  - *What it closes.* KR-545's window half, by typing: 16 matrix cells from hole to refused, and their lines out of
+    `expected.txt`; 29 chains from hole to refused, all through the `view` bound, and their two lines out of
+    `holes.txt`; the spike's `l0` and `l1`. KR-545's row says so and goes with the push (46 citations here).
+    `stdview.sh.narrowdeep` is accepted, and its line is out.
+  - *Tests:* cells `stdview.slice.write`, `stdview.slice.read` and `stdview.split.write`; fixtures
+    `ctor_readonly_form_arg` and `const_view_form_ok`'s lending case (68); `xfail/constview_renamed`; the four
+    `*_no_constview` xfails renamed `*_no_view`; `const_form_typeparam_one_level` reworded (the template walk refuses
+    it); `generics.coverage` regenerated, line 9 one column on, and `check-query`'s two positions with it; tree-sitter's
+    parse test.
+  - *Instruments against the fix (`0.9.1449`):* step 3's probes the same but `p21` (6: S1's rejected alternative passes
+    the escape check, rooted at `this`, which is right), `p38` and `p39` (still refused, by R3's type and by the
+    template walk); respelled copies of the later probes the same but `p55b` (1: deep to deep, as the record said)
+    and the new `p59` to `p61`; the spike's and the prototype's respelled copies the same but `l0` and `l1`; the matrix
+    1,324 cells (915 writes refused; 9 writes accepted and 9 reads refused listed); the generator 19,075 chains (18,697
+    refused, 378 changed, 354 minimal); `kama check` over every fixture the same exit but the renamed and the new, 25
+    messages respelled or one column on (DIAGNOSTIC_LINES' rows with them); the twelve packages, respelled, the same
+    error for error; the corpus C byte-identical over 825 fixtures, the 816 that differ each carrying std's view code,
+    none without; the native suite passed 4,530, none failing; the new and changed `_ok` fixtures clean under ASan,
+    UBSan and the leak checker; `check-compress-interop`, `check-packages`, `check-query`, `check-lsp`, `check-editors`, the doc
+    guards, `check-roadmap`, `check-version`, `check-builtin-doc` and `check-agents` pass, and tree-sitter's 69 parse
+    tests.
+
 **Done in a twenty-first session (2026-12-24).**
 - **The whole gate on the head replayed onto origin's `1157305f`, its two fixes in it, green** (left running by session
   20): native 4,497, the sanitizers 4,498, wasm 4,349 and 138 guards, none failing, in 1 h 53 min. `check-treesitter`
@@ -5323,9 +5388,10 @@ and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), step 3's commits 1 and 2 (`
 fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`), replayed onto origin's `b57009a6` on
 2026-12-24 (a docs-only claim; no hunk by hand), and step 3's commits 3 and 4 (`0.9.1447`, `0.9.1448`), replayed onto
 origin's `ec23abcf` the same day, renumbered by two (one hunk by hand), then onto `75af111f`, renumbered by six (one
-hunk by hand), with the fix that replay needed (`0.9.1449`). The last full gate ran on the head replayed onto
+hunk by hand), with the fix that replay needed (`0.9.1449`), and step 3's commit 5, the rename (`0.9.1450`). The last full gate ran on the head replayed onto
 `ec23abcf`, step 3's commit 4 in it, on 2026-12-24: native 4,511, the sanitizers 4,512, wasm 4,363 and 138 guards,
-none failing (2 h 10 min; `check-treesitter` parsed 5,015 files). The head on `75af111f` and its fix has had none.
+none failing (2 h 10 min; `check-treesitter` parsed 5,015 files). The head on `75af111f`, its fix and the rename have
+had none.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5358,8 +5424,8 @@ waiting programs, its whole gate green.
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
    **Prepared** (*Step 3, prepared*, below), and its commits 1 to 4 are built (`0.9.1443`, `0.9.1444`, `0.9.1447`,
    `0.9.1448`): the two defects of the held arc its map found, with S1, decision 7's second part, and `View` marked.
-   Next: commit 5, the rename, with S2 as ruled on 2026-12-24, and `View`'s `slice` and `splitAt` as `const fn`s
-   (*Done in a twenty-second session*, the second replay's fix).
+   Commit 5, the rename, is built (`0.9.1450`, *Done in a twenty-second session*), with S3 ruled on the way. Next:
+   commit 6, `View`'s second `operator[]` and the own-`T` ordering constraint, then the step's gate.
    Origin's evening batch reached the fold's ground (*What origin's batch changed for the fold*, below): read it before
    commit 4.
 
@@ -5545,14 +5611,15 @@ probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (
      iterator yields writable ones only through the launder step 4 deletes. So once step 4 lands, a generic body takes
      a writable caller's handles out of `View<const T>` only through `copyElements`, as std's `addAll` does. Whether
      the shallow form's own reads should yield `T` as bound is to put with step 4, probed first.
-  5. *The rename.*
+  5. *The rename.* **Built** (`0.9.1450`, *Done in a twenty-second session*), with S3 ruled on the way.
      - `tools/respell-const.sh` gains `ConstView<` → `View<const ` and `ConstViewHalves<` → `ViewHalves<const `, and
        runs over `lib/`, `tests/`, `bench/`, `prelude/`, `agents/` and the docs.
      - `ConstView` and `ConstViewHalves` are deleted.
      - The emitter's sites move over, with S2.
      - KR-545's lines come out of `expected.txt` and `holes.txt`.
-  6. *Delete what the general rule subsumes,* each where every instrument answers the same without it: `constViewOf`,
-     `narrowViewValue`, `viewPair`, and the own-`T` ordering constraint. Then close the step: the whole gate, the
+  6. *Delete what the general rule subsumes,* each where every instrument answers the same without it: `View`'s second
+     `operator[]` and the own-`T` ordering constraint (`constViewOf`, `narrowViewValue` and `viewPair` went with the
+     rename, dead with the type). Then close the step: the whole gate, the
      generator at 3 moves, `kama check` CPU, and the packages respelled.
 
 **Increment 3, prepared (2026-12-22, evening).** Nothing in it waits on a ruling: the mechanism is point h's decision
@@ -5734,7 +5801,9 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   (decision 7's second part, the `View` marker, the rename, the deletions and its gate), step 4 one, steps 5 and 6
   one to two, the push one. **Again on 2026-12-24, session 22:** commit 4 built, and a replay renumbered by two. Four
   to five more: step 3 one (the rename with S2, the deletions and the step's gate), step 4 one, steps 5 and 6 one to
-  two, the push one.
+  two, the push one. **Again, at its end:** the rename built as well, after a second replay, renumbered by six, that
+  needed a fix of its own, and with S3 ruled on the way. Three to four more: step 3 one (commit 6 and the step's gate),
+  step 4 one, steps 5 and 6 one, the push one.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);

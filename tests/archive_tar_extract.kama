@@ -6,7 +6,7 @@
 // there. Returns 42.
 import { std::archive::tar::TarWriter, std::archive::tar::TarReader, std::archive::tar::TarHeader, std::archive::tar::TarKind,
          std::archive::tar::TarOwner, std::archive::tar::TarEndMarker, std::archive::tar::extractInto, std::archive::tar::TarExtractError,
-         std::archive::tar::TarRefusal, std::collections::DynamicArray, std::collections::ConstView, std::collections::FixedArray,
+         std::archive::tar::TarRefusal, std::collections::DynamicArray, std::collections::View, std::collections::FixedArray,
          std::io::Writer, std::io::SliceReader, std::io::IoError, std::io::IoErrorKind, std::time::Timestamp, std::fs::readText, std::fs::writeText,
          std::fs::stat, std::fs::symlinkStat, std::fs::exists, std::fs::removeDirAll, std::fs::createDirAll, std::fs::Metadata, std::fs::symlink, core::eprintln };
 
@@ -15,7 +15,7 @@ comptime int32 FAILED = 100;
 type resource Sink implements Writer {
     DynamicArray<uint8> got;
     public ctor make() { this.got = DynamicArray.empty(); }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         for (isize k = 0; k < bytes.length(); k = k + 1) { this.got.add(item: bytes[k]); }
         return Result::Ok(value: bytes.length());
     }

@@ -1,6 +1,6 @@
 // A writable byte view needs every bit pattern of every field to be a valid value (KR-127): a `bool` byte of 2, a
 // surrogate `char` or an out-of-range enum tag is not. Such a type still reads as bytes, with `BytesViewable`.
-import { std::collections::ConstView, std::collections::View };
+import { std::collections::View };
 type enum Phase : uint8 { Lobby, Play }
 @generate(Blittable)
 type value Flags { public bool live; public uint8 a; public uint16 b; }

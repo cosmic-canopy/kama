@@ -1,4 +1,4 @@
-// An `InlineArray` over a USER element type mints its `View`/`ConstView` like any other container. It did
+// An `InlineArray` over a USER element type mints its `View`/`View<const T>` like any other container. It did
 // not, in two faces of one cause (KR-11): the element was stored unresolved and the views were minted after
 // every unit was collected, under the context the LAST unit left — a stdlib module, where this file's
 // private `Point` resolves to nothing.

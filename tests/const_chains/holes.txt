@@ -12,9 +12,6 @@
 # KR-543: what KR-532's step 1 leaves of it (a raw pointer read through a `const` place is read-only since `0.9.1423`,
 #   at a local, an argument, a `return`, a by-value `foreach` and a `match` binding): a value that HOLDS raw pointers
 #   copied whole out of a `const` place (`copy`, `pass`, `passval` of a list), its general half (decision 9, step 5);
-#   and a window's by-value `foreach` (`view.veach`), KR-545's mechanism (step 3)
+#   and a window's by-value `foreach` (`view.veach`), whose iterator copies each element out through the launder step
+#   4 deletes
 ptr.* hole KR-543
-# KR-545: a std member copies a handle out of a window lent as a `ConstView` (the `view` bound), read-only by its type
-#   and not read through a `const` place, which point b types: a by-value `foreach` over it, `addAll` from it (step 3)
-*.view.veach.* hole KR-545
-*.view.vaddall.* hole KR-545

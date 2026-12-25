@@ -4,7 +4,7 @@
 // 0.9.1246 the address was the `return`'s own expression, evaluated after the unwind: the index and the condition read
 // freed memory and the fresh argument was dropped before the call (1 where 42). Two variant literals carrying views are
 // judged by their payloads. Returns 42.
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 
 fn const ref int32 pick(const ref int32 a, const ref int32 b) {
     DynamicArray<int32> local = DynamicArray.empty(); local.add(item: 5);
@@ -13,7 +13,7 @@ fn const ref int32 pick(const ref int32 a, const ref int32 b) {
 
 fn string mk(const ref string a) { return a + "-and-a-tail-long-enough-to-live-on-the-heap"; }
 
-@viewable type contract Finds for resource { const fn Optional<ConstView<int32>> find(); }
+@viewable type contract Finds for resource { const fn Optional<View<const int32>> find(); }
 type resource Bag implements Finds {
     DynamicArray<int32> xs; string s; string t; InlineArray<int32>#(4) ys; bool on;
     public ctor make() {
@@ -27,7 +27,7 @@ type resource Bag implements Finds {
     }
     public const fn const ref string name(const ref string key) { if (key.length() > 3) { return this.s; } return this.t; }
     public const fn const ref int32 slot(const ref string key) { return key.length() > 3 ? this.ys[1] : this.ys[0]; }
-    public const fn Optional<ConstView<int32>> find() { return this.on ? Optional::Some(value: this.xs.view()) : Optional::None; }
+    public const fn Optional<View<const int32>> find() { return this.on ? Optional::Some(value: this.xs.view()) : Optional::None; }
 }
 
 fn const ref string named(const ref Bag b, const ref string d) { return b.name(key: mk(a: d)); }

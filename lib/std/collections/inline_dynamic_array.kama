@@ -1,4 +1,4 @@
-import { std::ptr::relocate, CapacityFull, View, ConstView };
+import { std::ptr::relocate, CapacityFull, View };
 export { InlineDynamicArray, InlineDynamicArrayIter, InlineDynamicArrayIterMut, InlineDynamicArrayIterConst };
 
 // The places past the live prefix are kept ZERO: a vacated place is cleared the moment it is vacated, so a copy, a
@@ -49,7 +49,7 @@ type view InlineDynamicArrayIterConst<T> implements IteratorConst<T> {
 @generate(BytesViewable)
 type resource InlineDynamicArray<T> comptime(int32 N) value when [T: value]
         implements Copyable<This>(bare: give) when [T: Copyable<T>], IterableMut<T>, IterableConst<T>, Iterable<T> when [T: Copyable<T>],
-                   Viewable<ConstView<T>>, ViewableMut<View<T>>, Equatable<This> when [T: Equatable<T>],
+                   Viewable<View<const T>>, ViewableMut<View<T>>, Equatable<This> when [T: Equatable<T>],
                    Serializable when [T: Serializable], Deserializable<This> when [T: Deserializable<T>],
                    Sendable when [T: Sendable], Formattable when [T: Formattable] {
     InlineStorage<T>#(N) items;   // zero-filled at construction; places `len..N` stay zero
@@ -79,11 +79,11 @@ type resource InlineDynamicArray<T> comptime(int32 N) value when [T: value]
     public unsafe const fn UnsafePtr<const T> dataPtr() { return this.items.dataPtr(); }
     public unsafe fn UnsafePtr<T> dataPtrMut() { return this.items.dataPtrMut(); }
 
-    public unsafe const fn ConstView<T> view() { return ConstView::<T>.over(at: this.items.dataPtr(), count: this.length()); }
+    public unsafe const fn View<const T> view() { return View::<const T>.over(at: this.items.dataPtr(), count: this.length()); }
     public unsafe fn View<T> viewMut() { return View::<T>.over(at: this.items.dataPtrMut(), count: this.length()); }
 
     @trackCaller
-    public unsafe const fn ConstView<T> slice(isize from, isize count) {
+    public unsafe const fn View<const T> slice(isize from, isize count) {
         if (from < 0 || count < 0 || from + count > this.length()) { panic(msg: "InlineDynamicArray.slice out of bounds"); }
         return this.view().slice(from: from, count: count);
     }
@@ -103,7 +103,7 @@ type resource InlineDynamicArray<T> comptime(int32 N) value when [T: value]
     }
 
     // Append a copy of every element of `items`, in order — all of them, or none when they do not all fit.
-    public unsafe fn Result<Unit, CapacityFull<Unit>> addAll(ConstView<T> items) when [T: Copyable<T>] {
+    public unsafe fn Result<Unit, CapacityFull<Unit>> addAll(View<const T> items) when [T: Copyable<T>] {
         isize n = items.length();
         if (n > cast<isize>(N - this.len)) { return Result::Err(error: CapacityFull::Item(item: Unit::Unit)); }
         if (n == 0) { return Result::Ok(value: Unit::Unit); }

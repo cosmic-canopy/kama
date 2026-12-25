@@ -5,7 +5,7 @@
 //
 // `names[0][1]` is the other half: the old string-index hoist copied any receiver that was not a name and
 // dropped the copy, so indexing a string ELEMENT freed the buffer its array still owned (a double free).
-import { std::collections::ConstView, std::collections::View, std::collections::DynamicArray };
+import { std::collections::View, std::collections::DynamicArray };
 
 @generate(default)
 type value Plain { public InlineArray<int32>#(3) arr; }

@@ -3,7 +3,7 @@
 // covers: beside a window over an element, a loop over one, or a payload binding of one, each of these built and read
 // the row the callee freed (ASan heap-use-after-free), and an enum element retagged through the view left the payload
 // binding reading 4096 as a pointer (SEGV): an arbitrary read from safe code.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
 fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
 fn DynamicArray<DynamicArray<DynamicArray<int32>>> mk3() { DynamicArray<DynamicArray<DynamicArray<int32>>> d = DynamicArray.empty(); d.add(item: mk2()); d.add(item: mk2()); return give d; }
@@ -120,8 +120,8 @@ fn int32 viewLocalUnderWindow() {
 // What the callee writes is a write the order of the arguments sees, as `ref v[0]` is: an earlier argument's view of an
 // element, or the receiver's, read the row a later argument's call freed (0.9.1314 through 0.9.1329).
 fn isize zapI(View<DynamicArray<int32>> p) { p[0] = mk(); return 2; }
-fn int32 useW(ConstView<int32> v, int32 k) { return v[2] + k; }
-type enum PW { Both(ConstView<int32> v, int32 k), Neither }
+fn int32 useW(View<const int32> v, int32 k) { return v[2] + k; }
+type enum PW { Both(View<const int32> v, int32 k), Neither }
 fn int32 usePW(PW p) { return match (p) { case Both(v: v, k: k): v[2] + k; case Neither: 0; }; }
 fn int32 earlierArgument() {
     DynamicArray<DynamicArray<int32>> xs = mk2();

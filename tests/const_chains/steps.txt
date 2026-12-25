@@ -27,7 +27,7 @@
 # `{N}` is the chain's number: every top-level name a step declares carries it, so that an error in a generic's body
 # is reported on its chain's own line. A type pattern holds at most one `{X}`.
 
-import core::println std::collections::DynamicArray std::collections::FixedArray std::collections::View std::collections::ConstView
+import core::println std::collections::DynamicArray std::collections::FixedArray std::collections::View
 head type resource Leaf {
 head     int32 n;
 head     public ctor make() { this.n = 0; }
@@ -113,8 +113,8 @@ bound constfield
   entry this.c
 bound view
   when  DynamicArray<{X}>
-  as    ConstView<{X}>
-  chain {UNSAFE}fn void chain{N}({{ConstView|View}}<{X}> lent) { {BODY} }
+  as    View<const {X}>
+  chain {UNSAFE}fn void chain{N}(View<{{const }}{X}> lent) { {BODY} }
   call  borrow w{N}.{{view|viewMut}}() as v{N} { chain{N}(lent: v{N}); }
   entry lent
 # A generic function lent its own `S` (bound by the carrier's contract) `const ref`: the bound is the function's own type
@@ -145,7 +145,7 @@ bound mutref
 # ---- the moves: out of a carrier
 move idx DynamicArray<{X}> {X} {E}[0]
 move fidx FixedArray<{X}> {X} {E}[0]
-move vidx ConstView<{X}> {X} {E}[0]
+move vidx View<const {X}> {X} {E}[0]
 move get Hold{N}<{X}> {X} {E}.get()
 move at Hold{N}<{X}> {X} {E}.{{at|atMut}}()
 move pget Pin{N}<{X}> {X} {E}.get()
@@ -161,8 +161,8 @@ move each DynamicArray<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
 move eachref DynamicArray<{X}> {X} foreach (ref {X} {V} in {E}) { {REST} }
 move eachcref DynamicArray<{X}> {X} foreach ({{const ref|ref}} {X} {V} in {E}) { {REST} }
 move feach FixedArray<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
-move veach ConstView<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
-move view DynamicArray<{X}> ConstView<{X}> borrow {E}.view() as {V} { {REST} }
+move veach View<const {X}> {X} foreach ({X} {V} in {E}) { {REST} }
+move view DynamicArray<{X}> View<const {X}> borrow {E}.view() as {V} { {REST} }
 move iter DynamicArray<{X}> Optional<{X}> borrow {E}.iterator() as it{V} { Optional<{X}> {V} = it{V}.next(); {REST} }
 move first DynamicArray<{X}> {X} firstOf{N}(xs: {E})
   decl fn T firstOf{N}<T: Copyable<T>>(const ref DynamicArray<T> xs) { return copy xs[0]; }
@@ -182,7 +182,7 @@ move downgrade Shared<{X}> Weak<{X}> {E}.downgrade()
 # ---- the moves: into a carrier again
 move relist {X} DynamicArray<{X}> {T} k{V} = copy {E}; DynamicArray<{T}> {V} = DynamicArray.empty(); {V}.add(item: give k{V}); {REST}
 move addall DynamicArray<{X}> DynamicArray<{X}> DynamicArray<{X}> {V} = DynamicArray.empty(); {V}.addAll(items: {E}.view()); {REST}
-move vaddall ConstView<{X}> DynamicArray<{X}> DynamicArray<{X}> {V} = DynamicArray.empty(); {V}.addAll(items: {E}); {REST}
+move vaddall View<const {X}> DynamicArray<{X}> DynamicArray<{X}> {V} = DynamicArray.empty(); {V}.addAll(items: {E}); {REST}
 move rehold {X} Hold{N}<{X}> Hold{N}::<{T}>.make(item: copy {E})
   decl type resource Hold{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public const fn const ref T at() { return this.item; } {{|public fn ref T atMut() { return this.item; } }}}
 

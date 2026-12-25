@@ -1,8 +1,8 @@
 // An isolate handed a view shares its ELEMENTS with another isolate, so the element meets the `Sendable` gate, as a
 // `parallel_for` chunk's does. Must fail.
-import { std::concurrent::Isolate, std::collections::DynamicArray, std::collections::ConstView };
+import { std::concurrent::Isolate, std::collections::DynamicArray, std::collections::View };
 type resource Tok { int32 v; public ctor make(int32 v) { this.v = v; } }
-fn void look(ConstView<Tok> xs) { }
+fn void look(View<const Tok> xs) { }
 fn uint8 main() {
     DynamicArray<Tok> d = DynamicArray::<Tok>.empty();
     d.add(item: Tok.make(v: 1));

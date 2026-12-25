@@ -1,1 +1,1 @@
-is the form `const T` names over a writable `T`, read-only slots of writable handles, which narrows to nothing else
+argument `v` expects a `Win<const std::memory::Shared<const Pane>>`, so it cannot be given a `Win<const T>`

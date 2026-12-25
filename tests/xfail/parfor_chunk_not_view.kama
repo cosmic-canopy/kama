@@ -1,5 +1,5 @@
 // A `parallel_for` binds an element by reference, `ref T e` or `const ref T e`, or a chunk as its view, `View<T>` or
-// `ConstView<T>` (KR-3 decision 16). A binding that is neither, here an element by value, is refused by name.
+// `View<const T>` (KR-3 decision 16). A binding that is neither, here an element by value, is refused by name.
 import { std::collections::DynamicArray };
 
 fn uint8 main() {

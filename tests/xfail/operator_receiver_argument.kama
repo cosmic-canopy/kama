@@ -6,7 +6,7 @@
 // not. Through 0.9.1283 the operands, the view index, the integer index and the free form built and read or wrote freed
 // memory (heap-use-after-free under ASan), and a contract operand or index reached the C compiler; the method twin of
 // each was refused.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 type contract Grower for value, resource { fn void grow(); }
 type contract Viewer for value, resource { const fn const ref int32 first(); }
 type resource T implements Grower, Viewer {
@@ -52,8 +52,8 @@ type resource Leafy implements Grower {
     public int32 operator+(Grower a, Grower b) { a.grow(); b.grow(); return 1; }
 }
 type view Win {
-    ConstView<int32> v;
-    public ctor over(ConstView<int32> v) { this.v = v; }
+    View<const int32> v;
+    public ctor over(View<const int32> v) { this.v = v; }
     public int32 operator+(Grower g) { g.grow(); return this.v[0]; }
     public const ref int32 operator[](Grower g) { g.grow(); return this.v[0]; }
 }

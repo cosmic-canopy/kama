@@ -4,17 +4,17 @@
 // `ref v[0]` in `borrow xs.viewMut() as v` were judged under their own names, beside a view of `xs[0]`, and the view read
 // the array `reset` freed (ASan heap-use-after-free); `v[0][2] += reset(x: ref xs[0])` and the same through a split's
 // part wrote into it.
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
 fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
-fn int32 useV(ConstView<int32> v, int32 k) { return v[2] + k; }
+fn int32 useV(View<const int32> v, int32 k) { return v[2] + k; }
 fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
 
 type resource Bag {
     DynamicArray<int32> items;
     public ctor make() { this.items = mk(); }
     public fn int32 renew() { this.items = mk(); return 1; }
-    public const fn ConstView<int32> see() { return this.items.view(); }
+    public const fn View<const int32> see() { return this.items.view(); }
 }
 
 fn int32 placeAlias(ref DynamicArray<DynamicArray<int32>> xs) {

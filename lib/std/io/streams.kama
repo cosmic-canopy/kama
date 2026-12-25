@@ -6,7 +6,7 @@
 // agrees); the sticky-error `Serializer`/`Deserializer` token layer sits ABOVE this and latches these
 // Results. Unbounded data is first-class: read/write loop over a FIXED buffer → O(1) memory in the payload.
 
-import { IoError, IoErrorKind, Unfinished, std::collections::DynamicArray, std::collections::FixedArray, std::collections::View, std::collections::ConstView,
+import { IoError, IoErrorKind, Unfinished, std::collections::DynamicArray, std::collections::FixedArray, std::collections::View,
          std::encoding::utf8::validate, std::encoding::utf8::adoptUnchecked };
 
 export { Writer, Reader, StringWriter, SliceReader, BufWriter, BufReader, BufParts, Lines, writeAll, pump, readAll };
@@ -22,7 +22,7 @@ extern fn string kama_string_from_raw(UnsafePtr<const uint8> src, isize start, i
 // destination (an in-memory sink no-ops). Kept to these two so every impl is trivial; `writeAll`/`copy` are
 // free helpers (kama contracts carry no default methods).
 type contract Writer for resource {
-    fn Result<isize, IoError> write(ConstView<uint8> bytes);
+    fn Result<isize, IoError> write(View<const uint8> bytes);
     fn Result<Unit, IoError> flush();
 }
 
@@ -34,7 +34,7 @@ type contract Reader for resource {
 
 // Write EVERY byte, looping over the partial-write primitive until done (or error). A write that makes no
 // progress (returns 0) on a would-block sink surfaces as `WouldBlock` rather than spinning forever.
-fn Result<Unit, IoError> writeAll(Writer w, ConstView<uint8> bytes) {
+fn Result<Unit, IoError> writeAll(Writer w, View<const uint8> bytes) {
     isize total = bytes.length();
     isize off = 0;
     while (off < total) {
@@ -90,7 +90,7 @@ fn Result<string, IoError> readAll(Reader r) {
 
 // The in-memory `Writer`: accumulates bytes in a growable buffer and hands them back as an owned UTF-8
 // string via `finish()`. This is the sink behind serde's `serializeJsonBuffer -> string` and fmt's to-string.
-type resource StringWriter implements Writer, Viewable<ConstView<uint8>>, Sendable {
+type resource StringWriter implements Writer, Viewable<View<const uint8>>, Sendable {
     DynamicArray<uint8> buf;
 
     public ctor make() {
@@ -98,7 +98,7 @@ type resource StringWriter implements Writer, Viewable<ConstView<uint8>>, Sendab
         this.buf = give b;
     }
 
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         isize n = bytes.length();
         isize i = 0;
         while (i < n) { this.buf.add(item: bytes[i]); i = i + 1; }
@@ -110,10 +110,10 @@ type resource StringWriter implements Writer, Viewable<ConstView<uint8>>, Sendab
     // How many bytes have accumulated so far.
     public const fn isize length() { return this.buf.length(); }
 
-    // A read-only window over what has accumulated so far — the mint `Viewable<ConstView<uint8>>` grants,
+    // A read-only window over what has accumulated so far — the mint `Viewable<View<const uint8>>` grants,
     // so `borrow sw.view() as v { … }` opens a window on the buffer without copying it. `readAll` uses it
     // to validate before materializing; a caller inspecting its own output wants it too.
-    public unsafe const fn ConstView<uint8> view() { return this.buf.view(); }
+    public unsafe const fn View<const uint8> view() { return this.buf.view(); }
 
     // The accumulated bytes as an owned string, CONSUMING the writer (KR-261): the string adopts the buffer, so
     // nothing is copied — `give sw.finish()`. Every `serialize…Buffer -> string` ends here.
@@ -209,7 +209,7 @@ type resource BufWriter<W: Writer> implements Writer {
         this.cap = 4096;
     }
 
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         isize n = bytes.length();
         if (this.buf.length() - this.sent + n > this.cap) {
             Result<Unit, IoError> dr = this.drain();

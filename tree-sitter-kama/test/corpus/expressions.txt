@@ -573,7 +573,7 @@ fn void main()
     foreach (ref int32 g in coll) { }
     foreach (const ref int32 h in coll) { }
     parallel_for (const ref int32 k in coll) { }
-    parallel_for (ConstView<int32> part in coll, chunks: 4) { }
+    parallel_for (View<const int32> part in coll, chunks: 4) { }
 }
 
 --------------------------------------------------------------------------------
@@ -645,7 +645,8 @@ fn void main()
         (type_name
           (identifier)
           (type_arguments
-            (primitive_type)))
+            (const_type
+              (primitive_type))))
         (identifier)
         (identifier)
         (parallel_clause

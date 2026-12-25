@@ -1,11 +1,11 @@
 // A view method may store what it is handed into a field, so the caller may hand it only views that outlive the
 // receiver. `vb` roots in a window nested inside the one `t` was declared in: once that window closes and `b` grows,
 // `t.rest` would read freed memory.
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 type view Cursor {
-    ConstView<uint8> rest;
-    public ctor over(ConstView<uint8> input) { this.rest = input; }
-    public fn void reset(ConstView<uint8> other) { this.rest = other; }
+    View<const uint8> rest;
+    public ctor over(View<const uint8> input) { this.rest = input; }
+    public fn void reset(View<const uint8> other) { this.rest = other; }
     public const fn uint8 first() { return this.rest[0]; }
 }
 fn uint8 main() {

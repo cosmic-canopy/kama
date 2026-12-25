@@ -1,10 +1,10 @@
 // A view a `match` arm yields is read after the arm ends, where the arm's own locals are dropped: a view of one is
 // refused. Through 0.9.1252 `rdv` read the buffer `t`'s drop had freed (ASan heap-use-after-free). Rust refuses the
 // same (E0597, `t` does not live long enough).
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 type enum K { A, B }
 fn K kk() { return K::A; }
-fn int32 rdv(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 rdv(View<const int32> v, int32 k) { return v[0] + k; }
 fn uint8 main() {
     DynamicArray<int32> d = DynamicArray.empty();
     d.add(item: 40);

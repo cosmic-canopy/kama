@@ -6,7 +6,7 @@
 // back whole, writes one trailer however many times it is called, and refuses more input. Returns 42.
 import { std::compress::gzip::GzipWriter, std::compress::gzip::GzipReader, std::compress::gzip::GzipMembers,
          std::compress::deflate::DeflateWriter, std::compress::deflate::DeflateLevel, std::collections::DynamicArray,
-         std::collections::ConstView, std::collections::FixedArray, std::io::Writer, std::io::BufReader, std::io::SliceReader,
+         std::collections::View, std::collections::FixedArray, std::io::Writer, std::io::BufReader, std::io::SliceReader,
          std::io::IoError, std::io::IoErrorKind, std::digest::crc32::crc32, std::num::loadU32, std::num::ByteOrder };
 
 // `every` > 0: all but every `every`-th call answers `WouldBlock`, and the rest take at most 777 bytes.
@@ -19,7 +19,7 @@ type resource Sink implements Writer {
         this.every = every;
         this.calls = 0;
     }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         this.calls = this.calls + 1;
         if (this.every > 0 && this.calls % this.every != 0) { return Result::Err(error: IoError.make(kind: IoErrorKind::WouldBlock)); }
         isize n = this.every > 0 && bytes.length() > 777 ? 777 : bytes.length();
@@ -59,7 +59,7 @@ fn DynamicArray<uint8> encode(const ref DynamicArray<uint8> bytes, int32 level, 
     return finished(w: give w);
 }
 
-fn void wrote(ref GzipWriter<Sink> w, ConstView<uint8> bytes, isize a, isize b) {
+fn void wrote(ref GzipWriter<Sink> w, View<const uint8> bytes, isize a, isize b) {
     isize at = 0;
     bool first = true;
     while (at < bytes.length()) {

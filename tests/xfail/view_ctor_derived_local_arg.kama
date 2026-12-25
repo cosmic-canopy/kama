@@ -1,9 +1,9 @@
 // A view ctor in a `return` handed a derive off a LOCAL still dangles, chain or not: the argument roots at the local
 // (tests/view_ctor_derived_arg is the `this` case).
-import { std::collections::FixedArray, std::collections::ConstView };
+import { std::collections::FixedArray, std::collections::View };
 type view Cursor {
-    ConstView<uint8> rest;
-    public ctor over(ConstView<uint8> input) { this.rest = input; }
+    View<const uint8> rest;
+    public ctor over(View<const uint8> input) { this.rest = input; }
 }
 @viewable type contract Cursors for resource { const fn Cursor cursor(); }
 type resource Holder implements Cursors {

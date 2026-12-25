@@ -887,12 +887,12 @@ grep -q "\"integrity\": \"$KR_GOLDEN\"" "$kreg/golden/index.json" \
 cat > "$tmp/gdrt.kama" <<'KREOF'
 import { std::archive::tar::TarReader, std::archive::tar::TarWriter, std::archive::tar::TarHeader, std::archive::tar::TarEndMarker, std::compress::gzip::GzipReader,
          std::compress::gzip::GzipWriter, std::compress::gzip::GzipMembers, std::compress::deflate::DeflateLevel, std::collections::DynamicArray,
-         std::collections::FixedArray, std::collections::ConstView, std::fs::readFile, std::fs::writeFile, std::io::Writer, std::io::BufReader, std::io::SliceReader,
+         std::collections::FixedArray, std::collections::View, std::fs::readFile, std::fs::writeFile, std::io::Writer, std::io::BufReader, std::io::SliceReader,
          std::io::IoError };
 type resource Sink implements Writer {
     DynamicArray<uint8> got;
     public ctor make() { this.got = DynamicArray.empty(); }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         for (isize k = 0; k < bytes.length(); k = k + 1) { this.got.add(item: bytes[k]); }
         return Result::Ok(value: bytes.length());
     }

@@ -3,7 +3,7 @@
 // viewed as its bytes (`@generate(BytesViewable)`): every place past the live prefix is zero, so a popped element
 // leaves nothing behind and the sum below is 5 + its length 1. And a value instance crosses an isolate as a value.
 import {
-    std::collections::InlineDynamicArray, std::collections::ConstView, std::memory::Owned, core::eprintln,
+    std::collections::InlineDynamicArray, std::collections::View, std::memory::Owned, core::eprintln,
     std::serialization::text::json::serializeJsonBuffer, std::serialization::text::json::deserializeJsonBuffer,
     std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver,
 };
@@ -12,7 +12,7 @@ fn string json(Serializable v) {
     Result<string, Owned<Error>> w = serializeJsonBuffer(v: v);
     return match (give w) { case Ok(value: s): give s; case Err(error: _): "write failed"; };
 }
-fn uint32 sum<T: BytesViewable<ConstView<uint8>>>(const ref T v) {
+fn uint32 sum<T: BytesViewable<View<const uint8>>>(const ref T v) {
     uint32 s = 0;
     borrow v.bytes() as b { for (isize i = 0; i < b.length(); i++) { s = s + cast<uint32>(b[i]); } };
     return s;

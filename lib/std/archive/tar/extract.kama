@@ -1,7 +1,7 @@
 file @compileFor(HOSTED);
 // Extracting an archive into the file system: hosted targets only (KR-341). Reading and writing one (tar.kama) builds
 // everywhere.
-import { TarReader, TarHeader, std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView, std::collections::Set,
+import { TarReader, TarHeader, std::collections::DynamicArray, std::collections::FixedArray, std::collections::View, std::collections::Set,
          std::encoding::utf8::decode, std::encoding::utf8::decodeLossy, std::encoding::utf8::validate, std::fs::File, std::fs::OpenMode,
          std::fs::Permissions, std::fs::Metadata, std::fs::Root, std::fs::stat, std::fs::createDirAll, std::io::Reader, std::io::IoError,
          std::io::IoErrorKind, std::io::writeAll, std::io::pump };
@@ -123,7 +123,7 @@ fn bool spells(const ref DynamicArray<uint8> b, const ref string name) {
 @compileFor(!WIN32) fn bool refusedHere(const ref string part) { return false; }
 
 // A name split at `/` into `parts`, with `.` and empty components gone. `None` when it is fine.
-fn Optional<TarRefusal> split(ConstView<uint8> name, ref DynamicArray<string> parts) {
+fn Optional<TarRefusal> split(View<const uint8> name, ref DynamicArray<string> parts) {
     if (!validate(bytes: name)) { return Optional::Some(value: TarRefusal::NotUtf8); }
     for (isize k = 0; k < name.length(); k = k + 1) { if (name[k] == 0ui8) { return Optional::Some(value: TarRefusal::BadName); } }
     isize start = 0;
@@ -144,7 +144,7 @@ fn Optional<TarRefusal> split(ConstView<uint8> name, ref DynamicArray<string> pa
 
 // Whether a link at this depth may hold this target. Relative, and it climbs only at its start and no further than the destination: a
 // `..` after a name is what lets a chain of links lead out, however each one looks by itself.
-fn bool targetStaysIn(ConstView<uint8> target, isize depth) {
+fn bool targetStaysIn(View<const uint8> target, isize depth) {
     if (target.length() > 0 && target[0] == 47ui8) { return false; }
     DynamicArray<string> parts = DynamicArray.empty();
     Optional<TarRefusal> bad = split(name: target, parts: ref parts);

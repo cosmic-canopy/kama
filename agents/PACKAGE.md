@@ -55,7 +55,7 @@ kama's declaration. So an input the library declares `const unsigned char *` is 
 an output stays `UnsafePtr<uint8>`, a C string is `UnsafePtr<const cchar>`, and a `const void *` is
 `UnsafePtr<const void>` — read the header for every one, because getting the read-only direction wrong is
 **silent** (`uint8_t *` into a `const uint8_t *` is legal C). The extern-agreement rule does catch one symbol declared two ways across files. A byte-holder
-exposes its bytes through a `const fn` returning `UnsafePtr<const uint8>`, and a caller's `ConstView<uint8>`
+exposes its bytes through a `const fn` returning `UnsafePtr<const uint8>`, and a caller's `View<const uint8>`
 window types straight through to a `const` input.
 
 ## Private helpers across modules

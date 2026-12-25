@@ -2,8 +2,8 @@
 // was unsound): a view payload after the payload that grows its array; an operator's left operand read before its
 // right side writes it (SPEC: operands run in the order written); a value stored through a place a method hands
 // back, run before it by name (KR-676); a field of a handle's object stored after the call that replaced the handle.
-import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
-type enum P { Both(ConstView<int32> v, int32 k), None }
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type enum P { Both(View<const int32> v, int32 k), None }
 fn int32 growArr(ref DynamicArray<int32> a) { int32 i = 0; while (i < 100) { a.add(item: 0); i = i + 1; } return 2; }
 fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[0] + k; case None: 0; }; }
 fn int32 setFirst(ref DynamicArray<int32> xs) { xs[0] = 39; return 2; }

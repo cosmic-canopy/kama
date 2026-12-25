@@ -1,8 +1,8 @@
-// KR-532: the two `const` forms of one handle are two types, and neither narrows to the other. The form `const T` names
-// over a writable `T` (point h's decision 7, second part) holds writable handles; the deep form a type spells holds
-// read-only ones. Narrowing the first to the second would add `const` one level down, which a handle's narrowing never
-// does (R2: `Optional<Shared<Pane>>` is no `Optional<Shared<const Pane>>` either). The message says which form is which,
-// since both print with `const` at the top.
+// KR-532: a generic body's own `Win<const T>` is the template's type, and reaches no parameter spelled over a type, as a
+// body's `Win<T>` reaches no `Win<int32>`: the walk of the template as written refuses it. Outside a generic body the
+// form `const T` names over a writable `T` (point h's decision 7, second part) narrows to the deep form a type spells,
+// the one level down a read-only argument allows (const_view_form_ok); the deep one never narrows back
+// (const_form_typeparam_deep).
 import { std::collections::DynamicArray, std::memory::Shared };
 type resource Pane { int32 order; public ctor make(int32 order) { this.order = order; } }
 @viewable type contract WindowedMut<W> for resource { fn W winMut(); }

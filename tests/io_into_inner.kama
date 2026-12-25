@@ -4,7 +4,7 @@
 // returns the sink, so one sink carries many messages, and hands it back with the error when a value cannot be written.
 import { std::io::StringWriter, std::io::SliceReader, std::io::BufWriter, std::io::BufReader, std::io::BufParts,
          std::io::Lines, std::io::Writer, std::io::Reader, std::io::IoError, std::io::IoErrorKind, std::io::Unfinished,
-         std::io::writeAll, std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
+         std::io::writeAll, std::collections::DynamicArray, std::collections::FixedArray, std::collections::View,
          std::memory::Owned,
          std::serialization::text::json::serializeJsonStream,
          std::serialization::binary::kbin::serializeKbinNamedStream };
@@ -13,7 +13,7 @@ import { std::io::StringWriter, std::io::SliceReader, std::io::BufWriter, std::i
 type resource Flaky implements Writer {
     int32 calls; isize got;
     public ctor make() { this.calls = 0; this.got = 0; }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         this.calls = this.calls + 1;
         if (this.calls == 1) { return Result::Ok(value: 0); }
         this.got = this.got + bytes.length();

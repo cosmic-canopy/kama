@@ -2,7 +2,7 @@
 // refused (KR-704). These build: the view read before the write; written through the view itself; made again after the
 // write; beside a write that frees nothing (data that owns nothing, a std mint); and on the branch that does not write
 // when the read is on that branch alone.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 4; i++) { d.add(item: 10 + i); } return give d; }
 fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
 fn View<DynamicArray<int32>> same(View<DynamicArray<int32>> v) { return v; }

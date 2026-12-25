@@ -1,9 +1,9 @@
 // A box outlives every window, so a view may not be boxed into a contract handle. Through 0.9.720 `v.iterator()` —
 // a view of `a` — was boxed into an `Owned<Iterator<int32>>`, `a` grew, and `next()` read the freed buffer
 // (ASan: heap-use-after-free).
-import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Owned };
+import { std::collections::DynamicArray, std::collections::View, std::memory::Owned };
 
-fn Owned<Iterator<int32>> leak(ConstView<int32> v) { Owned<Iterator<int32>> it = v.iterator(); return give it; }
+fn Owned<Iterator<int32>> leak(View<const int32> v) { Owned<Iterator<int32>> it = v.iterator(); return give it; }
 
 fn uint8 main() {
     DynamicArray<int32> a = DynamicArray.withCapacity(capacity: 1);

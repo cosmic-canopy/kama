@@ -1,6 +1,6 @@
 // KR-217: writing one window of a buffer from another window of the same buffer is refused — the two may overlap —
 // and the refusal says so. Through 0.9.695 it said the method "may grow the very storage", which a `View` cannot.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 type resource Reader {
     DynamicArray<uint8> buf;
     public ctor make() { this.buf = DynamicArray.empty(); this.buf.add(item: 1ui8); this.buf.add(item: 2ui8); }

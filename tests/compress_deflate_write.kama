@@ -5,7 +5,7 @@
 // `WouldBlock`: the writer comes back whole in `Unfinished`, finishing it again writes no second final block, and it
 // refuses more input. `compress_deflate_frozen` pins `Frozen`'s bytes. Returns 42.
 import { std::compress::deflate::DeflateWriter, std::compress::deflate::DeflateLevel,
-         std::compress::deflate::DeflateReader, std::collections::DynamicArray, std::collections::ConstView,
+         std::compress::deflate::DeflateReader, std::collections::DynamicArray, std::collections::View,
          std::collections::FixedArray, std::io::Writer, std::io::Reader, std::io::BufReader, std::io::SliceReader,
          std::io::IoError, std::io::IoErrorKind, std::io::Unfinished };
 
@@ -19,7 +19,7 @@ type resource Sink implements Writer {
         this.every = every;
         this.calls = 0;
     }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         this.calls = this.calls + 1;
         if (this.every > 0 && this.calls % this.every != 0) { return Result::Err(error: IoError.make(kind: IoErrorKind::WouldBlock)); }
         isize n = this.every > 0 && bytes.length() > 777 ? 777 : bytes.length();
@@ -129,7 +129,7 @@ fn void flushed(ref DeflateWriter<Sink> w) {
     bool done = false;
     while (!done) { done = match (w.flush()) { case Ok(value: _): true; case Err(error: e): false; }; }
 }
-fn void wrote(ref DeflateWriter<Sink> w, ConstView<uint8> bytes) {
+fn void wrote(ref DeflateWriter<Sink> w, View<const uint8> bytes) {
     isize at = 0;
     while (at < bytes.length()) {
         isize took = match (w.write(bytes: bytes.slice(from: at, count: bytes.length() - at))) { case Ok(value: m): m; case Err(error: e): 0; };
@@ -206,7 +206,7 @@ fn int32 unfinished() {
 }
 
 // Writes until the sink first stalls.
-fn void wroteNoWait(ref DeflateWriter<Sink> w, ConstView<uint8> bytes) {
+fn void wroteNoWait(ref DeflateWriter<Sink> w, View<const uint8> bytes) {
     isize at = 0;
     bool stalled = false;
     while (at < bytes.length() && !stalled) {

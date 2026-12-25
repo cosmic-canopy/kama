@@ -1,0 +1,16 @@
+// A read-only form's name in a constructor body's C. A ctor's drops of what it built are bracketed by two marker bytes
+// and cut out where its storage was never made, and through 0.9.1449 the open marker was `\x01`, the byte that marks a
+// read-only form's name (`View<const uint8>`'s): a delegating `return W.withDict(dictionary: none.view().slice(…))` cut
+// the statement short at that name, and clang refused `…View__kama_of__ *self = kama_ret_0;`. std's
+// `ZlibWriter.make` and `DeflateWriter.make` are this shape.
+import { std::collections::View };
+type resource W<S> {
+    int32 n;
+    public ctor make(int32 k) {
+        InlineArray<uint8>#(1) none = [0];
+        return W.withDict(k: k, dictionary: none.view().slice(from: 0, count: 0));
+    }
+    public ctor withDict(int32 k, View<const uint8> dictionary) { this.n = k + cast<int32>(dictionary.length()); }
+    public const fn int32 get() { return this.n; }
+}
+fn uint8 main() { W<int32> w = W.make(k: 42); return cast<uint8>(w.get()); }

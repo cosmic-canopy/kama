@@ -11,14 +11,14 @@
 // Returns 42.
 import { std::compress::zlib::ZlibWriter, std::compress::zlib::ZlibReader, std::compress::deflate::DeflateWriter,
          std::compress::deflate::DeflateReader, std::compress::deflate::DeflateLevel, std::collections::DynamicArray,
-         std::collections::ConstView, std::collections::FixedArray, std::io::Writer, std::io::Reader, std::io::BufReader,
+         std::collections::View, std::collections::FixedArray, std::io::Writer, std::io::Reader, std::io::BufReader,
          std::io::SliceReader, std::io::IoError, std::io::IoErrorKind, std::digest::adler32::adler32, std::num::loadU32,
          std::num::ByteOrder, core::eprintln };
 
 type resource Sink implements Writer {
     DynamicArray<uint8> got;
     public ctor make() { this.got = DynamicArray.empty(); }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         for (isize k = 0; k < bytes.length(); k = k + 1) { this.got.add(item: bytes[k]); }
         return Result::Ok(value: bytes.length());
     }
@@ -39,7 +39,7 @@ fn DynamicArray<uint8> text(const ref string s) {
     return a;
 }
 
-fn DynamicArray<uint8> copied(ConstView<uint8> v) {
+fn DynamicArray<uint8> copied(View<const uint8> v) {
     DynamicArray<uint8> a = DynamicArray.empty();
     for (isize k = 0; k < v.length(); k = k + 1) { a.add(item: v[k]); }
     return a;
@@ -66,7 +66,7 @@ fn int32 drained<D: Reader>(ref D d, ref DynamicArray<uint8> out) {
     }
 }
 
-fn int32 unzlib(const ref DynamicArray<uint8> stream, ConstView<uint8> dict, ref DynamicArray<uint8> out) {
+fn int32 unzlib(const ref DynamicArray<uint8> stream, View<const uint8> dict, ref DynamicArray<uint8> out) {
     ZlibReader<SliceReader> z = ZlibReader.withDictionary(source: BufReader.make(inner: SliceReader.fromBytes(bytes: copy stream)),
                                                           limit: 10000000ui64, dictionary: dict);
     return drained(d: ref z, out: ref out);
@@ -78,7 +78,7 @@ fn int32 unzlibPlain(const ref DynamicArray<uint8> stream, ref DynamicArray<uint
     return drained(d: ref z, out: ref out);
 }
 
-fn int32 inflate(const ref DynamicArray<uint8> stream, ConstView<uint8> dict, ref DynamicArray<uint8> out) {
+fn int32 inflate(const ref DynamicArray<uint8> stream, View<const uint8> dict, ref DynamicArray<uint8> out) {
     DeflateReader<SliceReader> d = DeflateReader.withDictionary(source: BufReader.make(inner: SliceReader.fromBytes(bytes: copy stream)),
                                                                 limit: 10000000ui64, dictionary: dict);
     return drained(d: ref d, out: ref out);
@@ -90,7 +90,7 @@ fn int32 inflatePlain(const ref DynamicArray<uint8> stream, ref DynamicArray<uin
     return drained(d: ref d, out: ref out);
 }
 
-fn DynamicArray<uint8> zlibbed(ConstView<uint8> bytes, int32 level, ConstView<uint8> dict) {
+fn DynamicArray<uint8> zlibbed(View<const uint8> bytes, int32 level, View<const uint8> dict) {
     ZlibWriter<Sink> w = ZlibWriter.withDictionary(sink: Sink.make(), level: levelOf(k: level), dictionary: dict);
     match (w.write(bytes: bytes)) { case Ok(value: m): { } case Err(error: e): { } };
     return match (give w.finish()) {
@@ -99,7 +99,7 @@ fn DynamicArray<uint8> zlibbed(ConstView<uint8> bytes, int32 level, ConstView<ui
     };
 }
 
-fn DynamicArray<uint8> zlibbedPlain(ConstView<uint8> bytes, int32 level) {
+fn DynamicArray<uint8> zlibbedPlain(View<const uint8> bytes, int32 level) {
     ZlibWriter<Sink> w = ZlibWriter.make(sink: Sink.make(), level: levelOf(k: level));
     match (w.write(bytes: bytes)) { case Ok(value: m): { } case Err(error: e): { } };
     return match (give w.finish()) {
@@ -108,7 +108,7 @@ fn DynamicArray<uint8> zlibbedPlain(ConstView<uint8> bytes, int32 level) {
     };
 }
 
-fn DynamicArray<uint8> deflated(ConstView<uint8> bytes, int32 level, ConstView<uint8> dict) {
+fn DynamicArray<uint8> deflated(View<const uint8> bytes, int32 level, View<const uint8> dict) {
     DeflateWriter<Sink> w = DeflateWriter.withDictionary(sink: Sink.make(), level: levelOf(k: level), dictionary: dict);
     match (w.write(bytes: bytes)) { case Ok(value: m): { } case Err(error: e): { } };
     return match (give w.finish()) {
@@ -117,7 +117,7 @@ fn DynamicArray<uint8> deflated(ConstView<uint8> bytes, int32 level, ConstView<u
     };
 }
 
-fn DynamicArray<uint8> deflatedPlain(ConstView<uint8> bytes, int32 level) {
+fn DynamicArray<uint8> deflatedPlain(View<const uint8> bytes, int32 level) {
     DeflateWriter<Sink> w = DeflateWriter.make(sink: Sink.make(), level: levelOf(k: level));
     match (w.write(bytes: bytes)) { case Ok(value: m): { } case Err(error: e): { } };
     return match (give w.finish()) {

@@ -32,7 +32,7 @@ import { core::println, std::compress::zlib::ZlibReader, std::compress::zlib::Zl
          std::compress::gzip::GzipWriter, std::compress::gzip::GzipMembers, std::compress::deflate::DeflateLevel, std::archive::tar::TarReader,
          std::archive::tar::TarWriter, std::archive::tar::TarHeader, std::archive::tar::TarKind, std::archive::tar::TarOwner,
          std::archive::tar::TarEndMarker, std::archive::tar::extractInto, std::archive::tar::TarExtractError, std::collections::DynamicArray,
-         std::collections::FixedArray, std::collections::ConstView, std::collections::View, std::fs::readFile, std::fs::readText, std::fs::writeFile,
+         std::collections::FixedArray, std::collections::View, std::fs::readFile, std::fs::readText, std::fs::writeFile,
          std::io::Writer, std::io::Reader, std::io::BufReader, std::io::SliceReader, std::io::IoError, std::io::IoErrorKind, std::encoding::hex::encode,
          std::digest::crc32::Crc32, std::time::Timestamp };
 
@@ -42,7 +42,7 @@ type resource Sink implements Writer {
     int32 every;
     int32 calls;
     public ctor make(int32 every) { this.got = DynamicArray.empty(); this.every = every; this.calls = 0; }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         this.calls = this.calls + 1;
         if (this.every > 0 && this.calls % this.every != 0) { return Result::Err(error: IoError.make(kind: IoErrorKind::WouldBlock)); }
         isize n = this.every > 0 && bytes.length() > 777 ? 777 : bytes.length();

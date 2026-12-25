@@ -1,6 +1,6 @@
 // KR-532: the read-only raw pointer is `UnsafePtr<const T>`, `const` as a type argument for what it points at. Its
-// old name, `UnsafeConstPtr<T>`, is refused where it is written, as a parse error that names the new spelling, so a
+// old name, `UnsafePtr<const T>`, is refused where it is written, as a parse error that names the new spelling, so a
 // program moving to it is told what to write (`tools/respell-const.sh` rewrites a project).
-unsafe fn int32 first(UnsafeConstPtr<int32> p) { return p[0]; }   // -> REJECT
+unsafe fn int32 first(UnsafePtr<const int32> p) { return p[0]; }   // -> REJECT
 
 fn uint8 main() { return 0; }

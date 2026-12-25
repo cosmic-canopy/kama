@@ -1,4 +1,4 @@
-import { std::collections::View, std::collections::ConstView, std::collections::DynamicArray, std::io::Reader, std::io::Writer,
+import { std::collections::View, std::collections::DynamicArray, std::io::Reader, std::io::Writer,
          std::io::BufReader, std::io::IoError, std::io::IoErrorKind, std::io::Unfinished, std::compress::deflate::DeflateReader,
          std::compress::deflate::DeflateWriter, std::compress::deflate::DeflateLevel, std::digest::crc32::Crc32, std::num::loadU16,
          std::num::loadU32, std::num::storeU32, std::num::ByteOrder };
@@ -348,7 +348,7 @@ type resource GzipWriter<W: Writer> implements Writer {
     }
 
     // Takes up to `bytes.length()` bytes, and the checksum and the size cover exactly the count it answers.
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         Result<isize, IoError> r = this.body.write(bytes: bytes);
         return match (r) {
             case Err(error: e): Result::Err(error: e);

@@ -1,4 +1,4 @@
-import { std::collections::View, std::collections::ConstView, std::collections::DynamicArray, std::io::Reader, std::io::Writer,
+import { std::collections::View, std::collections::DynamicArray, std::io::Reader, std::io::Writer,
          std::io::IoError, std::io::IoErrorKind, std::io::Unfinished, std::time::Timestamp };
 export { TarReader, TarWriter, TarHeader, TarKind, TarOwner, TarEndMarker };
 
@@ -69,7 +69,7 @@ type resource TarHeader {
     Optional<Timestamp> stamp;
     TarOwner who;
 
-    public ctor make(ConstView<uint8> path, TarKind kind, uint32 mode, Timestamp mtime, TarOwner owner) {
+    public ctor make(View<const uint8> path, TarKind kind, uint32 mode, Timestamp mtime, TarOwner owner) {
         this.pathBytes = bytesFrom(v: path);
         this.entryKind = give kind;
         this.modeBits = mode;
@@ -100,7 +100,7 @@ comptime isize KEY_MAX = 32;
 // `Timestamp` is an `int64` of nanoseconds, so this many seconds from the epoch, with a fraction, is the most it holds.
 comptime int64 SECS_MAX = 9223372035i64;
 
-fn DynamicArray<uint8> bytesFrom(ConstView<uint8> v) {
+fn DynamicArray<uint8> bytesFrom(View<const uint8> v) {
     DynamicArray<uint8> a = DynamicArray.empty();
     for (isize k = 0; k < v.length(); k = k + 1) { a.add(item: v[k]); }
     return a;
@@ -108,7 +108,7 @@ fn DynamicArray<uint8> bytesFrom(ConstView<uint8> v) {
 
 // A numeric field: octal, with NULs and spaces around the digits, or GNU's two's complement base-256 when the top bit is set. `None`
 // for one that is malformed or past an `int64`.
-fn Optional<int64> numberIn(ConstView<uint8> f) {
+fn Optional<int64> numberIn(View<const uint8> f) {
     if (f.length() > 0 && (f[0] & 0x80ui8) != 0ui8) {
         bool negative = (f[0] & 0x40ui8) != 0ui8;
         uint64 x = 0;
@@ -699,7 +699,7 @@ fn void octalInto(View<uint8> h, isize at, isize digits, uint64 value) {
     }
 }
 
-fn bool hasNul(ConstView<uint8> v) {
+fn bool hasNul(View<const uint8> v) {
     for (isize k = 0; k < v.length(); k = k + 1) { if (v[k] == 0ui8) { return true; } }
     return false;
 }
@@ -724,7 +724,7 @@ fn isize decimalDigits(isize value) {
 }
 
 // One pax record, `<length> <key>=<value>\n`, where the length counts every byte, its own digits among them.
-fn void addRecord(ref DynamicArray<uint8> into, const ref string key, ConstView<uint8> value) {
+fn void addRecord(ref DynamicArray<uint8> into, const ref string key, View<const uint8> value) {
     isize body = key.length() + value.length() + 3;   // ' ', '=', '\n'
     isize length = body + 1;
     while (length != body + decimalDigits(value: length)) { length = body + decimalDigits(value: length); }
@@ -873,7 +873,7 @@ type resource TarWriter<W: Writer> implements Writer {
     }
 
     // Takes body bytes, up to what the sink takes. More than the entry has left is `InvalidInput`, with nothing taken.
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         if (this.finalWritten || cast<uint64>(bytes.length()) > this.left) {
             return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput));
         }
@@ -941,8 +941,8 @@ type resource TarWriter<W: Writer> implements Writer {
 
     // One ustar header, the bytes of `kama.archive.cpp`'s `tarHeader` for the same fields: magic `ustar`, version `00`, and a checksum of
     // six digits, a NUL and a space.
-    fn void queueHeader(ConstView<uint8> name, uint8 flag, uint64 size, uint32 mode, uint64 uid, uint64 gid, uint64 mtime, ConstView<uint8> link,
-                        ConstView<uint8> uname, ConstView<uint8> gname, uint64 major, uint64 minor, bool device) {
+    fn void queueHeader(View<const uint8> name, uint8 flag, uint64 size, uint32 mode, uint64 uid, uint64 gid, uint64 mtime, View<const uint8> link,
+                        View<const uint8> uname, View<const uint8> gname, uint64 major, uint64 minor, bool device) {
         InlineArray<uint8>#(512) h = [0; 512];
         for (isize k = 0; k < name.length(); k = k + 1) { h[k] = name[k]; }
         octalInto(h: h.viewMut(), at: 100, digits: 7, value: cast<uint64>(mode));

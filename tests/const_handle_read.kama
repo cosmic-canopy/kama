@@ -5,7 +5,7 @@
 // text `kama_const_`, and dropping it from every emitted byte dropped it from a string literal too: `"[kama_const_x]"`
 // printed `[x]` and then bytes past the literal. The mark is a byte no program emits, and a literal that holds it, or
 // the old text, keeps every byte.
-import { std::memory::Shared, std::memory::Owned, std::memory::Weak, std::collections::ConstView };
+import { std::memory::Shared, std::memory::Owned, std::memory::Weak, std::collections::View };
 
 type resource Pane {
     int32 order;

@@ -3,14 +3,14 @@
 // here, and each pin is the sha256 of what `kama.archive.cpp`'s own `gzip` wrote for those bytes. A pin that fails is a broken
 // promise, so it is never updated to pass. The cases are `compress_deflate_frozen`'s. Returns 42.
 import { std::compress::gzip::GzipWriter, std::compress::deflate::DeflateLevel, std::collections::DynamicArray,
-         std::collections::ConstView, std::io::Writer, std::io::IoError, std::digest::sha256::sha256,
+         std::collections::View, std::io::Writer, std::io::IoError, std::digest::sha256::sha256,
          std::encoding::hex::encode };
 
 // Every byte goes into an array.
 type resource Sink implements Writer {
     DynamicArray<uint8> got;
     public ctor make() { this.got = DynamicArray.empty(); }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         for (isize k = 0; k < bytes.length(); k = k + 1) { this.got.add(item: bytes[k]); }
         return Result::Ok(value: bytes.length());
     }

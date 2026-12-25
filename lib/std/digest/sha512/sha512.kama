@@ -1,4 +1,4 @@
-import { std::collections::View, std::collections::ConstView, std::digest::BlockDigest, std::digest::Hmac };
+import { std::collections::View, std::digest::BlockDigest, std::digest::Hmac };
 export { Sha512, sha512, hmacSha512, DIGESTBYTES, BLOCKBYTES };
 
 // SHA-512 (FIPS 180-4): a 64-byte digest, streaming or one-shot, with the same shape as `std::digest::sha256`:
@@ -55,7 +55,7 @@ type value Sha512 implements BlockDigest {
         this.total = 0ui64;
     }
 
-    public fn void update(ConstView<uint8> bytes) {
+    public fn void update(View<const uint8> bytes) {
         isize n = bytes.length();
         isize i = 0;
         while (i < n) {
@@ -165,14 +165,14 @@ type value Sha512 implements BlockDigest {
     }
 }
 
-fn InlineArray<uint8>#(64) sha512(ConstView<uint8> bytes) {
+fn InlineArray<uint8>#(64) sha512(View<const uint8> bytes) {
     Sha512 h = Sha512.make();
     h.update(bytes: bytes);
     return h.finish();
 }
 
 // HMAC-SHA-512 (RFC 2104, vectors RFC 4231) in one call — `std::digest::Hmac` is the streaming form.
-fn InlineArray<uint8>#(64) hmacSha512(ConstView<uint8> key, ConstView<uint8> message) {
+fn InlineArray<uint8>#(64) hmacSha512(View<const uint8> key, View<const uint8> message) {
     Hmac<Sha512> mac = Hmac.make(hash: Sha512.make(), key: key);
     mac.update(bytes: message);
     InlineArray<uint8>#(64) tag = [0; 64];

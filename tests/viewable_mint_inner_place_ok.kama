@@ -4,17 +4,17 @@
 // receiver's own buffer, so `h.other` beside `h.view()` was refused as a write of what the view read. A window whose
 // mint names nothing narrower holds its whole receiver, and what is written through its own alias, or through a view
 // made from that alias, is still what the window is for.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { d.add(item: 40 + i); } return give d; }
 fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
-fn int32 useV(ConstView<DynamicArray<int32>> v, int32 k) { return v[0][2] + k; }
+fn int32 useV(View<const DynamicArray<int32>> v, int32 k) { return v[0][2] + k; }
 fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
 fn int32 bump(ref int32 x) { x = x + 1; return 1; }
 fn int32 zap(View<DynamicArray<int32>> p) { p[1] = mk(); return 1; }
-type enum P { Both(ConstView<DynamicArray<int32>> v, int32 k), Neither }
+type enum P { Both(View<const DynamicArray<int32>> v, int32 k), Neither }
 fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[0][2] + k; case Neither: 0; }; }
 
-type resource H implements Viewable<ConstView<DynamicArray<int32>>> {
+type resource H implements Viewable<View<const DynamicArray<int32>>> {
     friend argument[rows];
     friend otherField[other];
     friend window[rows, other];
@@ -24,15 +24,15 @@ type resource H implements Viewable<ConstView<DynamicArray<int32>>> {
     DynamicArray<DynamicArray<int32>> rows;
     int32 other;
     public ctor make() { this.rows = mk2(); this.other = 0; }
-    public const fn ConstView<DynamicArray<int32>> view() { return this.rows.view(); }
+    public const fn View<const DynamicArray<int32>> view() { return this.rows.view(); }
 }
 // Through a field: `g.view()` is `g.h.view()`, which is `g.h.rows`.
-type resource G implements Viewable<ConstView<DynamicArray<int32>>> {
+type resource G implements Viewable<View<const DynamicArray<int32>>> {
     friend nested[h, n];
     H h;
     int32 n;
     public ctor make() { this.h = H.make(); this.n = 0; }
-    public const fn ConstView<DynamicArray<int32>> view() { return this.h.view(); }
+    public const fn View<const DynamicArray<int32>> view() { return this.h.view(); }
 }
 fn int32 argument(ref H h) { return useV(v: h.view(), k: reset(x: ref h.rows[1])); }                 // 42 + 2
 fn int32 otherField(ref H h) { return useV(v: h.view(), k: bump(x: ref h.other)); }                  // 42 + 1

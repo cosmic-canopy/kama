@@ -1,27 +1,27 @@
-// KR-3 decision 16 — `parallel_for` binds a CHUNK as well as an element. With `View<T> part` or `ConstView<T> part` in
+// KR-3 decision 16 — `parallel_for` binds a CHUNK as well as an element. With `View<T> part` or `View<const T> part` in
 // place of `ref T e`, the body runs once per chunk, over that chunk's view, so what a chunk keeps for itself is a local of
 // the body: a sum is one `Atomic` add per chunk rather than one per element, and scratch is made once per chunk. The view's
 // kind says whether the workers write. Every operand a split takes is covered, on the pool and on `stack:`'s thread per
 // chunk, and a chunk splits again. Returns 42.
 import {
-    std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::concurrent::Atomic,
+    std::collections::DynamicArray, std::collections::View, std::concurrent::Atomic,
 };
 
-fn int64 sumOf(ConstView<int32> v) {
+fn int64 sumOf(View<const int32> v) {
     int64 s = 0;
     foreach (const ref int32 e in v) { s = s + cast<int64>(e); }
     return s;
 }
 
-fn int64 countOf<T>(ConstView<T> v) { return cast<int64>(v.length()); }
+fn int64 countOf<T>(View<const T> v) { return cast<int64>(v.length()); }
 
-// A `const ref` container splits into `ConstView` chunks, as `const ref` elements read it. The chunk is a view parameter of
+// A `const ref` container splits into `View<const T>` chunks, as `const ref` elements read it. The chunk is a view parameter of
 // the body, so a view made from it roots where it does, and a generic function infers its element.
 fn int64 readOnly(const ref DynamicArray<int32> xs) {
     Atomic<int64> total = Atomic.make(value: 0i64);
     Atomic<int64> seen = Atomic.make(value: 0i64);
-    parallel_for (ConstView<int32> part in xs, chunks: 4) {
-        ConstView<int32> mine = part;
+    parallel_for (View<const int32> part in xs, chunks: 4) {
+        View<const int32> mine = part;
         total.fetchAdd(delta: sumOf(v: mine));
         seen.fetchAdd(delta: countOf(v: part));
     }
@@ -36,7 +36,7 @@ fn uint8 main() {
     // A sum: each chunk adds what it summed, once.
     Atomic<int64> total = Atomic.make(value: 0i64);
     Atomic<int32> adds = Atomic.make(value: 0i32);
-    parallel_for (ConstView<int32> part in xs, chunks: 3) {
+    parallel_for (View<const int32> part in xs, chunks: 3) {
         int64 s = 0;   // this chunk's own, on its stack
         foreach (const ref int32 e in part) { s = s + cast<int64>(e); }
         total.fetchAdd(delta: s);
@@ -57,18 +57,18 @@ fn uint8 main() {
         at = at + 1;
     }
 
-    // Over a writable window: `View` chunks of it, and `ConstView` chunks of it through its own `view()`.
+    // Over a writable window: `View` chunks of it, and `View<const T>` chunks of it through its own `view()`.
     borrow xs.viewMut() as w {
         parallel_for (View<int32> part in w, chunks: 5) { foreach (ref int32 e in part) { e = e * 10; } }
         total.store(value: 0i64);
-        parallel_for (ConstView<int32> part in w, chunks: 2) { total.fetchAdd(delta: sumOf(v: part)); }
+        parallel_for (View<const int32> part in w, chunks: 2) { total.fetchAdd(delta: sumOf(v: part)); }
     }
     if (total.load() != 360i64) { return 5; }   // 8 * 40 + 2 * 20
 
     // Over a read-only window.
     borrow xs.view() as r {
         total.store(value: 0i64);
-        parallel_for (ConstView<int32> part in r, chunks: 10) { total.fetchAdd(delta: sumOf(v: part)); }
+        parallel_for (View<const int32> part in r, chunks: 10) { total.fetchAdd(delta: sumOf(v: part)); }
     }
     if (total.load() != 360i64) { return 6; }
 

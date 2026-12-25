@@ -3,7 +3,7 @@
 // view a call made). Through 0.9.1320 `t[0]` stood at `t[…]` alone: a window over `t[0].view()` let `a[0] = mk()` or
 // `av[0] = mk()` free what it viewed, `t[0] = mk()` freed a window over `av[0]` or a loop over `a[0]`, and a loop over a
 // view `inner(rows: av)` made let `a[0][0] = mk()` free the row it was on (ASan heap-use-after-free).
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
 fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
 fn View<DynamicArray<int32>> inner(View<DynamicArray<DynamicArray<int32>>> rows) { return rows[0].viewMut(); }

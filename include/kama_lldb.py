@@ -200,7 +200,7 @@ class VariantSynth:
 
 
 # ---------------------------------------------------------------------------------------------------
-# contiguous sequences: DynamicArray<T>, FixedArray<T>, View<T>, ConstView<T>
+# contiguous sequences: DynamicArray<T>, FixedArray<T>, View<T> (a `View<const T>` is its plain struct)
 # ---------------------------------------------------------------------------------------------------
 
 class SeqSynth:
@@ -610,7 +610,7 @@ def __lldb_init_module(debugger, internal_dict):
 
     # Contiguous sequences — same `-e`, and here it is the whole point: `len=2` with no elements under
     # it is strictly worse than the raw struct it replaced.
-    seq = r'^std__collections__(DynamicArray|FixedArray|View|ConstView)__kama_of__.*__kama_end$'
+    seq = r'^std__collections__(DynamicArray|FixedArray|View)__kama_of__.*__kama_end$'
     _add(debugger, 'summary',   seq, '-e -F %s.seq_summary' % m)
     _add(debugger, 'synthetic', seq, '-l %s.SeqSynth' % m)
 

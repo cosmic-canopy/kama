@@ -5,12 +5,12 @@
 //   - a payload-less enum as its integer typedef plus constants (`hosthdr_shapes_Kind_Square = 4`);
 //   - a `fnptr` as a function-pointer typedef the host passes its own function through;
 //   - a kama type reached by pointer as an OPAQUE struct (`hosthdr_shapes_Shape`), so its layout stays kama's;
-//   - an `InlineArray` and a `ConstView` by value, laid out from their real fields;
+//   - an `InlineArray` and a `View<const int32>` by value, laid out from their real fields;
 //   - a `View<const int32>`, `View`'s read-only form, as a struct of its own with the pointee `const`
 //     (`std_collections_View_const_int32`), so a host hands it a `const` buffer with no cast (KR-532);
 //   - a `type extern value` by its C name, with the generated header including the C header that owns it.
 // C calls back into kama for each, and the sum proves every value crossed intact.
-import { hosthdr::shapes::classify, hosthdr::shapes::Kind, std::collections::ConstView, std::collections::View };
+import { hosthdr::shapes::classify, hosthdr::shapes::Kind, std::collections::View };
 extern "rgb.h";
 
 type extern value Rgb { public uint8 r; public uint8 g; public uint8 b; }
@@ -20,7 +20,7 @@ extern fn int32 host_run();
 
 expose fn int32 apply(Op f, int32 x) { return f(x: x); }
 expose fn int32 sumFour(InlineArray<int32>#(4) xs) { return xs[0] + xs[1] + xs[2] + xs[3]; }
-expose fn int32 sumView(ConstView<int32> xs) { int32 t = 0; foreach (int32 v in xs) { t += v; } return t; }
+expose fn int32 sumView(View<const int32> xs) { int32 t = 0; foreach (int32 v in xs) { t += v; } return t; }
 expose fn int32 sumConst(View<const int32> xs) { int32 t = 0; foreach (int32 v in xs) { t += v; } return t; }
 expose fn int32 green(Rgb c) { return cast<int32>(c.g); }
 @linkName("host_visible_answer") expose fn int32 answer() { return 42; }

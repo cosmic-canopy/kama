@@ -3,20 +3,20 @@
 // different arrays, one written; two read-only views of one element; a view of another array beside a write of the
 // loop's element in place; a `@disjoint` pair of different rows; and a contract local's view beside a write of another
 // object, a view of that object beside a write of the one the local borrows, and two read-only views of one buffer.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
-type contract Seer for resource { const fn ConstView<int32> see(); }
+import { std::collections::DynamicArray, std::collections::View };
+type contract Seer for resource { const fn View<const int32> see(); }
 type resource H implements Seer {
     DynamicArray<int32> d;
     public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
-    public const fn ConstView<int32> see() { return this.d.view(); }
+    public const fn View<const int32> see() { return this.d.view(); }
     public fn int32 grow() { int32 i = 0; while (i < 100) { this.d.add(item: 0); i = i + 1; } return 2; }
 }
-type enum P { Both(ConstView<int32> v, int32 k), None }
+type enum P { Both(View<const int32> v, int32 k), None }
 @disjoint type enum Two { Halves(View<int32> top, View<int32> bottom); }
 fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[0] + k; case None: 0; }; }
-fn int32 useV(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 useV(View<const int32> v, int32 k) { return v[0] + k; }
 fn int32 reset(ref DynamicArray<int32> x) { x = DynamicArray.empty(); x.add(item: 1); return 2; }
-fn int32 sum2(ConstView<int32> a, ConstView<int32> b) { return a[0] + b[0]; }
+fn int32 sum2(View<const int32> a, View<const int32> b) { return a[0] + b[0]; }
 fn int32 write2(View<int32> a, View<int32> b) { a[0] = a[0] + 1; return a[0] + b[0]; }
 fn int32 useTwo(Two t) { return match (t) { case Halves(top: a, bottom: b): a[0] + b[0]; }; }
 fn int32 foreachForms() {

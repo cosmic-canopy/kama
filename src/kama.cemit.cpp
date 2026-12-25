@@ -1844,7 +1844,7 @@ static bool needsTargetType(const ASTNode* n)
 
 // A value `match` (or a `?:` yielding one) is typed by where it stands, and a receiver names no type: it took the
 // enclosing position's, so `(match (k) { … this.b; … this.a; }).view()` in a `return` assigned an `InlineArray` to the
-// `ConstView` the function returns (KR-590).
+// `View<const T>` the function returns (KR-590).
 static const MatchNode* untypedMatchIn(const ASTNode* n)
 {
     if (auto* m = dynamic_cast<const MatchNode*>(n)) return m;
@@ -3333,6 +3333,13 @@ bool CEmitter::constNarrows(const std::string& dst, const std::string& src)
             const std::string in = mangleElem(da[i]->genericArg);
             if (in != mangleElem(constFormType(sa[i])) && in != mangleElem(sa[i])) return false;
             added = true;
+        } else if (dc && sc && mangleElem(da[i]->genericArg) != mangleElem(sa[i]->genericArg)) {
+            // ...and the shallow form to the deep one: the one level down a read-only argument allows, as GUT's covariance
+            // where the result is read-only does. Nothing is stored through `const X`, so what it holds may be read as
+            // `X`'s form: a container's `view()` (`View<const T>`, `T` a `Shared<Pane>`) is handed to a reader that spells
+            // `View<const Shared<Pane>>`. Never the deep to the shallow, which would hand read-only handles out writable.
+            if (mangleElem(da[i]->genericArg) != mangleElem(constFormType(sa[i]->genericArg))) return false;
+            added = true;
         } else if (mangleTypeArg(tk, i, da[i]) != mangleTypeArg(tk, i, sa[i])) return false;
     }
     return added;
@@ -3342,9 +3349,10 @@ bool CEmitter::constNarrows(const std::string& dst, const std::string& src)
 // neither does a value read as its read-only form through a `const` place (point b: `DynamicArray<Shared<const Pane>>`).
 bool CEmitter::rejectConstWiden(const std::string& dst, const std::string& src, const char* what, int line)
 {
-    // ...and the two `const` forms of one handle never meet (decision 7's second part). Spelled over a type, `const` is
-    // deep; come in through a type parameter, `const T` keeps `T` as bound: read-only slots of writable handles, which
-    // only a writable one narrows to. Both print with `const` at the top, so the message says which is which.
+    // ...and the deep form never becomes the shallow one (decision 7's second part). Spelled over a type, `const` is deep;
+    // come in through a type parameter, `const T` keeps `T` as bound: read-only slots of writable handles, which only a
+    // writable one, or the shallow one itself, narrows to. Both print with `const` at the top, so the message says which is
+    // which.
     if (src != dst && hasConstMark(src) && hasConstMark(dst) && eraseConstMark(src) == eraseConstMark(dst)) {
         // shallow: a marked argument that is not its own read-only form, which only a type parameter brings in
         auto shallow = [&](const std::string& c) {
@@ -3357,17 +3365,12 @@ bool CEmitter::rejectConstWiden(const std::string& dst, const std::string& src, 
             return false;
         };
         const bool dstShallow = shallow(dst), srcShallow = shallow(src);
-        if (dstShallow != srcShallow) {
+        if (dstShallow && !srcShallow) {   // the shallow to the deep narrows (constNarrows); never back
             const std::string d = demangleForDisplay(dst), s = demangleForDisplay(src), plain = demangleForDisplay(eraseConstMark(dst));
             unsupported((std::string(what) + " expects " + aOrAn(d)
-                         + (dstShallow ? ", the form `const T` names over a writable `T`: read-only slots of writable handles, "
-                                         "which only " + aOrAn(plain) + " narrows to; and " + aOrAn(s) + " holds read-only "
-                                         "handles too, since `const` spelled over a type is deep. Hand it the writable `"
-                                         + plain + "` it was made from"
-                                       : ", whose handles are read-only too, since `const` spelled over a type is deep; and "
-                                         + aOrAn(s) + " is the form `const T` names over a writable `T`, read-only slots of "
-                                         "writable handles, which narrows to nothing else. Take this one through the same "
-                                         "type parameter")).c_str(), line);
+                         + ", the form `const T` names over a writable `T`: read-only slots of writable handles, which only "
+                         + aOrAn(plain) + " narrows to; and " + aOrAn(s) + " holds read-only handles too, since `const` "
+                         "spelled over a type is deep. Hand it the writable `" + plain + "` it was made from").c_str(), line);
             return true;
         }
     }
@@ -3390,10 +3393,10 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
     // `0.9.184` because it fired on `Owned<T, A>.adoptIn`; that was `lvalueCType` auto-dereferencing
     // `this.alloc` onto the pointee (fixed in its member arm), not a substitution defect.
     const std::string src = exprClass(value);
-    // The two stdlib windows. `View<X>` NARROWS to `ConstView<X>` at every sink (the sink spells it —
-    // narrowViewValue), the direction kama already takes for `const ref` parameters and `UnsafePtr<T>` →
-    // `UnsafePtr<const T>`; the reverse would make a read-only window writable, and "unrelated types"
-    // would name the wrong problem — the remedy is the writable half, taken where the view was made.
+    // A handle NARROWS to its read-only form at every sink (`View<X>` to `View<const X>`), the direction kama already
+    // takes for `const ref` parameters and `UnsafePtr<T>` → `UnsafePtr<const T>`; the reverse would make a read-only
+    // one writable, and "unrelated types" would name the wrong problem — the remedy is the writable one, taken where
+    // the handle was made.
     if (!src.empty() && !dstCType.empty()) {
         if (constNarrows(dstCType, src)) return;                  // KR-532's A: a handle narrows to its read-only form
         if (_constSink && constNarrows(src, dstCType)) return;    // ...and a `const` binding of the plain type reads it so
@@ -3404,13 +3407,6 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
         // a body written in the plain one hands back as is: the C is one struct, and the writable caller's view judges it.
         if (_readView && std::string(what) == "a return value" && src != dstCType && allConst(src) == allConst(dstCType)) return;
         if (rejectConstWiden(dstCType, src, what, line)) return;  // ...and never back
-        if (constViewOf(dstCType, src)) return;
-        if (constViewOf(src, dstCType)) {
-            unsupported((std::string(what) + " expects a `" + demangleForDisplay(dstCType) + "` — the writable "
-                         "window — and a `" + demangleForDisplay(src) + "` is read-only; it does not widen. "
-                         "Take the mutable form where the view was made (`viewMut()` / `sliceMut()`)").c_str(), line);
-            return;
-        }
     }
     // A HEAP OWNER given the very value it would own (`Shared<Pt> p = Pt.make(x: 1)`, `Owned<Geo> g =
     // Geo::Point`). The exemptions below exist for a wrapper that HOLDS a value (`Optional<Pt> o = p`), and
@@ -4967,7 +4963,7 @@ void CEmitter::checkQualifiedExport(const SharedIdentifier& t, const char* what)
 // sides include (KR-45). What is not a kama composite passes: a primitive, a pointer, a `fnptr`, a
 // payload-less enum (a C integer), and a name the header itself declares. kama's own intrinsics pass too —
 // `string` is the runtime header's `kama_string`, `InlineArray`/`Simd` are compiler-emitted value arrays,
-// and `View`/`ConstView` are the stdlib's `{ptr, len}` borrow — their layout is kama's ABI, not a guess.
+// and `View` are the stdlib's `{ptr, len}` borrow — their layout is kama's ABI, not a guess.
 // Owning types keep the `expose` refusal in emitFunction (RAII cannot cross); `string` by value is the
 // runtime's own convention on an `extern fn`, so only the `expose` side refuses it.
 void CEmitter::rejectPlainCrossing(const SharedIdentifier& t, const char* where, const std::string& fname,
@@ -5024,9 +5020,7 @@ void CEmitter::rejectPlainCrossingC(const std::string& cty, const char* where, c
         if (ci.collKind == CollKind::String || !isExternFn) return;   // expose: emitFunction's owning refusal
     }
     auto gi = _genericTypeInsts.find(cty);
-    if (gi != _genericTypeInsts.end()
-        && (gi->second.templateKey == "std__collections__View" || gi->second.templateKey == "std__collections__ConstView"))
-        return;
+    if (gi != _genericTypeInsts.end() && gi->second.templateKey == "std__collections__View") return;
     if (!isExternFn && (isSmartPtrClass(cty) || ownsByValue(cty))) return;   // emitFunction says it
     const std::string shown = demangleForDisplay(cty);
     const std::string fn = std::string(isExternFn ? "extern fn " : "expose fn ") + fname;
@@ -5833,6 +5827,7 @@ std::string CEmitter::cTypeSpelled(SharedIdentifier type)
 std::string CEmitter::primKey(SharedIdentifier type)
 {
     if (!type) return "void";
+    if (isConstTypeArg(type)) return primKey(type->genericArg);   // `const int32` conforms as `int32` does (KR-532)
     if (!_typeSubst.empty() && type->value && !type->genericArg) {
         auto s = _typeSubst.find(*type->value);
         if (s != _typeSubst.end()) return primKey(s->second);
@@ -8741,7 +8736,6 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // `this` is `self`, the receiver's address, so a store of it stores the object it points at (KR-590), as a
         // declaration and a `return` of it already do.
         if (!intoContract && nodeCast<ThisAccessNode*>(v->expression.get())) rhs = receiverObject(rhs);
-        if (v->token == EQ) rhs = narrowViewValue(lc, v->expression, rhs, v->line);
         if (isInterface(lc)) {   // KR-534: the binding borrows what it is given, and stands for it from here on
             const auto* lid = nodeCast<IdentifierNode*>(v->unaryExpression.get());
             const std::string ln = lid && lid->value && (!lid->qualifier || lid->qualifier->empty()) ? *lid->value : std::string();
@@ -9489,7 +9483,7 @@ std::string CEmitter::regionInputReason(const std::string& ct, const std::string
             if (!writes && m.second.isPlaceReturn && !m.second.isStatic && !m.second.isConstPlace) writes = true;
     }
     if (writes)
-        return "`" + path + "` is a writable view of the caller's storage (take a `ConstView`)";
+        return "`" + path + "` is a writable view of the caller's storage (take a `View<const T>`)";
     if (isBindableClass(ct) && !definite)
         return "`" + path + "` is a `BindableFunctionPtr`, whose type cannot show the receiver it holds";
     // A class that may be extended is any of its subclasses, which its type hides as a contract value hides its implementor:
@@ -12728,7 +12722,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 const bool bytesMint = mint == "bytesMut";   // a byte view's read-only twin is `bytes()` (KR-127)
                 if (!rejectCaptureWrite(recvExpr, bn->line) && !refuseTernaryWrite(recvExpr, bn->line)) unsupported(("cannot call non-const method `" + mint + "` on a const receiver — a window over "
                              "a `const` place is the read-only one; open it with `" + (bytesMint ? "bytes" : "view")
-                             + "()` (a `const fn`, yielding a `ConstView<" + (bytesMint ? "uint8" : "T") + ">`)").c_str(),
+                             + "()` (a `const fn`, yielding a `View<const " + (bytesMint ? "uint8" : "T") + ">`)").c_str(),
                             bn);
                 continue;
             }
@@ -13042,20 +13036,23 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
                     "the loader adds it to every program that holds a `parallel_for`", pf);
 
     const std::string loopVar = (pf->name && pf->name->value) ? *pf->name->value : "__e";
-    // A chunk binding (decision 16) is the chunk's view, whose kind says whether the workers write: `View<T>` or `ConstView<T>`.
+    // A chunk binding (decision 16) is the chunk's view, whose kind says whether the workers write: `View<T>` or `View<const T>`.
     // An element is bound by reference, since every worker writes or reads its elements in place.
     const bool reads = parforReads(pf);
     if (pf->bindsChunk && !reads && !isMutViewCType(cType(pf->type))) {
         unsupported(("`" + KW + "` binds each element, `ref T e` or `const ref T e`, or each chunk, `View<T> part` or "
-                     "`ConstView<T> part`; `" + kamaTypeText(pf->type) + " " + loopVar + "` is neither — an element "
+                     "`View<const T> part`; `" + kamaTypeText(pf->type) + " " + loopVar + "` is neither — an element "
                      "is bound by reference, since every worker writes or reads its elements in place").c_str(), pf);
         return;
     }
-    std::string elemTy = pf->bindsChunk ? (pf->type->genericArg ? cType(pf->type->genericArg) : std::string()) : cType(pf->type);
+    // A chunk's element: `X` in `View<X> part` and in `View<const X> part` alike.
+    SharedIdentifier chunkElem = pf->bindsChunk ? pf->type->genericArg : nullptr;
+    if (isConstTypeArg(chunkElem)) chunkElem = chunkElem->genericArg;
+    std::string elemTy = pf->bindsChunk ? (chunkElem ? cType(chunkElem) : std::string()) : cType(pf->type);
     // The text a message offers for the read-only form, and what the writing form binds.
-    const std::string elemText = pf->bindsChunk ? (pf->type->genericArg ? kamaTypeText(pf->type->genericArg) : "T")
+    const std::string elemText = pf->bindsChunk ? (chunkElem ? kamaTypeText(chunkElem) : "T")
                                                 : (pf->type ? kamaTypeText(pf->type) : "T");
-    const std::string readForm = KW + (pf->bindsChunk ? " (ConstView<" + elemText + "> " : " (const ref " + elemText + " ")
+    const std::string readForm = KW + (pf->bindsChunk ? " (View<const " + elemText + "> " : " (const ref " + elemText + " ")
                                  + loopVar + " in …)";
     const std::string writes = pf->bindsChunk ? "each chunk as a `View<" + elemText + ">`" : "each element `ref`";
     const std::string through = (pf->bindsChunk ? "the chunk `" : "the loop element `") + loopVar + "`";
@@ -13117,8 +13114,8 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         return;
     }
     if (!reads && !loopWritesHost(pf->expression, pf->line)) return;
-    // A read-only worker reads a `View` or a `ConstView` alike — both hand out `iterConst()` and `slice()` — but a chunk is
-    // bound as what it is, so a `ConstView<T>` chunk of a `View` goes through the view's own `view()`, as a container's does.
+    // A read-only worker reads a `View` or a `View<const T>` alike — both hand out `iterConst()` and `slice()` — but a chunk is
+    // bound as what it is, so a `View<const T>` chunk of a `View` goes through the view's own `view()`, as a container's does.
     if (reads && isViewCType(itCls) && !(pf->bindsChunk && isMutViewCType(itCls))) {
         viewCType = itCls;
         viewExpr  = hoisting([&] { return emitExpression(pf->expression); });
@@ -13128,12 +13125,12 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         if (!cause.empty()) { unsupported(cause.c_str(), pf); return; }
         if (!viewMi || !viewMi->params.empty() || !viewMi->isConst
             || !isViewCType(cTypeInInstance(itCls, viewMi->returnType))) {
-            unsupported((KW + " (const ref …) needs a `View<T>`, a `ConstView<T>` or a contiguous container with "
+            unsupported((KW + " (const ref …) needs a `View<T>`, a `View<const T>` or a contiguous container with "
                          "a nullary `const fn view()` (DynamicArray/FixedArray); `" + itCls + "` is not contiguous — "
                          "a non-contiguous collection cannot be split into disjoint slices").c_str(), pf);
             return;
         }
-        if (!grantedMint(_classes[itCls], "view")) {   // a `View`'s own, for a `ConstView` chunk of it
+        if (!grantedMint(_classes[itCls], "view")) {   // a `View`'s own, for a `View<const T>` chunk of it
             unsupported((KW + " splits a container into disjoint slices, so the container must "
                          "declare that its storage is what those slices view; `" + itCls + "` has a "
                          "`.view()` but implements no `@viewable` contract (the prelude's `Viewable<V>`)")
@@ -13143,12 +13140,11 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         viewCType = cTypeInInstance(itCls, viewMi->returnType);
         viewExpr  = viewMi->cName + "(" + operandAddr() + ")";
     } else if (isViewCType(itCls)) {
-        // `ref` is mandatory here — every worker WRITES its slice — so the read-only window cannot serve.
-        // Said here, or the foreach lowering below would report a missing `iterMut()` and leave the reader
-        // to work out that a `ConstView` never has one.
-        if (isConstViewTemplateCType(itCls)) {
+        // `ref` is mandatory here — every worker WRITES its slice — so the read-only window cannot serve. Said here, or
+        // the foreach lowering below would report a missing `iterMut()` at the loop it synthesizes, which has no line.
+        if (isConstViewCType(itCls)) {
             unsupported((KW + " binds " + writes + " — every worker writes its slice — and a "
-                         "`ConstView<T>` is read-only. Pass the writable window: `viewMut()` where the "
+                         "`View<const T>` is read-only. Pass the writable window: `viewMut()` where the "
                          "view was made, or read it: `" + readForm + "`").c_str(), pf);
             return;
         }
@@ -13386,7 +13382,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
                                  + ": every worker writes its own elements of it while the body runs, so using it here, "
                                    "read or write, races with another worker. Reach it only through " + through
                                  + "; read what the body needs before the loop (a `copy` is a snapshot), or split "
-                                   "it " + (pf->bindsChunk ? "as `ConstView<T>` chunks" : "`const ref`") + " when no worker writes").c_str(), ln);
+                                   "it " + (pf->bindsChunk ? "as `View<const T>` chunks" : "`const ref`") + " when no worker writes").c_str(), ln);
                 }
         };
         forEachPlaceUse(pf->body, use);
@@ -14070,8 +14066,10 @@ static bool returnHandsBackThis(SharedExpression e)
 
 // The two bytes that bracket a ctor's drops of what it built (emitDropBuiltFields): they are kept when the ctor's
 // storage exists — its prologue was emitted — and cut out with what they bracket when it was not, which is known
-// only once the whole body has been emitted (emitMethodOrCtorBody).
-static const char kDropBuiltOpen = '\x01', kDropBuiltClose = '\x02';
+// only once the whole body has been emitted (emitMethodOrCtorBody). Two bytes no name carries: `\x01` is the read-only
+// mark (kConstMark), and through 0.9.1449 the open was that byte, so a read-only form's name in a ctor body's C cut the
+// statement it stood in (`W.withDict(dictionary: none.view().slice(…))` reached clang as `…View__kama_of__ *self = …`).
+static const char kDropBuiltOpen = '\x1c', kDropBuiltClose = '\x1d';
 
 // A ctor that leaves WITHOUT handing back the value it built (`return Result::Err(…)`, or a return of some other
 // value) drops what it built, as its destructor would, in reverse declaration order with the base last. Until
@@ -15269,7 +15267,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     const std::string dupCls = copiedThrough(ty, init, handoff);
                     offerCtorInto(init, "&" + kName(nm), ty);   // `T x = T.make(…)` builds in `x` (KR-120)
                     std::string iv = !dupCls.empty() ? copyCall(dupCls, emitPlace(init))
-                                   : narrowViewValue(ty, init, receiverObject(emitExpression(init)), n->line);   // `ConstView<T> cv = v;`
+                                   : receiverObject(emitExpression(init));
                     const bool builtInPlace = takeCtorInto();
                     if (lateInit) _moveState[nm] = MoveState::NotMoved;   // the assignment below makes it live
                     _matchTargetCType = pmt;
@@ -17608,9 +17606,9 @@ std::vector<ParamSig> CEmitter::paramSigsOf(SharedParameterList params)
 }
 
 // A generic call used to reorder its arguments off the TEMPLATE's signature, whose `className`s are the
-// symbolic spellings (`std__collections__ConstView__kama_of__T__kama_end`). Every per-argument rule in emitReorderedCall keys on
-// that C type — the kind rule, the identity rule, and the `View<X>` → `ConstView<X>` narrowing, which is
-// what found this: `isSorted(items: v)` narrowed nowhere because `ConstView<T>` names no instance. Bind the
+// symbolic spellings (`std__collections__View__kama_of__T__kama_end`). Every per-argument rule in emitReorderedCall keys on
+// that C type — the kind rule, the identity rule, and the narrowing to a read-only view, which is what found this:
+// `isSorted(items: v)` narrowed nowhere because the read-only window over `T` named no instance. Bind the
 // instantiation's arguments exactly as emitGenericInst does, and the call site sees what the callee's
 // prototype says. Saved and restored around the binding: the caller may itself be an instantiation mid-walk.
 const std::vector<ParamSig>& CEmitter::instParamSigs(const GenericInst& gi)
@@ -19158,7 +19156,7 @@ void CEmitter::registerDerives(ClassInfo& ci, SharedIdentifier selfNode, int lin
         }
     }
     // `@generate(BytesViewable|Blittable)` (KR-127). Only the refusals that need nothing but the declaration
-    // are made here: the members name `std::collections::ConstView`, which may not be collected yet, so they
+    // are made here: the members name `std::collections::View`, which may not be collected yet, so they
     // are registered late (registerByteViews, from registerIntrinsicViews) — or here, for an instance minted
     // after that pass ran.
     if (ci.genBytesViewable) {
@@ -20128,7 +20126,7 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                 else if (sn == "Owned")  _ownedTmpl  = ci.name;
                 else if (sn == "Weak")   _weakTmpl   = ci.name;
                 else if (ci.scope == "std__collections" && (sn == "DynamicArray" || sn == "FixedArray"
-                         || sn == "InlineDynamicArray" || sn == "View" || sn == "ConstView" || sn == "Deque"))
+                         || sn == "InlineDynamicArray" || sn == "View" || sn == "Deque"))
                     _contiguousTmpls.insert(ci.name);
                 else if (sn == "Channel"  && ci.scope == "std__concurrent") _channelTmpl  = ci.name;
                 else if (sn == "Sender"   && ci.scope == "std__concurrent") _senderTmpl   = ci.name;
@@ -21557,7 +21555,7 @@ SharedIdentifier CEmitter::viewQualifiedNode(const std::string& tmplKey)
 void CEmitter::registerIntrinsicViews()
 {
     // `@generate(BytesViewable|Blittable)` (KR-127), ahead of the early return below: a type that asked for a byte
-    // view in a program with no `ConstView` is told to import one, where an InlineArray's `view()` simply is not
+    // view in a program with no `View` is told to import it, where an InlineArray's `view()` simply is not
     // registered. Collected first because registration can mint instances, which grows `_classes`.
     {
         std::vector<std::string> want;
@@ -21569,7 +21567,7 @@ void CEmitter::registerIntrinsicViews()
     // `give s.intoBytes()` -> `DynamicArray<uint8>`: the string's block moved into an array, the reverse of
     // `utf8::adopt` (KR-273, Rust's `String::into_bytes`). Consuming, so the call says `give` and the receiver is moved,
     // through KR-261's machinery as a `give fn` is. Registered only where the program has std's `DynamicArray`, as
-    // `bytes()` is only where it has `ConstView`. Its C is emitStringIntoBytes.
+    // `bytes()` is only where it has `View`. Its C is emitStringIntoBytes.
     {
         std::string daTmpl;
         for (const auto& t : _contiguousTmpls)
@@ -21592,38 +21590,29 @@ void CEmitter::registerIntrinsicViews()
             sci.methods["intoBytes"] = mi;
         }
     }
-    const std::string viewTmpl  = viewTemplateKey();
-    const std::string constTmpl = constViewTemplateKey();
-    if (viewTmpl.empty() || constTmpl.empty()) return;   // one module declares both; neither, or both
+    if (viewTemplateKey().empty()) return;
 
-    // `string.bytes()` -> `ConstView<uint8>`: the string's own UTF-8 bytes, borrowed, no copy (KR-82).
+    // `string.bytes()` -> `View<const uint8>`: the string's own UTF-8 bytes, borrowed, no copy (KR-82).
     //
     // It is the piece that makes the byte-taking half of the stdlib reachable from text at all.
-    // `base64::encode`, `hex::encode`, `sha256` and `File.write` all take a `ConstView<uint8>`, and a
+    // `base64::encode`, `hex::encode`, `sha256` and `File.write` all take a `View<const uint8>`, and a
     // `string` could not produce one — so six fixtures each open-coded the same loop, allocating a
     // DynamicArray and pushing one byte at a time just to hash a literal.
     //
-    // The grant is `BytesViewable<ConstView<uint8>>`, NOT `Viewable<…>`, and the difference is the member
+    // The grant is `BytesViewable<View<const uint8>>`, NOT `Viewable<…>`, and the difference is the member
     // NAME: `grantedMint` reads a grant by member name, so a `Viewable<V>` grant would name `view()` and
     // leave `borrow s.bytes() as v` refused ("has a `.bytes()` but never granted it as a mint") — a dead
     // end, since a user cannot implement a contract on a builtin. Naming the method `view()` instead was
     // the other way out and is the worse one: "a view of a string" says neither bytes nor codepoints where
     // `.bytes()` and `.chars()` both exist.
     //
-    // The mint itself is legitimate for the reason emitFixedView gives: `ConstView.over` is private by a
+    // The mint itself is legitimate for the reason emitFixedView gives: `View.over` is private by a
     // SOURCE-level rule, and an intrinsic has no source (see emitStringBytes, where the literal IS the
     // mint). There is no writable twin: `string` is immutable, so a `View<uint8>` over its bytes would be
     // a hole in that.
     auto sc = _classes.find("kama_string");
     if (sc != _classes.end() && sc->second.collKind == CollKind::String && !sc->second.methods.count("bytes")) {
-        auto u8 = synthId("uint8", IDENTIFIER_UINT8_VAL);
-        auto cvArgs = std::make_shared<IdentifierList>();
-        cvArgs->push_back(u8);
-        registerGenericTypeInst(constTmpl, cvArgs);
-        auto ret = viewQualifiedNode(constTmpl);   // QUALIFIED, so inference can match a `ConstView<T>` param
-        ret->genericArg  = u8;
-        ret->genericArgs = std::make_shared<IdentifierList>();
-        ret->genericArgs->push_back(u8);
+        auto ret = byteViewNode(/*readOnly=*/true, /*registerInst=*/true);
         ClassInfo& sci = _classes["kama_string"];   // re-look-up: the instantiation above may have grown _classes
         MethodInfo mi; mi.cName = "kama_string__bytes";
         mi.returnType = ret; mi.isIntrinsic = true; mi.isConst = true;
@@ -21652,23 +21641,11 @@ void CEmitter::registerIntrinsicViews()
     for (auto& name : fixed) {
         SharedIdentifier elem = _collections[name].elem;
         // One mint per half, exactly as the stdlib containers spell them: `view()` is the READ-ONLY window
-        // (`ConstView<T>`, a `const fn`, so a `const` InlineArray can open one) and `viewMut()` the
+        // (`View<const T>`, a `const fn`, so a `const` InlineArray can open one) and `viewMut()` the
         // mutate-through one (`View<T>`). Each carries its own grant.
-        auto mint = [&](const char* member, const char* contract, const std::string& tmpl, bool isConst) {
-            auto viewArgs = std::make_shared<IdentifierList>();
-            viewArgs->push_back(elem);
-            registerGenericTypeInst(tmpl, viewArgs);
-            // The return node is spelled as a QUALIFIED reference — `std::collections::View<T>` — not as the
-            // pre-mangled key. Both resolve to the same C type, but only this one carries the bare name
-            // `View` in `value`, and generic-argument INFERENCE matches a `View<T>` parameter by that name:
-            // with the mangled spelling, `sortUnstable(items: v)` could not infer `T` from a view an
-            // InlineArray minted, while the identical call over a FixedArray's view inferred it fine.
-            // Qualifying also makes the reference independent of the calling file's imports, which a bare
-            // `View` would not be.
-            auto viewRet = viewQualifiedNode(tmpl);
-            viewRet->genericArg  = elem;
-            viewRet->genericArgs = std::make_shared<IdentifierList>();
-            viewRet->genericArgs->push_back(elem);
+        auto mint = [&](const char* member, const char* contract, bool readOnly) {
+            const bool isConst = readOnly;
+            SharedIdentifier viewRet = stdViewOf(elem, readOnly, /*registerInst=*/true);
 
             ClassInfo& ci = _classes[name];   // after the instantiation above, which may grow `_classes`
             MethodInfo mi; mi.cName = name + "__" + member;
@@ -21692,13 +21669,13 @@ void CEmitter::registerIntrinsicViews()
                 ci.interfaces.push_back(instanceOf(ck, { viewRet }));
             }
         };
-        mint("view",    "Viewable",    constTmpl, /*isConst=*/true);
-        mint("viewMut", "ViewableMut", viewTmpl,  /*isConst=*/false);
+        mint("view",    "Viewable",    /*readOnly=*/true);
+        mint("viewMut", "ViewableMut", /*readOnly=*/false);
         // ...and over plain-bytes elements, their bytes (KR-127): `struct { T v[N]; }` is `N * sizeof(T)` bytes
         // with no padding when `T` has none, so the array is its elements' bytes. `bytesMut()` over numbers only.
         if (byteViewElemOK(elem, false)) {
             const bool writable = byteViewElemOK(elem, true);
-            SharedIdentifier rd = byteViewNode(constTmpl, true), wr = writable ? byteViewNode(viewTmpl, true) : nullptr;
+            SharedIdentifier rd = byteViewNode(true, true), wr = writable ? byteViewNode(false, true) : nullptr;
             ClassInfo& ci = _classes[name];
             auto put = [&](const char* member, SharedIdentifier ret, bool isConst) {
                 MethodInfo mi; mi.cName = name + "__" + member;
@@ -21728,7 +21705,7 @@ void CEmitter::registerIntrinsicViews()
     {
         std::vector<std::string> views;
         for (auto& kv : _genericTypeInsts)
-            if (kv.second.templateKey == viewTmpl || kv.second.templateKey == constTmpl) views.push_back(kv.first);
+            if (kv.second.templateKey == viewTemplateKey()) views.push_back(kv.first);
         for (auto& v : views) registerViewByteViews(v);
     }
 }
@@ -21740,9 +21717,8 @@ void CEmitter::registerIntrinsicViews()
 // (the common case — `InlineArray` is a prelude builtin) would resolve it to nothing. Nor is the path
 // hardcoded: the stdlib may move it. It is IDENTIFIED instead, by the two facts that define it — a
 // single-parameter generic whose bare tail is `View` and whose template shape is a `type view`
-// (`isBorrow`). Cached because it is asked once per `InlineArray<T,N>` instantiation. The same
-// identification, by bare tail, serves the read-only twin `ConstView<T>` — the tail test is exact
-// (`__ConstView` is not `__View`), so each answers for its own type.
+// (`isBorrow`). Cached because it is asked once per `InlineArray<T,N>` instantiation. The read-only window is the
+// same template over a `const` argument (`View<const T>`), so it needs no key of its own.
 const std::string& CEmitter::viewTemplateKeyFor(const std::string& tail)
 {
     auto cached = _viewTmplKeys.find(tail);
@@ -21760,7 +21736,6 @@ const std::string& CEmitter::viewTemplateKeyFor(const std::string& tail)
     return key;
 }
 const std::string& CEmitter::viewTemplateKey()      { return viewTemplateKeyFor("View"); }
-const std::string& CEmitter::constViewTemplateKey() { return viewTemplateKeyFor("ConstView"); }
 
 // A generic contract INSTANCE's template and arguments, for spelling it as source does (`Comparable<string>`
 // for `Comparable<string>`): a registered one is an interface, one named only by a conformance is
@@ -21792,7 +21767,7 @@ std::string CEmitter::missingStdTypeCause(const std::string& cls, const std::str
     if (method == "intoBytes" && ci.collKind == CollKind::String && !ci.methods.count("intoBytes"))
         return "`string.intoBytes()` returns a `DynamicArray<uint8>`, and this program has no "
                "`std::collections::DynamicArray` — add `import { std::collections::DynamicArray };`";
-    if (!viewTemplateKey().empty() && !constViewTemplateKey().empty()) return "";
+    if (!viewTemplateKey().empty()) return "";
     std::string elem, owner;
     if (method == "bytes" && ci.collKind == CollKind::String) { elem = "uint8"; owner = "`string.bytes()`"; }
     else if ((method == "view" || method == "viewMut") && ci.isIntrinsicColl && ci.collKind == CollKind::Fixed
@@ -21800,9 +21775,8 @@ std::string CEmitter::missingStdTypeCause(const std::string& cls, const std::str
         elem = _collections[cls].elemMangle;
         owner = "`" + method + "()` on an `" + cls + "`";
     } else return "";
-    const std::string view = method == "viewMut" ? "View" : "ConstView";
-    return owner + " returns a `" + view + "<" + elem + ">`, and this program has no `std::collections::" + view
-         + "` — add `import { std::collections::" + view + " };`";
+    return owner + " returns a `View<" + std::string(method == "viewMut" ? "" : "const ") + elem + ">`, and this program "
+           "has no `std::collections::View` — add `import { std::collections::View };`";
 }
 
 bool CEmitter::allTypeParamsDefaulted(const std::string& tmpl) const
@@ -22885,11 +22859,23 @@ void CEmitter::dropConstArgs(const std::string& tmpl, std::vector<SharedIdentifi
     }
 }
 
-// A type with every `const` argument dropped, at any depth: the plain instance a read-only form's C is.
+// A type with every `const` argument dropped, at any depth: the plain instance a read-only form's C is. A raw pointer's
+// own is kept: `UnsafePtr<const T>` is a C type of its own (`T const*`), no form of `UnsafePtr<T>`. Through 0.9.1449 it
+// was dropped too, so `View<const UnsafePtr<const Tree>>`'s plain was taken for `View<UnsafePtr<Tree>>`, and its
+// constructor's argument was cast to `Tree**` where the function takes `Tree const**` (`InlineArray<UnsafePtr<const
+// Tree>>`'s `view().view()`, which clang refused).
 SharedIdentifier CEmitter::plainTypeOf(SharedIdentifier t)
 {
     if (!t) return t;
     if (isConstTypeArg(t)) return plainTypeOf(t->genericArg);
+    if (isConstRawPtrName(t)) {
+        SharedIdentifier in = plainTypeOf(t->genericArg->genericArg);
+        if (in == t->genericArg->genericArg) return t;
+        auto c = std::make_shared<IdentifierNode>(*t);
+        c->genericArg = constArgOf(in);
+        c->genericArgs = std::make_shared<IdentifierList>(1, c->genericArg);
+        return c;
+    }
     if (!t->genericArgs || t->genericArgs->empty()) {
         if (!t->genericArg) return t;
         SharedIdentifier pa = plainTypeOf(t->genericArg);
@@ -23513,7 +23499,11 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
 void CEmitter::registerReadOnlyForm(const std::string& tmpl, const std::string& mangled,
                                     const std::vector<SharedIdentifier>& concrete)
 {
-    if (_probingTemplate || hasConstMark(mangled) || _constFormOf.count(mangled)) return;
+    // A marked instance has one too where it still holds a writable handle: the shallow form (`View<const T>`, `T` a
+    // `Shared<Pane>`) is the deep one read through `const`. readOnlyFormArgs answers none for one already read-only all
+    // through. Through 0.9.1449 a marked instance never had one, so a `const fn` returning `View<const T>` over a handle
+    // `T` was refused as its read-only caller sees it: the body's shallow form had no deep form to be.
+    if (_probingTemplate || _constFormOf.count(mangled)) return;
     std::vector<SharedIdentifier> form(concrete);
     if (!readOnlyFormArgs(tmpl, mangled, form)) return;
     const std::string formName = instanceOf(tmpl, form);
@@ -24533,9 +24523,9 @@ void CEmitter::collectCollections(SharedCompilationUnit unit)
         } else if (auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get())) {
             scanTypeForCollections(fn->returnType);
             if (fn->parameters) for (auto& p : *fn->parameters) if (p) scanTypeForCollections(p->type);
-            // ...and the concrete types a BOUND names (`T: Viewable<ConstView<int64>>`): a generic is checked as
+            // ...and the concrete types a BOUND names (`T: Viewable<View<const int64>>`): a generic is checked as
             // written whether or not anything calls it (0.9.571), and `borrow c.view() as v` there asks whether
-            // `ConstView<int64>` is a view — which it is only once registered. An argument naming the generic's
+            // `View<const int64>` is a view — which it is only once registered. An argument naming the generic's
             // own parameter (`Comparable<T>`) is skipped: it has no instance until the generic has one.
             if (fn->typeBounds && fn->typeParams) {
                 std::function<bool(const SharedIdentifier&)> mentionsParam = [&](const SharedIdentifier& t) {
@@ -25034,9 +25024,9 @@ SharedIdentifier CEmitter::mintReturnTypeNode(SharedExpression host,
     for (size_t i = 0; i < tps->size() && i < args.size(); ++i) _typeSubst[(*tps)[i]] = args[i];
     SharedIdentifier out = deepSubstType(mi->returnType);
     _typeSubst = saved;
-    // The return type is spelled as the HOST's file spells it — `ConstView<T>` in dynamic_array.kama — and
+    // The return type is spelled as the HOST's file spells it — `View<const T>` in dynamic_array.kama — and
     // the node goes back to a CALLER that may never have imported that name: `id(x: xs.view().length())`
-    // in a file importing only `View` resolved `ConstView` to nothing and could not infer `T`. Re-spell
+    // in a file importing nothing of `std::collections` resolved it to nothing and could not infer `T`. Re-spell
     // it absolutely under the host's own context (the same independence from the calling file's imports
     // registerIntrinsicViews buys with viewQualifiedNode), so the next lookup needs no import.
     if (out && out->value) {
@@ -25377,7 +25367,7 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
         // KR-532, point a: a `const` type argument unifies through to what it qualifies. `UnsafePtr<const T>` takes either
         // pointer with `T` its pointee. A bare `T` handed `UnsafePtr<const X>`'s argument binds `X`, never `const X`, which
         // would make `T` read-only in a body written for a writable one; the argument's sink then says the read-only pointer
-        // does not widen, as it does for `View<T>` handed a `ConstView` (`viewPair` below).
+        // does not widen, as it does for `View<T>` handed a `View<const X>`.
         if (isConstTypeArg(pt)) return unify(pt->genericArg, isConstTypeArg(at) ? at->genericArg : at);
         if (isConstTypeArg(at)) return unify(pt, at->genericArg);
         if (!pt->genericArg && tps.count(*pt->value)) {          // a bare type-param position — bind it
@@ -25391,14 +25381,6 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
             bind[*pt->value] = at;
             return true;
         }
-        // `ConstView<T>` parameter, `View<T>` argument: the argument sink narrows implicitly, so the shapes DO
-        // line up — bind `T` through the pair, or every read-only algorithm (`binarySearch`, `isSorted`)
-        // would demand a turbofish from exactly the caller it was written for. The REVERSE pair binds too:
-        // a `ConstView<T>` handed to `sortUnstable(View<T>)` is wrong, and it is the identity rule at the
-        // sink that says why ("read-only; it does not widen") — "cannot infer T" would point away from it.
-        const bool viewPair = ((*pt->value == "ConstView" && *at->value == "View")
-                            || (*pt->value == "View" && *at->value == "ConstView"))
-                          && !constViewTemplateKey().empty() && !viewTemplateKey().empty();
         // The same template, spelled two ways: an argument typed by a generic call's return is ABSOLUTE
         // (genericCallReturnNode — `wrap(v: 3)` is a `kF_m__Box<int32>`), so it is compared with the
         // parameter's head as the callee's own file resolves it.
@@ -25412,7 +25394,7 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
             _nsCtx = saved;
             return same;
         };
-        if ((!sameHead() && !viewPair) || !pt->genericArgs || !at->genericArgs
+        if (!sameHead() || !pt->genericArgs || !at->genericArgs
             || pt->genericArgs->size() != at->genericArgs->size()) return true;   // shapes differ — bind nothing
         // ...and a `const` argument as the argument's own instance holds it (KR-532's decision 7): spelled over a type it
         // is deep, so `Win<const U>` handed a `Win<const Shared<Pane>>` binds `U` to a `Shared<const Pane>`, never
@@ -26617,7 +26599,7 @@ std::vector<std::string> CEmitter::buildOpaqueParams(const std::string& template
             // A generic contract's instance keeps its template's members, which still spell the contract's own
             // parameters (`BytesViewable<V>.bytes()` returns `V`), and renders them under its own binding. Bind
             // the same here, so a member's return type is the instance's: `borrow c.bytes() as v` under
-            // `T: BytesViewable<ConstView<uint8>>` asks whether `ConstView<uint8>` is a view, not whether `V` is.
+            // `T: BytesViewable<View<const uint8>>` asks whether `View<const uint8>` is a view, not whether `V` is.
             std::map<std::string, SharedIdentifier> cbind;
             {
                 auto ci_ = _interfaces.find(contract);
@@ -27379,33 +27361,35 @@ void CEmitter::emitStringFind(const CollectionInfo& info)
           << "}\n";
 }
 
-// `string.bytes()` -> `ConstView<uint8>`: a borrowed window over the string's own UTF-8 bytes, no copy.
+// `string.bytes()` -> `View<const uint8>`: a borrowed window over the string's own UTF-8 bytes, no copy.
 // Sibling of emitStringFind and emitFixedView, and the same shape — a static inline building the generic
 // instance's struct literal directly, in the collection FUNCS phase where that struct is complete.
 //
-// It mints the view WITHOUT `ConstView.over`, for the reason emitFixedView gives: that ctor is private by
+// It mints the view WITHOUT `View.over`, for the reason emitFixedView gives: that ctor is private by
 // a SOURCE-level rule about which kama type may call it, and an intrinsic has no source. The two-field
 // literal here IS the mint.
 //
 // `kama_data` is `char*` and the view's element is `uint8_t`, so the cast is explicit — it is a
 // reinterpretation of the same bytes (C guarantees `char` and `uint8_t` alias), not a conversion. The
 // view is read-only, which is the honest half: `string` is immutable, so a WRITABLE window over its
-// bytes would be a hole in that, and `View<uint8>` is deliberately not offered.
+// bytes would be a hole in that, and `View<uint8>` is deliberately not offered. The read-only window's struct is
+// the writable one's (a read-only form's C is its plain C), so the cast is to that struct's `uint8_t*` field; what
+// keeps it read-only is its kama type.
 void CEmitter::emitStringBytes(const CollectionInfo& info)
 {
     auto mi = _classes[info.cName].methods.find("bytes");
-    if (mi == _classes[info.cName].methods.end()) return;   // no stdlib ConstView -> unregistered
+    if (mi == _classes[info.cName].methods.end()) return;   // no stdlib View -> unregistered
     const std::string vt = cType(mi->second.returnType);
     if (!isViewCType(vt)) return;                           // registration failed; nothing to emit
     *_out << "static inline " << vt << " " << info.cName << "__bytes(" << info.cName << "* self) {\n"
-          << "    return (" << vt << "){ .k_data = (const uint8_t*)self->kama_data,"
+          << "    return (" << vt << "){ .k_data = (uint8_t*)self->kama_data,"
           << " .k_len = (ptrdiff_t)self->kama_len };\n"
           << "}\n";
 }
 
 // `give s.intoBytes()` -> `DynamicArray<uint8>` (KR-273): the runtime empties the string and hands over its block (a
 // literal's bytes copied into one), and the array is built round it. The fields not named start as the array's own
-// field defaults do, at zero. Its sibling `bytes()` builds a `ConstView` the same way.
+// field defaults do, at zero. Its sibling `bytes()` builds a `View<const T>` the same way.
 void CEmitter::emitStringIntoBytes(const CollectionInfo& info)
 {
     auto mi = _classes[info.cName].methods.find("intoBytes");
@@ -27428,8 +27412,8 @@ void CEmitter::emitStringIntoBytes(const CollectionInfo& info)
 // — so the two-field literal here IS the grant, discharged in C.
 void CEmitter::emitFixedView(const CollectionInfo& info)
 {
-    // Both halves (registerIntrinsicViews): `__view` builds the `ConstView<T>` literal — `self->v` decays to
-    // `T*` and C narrows it to the struct's `T const*` field — and `__viewMut` the `View<T>` one.
+    // Both halves (registerIntrinsicViews): `__view` builds the `View<const T>` literal and `__viewMut` the `View<T>`
+    // one, into the one struct both have (a read-only form's C is its plain C): `self->v` decays to its `T*` field.
     for (const char* member : { "view", "viewMut", "bytes", "bytesMut" }) {
         auto mi = _classes[info.cName].methods.find(member);
         if (mi == _classes[info.cName].methods.end()) continue;   // no stdlib View -> unregistered
@@ -27438,8 +27422,7 @@ void CEmitter::emitFixedView(const CollectionInfo& info)
         const std::string m = member;
         *_out << "static inline " << vt << " " << info.cName << "__" << member << "(" << info.cName << "* self) {\n";
         if (m == "bytes" || m == "bytesMut")   // KR-127: the elements' bytes, `N * sizeof(T)` of them
-            *_out << "    return (" << vt << "){ .k_data = (" << (m == "bytes" ? "const uint8_t*" : "uint8_t*")
-                  << ")self->kama_v, .k_len = (ptrdiff_t)sizeof(self->kama_v) };\n";
+            *_out << "    return (" << vt << "){ .k_data = (uint8_t*)self->kama_v, .k_len = (ptrdiff_t)sizeof(self->kama_v) };\n";
         else
             *_out << "    return (" << vt << "){ .k_data = self->kama_v, .k_len = (ptrdiff_t)(" << info.constValue << ") };\n";
         *_out << "}\n";
@@ -27734,7 +27717,7 @@ void CEmitter::emitCollectionDefs(bool typesOnly)
         else if (info.kind == CollKind::String) {
             // kama_string itself is predefined in the runtime header; only the wrappers that need a
             // program-specific struct are emitted here, in the FUNCS phase: `.find()`'s Optional_usize
-            // and `.bytes()`'s ConstView_uint8.
+            // and `.bytes()`'s View_const_uint8.
             if (!typesOnly) { emitStringFind(info); emitStringBytes(info); emitStringIntoBytes(info); }
         }
     }
@@ -28751,14 +28734,8 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         // Mirror the by-value branch: a container hands out a mutable iterator via `iterMut()`, OR the operand
         // IS its own mutable iterator (implements `IteratorMut` directly) and is iterated by value — the latter
         // lets an rvalue operand (`m.valuesMut()`) work, exactly as `s.chars()` does for the by-value form.
-        // The read-only window has no writable iteration to offer, and "must `implements IterableMut<T>`"
-        // would be true and useless — the remedy is the other half of the pair, not a conformance.
-        if (isConstViewTemplateCType(container)) {
-            unsupported("a `ConstView<T>` is read-only, so it has no `foreach (ref …)` — a `ref` binding is a "
-                        "writable place. Read each element in place with `foreach (const ref …)`, iterate it by "
-                        "value, or take the writable window (`viewMut()`) where the view was made", fe);
-            *_out << "\n"; return;
-        }
+        // The read-only window has no writable iteration to offer: its `iterMut()` is declared `when [T: nonconst]`,
+        // which the refusal below names.
         MethodInfo* iterMi = findMethod(cc, "iterMut", nullptr);
         if (iterMi && !iterMi->params.empty()) iterMi = nullptr;
         if (!iterMi) {   // ...and one its gate took away says so (`View<const T>`'s, `when [T: nonconst]`; KR-532)
@@ -30184,7 +30161,7 @@ bool CEmitter::writesPlainOnly(SharedExpression target)
     return isPlainCType(t);
 }
 
-// A view type over elements that own nothing (`View<int32>`, `ConstView<Point>`): an element written in place through it,
+// A view type over elements that own nothing (`View<int32>`, `View<const Point>`): an element written in place through it,
 // or beside it, frees and moves no storage. A program's own `type view`, whose elements its signature does not give, is
 // not one.
 bool CEmitter::viewOfPlain(const std::string& vt)
@@ -31799,7 +31776,7 @@ std::string CEmitter::isolateStackArg(SharedExpression stack, int line, const st
 // Decision 17: a view handed to a scope child. It names storage, not a place, so it is given the place of that storage
 // (childViewPlace): a `borrow` alias's host, a view parameter's own name, a `splitAt` half's receiver plus the split
 // step. Two halves of one split are then disjoint and everything else that reaches the buffer is not, by placesConflict,
-// and the child is held to the scope's rules as a `ref` child is (childHold): a `View` writes, a `ConstView` reads and
+// and the child is held to the scope's rules as a `ref` child is (childHold): a `View` writes, a `View<const T>` reads and
 // shares. A view made by `slice` or any other call names no storage the compiler tells apart, so it is refused; any
 // range of a view is two `splitAt`s away (ROADMAP_DETAIL `s6-pools`, rule 4).
 bool CEmitter::childView(IsolateNode* iso, ArgumentNode* argNode, const ParamSig& p, const std::string& fname)
@@ -31829,7 +31806,7 @@ bool CEmitter::childView(IsolateNode* iso, ArgumentNode* argNode, const ParamSig
     }
     const bool reads = !carriesMutView(p.className);
     for (auto& place : places)   // a payload of a call over several places holds each of them (KR-459)
-        if (!childHold(iso, place, reads, nullptr, reads ? "as a `ConstView`" : "as a `View`")) return false;
+        if (!childHold(iso, place, reads, nullptr, reads ? "as a `View<const T>`" : "as a `View`")) return false;
     if (!iso->fiber) _threadLends.push_back({ nullptr, name, reads, name });
     return true;
 }
@@ -31926,7 +31903,7 @@ bool CEmitter::childHold(IsolateNode* iso, const std::vector<std::string>& place
     if (loopAt >= 0) {
         if (!reads) {
             unsupported((kw + " in a loop borrows `" + placeText(place) + "` " + how + ", so every fiber the loop "
-                         "starts would hold that one place at once — " + (view ? "hand it a `ConstView`, or split the "
+                         "starts would hold that one place at once — " + (view ? "hand it a `View<const T>`, or split the "
                          "view with `splitAt` and start one child per half" : "borrow it `const ref` (an `Atomic<T>` "
                          "too: its operations are `const fn`s), or move a value in")).c_str(), iso);
             return false;
@@ -31937,7 +31914,7 @@ bool CEmitter::childHold(IsolateNode* iso, const std::vector<std::string>& place
             forEachPlaceUse(SharedStatement(SharedStatement(), loop), [&](const std::vector<std::string>& w, int ln) {
                 if (!wroteAt && conflictsCanon(place, w)) wroteAt = ln; }, /*writesOnly=*/true);
         if (wroteAt) {
-            unsupported((kw + " in a loop borrows `" + placeText(place) + "` " + (view ? "as a `ConstView`" : "`const ref`")
+            unsupported((kw + " in a loop borrows `" + placeText(place) + "` " + (view ? "as a `View<const T>`" : "`const ref`")
                          + ", and the loop writes it at "
                          "line " + std::to_string(wroteAt) + " — a later pass would write it while the fibers "
                          "already started read it. Write it before the loop, or after the `scope`").c_str(), iso);
@@ -35405,22 +35382,13 @@ std::string CEmitter::byteViewVerdict(const std::string& cls, bool writable)
     return "";
 }
 
-// The key a bound names: `BytesViewable<ConstView<uint8>>`, or `Blittable<ConstView<uint8>, View<uint8>>` — the
+// The key a bound names: `BytesViewable<View<const uint8>>`, or `Blittable<View<const uint8>, View<uint8>>` — the
 // template plus each argument's mangle, as registerGenericContractInst spells an instance. "" without the views.
 std::string CEmitter::byteViewInstName(bool writable)
 {
-    const std::string constTmpl = constViewTemplateKey(), viewTmpl = viewTemplateKey();
-    if (constTmpl.empty() || viewTmpl.empty()) return "";
-    auto u8 = synthId("uint8", IDENTIFIER_UINT8_VAL);
-    auto viewOf = [&](const std::string& tmpl) {
-        auto n = viewQualifiedNode(tmpl);
-        n->genericArg = u8;
-        n->genericArgs = std::make_shared<IdentifierList>();
-        n->genericArgs->push_back(u8);
-        return n;
-    };
-    if (!writable) return instanceOf(preludeKey("BytesViewable"), { viewOf(constTmpl) });
-    return instanceOf(preludeKey("Blittable"), { viewOf(constTmpl), viewOf(viewTmpl) });
+    if (viewTemplateKey().empty()) return "";
+    if (!writable) return instanceOf(preludeKey("BytesViewable"), { byteViewNode(true, false) });
+    return instanceOf(preludeKey("Blittable"), { byteViewNode(true, false), byteViewNode(false, false) });
 }
 
 // What a bound on a generic TYPE sees, which is judged while collections are collected — before the members exist
@@ -35480,30 +35448,18 @@ void CEmitter::registerByteViews(const std::string& cls)
 // gives `string` its `bytes()`. The bodies are C (emitBytesDefinition): the view literal IS the mint.
 void CEmitter::registerByteViewMembers(const std::string& cls)
 {
-    const std::string constTmpl = constViewTemplateKey(), viewTmpl = viewTemplateKey();
     ClassInfo* ci = &_classes[cls];
     const bool blit = ci->genBlittable;
     ci->byteViewsDone = true;
-    if (constTmpl.empty() || viewTmpl.empty()) {
+    if (viewTemplateKey().empty()) {
         ScopedStr _cu(_collectingUnitPath, ci->declFile);
         unsupported(("`@generate(" + std::string(blit ? "Blittable" : "BytesViewable") + ")` gives `"
-                     + demangleForDisplay(cls) + "` a `bytes()` returning a `ConstView<uint8>`, and this program has "
-                     "no `std::collections::ConstView` — add `import { std::collections::ConstView };`").c_str(),
+                     + demangleForDisplay(cls) + "` a `bytes()` returning a `View<const uint8>`, and this program has "
+                     "no `std::collections::View` — add `import { std::collections::View };`").c_str(),
                     ci->declLine());
         return;
     }
-    auto u8 = synthId("uint8", IDENTIFIER_UINT8_VAL);
-    auto viewOf = [&](const std::string& tmpl) {
-        auto args = std::make_shared<IdentifierList>();
-        args->push_back(u8);
-        registerGenericTypeInst(tmpl, args);
-        auto n = viewQualifiedNode(tmpl);   // QUALIFIED, so inference matches a `ConstView<T>` parameter
-        n->genericArg = u8;
-        n->genericArgs = std::make_shared<IdentifierList>();
-        n->genericArgs->push_back(u8);
-        return n;
-    };
-    SharedIdentifier rd = viewOf(constTmpl), wr = blit ? viewOf(viewTmpl) : nullptr;
+    SharedIdentifier rd = byteViewNode(true, true), wr = blit ? byteViewNode(false, true) : nullptr;
     ClassInfo& c = _classes[cls];   // re-look-up: the instantiations above may have grown `_classes`
     auto member = [&](const char* name, SharedIdentifier ret, bool isConst) {
         MethodInfo mi; mi.cName = cls + "__" + name;
@@ -35531,21 +35487,32 @@ void CEmitter::registerByteViewMembers(const std::string& cls)
     closeUnderRefinement(c.interfaces);
 }
 
-// `ConstView<uint8>` or `View<uint8>` as a QUALIFIED node, so inference matches a `ConstView<T>` parameter by name,
+// `View<const uint8>` or `View<uint8>` as a QUALIFIED node, so inference matches a `View<const T>` parameter by name,
 // optionally registering the instance first.
-SharedIdentifier CEmitter::byteViewNode(const std::string& tmpl, bool registerInst)
+// `std::collections::View<X>`, or the read-only window `View<const X>`, spelled as a QUALIFIED reference, not as the
+// pre-mangled key. Both resolve to the same C type, but only this one carries the bare name `View` in `value`, and
+// generic-argument INFERENCE matches a `View<T>` parameter by that name: with the mangled spelling,
+// `sortUnstable(items: v)` could not infer `T` from a view an InlineArray minted, while the identical call over a
+// FixedArray's view inferred it fine. Qualifying also makes the reference independent of the calling file's imports.
+// `registerInst` registers the instance first, as a mint's return must be.
+SharedIdentifier CEmitter::stdViewOf(SharedIdentifier elem, bool readOnly, bool registerInst)
 {
-    auto u8 = synthId("uint8", IDENTIFIER_UINT8_VAL);
+    const std::string tmpl = viewTemplateKey();
+    SharedIdentifier arg = readOnly ? constArgOf(elem) : elem;
     if (registerInst) {
         auto args = std::make_shared<IdentifierList>();
-        args->push_back(u8);
+        args->push_back(arg);
         registerGenericTypeInst(tmpl, args);
     }
     auto n = viewQualifiedNode(tmpl);
-    n->genericArg = u8;
+    n->genericArg = arg;
     n->genericArgs = std::make_shared<IdentifierList>();
-    n->genericArgs->push_back(u8);
+    n->genericArgs->push_back(arg);
     return n;
+}
+SharedIdentifier CEmitter::byteViewNode(bool readOnly, bool registerInst)
+{
+    return stdViewOf(synthId("uint8", IDENTIFIER_UINT8_VAL), readOnly, registerInst);
 }
 
 bool CEmitter::byteViewElemOK(SharedIdentifier elem, bool writable)
@@ -35559,19 +35526,20 @@ bool CEmitter::byteViewElemOK(SharedIdentifier elem, bool writable)
 // `bytes()` (and over plain NUMBERS `bytesMut()`) on a window whose elements are plain bytes (KR-127): a run of
 // them is `len * sizeof(T)` bytes of the same buffer, so a list of numbers — or of `@generate(BytesViewable)`
 // values — reaches anything that takes bytes without a copy: `borrow list.view() as v { conn.write(bytes:
-// v.bytes())?; }`. A view of a view, so it lives where the window does. `ConstView` has no writable half.
+// v.bytes())?; }`. A view of a view, so it lives where the window does. A `View<const T>` has no writable half.
 void CEmitter::registerViewByteViews(const std::string& inst)
 {
     auto gi = _genericTypeInsts.find(inst);
     auto ci = _classes.find(inst);
     if (gi == _genericTypeInsts.end() || ci == _classes.end() || ci->second.byteViewsDone) return;
-    const std::string constTmpl = constViewTemplateKey(), viewTmpl = viewTemplateKey();
-    const bool isView = gi->second.templateKey == viewTmpl;
-    if (!isView && gi->second.templateKey != constTmpl) return;
+    if (viewTemplateKey().empty() || gi->second.templateKey != viewTemplateKey()) return;
     ci->second.byteViewsDone = true;
-    if (gi->second.typeArgs.empty() || !byteViewElemOK(gi->second.typeArgs[0], false)) return;
-    const bool writable = isView && byteViewElemOK(gi->second.typeArgs[0], true);
-    SharedIdentifier rd = byteViewNode(constTmpl, true), wr = writable ? byteViewNode(viewTmpl, true) : nullptr;
+    if (gi->second.typeArgs.empty() || !gi->second.typeArgs[0]) return;
+    const bool readOnly = isConstTypeArg(gi->second.typeArgs[0]);
+    SharedIdentifier elem = readOnly ? gi->second.typeArgs[0]->genericArg : gi->second.typeArgs[0];
+    if (!byteViewElemOK(elem, false)) return;
+    const bool writable = !readOnly && byteViewElemOK(elem, true);
+    SharedIdentifier rd = byteViewNode(true, true), wr = writable ? byteViewNode(false, true) : nullptr;
     ClassInfo& c = _classes[inst];   // re-look-up: the instantiations above may have grown `_classes`
     auto member = [&](const char* name, SharedIdentifier ret, bool isConst) {
         if (c.methods.count(name)) return;
@@ -35607,11 +35575,10 @@ void CEmitter::emitBytesDefinition(ClassInfo& ci, const std::string& name)
     auto mi = ci.methods.find(name);
     if (mi == ci.methods.end()) return;
     const std::string vt = cType(mi->second.returnType);
-    const bool mut = name == "bytesMut";
     const std::string T = ci.name, disp = demangleForDisplay(ci.name);
     *_out << (_emitStaticClass ? "static inline " : "") << vt << " " << T << "__" << name << "(" << T << "* self)\n{\n";
     if (ci.isBorrow && !ci.isVariant) {   // a window's bytes: the same buffer, `len` elements of `sizeof(T)` each
-        indent(1); *_out << "return (" << vt << "){ .k_data = (" << (mut ? "uint8_t*" : "const uint8_t*") << ")self->k_data,"
+        indent(1); *_out << "return (" << vt << "){ .k_data = (uint8_t*)self->k_data,"
                          << " .k_len = self->k_len * (ptrdiff_t)sizeof(*self->k_data) };\n";
         *_out << "}\n\n";
         return;
@@ -35626,7 +35593,7 @@ void CEmitter::emitBytesDefinition(ClassInfo& ci, const std::string& name)
     }
     indent(1); *_out << "_Static_assert(sizeof(" << T << ") == " << end
                      << ", \"kama: `" << cEscapeStringBody(disp) << "` has padding at its end\");\n";
-    indent(1); *_out << "return (" << vt << "){ .k_data = (" << (mut ? "uint8_t*" : "const uint8_t*") << ")self,"
+    indent(1); *_out << "return (" << vt << "){ .k_data = (uint8_t*)self,"
                      << " .k_len = (ptrdiff_t)sizeof(" << T << ") };\n";
     *_out << "}\n\n";
 }
@@ -38584,8 +38551,15 @@ bool CEmitter::whenConditionsHold(const std::string& tmpl,
                                   const std::vector<std::string>& params,
                                   const std::vector<SharedIdentifier>& concrete)
 {
-    std::map<std::string, SharedIdentifier> bind;
-    for (size_t i = 0; i < params.size() && i < concrete.size(); ++i) bind[params[i]] = concrete[i];
+    // `seen` is `bind` with each `const` argument as what it qualifies: every bound but `nonconst` is met by a `const`
+    // argument as by that (KR-532). `const` says what is written through the type, which each member's body is checked
+    // for as the read-only form's (R5), so `View<const int32>` is `Formattable` as `View<int32>` is. Through 0.9.1449 it
+    // asked the bound of `const int32` itself, which nothing names, and `${v}` over a `View<const int32>` was refused.
+    std::map<std::string, SharedIdentifier> bind, seen;
+    for (size_t i = 0; i < params.size() && i < concrete.size(); ++i) {
+        bind[params[i]] = concrete[i];
+        seen[params[i]] = isConstTypeArg(concrete[i]) ? concrete[i]->genericArg : concrete[i];
+    }
     for (size_t c = 0; c < whenParams.size() && c < whenBounds.size(); ++c) {
         // Serde gate: a `when [T: Serializable]` / `[T: Deserializable]` conditional (a collection's `serialize`/
         // `deserialize`/`serKey`/… and its `Serializable`/`Deserializable` interface) is treated as UNSATISFIED when
@@ -38604,12 +38578,13 @@ bool CEmitter::whenConditionsHold(const std::string& tmpl,
                 // `when [T: nonconst]` — the third (KR-532): the arg is not `const`, so what a handle points at may be
                 // written through it. A handle's own `Sendable` clause can make an immutable argument read-only too
                 // (KR-544, readOnlyByClause): a `Shared` crosses isolates on the promise that nothing replaces it.
+                const SharedIdentifier& arg = seen[params[i]];
                 held = whenBounds[c] == "nonconst" ? !isConstTypeArg(concrete[i]) && !readOnlyByClause(tmpl, i, params, concrete)
-                     : whenBounds[c] == "value" ? isPlainType(concrete[i])
+                     : whenBounds[c] == "value" ? isPlainType(arg)
                      : (whenBounds[c] == "default")
-                     ? isDefaultFillable(cType(concrete[i]))
-                     : satisfiesBound(primKey(concrete[i]),
-                                      c < whenBoundNodes.size() ? exactBoundName(whenBounds[c], whenBoundNodes[c], bind)
+                     ? isDefaultFillable(cType(arg))
+                     : satisfiesBound(primKey(arg),
+                                      c < whenBoundNodes.size() ? exactBoundName(whenBounds[c], whenBoundNodes[c], seen)
                                                                 : whenBounds[c]);
                 break;
             }
@@ -39757,7 +39732,7 @@ std::string CEmitter::hostFilePrefix(const std::string& unitPath)
 //   - a `type extern value` keeps its C name, and the header includes what its declaring file `extern`s;
 //   - a kama type of a module takes the same qualification as a symbol (`geo::Vec2` -> `geo_Vec2`), and is
 //     OPAQUE — kama stays free to change it — unless it is a layout kama promises: a `type expose value`
-//     (its marker IS the promise), `View`/`ConstView`, or an intrinsic `InlineArray`/`Simd`, each written out
+//     (its marker IS the promise), `View`, or an intrinsic `InlineArray`/`Simd`, each written out
 //     from its real fields. The crossing rule already keeps any other type from crossing by value, so opaque
 //     only ever meets a pointer. An intrinsic has no module, so it is prefixed `kama_`;
 //   - a payload-less enum and a `fnptr` are re-declared in host terms.
@@ -39782,8 +39757,9 @@ struct CEmitter::HostHeader {
 
 std::string CEmitter::hostTypeName(HostHeader& h, const std::string& internal_, const std::string& declFile)
 {
-    // A host writes an instance as it did before KR-319 (`ConstView_int32`, `kama_InlineArray_int32_4`): the declared C
-    // surface keeps its spelling, and the clash check below refuses the join a `_` makes ambiguous.
+    // A host writes an instance as it did before KR-319 (`kama_InlineArray_int32_4`), and a read-only form with `const_`
+    // where kama's mark is (`View_const_int32`): the declared C surface keeps its spelling, and the clash check below
+    // refuses the join a `_` makes ambiguous.
     std::function<std::string(const std::string&)> flat = [&](const std::string& n) {
         std::string tmpl, rest; std::vector<std::string> args;
         if (!splitInstance(n, tmpl, args, rest)) return n;
@@ -39932,8 +39908,7 @@ std::string CEmitter::hostBaseType(HostHeader& h, const std::string& base)
             return name;
         }
     }
-    const bool isView = gi != _genericTypeInsts.end()
-        && (gi->second.templateKey == "std__collections__View" || gi->second.templateKey == "std__collections__ConstView");
+    const bool isView = gi != _genericTypeInsts.end() && gi->second.templateKey == "std__collections__View";
     if (isView) {
         // A layout kama promises: written from the struct's own fields, each re-spelled for the host.
         std::string body;
@@ -42157,10 +42132,8 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
         // whole-`this` value arg, e.g. `this.dot(r: this)` in `length()`.)
         s += "*(" + val + ")";
     } else {
-        // plain value copy (primitive / value / collection borrow); `give` on a value is just that
-        // copy — and a `View<X>` meeting a `ConstView<X>` parameter narrows here.
-        const std::string v = narrowViewValue(p.className, argExpr, val, srcLine);
-        s += p.cArgCast.empty() ? v : "((" + p.cArgCast + ")(" + v + "))";   // a read-only form's parameter (R5)
+        // plain value copy (primitive / value / collection borrow); `give` on a value is just that copy
+        s += p.cArgCast.empty() ? val : "((" + p.cArgCast + ")(" + val + "))";   // a read-only form's parameter (R5)
     }
     return s;
 }
@@ -44482,10 +44455,10 @@ bool CEmitter::isDisjointEnum(const std::string& cls) const
 }
 
 // Whether a view type may write what it covers: a `View`, a `type view` of a program's own unless it holds nothing but
-// readers, or an enum one of whose payloads does. A `ConstView`, a `type view` whose fields are each a reader or a plain
-// scalar, which reaches no storage, and an enum of nothing but readers (`ConstViewHalves`), read. Through 0.9.1318 every
-// program's own `type view` counted as a writer, and `twoArgs(a: RO.over(v: d.view()), b: d.view())`, `RO` holding one
-// `ConstView`, was refused as two views of `d`, one written (KR-694).
+// readers, or an enum one of whose payloads does. A `View<const T>`, a `type view` whose fields are each a reader or a
+// plain scalar, which reaches no storage, and an enum of nothing but readers (`ViewHalves<const T>`), read. Through
+// 0.9.1318 every program's own `type view` counted as a writer, and `twoArgs(a: RO.over(v: d.view()), b: d.view())`, `RO`
+// holding one read-only window, was refused as two views of `d`, one written (KR-694).
 bool CEmitter::carriesMutView(const std::string& ct)
 {
     if (isMutViewCType(ct)) return true;
@@ -44501,7 +44474,7 @@ bool CEmitter::carriesMutView(const std::string& ct)
                 if (fc == ct) return true;
                 auto fi = _classes.find(fc);
                 if (fi != _classes.end() && (fi->second.isBorrow || isViewCType(fc))) { if (carriesMutView(fc)) return true; }
-                // A read-only raw pointer reads, as the `ConstView` it is the field of does: so a marked view's read-only
+                // A read-only raw pointer reads, as the `View<const T>` it is the field of does: so a marked view's read-only
                 // form (`Win<const X>`, whose `UnsafePtr<T>` is `UnsafePtr<const X>` there) and a reader written over
                 // `UnsafePtr<const T>` read. Through 0.9.1448 either was a writer, and handed to a call beside a window
                 // it was made from, refused as a write of what the window views.
@@ -45105,7 +45078,7 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
     // or a unary one's operand, and at its other operands, any of which the view-return rule lets it view. Only an
     // operator a type declares yields a view. Through 0.9.1285 it rooted nowhere, so `g(v: -w, w: ref w)` handed `g` a
     // view of the buffer `g` grew (ASan heap-use-after-free) where `g(v: w.peek(), w: ref w)` was refused, and
-    // `ConstView<int32> v = -w; w.grow();` read it too.
+    // `View<const int32> v = -w; w.grow();` read it too.
     if ((dynamic_cast<BinaryExpressionNode*>(n) || dynamic_cast<SimpleUnaryExpressionNode*>(n)) && isViewCType(exprClass(e))) {
         auto operand = [&](const SharedExpression& o) {
             if (!o) return;
@@ -46482,7 +46455,7 @@ bool CEmitter::mutViewWritesOwners(const std::string& ct, int depth)
 // old one's pointer. Through 0.9.1323 the argument was judged a read of what it covers, so `zap(p: v)` beside such a
 // window read the row `zap` freed (ASan heap-use-after-free), and `zapE(p: p)` under `case A(d: v)` on `match (p[0])`
 // read 4096 as a pointer (SEGV): an arbitrary read from safe code (KR-710). So the argument is judged as `ref v[…]`
-// would be. A `ConstView` writes nothing, and replacing an element that owns nothing frees nothing.
+// would be. A `View<const T>` writes nothing, and replacing an element that owns nothing frees nothing.
 void CEmitter::judgeViewArgWrites(SharedExpression arg, const std::string& paramCType, const std::string& callee,
                                   const std::string& param, int line)
 {
@@ -46549,6 +46522,11 @@ std::string CEmitter::borrowArgRoot(SharedExpression e) const
                 if (ma->expression) return rootBinding(ma->expression);
         return "";                                                       // unknown call -> conservatively reject
     }
+    // `cast<UnsafePtr<T>>(this.data)` points where `this.data` does: a `const fn` of a marked view says so to build its
+    // own type over the pointer `const` made read-only (`View.slice`, as `Shared.downgrade()` does), and a cast from an
+    // integer roots at that integer's local, still rejected.
+    if (auto* c = dynamic_cast<CastNode*>(e.get()))
+        if (isRawPtrName(c->type)) return borrowArgRoot(c->unaryExpression);
     return rootBinding(e);                                               // this.data -> "this"; local -> its name
 }
 
@@ -49235,62 +49213,24 @@ std::string CEmitter::rawPtrText(const std::string& ct)
     return "UnsafePtr<" + std::string(ro ? "const " : "") + (isMutRawCType(p) || isConstRawCType(p) ? rawPtrText(p) : shownCType(p)) + ">";
 }
 
-// ---- `ConstView<T>` — the read-only window ----------------------------------------------------------
-// The same seam one level up: `View<T>` is to `ConstView<T>` what `UnsafePtr<T>` is to `UnsafePtr<const T>`.
-// Both stdlib windows are `type view`s (`isBorrow`), so isViewCType cannot tell them apart; the TEMPLATE
-// can, identified structurally (viewTemplateKeyFor), never by a hardcoded path. A read-only window is either
-// `ConstView<X>` or `View<const X>`, the same window spelled as `View`'s read-only form until `ConstView` folds into
-// it (KR-532's step 3): through 0.9.1448 `View<const X>` was a writable view to every judge below, so handed to a call
-// beside a window over one of its owning elements it was refused as a write of that element.
-bool CEmitter::isConstViewTemplateCType(const std::string& ct)
-{
-    auto gi = _genericTypeInsts.find(ct);
-    return gi != _genericTypeInsts.end() && !constViewTemplateKey().empty()
-        && gi->second.templateKey == constViewTemplateKey();
-}
-bool CEmitter::isViewTemplateCType(const std::string& ct)
-{
-    auto gi = _genericTypeInsts.find(ct);
-    return gi != _genericTypeInsts.end() && !viewTemplateKey().empty()
-        && gi->second.templateKey == viewTemplateKey();
-}
+// ---- `View<const T>` — the read-only window ----------------------------------------------------------
+// The same seam one level up: `View<T>` is to `View<const T>` what `UnsafePtr<T>` is to `UnsafePtr<const T>`. Both
+// windows are instances of std's one `type view` (`isBorrow`), identified structurally (viewTemplateKeyFor), never by a
+// hardcoded path; the `const` argument tells them apart. Through 0.9.1448 a read-only window was a template of its own,
+// `ConstView<T>`, and `View<const X>` was a writable view to every judge below, so handed to a call beside a window over
+// one of its owning elements it was refused as a write of that element.
 static bool constFirstArg(const std::vector<SharedIdentifier>& a) { return a.size() == 1 && isConstTypeArg(a[0]); }
 bool CEmitter::isConstViewCType(const std::string& ct)
 {
-    return isConstViewTemplateCType(ct) || (isViewTemplateCType(ct) && constFirstArg(_genericTypeInsts[ct].typeArgs));
+    auto gi = _genericTypeInsts.find(ct);
+    return gi != _genericTypeInsts.end() && !viewTemplateKey().empty() && gi->second.templateKey == viewTemplateKey()
+        && constFirstArg(gi->second.typeArgs);
 }
 bool CEmitter::isMutViewCType(const std::string& ct)
 {
-    return isViewTemplateCType(ct) && !constFirstArg(_genericTypeInsts[ct].typeArgs);
-}
-// `dst` is `ConstView<X>` and `src` is `View<X>` — the one implicit conversion between the two — or `View<const X>`, the
-// same window spelled as `View`'s read-only form until `ConstView` folds into it (KR-532's step 3).
-bool CEmitter::constViewOf(const std::string& dstCType, const std::string& srcCType)
-{
-    if (dstCType == srcCType || !isConstViewTemplateCType(dstCType) || !isViewTemplateCType(srcCType)) return false;
-    const auto& d = _genericTypeInsts[dstCType].typeArgs;
-    const auto& s = _genericTypeInsts[srcCType].typeArgs;
-    if (d.size() != 1 || s.size() != 1 || !d[0] || !s[0]) return false;
-    return mangleElem(d[0]) == mangleElem(isConstTypeArg(s[0]) ? s[0]->genericArg : s[0]);
-}
-// Spell the narrowing at a sink: `View_X__narrow(<emitted>)` — the stdlib's own by-value thunk (view.kama),
-// which is why an rvalue source (`f(bytes: v.slice(…))`) is evaluated exactly once and no lvalue is needed.
-// Anything else — a source already a `ConstView`, an unrelated value — passes through untouched. Asked at
-// every sink a value lands in: an argument, a local's initializer, an assignment, a `return`/`match` arm —
-// the list rejectConstPtrWiden rides. The reverse direction is rejectClassIdentityMismatch's.
-std::string CEmitter::narrowViewValue(const std::string& dstCType, SharedExpression src,
-                                      const std::string& emitted, int line)
-{
-    if (dstCType.empty() || !src) return emitted;
-    const std::string sc = exprClass(src);
-    if (sc.empty() || !constViewOf(dstCType, sc)) return emitted;
-    MethodInfo* mi = findMethod(&_classes[sc], "narrow", nullptr);
-    if (!mi) {   // a `View` without its thunk is not the shipped view.kama — say so rather than emit a bad C cast
-        unsupported(("`" + demangleForDisplay(sc) + "` has no `narrow` — the stdlib `View<T>` supplies the "
-                     "by-value narrowing this conversion is spelled with").c_str(), line);
-        return emitted;
-    }
-    return mi->cName + "(" + emitted + ")";
+    auto gi = _genericTypeInsts.find(ct);
+    return gi != _genericTypeInsts.end() && !viewTemplateKey().empty() && gi->second.templateKey == viewTemplateKey()
+        && !constFirstArg(gi->second.typeArgs);
 }
 
 // --- Never-null definite assignment for `Owned`/`Shared` fields (Stage 1) ------------------------------
@@ -49898,8 +49838,8 @@ bool CEmitter::typeReachesRawPtr(SharedIdentifier t, const std::set<std::string>
 }
 
 // Does this type NAME a view — a `type view`, or an enum that holds one, through any number of enum layers? Answered
-// from the type node, so it holds before an instance exists: `ref Optional<ConstView<uint8>>` is a view by reference
-// whether or not `Optional<ConstView<uint8>>` has been built yet (KR-225 decision 4).
+// from the type node, so it holds before an instance exists: `ref Optional<View<const uint8>>` is a view by reference
+// whether or not `Optional<View<const uint8>>` has been built yet (KR-225 decision 4).
 bool CEmitter::typeNodeIsView(SharedIdentifier t, std::set<std::string>& seen) const
 {
     if (!t || !t->value) return false;
@@ -49927,7 +49867,7 @@ bool CEmitter::typeNodeIsView(SharedIdentifier t, std::set<std::string>& seen) c
 // KR-225 decision 4: an enum with a view payload is a view — `Optional<V>`, `Result<V, E>`, a user `type enum` with a
 // view case. Marked as a fixpoint over every variant class, since an enum may hold one that holds a view; run once the
 // classes are collected and again once the instances asked for are built. An instance built later is marked as it is
-// registered (registerGenericTypeInst). Only `isBorrow` is set: a destructible one (`Result<ConstView, Owned<Error>>`)
+// registered (registerGenericTypeInst). Only `isBorrow` is set: a destructible one (`Result<View<const T>, Owned<Error>>`)
 // keeps its kind, so it is still moved and still drops its `Err` exactly once.
 // The container whose buffer a `@disjoint` view payload views (KR-705): the receiver of the mint that made it
 // (`s2.rows[0]` in `s2.rows[0].viewMut()`, a slice of that view adding nothing), or a window's host, with every place
@@ -49977,7 +49917,7 @@ bool CEmitter::viewOwnerOf(SharedExpression arg, ViewOwner& out, int depth)
 
 // KR-459 decision 3: `@disjoint` says the `View` payloads of each case never overlap, checked pairwise when a case is built.
 // An enum no case of which holds two `View`s has nothing to check and nothing to split, so the attribute claims nothing
-// and is refused, `ConstViewHalves` included: two readers share whatever they cover.
+// and is refused, `ViewHalves<const T>` included: two readers share whatever they cover.
 void CEmitter::checkDisjointEnums()
 {
     for (auto& d : _disjointEnumDecls) {
@@ -49992,7 +49932,8 @@ void CEmitter::checkDisjointEnums()
             for (auto& v : ci->variants) {
                 int views = 0;
                 for (auto& f : v.payload)
-                    if (f.type && f.type->value && resolveUserName(*f.type->value, f.type->qualifier) == viewTemplateKey()) ++views;
+                    if (f.type && f.type->value && !isConstTypeArg(f.type->genericArg)   // a `View<const T>` reads
+                        && resolveUserName(*f.type->value, f.type->qualifier) == viewTemplateKey()) ++views;
                 if (views >= 2) claims = true;
             }
         _nsCtx = saved;
@@ -50000,8 +49941,8 @@ void CEmitter::checkDisjointEnums()
         _collectingUnitPath = d.second.second.unitPath;   // the refusal names the file that wrote the attribute
         if (!claims)
             unsupported(("`@disjoint` on `" + demangleForDisplay(d.first) + "` claims nothing: no case of it holds two "
-                         "`View`s, and the attribute says those of one case never overlap. Two `ConstView`s share what they "
-                         "read, so they need no claim").c_str(), const_cast<ASTNode*>(d.second.first));
+                         "writable `View`s, and the attribute says those of one case never overlap. Two `View<const T>`s "
+                         "share what they read, so they need no claim").c_str(), const_cast<ASTNode*>(d.second.first));
         _collectingUnitPath = savedUnit;
     }
 }
@@ -52639,7 +52580,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
     if (rv.empty() && !dupCls.empty()) rv = copyCall(dupCls, emitPlace(v));
     if (rv.empty()) {
         offerCtorInto(v, "&(" + dst + ")", dstCType);
-        rv = narrowViewValue(dstCType, v, emitExpression(v), line);   // `return v;` into a `ConstView<T>`
+        rv = emitExpression(v);
         built = takeCtorInto();
     }
     if (ctorThisAsValue(v, dstCType)) rv = "(*" + rv + ")";   // `return give this;` — the early-return form
@@ -54657,7 +54598,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
         // (KR-487): a value is handed on whole, and its views to two children. Through 0.9.1301 `Two(top: d.viewMut(),
         // bottom: d.view())` on an enum that is not `@disjoint` built, and a write through one replaced a payload the
         // other's binding read (SEGV at an address the program chose). Two `View`s of a `@disjoint` enum are checked
-        // apart when the case is built instead, and only they: a `ConstView` beside them is no part of the split.
+        // apart when the case is built instead, and only they: a `View<const T>` beside them is no part of the split.
         // Two `@disjoint` parts that only the run time can tell apart (KR-705): the case tests that the container `inner`
         // views is not inside an element of `outer`, from the places captured right after `inner` is made.
         struct OwnerTest { size_t outer, inner; std::vector<SharedExpression> places; std::string on, in; };
@@ -72855,9 +72796,9 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
     buildVtables();
     _layoutsReady = true;   // every class has its fields, base and vptr: a layout fold may answer (foldLayout)
     resolveFriends();   // after all classes/functions are registered
-    // ...and the byte views (KR-127), for the same reason: `Holder<T: BytesViewable<ConstView<uint8>>>` is judged
+    // ...and the byte views (KR-127), for the same reason: `Holder<T: BytesViewable<View<const uint8>>>` is judged
     // during collectCollections, while `bytes()` — a derived type's, and `string`'s own — is registered only by
-    // registerIntrinsicViews, once `ConstView` is known. Unverified here; a type the sweep refuses has them erased.
+    // registerIntrinsicViews, once `View<const T>` is known. Unverified here; a type the sweep refuses has them erased.
     {
         _byteViewPhase = 1;
         const std::string bv = byteViewInstName(false);
@@ -72948,7 +72889,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
     // at registerGenericTypeInst, where the payload type is substituted concrete.)
     for (auto& kv : _classes) {
         ClassInfo& ci = kv.second;
-        // An enum is a view by what ONE of its cases holds; the others may own (`Result<ConstView, Owned<Error>>`,
+        // An enum is a view by what ONE of its cases holds; the others may own (`Result<View<const T>, Owned<Error>>`,
         // kama's own error convention), and the enum drops them as any enum does.
         if (ci.isBorrow && ci.destructible && !ci.isVariant) {
             ScopedStr _cu(_collectingUnitPath, ci.declFile);   // whole-program pass: see diagFile()
@@ -73273,6 +73214,13 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                                          "environment are a module of their own, apart from console output, so a "
                                          "module's `importsOnly` can admit one without the other: import { core::env::"
                                          + n + " }").c_str(), imp);
+                        // KR-532's step 3: the read-only window folded into `View`, as `UnsafeConstPtr` did into `UnsafePtr`
+                        // (kama.y says that one where it is written; this one is std's name, and a program may have its own).
+                        else if (shown == "std::collections" && (n == "ConstView" || n == "ConstViewHalves"))
+                            unsupported(("`" + n + "<T>` is now spelled `" + (n == "ConstView" ? "View" : "ViewHalves")
+                                         + "<const T>` — `const` is a type argument for what a view points at: import { "
+                                         "std::collections::" + (n == "ConstView" ? "View" : "ViewHalves") + " }, and "
+                                         "`tools/respell-const.sh` rewrites a project").c_str(), imp);
                         else if (!gate.empty() && bare && hosted)
                             unsupported(("`" + n + "` needs an operating system, and a bare-metal build has none: `" + shown
                                          + "` declares it in a file gated `file " + gate + ";`").c_str(), imp);

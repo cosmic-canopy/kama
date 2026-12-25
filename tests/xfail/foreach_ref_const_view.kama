@@ -1,7 +1,7 @@
-// A `ref` binding is a writable place, and a `ConstView<T>` has none to offer: it implements `Iterable<T>`
+// A `ref` binding is a writable place, and a `View<const T>` has none to offer: it implements `Iterable<T>`
 // (by value) and never `IterableMut<T>`. Refused by name — "must implements IterableMut" would be true and
 // point away from the remedy, which is `viewMut()` where the view was made.
-import { std::collections::View, std::collections::ConstView };
+import { std::collections::View };
 
 fn uint8 main() {
     InlineArray<int32>#(3) a = [1, 2, 3];

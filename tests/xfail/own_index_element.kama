@@ -4,9 +4,9 @@
 // beside a write of `this.items` each read what the write freed (ASan heap-use-after-free, a panic for the binding).
 // Every step past such an element is in the receiver whole too: `this[0][1]`, `this[0].inner`, `o[0][1]` of another
 // instance, and `ref this[0][1]` handed beside `ref this.items`.
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
-fn int32 sum(ConstView<int32> v, int32 k) { int32 s = k; foreach (int32 x in v) { s = s + x; } return s; }
+fn int32 sum(View<const int32> v, int32 k) { int32 s = k; foreach (int32 x in v) { s = s + x; } return s; }
 fn int32 wipe(ref DynamicArray<Optional<DynamicArray<int32>>> d) { d[0] = Optional::None; return 0; }
 
 type resource G {

@@ -4,7 +4,7 @@
 // that takes a little at a time and stalls. `begin` refuses what cannot be written, a body must be exactly the size declared, `finish`
 // over a stalled sink brings the writer back whole and writes one end however many times it is asked. Returns 42.
 import { std::archive::tar::TarReader, std::archive::tar::TarWriter, std::archive::tar::TarHeader, std::archive::tar::TarKind,
-         std::archive::tar::TarOwner, std::archive::tar::TarEndMarker, std::collections::DynamicArray, std::collections::ConstView,
+         std::archive::tar::TarOwner, std::archive::tar::TarEndMarker, std::collections::DynamicArray, std::collections::View,
          std::collections::FixedArray, std::io::Writer, std::io::SliceReader, std::io::IoError, std::io::IoErrorKind, std::time::Timestamp };
 
 // `every` > 0: all but every `every`-th call answers `WouldBlock`, and the rest take at most 777 bytes.
@@ -17,7 +17,7 @@ type resource Sink implements Writer {
         this.every = every;
         this.calls = 0;
     }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         this.calls = this.calls + 1;
         if (this.every > 0 && this.calls % this.every != 0) { return Result::Err(error: IoError.make(kind: IoErrorKind::WouldBlock)); }
         isize n = this.every > 0 && bytes.length() > 777 ? 777 : bytes.length();

@@ -74,7 +74,7 @@ fn int32 orderBits(MemoryOrder o) {
 }
 
 extern "kama_atomic.h";
-extern fn void   kama_atomic_load     (UnsafeConstPtr cell, UnsafePtr dst, usize width, int32 mo);
+extern fn void   kama_atomic_load     (UnsafePtr<const void> cell, UnsafePtr dst, usize width, int32 mo);
 extern fn void   kama_atomic_store    (UnsafePtr cell, UnsafePtr val, usize width, int32 mo);
 extern fn void   kama_atomic_swap     (UnsafePtr cell, UnsafePtr val, UnsafePtr dst, usize width, int32 mo);
 extern fn int32  kama_atomic_cas      (UnsafePtr cell, UnsafePtr expected, UnsafePtr desired, usize width, int32 smo, int32 fmo);
@@ -82,8 +82,8 @@ extern fn void   kama_atomic_fetch_add(UnsafePtr cell, UnsafePtr delta, UnsafePt
 extern fn void   kama_atomic_fetch_sub(UnsafePtr cell, UnsafePtr delta, UnsafePtr dst, usize width, int32 mo);
 
 extern "kama_wait.h";
-extern fn void   kama_atomic_wait      (UnsafeConstPtr cell, UnsafePtr old, UnsafePtr seen, usize width);
-extern fn int32  kama_atomic_wait_until(UnsafeConstPtr cell, UnsafePtr old, UnsafePtr seen, usize width, uint64 deadline);
+extern fn void   kama_atomic_wait      (UnsafePtr<const void> cell, UnsafePtr old, UnsafePtr seen, usize width);
+extern fn int32  kama_atomic_wait_until(UnsafePtr<const void> cell, UnsafePtr old, UnsafePtr seen, usize width, uint64 deadline);
 extern fn void   kama_atomic_notify    (UnsafePtr cell, int32 all);   // wakes the cell's waiters: a write (KR-734)
 
 // Why `waitUntil` has no value: its deadline passed while the cell still held the value it waited on. Non-exhaustive,

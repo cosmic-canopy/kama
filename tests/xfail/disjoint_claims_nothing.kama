@@ -1,5 +1,5 @@
-// KR-459: `@disjoint` on an enum no case of which holds two `View`s claims nothing — two `ConstView`s share what they
-// read — and is refused. Must fail.
-import { std::collections::ConstView, std::collections::View };
-@disjoint type enum Reads { Two(ConstView<int32> x, ConstView<int32> y), One(View<int32> z); }
+// KR-459: `@disjoint` on an enum no case of which holds two writable `View`s claims nothing — two `View<const T>`s share
+// what they read — and is refused. Must fail.
+import { std::collections::View };
+@disjoint type enum Reads { Two(View<const int32> x, View<const int32> y), One(View<int32> z); }
 fn uint8 main() { return 0; }

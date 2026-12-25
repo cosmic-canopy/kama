@@ -1,0 +1,6 @@
+// KR-532's step 3: the read-only window folded into `View`, so `View<const T>` is `View<const T>` and `ViewHalves<const T>`
+// is `ViewHalves<const T>`. An import of either old name is refused where it is written, naming the new spelling, as
+// `UnsafePtr<const void>` is (unsafeconstptr_renamed). A program's own type may still be called `ConstView`
+// (view_name_own_type). Must fail.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ViewHalves };
+fn uint8 main() { return 0; }

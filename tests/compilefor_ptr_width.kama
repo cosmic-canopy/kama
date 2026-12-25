@@ -3,7 +3,7 @@
 // one member of each family, so each set of arms below is complete and no rest arm is `!PTR64`: a 64-bit native build
 // takes PTR64, the wasm leg PTR32. Before these, "64-bit" was spelled `!ARCH_WASM32`, which a declared armv7 target fell
 // into. Exit code 42 iff the gate and the layout agree.
-import { std::collections::ConstView };
+import { std::collections::View };
 
 @compileFor(PTR64) comptime usize WIDTH = 8;
 @compileFor(PTR32) comptime usize WIDTH = 4;

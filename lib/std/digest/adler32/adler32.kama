@@ -1,4 +1,4 @@
-import { std::collections::ConstView };
+import { std::collections::View };
 export { Adler32, adler32 };
 
 // Adler-32 (RFC 1950 §8.2), the checksum that ends every zlib stream: two sums modulo 65521, the largest prime below
@@ -23,7 +23,7 @@ type value Adler32 {
 
     public ctor make() { this.a = 1ui32; this.b = 0ui32; }
 
-    public fn void update(ConstView<uint8> bytes) {
+    public fn void update(View<const uint8> bytes) {
         uint32 sa = this.a;
         uint32 sb = this.b;
         isize n = bytes.length();
@@ -41,7 +41,7 @@ type value Adler32 {
     public const fn uint32 finish() { return (this.b << 16ui32) | this.a; }
 }
 
-fn uint32 adler32(ConstView<uint8> bytes) {
+fn uint32 adler32(View<const uint8> bytes) {
     Adler32 s = Adler32.make();
     s.update(bytes: bytes);
     return s.finish();

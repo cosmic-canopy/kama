@@ -4,7 +4,7 @@ import { std::collections::DynamicArray, std::collections::FixedArray, std::coll
          std::collections::Deque, std::collections::Set, std::collections::OrderedSet, std::collections::SortedSet,
          std::collections::Map, std::collections::OrderedMap, std::collections::SortedMap,
          std::collections::PriorityQueue, std::collections::PopOrder, std::collections::SlotMap, std::collections::BitSet,
-         std::collections::View, std::collections::ConstView };
+         std::collections::View };
 
 fn int32 check(const ref string got, const ref string want, int32 bit) { return got == want ? 0 : bit; }
 

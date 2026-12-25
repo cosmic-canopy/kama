@@ -8,7 +8,7 @@ import {
     std::io::Writer, std::io::writeAll,
     std::collections::DynamicArray,
     std::collections::FixedArray,
-    std::collections::View, std::collections::ConstView,
+    std::collections::View,
     std::time::Timestamp,
     std::path::parent, std::path::fileName,
     std::path::join,
@@ -541,7 +541,7 @@ type resource File implements Reader, Writer, Sendable {
     // `< length`). The free `writeAll(Writer, View)` loops over this to send every byte. On a fiber, a full pipe parks
     // only this fiber, as `read` does.
     @parks
-    public unsafe fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public unsafe fn Result<isize, IoError> write(View<const uint8> bytes) {
         if (bytes.length() == 0) { return Result::Ok(value: 0); }
         isize n = kama_file_write(fd: this.fd, io: addr(of: this.io), mode: addr(of: this.mode), buf: bytes.dataPtr(),
                                   n: cast<usize>(bytes.length()));
@@ -582,7 +582,7 @@ type resource File implements Reader, Writer, Sendable {
     // possible, as for `write`. ⚠️ On a file opened `Append`, Linux puts every write at the end, this one included —
     // positioned writes want `ReadWrite`.
     @parks
-    public unsafe fn Result<isize, IoError> writeAt(ConstView<uint8> bytes, uint64 offset) {
+    public unsafe fn Result<isize, IoError> writeAt(View<const uint8> bytes, uint64 offset) {
         if (bytes.length() == 0) { return Result::Ok(value: 0); }
         while (true) {
             isize n = kama_pwrite(fd: this.fd, buf: bytes.dataPtr(), n: cast<usize>(bytes.length()), off: offset);

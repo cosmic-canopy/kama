@@ -23,7 +23,6 @@ import { core::env::envOr, core::println,
     std::io::IoError,
     std::collections::FixedArray,
     std::collections::View,
-    std::collections::ConstView,
     std::concurrent::Fiber,
     std::time::Instant,
     std::time::monotonicNow,
@@ -41,7 +40,7 @@ fn int64 parseInt(const ref string s) {
 unsafe fn int64 setting(string name, string dflt) { return parseInt(s: envOr(name: give name, dflt: give dflt)); }
 
 // As tokio's `write_all` and `read_exact`, directly on the type, so a contract call is not what is measured.
-unsafe fn void sendAll(ref MemoryStream s, ConstView<uint8> bytes) {
+unsafe fn void sendAll(ref MemoryStream s, View<const uint8> bytes) {
     isize off = 0;
     while (off < bytes.length()) {
         match (s.write(bytes: bytes.slice(from: off, count: bytes.length() - off))) {

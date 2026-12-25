@@ -6,7 +6,7 @@
 // field handed over as the object it holds (a receiver, a `ref`, `const ref` or contract argument), which replacing the
 // box frees; a call through a `fnptr` whose `ref` marker is left out; a `string` a read-only intrinsic borrows; and a
 // store in a `match` arm of a later argument.
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 type contract Getter for value, resource { const fn int32 get(); }
 type enum K { A, B }
 type value V implements Getter { int32 x; public ctor make(int32 x) { this.x = x; } public fn void add(int32 by) { this.x += by; } public const fn int32 get() { return this.x; } }
@@ -15,7 +15,7 @@ fn int32 growVs(ref DynamicArray<V> a) { for (int32 i = 0; i < 64; i++) { a.add(
 fn int32 wrap(int32 x) { return x; }
 fn void put(ref int32 p, int32 v) { p += v; }
 fn int32 readc(const ref int32 p, int32 v) { return p + v; }
-fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 sumv(View<const int32> v, int32 k) { return v[0] + k; }
 type resource H { DynamicArray<int32> items;
   public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
   public fn ref int32 at(isize i) { return this.items[i]; }

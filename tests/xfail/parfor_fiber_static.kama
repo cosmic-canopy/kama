@@ -1,7 +1,7 @@
 // A `parallel_for` over a module `static`, beside a fiber of the same isolate that uses it: the loop waits for its chunks,
 // and the fiber runs then. Or whose body reads it through an alias a call made. Through 0.9.1352 each of these built, and ThreadSanitizer reported the race. The positions are
 // pinned in DIAGNOSTIC_LINES. tests/parfor_fiber_static_ok.kama holds what stays legal. Must fail.
-import { std::concurrent::Fiber, std::collections::View, std::collections::ConstView };
+import { std::concurrent::Fiber, std::collections::View };
 static InlineArray<int32>#(4) four = [1, 2, 3, 4];
 static int32 seen = 0;
 fn void writer() { four[0] = 7; }

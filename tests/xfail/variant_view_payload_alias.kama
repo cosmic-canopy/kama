@@ -1,7 +1,7 @@
 // A value's view payloads are handed on together, so two that may share a buffer, one of them written, are refused
 // where the case is built, as two such views in one call's arguments are. Through 0.9.1301 each of these built: a write
 // through one view replaced a payload the other's binding read (SEGV at an address the program chose). On a `@disjoint`
-// enum only its `View`s are checked apart when the case is built, so a `ConstView` beside them is refused the same way,
+// enum only its `View`s are checked apart when the case is built, so a `View<const T>` beside them is refused the same way,
 // and so are two `View`s one of which views storage an element of the other's holds, whose bytes are apart: through
 // 0.9.1313 `inRow` built, and a write through `rows` freed the buffer `first` views (ASan heap-use-after-free), as did
 // the same pair from a window and its element (`inWindow`, `nestedWindows`), from a view of a view's element
@@ -13,10 +13,10 @@
 // of it (`twoSplits`), a bare field beside an element of `this.<field>` (`bareField`), a `borrow` alias of a window's
 // element (`borrowPlace`), and an element a program's `operator[]` hands back lent `ref` to a call that hands back a view
 // (`Pair.refArgIndex`).
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 type enum Two { Halves(View<int32> top, View<int32> bottom); }
-type enum RW { Both(View<int32> w, ConstView<int32> r); }
-@disjoint type enum Parts { Three(ConstView<int32> all, View<int32> top, View<int32> bottom); }
+type enum RW { Both(View<int32> w, View<const int32> r); }
+@disjoint type enum Parts { Three(View<const int32> all, View<int32> top, View<int32> bottom); }
 @disjoint type enum Grid { Two(View<DynamicArray<int32>> rows, View<int32> first); }
 fn int32 useTwo(Two t) { return match (t) { case Halves(top: a, bottom: b): a[0] + b[0]; }; }
 fn int32 useRW(RW t) { return match (t) { case Both(w: a, r: b): a[0] + b[0]; }; }

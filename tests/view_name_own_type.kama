@@ -3,7 +3,7 @@
 // program reaching `DynamicArray`) `fn int32 read(const ref View v)` was refused — "a view is already a borrow, so it
 // cannot be passed by `ref`/`out`" — over this file's own `type value View`. std's views, here under another name, are
 // still views: `tests/xfail/view_ref_param` holds the refusal of one by `ref`.
-import { std::collections::DynamicArray, std::collections::ConstView as Span };
+import { std::collections::DynamicArray, std::collections::View as Span };
 
 type value View {
     public int32 x = 0;
@@ -19,7 +19,7 @@ fn void bump(ref View v) { v.x += 1; }
 fn int32 readC(const ref ConstView c) { return c.y; }
 fn int32 readO(const ref Optional<View> o) { return match (o) { case Some(value: v): v.x; case None: 0; }; }
 fn View made() { return View.of(x: 5); }
-fn int32 total(Span<int32> s) { int32 t = 0; foreach (int32 v in s) { t += v; } return t; }
+fn int32 total(Span<const int32> s) { int32 t = 0; foreach (int32 v in s) { t += v; } return t; }
 
 fn uint8 main() {
     DynamicArray<int32> xs = DynamicArray.empty();
@@ -28,7 +28,7 @@ fn uint8 main() {
     xs.add(item: 30);
     int32 t = 0;
     borrow xs.view() as all {
-        Span<int32> tail = all.slice(from: 1, count: 2);
+        Span<const int32> tail = all.slice(from: 1, count: 2);
         t = total(s: tail);
     }
     View v = View.default();

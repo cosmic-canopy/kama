@@ -5,7 +5,7 @@
 // stream, which is python3's zlib's bytes; `flush`, whose marker stays inside the stream; and `finish` on a stalled sink,
 // which brings the writer back whole, writes one trailer however many times it is called, and refuses more input. Returns 42.
 import { std::compress::zlib::ZlibWriter, std::compress::zlib::ZlibReader, std::compress::deflate::DeflateWriter,
-         std::compress::deflate::DeflateLevel, std::collections::DynamicArray, std::collections::ConstView,
+         std::compress::deflate::DeflateLevel, std::collections::DynamicArray, std::collections::View,
          std::collections::FixedArray, std::io::Writer, std::io::BufReader, std::io::SliceReader, std::io::IoError,
          std::io::IoErrorKind, std::digest::adler32::adler32, std::num::loadU32, std::num::ByteOrder };
 
@@ -19,7 +19,7 @@ type resource Sink implements Writer {
         this.every = every;
         this.calls = 0;
     }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         this.calls = this.calls + 1;
         if (this.every > 0 && this.calls % this.every != 0) { return Result::Err(error: IoError.make(kind: IoErrorKind::WouldBlock)); }
         isize n = this.every > 0 && bytes.length() > 777 ? 777 : bytes.length();
@@ -65,7 +65,7 @@ fn DynamicArray<uint8> encode(const ref DynamicArray<uint8> bytes, int32 level, 
     return finished(w: give w);
 }
 
-fn void wrote(ref ZlibWriter<Sink> w, ConstView<uint8> bytes, isize a, isize b) {
+fn void wrote(ref ZlibWriter<Sink> w, View<const uint8> bytes, isize a, isize b) {
     isize at = 0;
     bool first = true;
     while (at < bytes.length()) {

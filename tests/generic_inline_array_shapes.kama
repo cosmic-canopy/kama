@@ -4,11 +4,11 @@
 //   method", since a template's bodies stay out of the whole-program scan and its check as written came after the pass that
 //   gives an array those accessors;
 // - in a generic function, `InlineArray<T>#(4)` with a literal size gave C a typedef over a type named `T`, called or not;
-// - called, its `view()` wants a `ConstView<T>` that nothing registered soon enough to resolve `View.swap`'s own generic call.
+// - called, its `view()` wants a `View<const T>` that nothing registered soon enough to resolve `View.swap`'s own generic call.
 // Returns 42.
-import { std::collections::ConstView, std::collections::View, std::num::storeU32, std::num::loadU32, std::num::ByteOrder };
+import { std::collections::View, std::num::storeU32, std::num::loadU32, std::num::ByteOrder };
 
-fn isize countBytes(ConstView<uint8> b) { return b.length(); }
+fn isize countBytes(View<const uint8> b) { return b.length(); }
 
 // Nobody instantiates these.
 type resource Unused<W> {
@@ -50,7 +50,7 @@ fn isize unusedLength<W>(W w) {
     return t.length();
 }
 
-fn isize lengthOf<W>(ConstView<W> v) { return v.length(); }
+fn isize lengthOf<W>(View<const W> v) { return v.length(); }
 
 // Called. No other `float32` window exists, so these are the first to need one.
 fn isize calledView<W>(W w) {

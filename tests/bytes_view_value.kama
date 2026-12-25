@@ -1,8 +1,8 @@
-// A plain `value` seen as its own bytes (KR-127). `@generate(BytesViewable)` gives it `bytes()`, a `ConstView<uint8>`
+// A plain `value` seen as its own bytes (KR-127). `@generate(BytesViewable)` gives it `bytes()`, a `View<const uint8>`
 // over its storage, once the compiler has proved every byte belongs to a field; `@generate(Blittable)` refines it with
 // `bytesMut()`, for a value whose every field is a number, so data can be received into it in place. A generic
 // instance gets the strongest level its own fields allow. Exit code 42 iff every byte is the expected one.
-import { std::collections::ConstView, std::collections::View };
+import { std::collections::View };
 
 type enum Phase : uint8 { Lobby, Play }
 
@@ -22,18 +22,18 @@ type value Snapshot {
 type value Pair<T> { public T a; public T b; public ctor make(T a, T b) { this.a = a; this.b = b; } }
 
 // Through a bound, the way a generic sender or hasher takes "anything that is its bytes".
-fn uint32 sum<T: BytesViewable<ConstView<uint8>>>(const ref T v) {
+fn uint32 sum<T: BytesViewable<View<const uint8>>>(const ref T v) {
     uint32 s = 0;
     borrow v.bytes() as b { for (isize i = 0; i < b.length(); i++) { s = s + cast<uint32>(b[i]); } };
     return s;
 }
-fn bool same(ConstView<uint8> b, InlineArray<uint8>#(12) want, isize n) {
+fn bool same(View<const uint8> b, InlineArray<uint8>#(12) want, isize n) {
     if (b.length() != n) { return false; }
     for (isize i = 0; i < n; i++) { if (b[i] != want[i]) { return false; } }
     return true;
 }
 // A bound on a generic TYPE is judged early, before any `bytes()` is registered; `string` failed it until 0.9.575.
-type resource Holder<T: BytesViewable<ConstView<uint8>>> { T v; public ctor make(T v) { this.v = give v; } public fn uint32 total() { return sum(v: this.v); } }
+type resource Holder<T: BytesViewable<View<const uint8>>> { T v; public ctor make(T v) { this.v = give v; } public fn uint32 total() { return sum(v: this.v); } }
 
 fn uint8 main() {
     int32 ok = 0;

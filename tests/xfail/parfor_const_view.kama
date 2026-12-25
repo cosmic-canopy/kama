@@ -1,7 +1,7 @@
 // `parallel_for` binds each element `ref` — every worker writes its slice — so its operand must be the
-// writable window. A `ConstView<T>` handed to it is refused by name, not by the missing `iterMut()` the
+// writable window. A `View<const T>` handed to it is refused by name, not by the missing `iterMut()` the
 // lowering would otherwise trip over.
-import { std::collections::View, std::collections::ConstView, std::concurrent::Isolate };
+import { std::collections::View, std::concurrent::Isolate };
 
 fn uint8 main() {
     InlineArray<int32>#(4) a = [1, 2, 3, 4];

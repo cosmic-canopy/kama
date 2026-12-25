@@ -1,6 +1,6 @@
 // A reduction three ways, interleaved, min of rounds: a plain serial loop; parallel_for binding an element, which can only add
 // each one to an Atomic; and binding a chunk (KR-3 decision 16), which sums its chunk in a local and adds that once.
-import { std::collections::DynamicArray, std::collections::ConstView, std::concurrent::cpuCount, std::concurrent::Atomic, std::time::monotonicNow, std::time::Instant, core::println };
+import { std::collections::DynamicArray, std::collections::View, std::concurrent::cpuCount, std::concurrent::Atomic, std::time::monotonicNow, std::time::Instant, core::println };
 fn uint8 main() {
     DynamicArray<int32> xs = DynamicArray.empty();
     int32 i = 0;
@@ -18,7 +18,7 @@ fn uint8 main() {
         parallel_for (ref int32 e in xs, chunks: cpuCount()) { t.fetchAdd(delta: cast<int64>(e)); }
         Instant c = monotonicNow();
         Atomic<int64> u = Atomic.make(value: 0i64);
-        parallel_for (ConstView<int32> part in xs, chunks: cpuCount()) {
+        parallel_for (View<const int32> part in xs, chunks: cpuCount()) {
             int64 own = 0;
             foreach (const ref int32 e in part) { own = own + cast<int64>(e); }
             u.fetchAdd(delta: own);

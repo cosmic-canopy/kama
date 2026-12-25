@@ -2,7 +2,7 @@
 // `borrow`, a window over a view, a `foreach (ref …)`. One over the static by name was refused at the `spawn` already;
 // through 0.9.1352 each of these built, and ThreadSanitizer reported the race. The positions are pinned in
 // DIAGNOSTIC_LINES. tests/scope_static_lend_place_ok.kama holds what stays legal. Must fail.
-import { std::concurrent::Isolate, std::collections::View, std::collections::ConstView };
+import { std::concurrent::Isolate, std::collections::View };
 type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
 static Two t = Two.make();
 static InlineArray<int32>#(4) four = [1, 2, 3, 4];

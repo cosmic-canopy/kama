@@ -4,7 +4,7 @@
 // later write `BrokenPipe`; `shutdown(Read)` makes the far end's writes `BrokenPipe`; and protocol code written over
 // `ReliableStream` runs on an end unchanged. Each case is its own bit. Returns 0.
 import { std::net::MemoryStreamPair, std::net::MemoryStream, std::net::ReliableStream, std::net::Shutdown,
-         std::io::IoError, std::io::writeAll, std::collections::FixedArray, std::collections::ConstView,
+         std::io::IoError, std::io::writeAll, std::collections::FixedArray, std::collections::View,
          std::encoding::utf8::decode, std::encoding::utf8::Utf8Error };
 
 fn isize got(Result<isize, IoError> r) {   // the count, or -1 WouldBlock, -2 BrokenPipe, -3 anything else
@@ -13,7 +13,7 @@ fn isize got(Result<isize, IoError> r) {   // the count, or -1 WouldBlock, -2 Br
         case Err(error: e): match (e.kind()) { case WouldBlock: -1; case BrokenPipe: -2; case _: -3; };
     };
 }
-fn string text(ConstView<uint8> b) { Result<string, Utf8Error> t = decode(bytes: b); return match (give t) { case Ok(value: s): { := give s; } case Err(error: e): { := "?"; } }; }
+fn string text(View<const uint8> b) { Result<string, Utf8Error> t = decode(bytes: b); return match (give t) { case Ok(value: s): { := give s; } case Err(error: e): { := "?"; } }; }
 
 // Protocol code over the contract, as a package writes it: send a greeting, read the reply.
 unsafe fn string exchange<S: ReliableStream>(ref S s, const ref string greeting) {

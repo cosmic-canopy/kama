@@ -3,13 +3,13 @@
 // binds it, a write that may move a row of `a` is refused, an element written in place too. Through 0.9.1321 each part
 // stood at `a` exactly, and each of these freed the row the part then read (ASan heap-use-after-free). A split of
 // `a.viewMut()` itself still lets an element written in place through, and a part its own (alias_write_in_place_ok).
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
 fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
-fn int32 useV(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 useV(View<const int32> v, int32 k) { return v[0] + k; }
 fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
 fn int32 grow(ref DynamicArray<int32> x) { for (int32 i = 0; i < 200; i++) { x.add(item: i); } return 2; }
-fn ConstView<int32> crow0(ConstView<DynamicArray<int32>> rows) { return rows[0].view(); }
+fn View<const int32> crow0(View<const DynamicArray<int32>> rows) { return rows[0].view(); }
 fn View<int32> row0m(View<DynamicArray<int32>> rows) { return rows[0].viewMut(); }
 
 fn int32 argument(ref DynamicArray<DynamicArray<int32>> a) {

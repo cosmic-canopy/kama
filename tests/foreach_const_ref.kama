@@ -7,7 +7,7 @@
 // The by-value loop over a read-only collection keeps building beside it. Returns 42.
 import {
     std::collections::DynamicArray, std::collections::FixedArray, std::collections::Deque, std::collections::Map,
-    std::collections::SlotMap, std::collections::SortedMap, std::collections::View, std::collections::ConstView,
+    std::collections::SlotMap, std::collections::SortedMap, std::collections::View,
     std::memory::Owned, std::concurrent::Atomic,
 };
 

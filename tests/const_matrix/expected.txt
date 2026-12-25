@@ -23,24 +23,6 @@ match.int.refarg accepted right: a `match` binding of a value is a copy of its o
 match.pt.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.fieldwrite accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.mutcall accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
-# KR-545: a std member copies a handle out of a window lent as a `ConstView`, read-only by its type and not read through
-#   a `const` place, which point b types (a by-value `foreach` over it, `addAll`, `copyFrom`; step 3)
-view.sh.srcforeach accepted KR-545
-view.sh.srcaddall accepted KR-545
-view.sh.srccopyfrom accepted KR-545
-view.wk.srcforeach accepted KR-545
-view.wk.srcaddall accepted KR-545
-view.opt.srcforeach accepted KR-545
-view.opt.srcaddall accepted KR-545
-view-narrowed.sh.srcforeach accepted KR-545
-view.shs.srcforeach accepted KR-545 a list of lists, as above
-view-narrowed.shs.srcforeach accepted KR-545 a list of lists, as above
-view-narrowed.sh.srcaddall accepted KR-545
-view-narrowed.sh.srccopyfrom accepted KR-545
-view-narrowed.wk.srcforeach accepted KR-545
-view-narrowed.wk.srcaddall accepted KR-545
-view-narrowed.opt.srcforeach accepted KR-545
-view-narrowed.opt.srcaddall accepted KR-545
 
 # ==== reads refused
 # right as it is
@@ -54,9 +36,6 @@ pointh.copy.list refused right: option (a) as ruled (`y1`): a copy of a list of 
 genbody.newlist.read refused right: point h as ruled (Javari's `romaybe`): the body borrows each element `const ref` and copies it on into the `T` list it hands back, which a caller holding the bag writable may not have back writable; taken by value (`genbody.newlist.byvalue.read`), it is accepted
 form.param.declared refused right: point b as amended (2026-12-16) and F: under a `const` path a form is one type with the plain type it is the form of, so a `const ref Bag<Shared<const Leaf>>` may hold a bag built over writable handles (`form.param.formref`), and what goes in takes the writable form; held `ref`, the bag built over read-only handles takes one
 genbody.visitor.borrowed refused right: decision 7's second part, through a type parameter the two forms are never one type: through a `const ref` bag `each` is its read-only form's, whose `Visitor<T>` is a `Visitor<Shared<const Leaf>>`, and a contract over writable handles is another contract; spelled over read-only handles the visitor is accepted (`ref_handle_visitor_const`)
-# KR-532: step 3 until its rename (commit 5): the narrowing to `ConstView` takes `View<X>` to `ConstView<X>` alone, so a
-#   writable view of handles does not reach a `ConstView` of read-only ones; R2's narrowing takes it to either form
-stdview.sh.narrowdeep refused KR-532 the narrowing to `ConstView` takes `View<X>` to `ConstView<X>` alone until `ConstView` folds into `View<const T>`, whose R2 narrowing takes a writable view to either form
 
 # ==== no control
 # R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the

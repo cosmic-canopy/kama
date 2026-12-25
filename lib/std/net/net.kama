@@ -3,7 +3,7 @@ file @compileFor(HOSTED);
 import {
     std::io::IoError, std::io::IoErrorKind,
     std::io::lastError,
-    std::collections::View, std::collections::ConstView,
+    std::collections::View,
     ReliableStream,
     Shutdown,
     SocketAddr,
@@ -287,7 +287,7 @@ type resource TcpStream implements ReliableStream, Sendable {   // a `Reader` an
     // `Writer` primitive: single-syscall send — may write fewer than all bytes (or Err(WouldBlock) when the
     // socket buffer is full). EINTR-retried. Callers wanting every byte sent use the free `std::io::writeAll`.
     @parks
-    public unsafe fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public unsafe fn Result<isize, IoError> write(View<const uint8> bytes) {
         if (bytes.length() == 0) { return Result::Ok(value: 0); }
         isize n = kama_net_write(fd: this.fd, io: addr(of: this.io), mode: addr(of: this.mode), by: this.writeBy, buf: bytes.dataPtr(), n: cast<usize>(bytes.length()));
         if (n < 0) { return Result::Err(error: lastError()); }
@@ -484,7 +484,7 @@ type resource TcpWriter implements Writer {
     friend TcpStream::reunite[cell];
 
     @parks
-    public unsafe fn Result<isize, IoError> write(ConstView<uint8> bytes) { return this.cell[0].write(bytes: bytes); }
+    public unsafe fn Result<isize, IoError> write(View<const uint8> bytes) { return this.cell[0].write(bytes: bytes); }
     public unsafe fn Result<Unit, IoError> flush() { return this.cell[0].flush(); }
     @parks
     public unsafe fn Result<uint64, IoError> sendFile(const ref File file, uint64 offset, uint64 count) {

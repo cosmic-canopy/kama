@@ -1,4 +1,4 @@
-import { std::collections::ConstView, std::collections::DynamicArray };
+import { std::collections::View, std::collections::DynamicArray };
 export { decode, decodeLossy, validate, adopt, adoptUnchecked, Utf8Error, Utf8BytesError };
 
 // UTF-8 — bytes to text, CHECKED. The one direction that needs code: a `string` IS UTF-8 bytes, so the
@@ -46,7 +46,7 @@ type enum Utf8Error implements Error {
 // Is this run of bytes well-formed UTF-8? Total, allocates nothing, and is what `decode` asks first.
 // A caller that only needs the verdict (a content sniffer, a validator at a boundary) should use this
 // rather than decoding and dropping the result.
-unsafe fn bool validate(ConstView<uint8> bytes) {
+unsafe fn bool validate(View<const uint8> bytes) {
     if (bytes.isEmpty()) { return true; }                    // vacuously; and `dataPtr` on empty is not read
     return kama_utf8_bad_offset(src: bytes.dataPtr(), start: 0, len: bytes.length()) < 0;
 }
@@ -60,7 +60,7 @@ unsafe fn bool validate(ConstView<uint8> bytes) {
 // `std::fs::readFile` do, and like them it is refused at the USE by the no-heap walk — which is the
 // stdlib's convention for an allocating function something else builds on. `validate` allocates nothing
 // and is available everywhere.
-unsafe fn Result<string, Utf8Error> decode(ConstView<uint8> bytes) {
+unsafe fn Result<string, Utf8Error> decode(View<const uint8> bytes) {
     if (bytes.isEmpty()) { return Result::Ok(value: ""); }   // empty in, empty out — nothing to copy
     isize bad = kama_utf8_bad_offset(src: bytes.dataPtr(), start: 0, len: bytes.length());
     if (bad >= 0) { return Result::Err(error: Utf8Error::Invalid(at: bad)); }
@@ -121,7 +121,7 @@ unsafe fn string adoptUnchecked(DynamicArray<uint8> bytes) {
 // (an encoded surrogate, which no well-formed sequence starts that way) is three, and `F0 9F 98` (a four-byte
 // sequence missing its last byte) is one. `kama_utf8_bad_offset` says only where bad bytes start, not how many
 // belong to one subpart, so the walk is here, over the same bounds it checks.
-unsafe fn string decodeLossy(ConstView<uint8> bytes) {
+unsafe fn string decodeLossy(View<const uint8> bytes) {
     if (bytes.isEmpty()) { return ""; }
     isize n = bytes.length();
     if (kama_utf8_bad_offset(src: bytes.dataPtr(), start: 0, len: n) < 0) {

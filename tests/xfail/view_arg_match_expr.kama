@@ -1,9 +1,9 @@
 // A value-producing `match` yields one of its arms, so as a view argument it roots wherever any arm's view does.
 // Through 0.9.720 it rooted nowhere, `g` grew `a` through its `ref` parameter, and read the freed buffer
 // (ASan: heap-use-after-free).
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 
-fn int32 g(ConstView<int32> v, ref DynamicArray<int32> d) { d.add(item: 9); d.add(item: 9); return v[0]; }
+fn int32 g(View<const int32> v, ref DynamicArray<int32> d) { d.add(item: 9); d.add(item: 9); return v[0]; }
 
 fn uint8 main() {
     DynamicArray<int32> a = DynamicArray.withCapacity(capacity: 1);

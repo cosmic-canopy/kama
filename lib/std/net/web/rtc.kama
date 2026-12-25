@@ -2,7 +2,7 @@ file @compileFor(HOSTED);
 // WebRTC data channels through the host's transport: hosted targets only (KR-341).
 import {
     std::io::IoError, std::io::IoErrorKind,
-    std::collections::View, std::collections::ConstView, std::collections::DynamicArray, std::collections::FixedArray,
+    std::collections::View, std::collections::DynamicArray, std::collections::FixedArray,
     std::net::DatagramSocket, std::net::SocketAddr, std::net::IpAddr, std::net::RecvFrom,
     std::encoding::utf8::decode, std::encoding::utf8::Utf8Error,
 };
@@ -148,7 +148,7 @@ type resource RtcConnection implements DatagramSocket<SocketAddr> {
 
     // Send one message to the peer. `WouldBlock` while the channel is not open yet (connecting, or transiently
     // disconnected); `ConnectionReset` once it has closed.
-    public unsafe fn Result<usize, IoError> send(ConstView<uint8> bytes) {
+    public unsafe fn Result<usize, IoError> send(View<const uint8> bytes) {
         if (bytes.length() == 0) { return Result::Ok(value: cast<usize>(0)); }
         int32 r = kama_rtc_send(h: this.handle, buf: bytes.dataPtr(), n: cast<usize>(bytes.length()));
         if (r == 0) { return Result::Ok(value: cast<usize>(bytes.length())); }
@@ -169,7 +169,7 @@ type resource RtcConnection implements DatagramSocket<SocketAddr> {
 
     // DatagramSocket conformance: one peer, so sendTo ignores `to` and recvFrom reports a nil sender (0.0.0.0:0) —
     // a DataChannel message carries no per-packet address.
-    public fn Result<usize, IoError> sendTo(ConstView<uint8> bytes, const ref SocketAddr to) { return this.send(bytes: bytes); }
+    public fn Result<usize, IoError> sendTo(View<const uint8> bytes, const ref SocketAddr to) { return this.send(bytes: bytes); }
     public fn Result<RecvFrom<SocketAddr>, IoError> recvFrom(View<uint8> into) {
         if (into.length() == 0) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }   // as every implementer
         Result<usize, IoError> r = this.recv(into: into);

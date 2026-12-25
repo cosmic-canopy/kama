@@ -1,4 +1,4 @@
-import { std::collections::View, std::collections::ConstView, std::io::Reader, std::io::Writer, std::io::BufReader,
+import { std::collections::View, std::io::Reader, std::io::Writer, std::io::BufReader,
          std::io::IoError, std::io::IoErrorKind, std::io::Unfinished, std::compress::deflate::DeflateReader,
          std::compress::deflate::DeflateWriter, std::compress::deflate::DeflateLevel, std::digest::adler32::Adler32,
          std::digest::adler32::adler32,
@@ -42,7 +42,7 @@ type resource ZlibReader<R: Reader> implements Reader {
 
     // A stream that may name `dictionary` as its preset dictionary. One that names another, by its Adler-32, is
     // `InvalidData`, and one that names none reads as if no dictionary were given, as zlib, Go, Python and Node read it.
-    public ctor withDictionary(BufReader<R> source, uint64 limit, ConstView<uint8> dictionary) {
+    public ctor withDictionary(BufReader<R> source, uint64 limit, View<const uint8> dictionary) {
         this.body = DeflateReader.withDictionary(source: give source, limit: limit, dictionary: dictionary);
         this.sum = Adler32.make();
         this.stage = Stage::Header;
@@ -182,7 +182,7 @@ type resource ZlibWriter<W: Writer> implements Writer {
     // A stream that names `dictionary` as its preset dictionary, by its Adler-32, and whose matches may reach into it: see
     // `DeflateWriter.withDictionary`. An empty one is none, and no FDICT is written, as zlib writes it. The header waits in
     // the body's buffer, so nothing here can fail and the first `drain` sends it.
-    public ctor withDictionary(W sink, DeflateLevel level, ConstView<uint8> dictionary) {
+    public ctor withDictionary(W sink, DeflateLevel level, View<const uint8> dictionary) {
         this.body = DeflateWriter.withDictionary(sink: give sink, level: level, dictionary: dictionary);
         this.sum = Adler32.make();
         bool named = dictionary.length() > 0;
@@ -196,7 +196,7 @@ type resource ZlibWriter<W: Writer> implements Writer {
     }
 
     // Takes up to `bytes.length()` bytes, and the checksum covers exactly the count it answers.
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         Result<isize, IoError> r = this.body.write(bytes: bytes);
         return match (r) {
             case Err(error: e): Result::Err(error: e);

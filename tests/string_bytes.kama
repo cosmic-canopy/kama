@@ -1,6 +1,6 @@
-// `s.bytes()` — a `ConstView<uint8>` over the string's own UTF-8 bytes, borrowed, no copy (KR-82).
+// `s.bytes()` — a `View<const uint8>` over the string's own UTF-8 bytes, borrowed, no copy (KR-82).
 //
-// Before it, a `string` could not produce a `ConstView<uint8>` at all, and that is what the byte-taking
+// Before it, a `string` could not produce a `View<const uint8>` at all, and that is what the byte-taking
 // half of the stdlib takes: `base64::encode`, `hex::encode`, `sha1`/`sha256`, `File.write`. So six
 // fixtures in this directory each open-coded the same `bytesOf` loop — allocate a `DynamicArray`, push one
 // byte at a time, hash a literal — and this commit deletes every one of them. The loop was not just
@@ -8,16 +8,16 @@
 //
 // The string keeps owning the bytes. The view is a second-class borrow (`type view`), so the escape rules
 // apply unchanged: it may be an argument, and a LOCAL needs the `borrow … as` window that
-// `BytesViewable<ConstView<uint8>>` grants. There is no writable twin — `string` is immutable.
+// `BytesViewable<View<const uint8>>` grants. There is no writable twin — `string` is immutable.
 //
 // Exit 0, or the number of the first check that failed.
-import { std::collections::ConstView, std::collections::DynamicArray,
+import { std::collections::View, std::collections::DynamicArray,
          std::encoding::hex::encode as hexEncode,
          std::encoding::base64::encode as b64Encode,
          std::digest::sha256::sha256 };
 
 // A view PARAMETER is already lifetime-bounded, so it needs no window of its own.
-fn int32 sumOf(ConstView<uint8> bytes) {
+fn int32 sumOf(View<const uint8> bytes) {
     int32 n = 0;
     foreach (uint8 b in bytes) { n = n + cast<int32>(b); }
     return n;

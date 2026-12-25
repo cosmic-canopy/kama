@@ -8,12 +8,12 @@ import {
     std::io::IoError,
     std::collections::DynamicArray,
     std::collections::FixedArray,
-    std::collections::View, std::collections::ConstView,
+    std::collections::View,
 };
 
 // Drive the ReliableStream's Writer primitive to completion through the erased contract (dynamic dispatch on
 // `write`). ReliableStream refines Reader+Writer, so `write`/`read` dispatch through the same fat pointer.
-fn int32 writeVia(ReliableStream s, ConstView<uint8> bytes) {
+fn int32 writeVia(ReliableStream s, View<const uint8> bytes) {
     isize total = bytes.length();
     isize off = 0;
     while (off < total) {

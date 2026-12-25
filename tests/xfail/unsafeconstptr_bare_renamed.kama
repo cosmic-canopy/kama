@@ -1,6 +1,6 @@
-// KR-532: C's `const void*` is `UnsafePtr<const void>`. The bare old name, `UnsafeConstPtr`, is refused where it is
+// KR-532: C's `const void*` is `UnsafePtr<const void>`. The bare old name, `UnsafePtr<const void>`, is refused where it is
 // written, as a parse error that names the new spelling, here as `memcpy`'s source in an `extern` nobody calls: a
 // parse check reaches a declaration the analysis would prune.
-extern fn UnsafePtr memcpy(UnsafePtr d, UnsafeConstPtr s, usize n);   // -> REJECT
+extern fn UnsafePtr memcpy(UnsafePtr d, UnsafePtr<const void> s, usize n);   // -> REJECT
 
 fn uint8 main() { return 0; }

@@ -1,4 +1,4 @@
-import { std::collections::View, std::collections::ConstView };
+import { std::collections::View };
 export { BlockDigest, Hmac, pbkdf2, constantTimeEquals };
 
 extern fn bool kama_ct_equal(UnsafePtr<const uint8> a, UnsafePtr<const uint8> b, isize n);
@@ -7,7 +7,7 @@ extern fn bool kama_ct_equal(UnsafePtr<const uint8> a, UnsafePtr<const uint8> b,
 // written once, over any of them. A fresh hasher is its own prototype: a hasher is a `value`, so copying one starts
 // another stream from the same state, which is what lets HMAC key a hash once and reuse the keyed state.
 type contract BlockDigest for value {
-    fn void update(ConstView<uint8> bytes);
+    fn void update(View<const uint8> bytes);
     // Close the stream and write the digest into `digest`, which is exactly `digestBytes()` long. The hasher is spent.
     fn void finishInto(View<uint8> digest);
     const fn isize digestBytes();
@@ -29,7 +29,7 @@ type value Hmac<H: BlockDigest> {
     H inner;
     H outer;
 
-    public ctor make(H hash, ConstView<uint8> key) {
+    public ctor make(H hash, View<const uint8> key) {
         isize block = hash.blockBytes();
         InlineArray<uint8>#(128) k = [0; 128];   // the largest block in std::digest, SHA-512's
         if (key.length() > block) {
@@ -51,7 +51,7 @@ type value Hmac<H: BlockDigest> {
         this.outer.update(bytes: pad.view().slice(from: 0, count: block));
     }
 
-    public fn void update(ConstView<uint8> bytes) { this.inner.update(bytes: bytes); }
+    public fn void update(View<const uint8> bytes) { this.inner.update(bytes: bytes); }
 
     // Close the MAC and write it into `tag`, which is exactly the hash's `digestBytes()` long. Spends the `Hmac`.
     public fn void finishInto(View<uint8> tag) {
@@ -69,7 +69,7 @@ type value Hmac<H: BlockDigest> {
 // through `iterations` rounds (at least 1). SCRAM-SHA-256 — PostgreSQL's default authentication — is
 // `pbkdf2(hash: Sha256.make(), password: p, salt: s, iterations: 4096, into: salted.viewMut())` (its `Hi()`).
 // The password keys the HMAC once; every round after is a copy of that keyed state.
-fn void pbkdf2<H: BlockDigest>(H hash, ConstView<uint8> password, ConstView<uint8> salt, int32 iterations,
+fn void pbkdf2<H: BlockDigest>(H hash, View<const uint8> password, View<const uint8> salt, int32 iterations,
                                View<uint8> into) {
     if (iterations < 1) { panic(msg: "pbkdf2: `iterations` must be at least 1"); }
     Hmac<H> keyed = Hmac.make(hash: hash, key: password);
@@ -113,7 +113,7 @@ fn void pbkdf2<H: BlockDigest>(H hash, ConstView<uint8> password, ConstView<uint
 // byte that differs, so how long it took says how many leading bytes matched, and an attacker who can time it
 // learns a secret a byte at a time. Go's `subtle.ConstantTimeCompare`, Python's `hmac.compare_digest` and .NET's
 // `FixedTimeEquals`. Unequal lengths are false at once, since a length is not the secret.
-unsafe fn bool constantTimeEquals(ConstView<uint8> a, ConstView<uint8> b) {
+unsafe fn bool constantTimeEquals(View<const uint8> a, View<const uint8> b) {
     if (a.length() != b.length()) { return false; }
     if (a.isEmpty()) { return true; }   // and `dataPtr` on an empty view is not read
     return kama_ct_equal(a: a.dataPtr(), b: b.dataPtr(), n: a.length());

@@ -544,7 +544,7 @@ const_ref_refarg	const_ref_refarg.kama:11:4
 const_ref_write	const_ref_write.kama:11:4
 const_this_write	const_this_write.kama:12:23 const_this_write.kama:7:33
 const_view_form_write	const_view_form_write.kama:10:46 const_view_form_write.kama:11:38 const_view_form_write.kama:7:39 const_view_form_write.kama:8:104 const_view_form_write.kama:9:109
-const_view_form_writers	const_view_form_writers.kama:10:47 const_view_form_writers.kama:11:38 const_view_form_writers.kama:6:39 const_view_form_writers.kama:7:60 const_view_form_writers.kama:8:44 const_view_form_writers.kama:9:40
+const_view_form_writers	const_view_form_writers.kama:10:47 const_view_form_writers.kama:11:38 const_view_form_writers.kama:6:39 const_view_form_writers.kama:7:61 const_view_form_writers.kama:8:44 const_view_form_writers.kama:9:40
 const_view_to_mut	const_view_to_mut.kama:9:8
 const_view_write	const_view_write.kama:9:8
 const_void_to_mut	const_void_to_mut.kama:7:4
@@ -559,6 +559,7 @@ constparam_shadow_foreach	constparam_shadow_foreach.kama:12:4
 constparam_shadow_local	constparam_shadow_local.kama:8:4
 constparam_shadow_match	constparam_shadow_match.kama:9:0
 constparam_shadow_param	constparam_shadow_param.kama:6:17
+constview_renamed	constview_renamed.kama:5:41 constview_renamed.kama:5:70
 consume_borrow_window	consume_borrow_window.kama:10:78
 consume_conform_extra	consume_conform_extra.kama:9:0
 consume_conform_missing	consume_conform_missing.kama:9:0
@@ -1258,7 +1259,7 @@ inline_array_size_local	inline_array_size_local.kama:5:4
 inline_array_size_runtime_static	inline_array_size_runtime_static.kama:7:0
 inline_array_size_unknown	inline_array_size_unknown.kama:5:0 inline_array_size_unknown.kama:5:30
 inline_array_view_moves	inline_array_view_moves.kama:13:11 inline_array_view_moves.kama:18:41 inline_array_view_moves.kama:23:55 inline_array_view_moves.kama:24:71
-inline_array_view_no_constview	inline_array_view_no_constview.kama:6:23
+inline_array_view_no_view	inline_array_view_no_view.kama:6:23
 inline_dynamic_array_discarded_add	inline_dynamic_array_discarded_add.kama:6:4
 inline_dynamic_array_owning_in_value	inline_dynamic_array_owning_in_value.kama:4:0
 inline_dynamic_array_padded_bytes	inline_dynamic_array_padded_bytes.kama:7:15
@@ -1838,7 +1839,7 @@ parfor_chunk_mismatch	parfor_chunk_mismatch.kama:8:4
 parfor_chunk_not_view	parfor_chunk_not_view.kama:8:4
 parfor_chunk_null	parfor_chunk_null.kama:9:12
 parfor_chunk_operand_use	parfor_chunk_operand_use.kama:9:0
-parfor_chunk_reads	parfor_chunk_reads.kama:7:60
+parfor_chunk_reads	parfor_chunk_reads.kama:7:61
 parfor_clause_grows	parfor_clause_grows.kama:11:45 parfor_clause_grows.kama:12:51 parfor_clause_grows.kama:13:67 parfor_clause_grows.kama:14:45 parfor_clause_grows.kama:16:66
 parfor_clause_twice	parfor_clause_twice.kama:6:48
 parfor_const_view	parfor_const_view.kama:9:8
@@ -2392,9 +2393,9 @@ store_index_moved_value	store_index_moved_value.kama:9:29
 store_payload_value_replaces	store_payload_value_replaces.kama:13:43 store_payload_value_replaces.kama:15:43 store_payload_value_replaces.kama:16:43 store_payload_value_replaces.kama:18:39
 store_target_some_paths	store_target_some_paths.kama:18:4 store_target_some_paths.kama:23:4 store_target_some_paths.kama:28:4
 store_value_moves_collection	store_value_moves_collection.kama:15:4 store_value_moves_collection.kama:16:4 store_value_moves_collection.kama:17:4 store_value_moves_collection.kama:18:4 store_value_moves_collection.kama:19:4 store_value_moves_collection.kama:21:4
-string_bytes_no_constview	string_bytes_no_constview.kama:6:14
-string_bytes_no_constview_borrow	string_bytes_no_constview_borrow.kama:5:4
-string_bytes_no_constview_chained	string_bytes_no_constview_chained.kama:5:23
+string_bytes_no_view	string_bytes_no_view.kama:6:14
+string_bytes_no_view_borrow	string_bytes_no_view_borrow.kama:5:4
+string_bytes_no_view_chained	string_bytes_no_view_chained.kama:5:23
 string_compound_minus	string_compound_minus.kama:3:34
 string_increment	string_increment.kama:2:52
 string_into_bytes_moved	string_into_bytes_moved.kama:8:23
@@ -2444,7 +2445,7 @@ ternary_return_fresh_arm	ternary_return_fresh_arm.kama:14:41
 ternary_return_nested_arm_local	ternary_return_nested_arm_local.kama:4:4
 ternary_return_place_arm_byval	ternary_return_place_arm_byval.kama:2:65
 ternary_return_view_arm_local	ternary_return_view_arm_local.kama:10:8
-ternary_return_view_copy	ternary_return_view_copy.kama:8:46
+ternary_return_view_copy	ternary_return_view_copy.kama:8:47
 ternary_return_writable_place	ternary_return_writable_place.kama:6:33
 ternary_scalar_arms	ternary_scalar_arms.kama:11:14 ternary_scalar_arms.kama:12:13 ternary_scalar_arms.kama:13:8 ternary_scalar_arms.kama:14:8 ternary_scalar_arms.kama:15:13 ternary_scalar_arms.kama:16:8 ternary_scalar_arms.kama:17:8 ternary_scalar_arms.kama:18:14 ternary_scalar_arms.kama:19:8 ternary_scalar_arms.kama:20:8 ternary_scalar_arms.kama:21:8 ternary_scalar_arms.kama:22:8 ternary_scalar_arms.kama:23:15
 ternary_view_elem_compound_write	ternary_view_elem_compound_write.kama:12:4
@@ -2654,12 +2655,12 @@ view_inferred_returned	view_inferred_returned.kama:11:129
 view_inferred_static	view_inferred_static.kama:14:85 view_inferred_static.kama:15:85 view_inferred_static.kama:18:14 view_inferred_static.kama:19:9
 view_inferred_stored	view_inferred_stored.kama:11:63
 view_inferred_two_views	view_inferred_two_views.kama:11:91
-view_into_owned_contract	view_into_owned_contract.kama:6:53
-view_into_shared_contract	view_into_shared_contract.kama:4:50
+view_into_owned_contract	view_into_owned_contract.kama:6:54
+view_into_shared_contract	view_into_shared_contract.kama:4:51
 view_local_element_write	view_local_element_write.kama:15:34 view_local_element_write.kama:23:37 view_local_element_write.kama:31:35 view_local_element_write.kama:39:36 view_local_element_write.kama:47:38 view_local_element_write.kama:56:74
 view_local_from_method	view_local_from_method.kama:16:4
 view_local_inline_array	view_local_inline_array.kama:7:4
-view_local_made_by_call_used_after_write	view_local_made_by_call_used_after_write.kama:101:11 view_local_made_by_call_used_after_write.kama:106:11 view_local_made_by_call_used_after_write.kama:111:11 view_local_made_by_call_used_after_write.kama:116:11 view_local_made_by_call_used_after_write.kama:120:110 view_local_made_by_call_used_after_write.kama:129:11 view_local_made_by_call_used_after_write.kama:133:11 view_local_made_by_call_used_after_write.kama:19:11 view_local_made_by_call_used_after_write.kama:24:79 view_local_made_by_call_used_after_write.kama:30:80 view_local_made_by_call_used_after_write.kama:36:96 view_local_made_by_call_used_after_write.kama:41:86 view_local_made_by_call_used_after_write.kama:48:56 view_local_made_by_call_used_after_write.kama:56:103 view_local_made_by_call_used_after_write.kama:63:105 view_local_made_by_call_used_after_write.kama:71:0 view_local_made_by_call_used_after_write.kama:71:94 view_local_made_by_call_used_after_write.kama:78:104 view_local_made_by_call_used_after_write.kama:85:50 view_local_made_by_call_used_after_write.kama:91:70
+view_local_made_by_call_used_after_write	view_local_made_by_call_used_after_write.kama:101:11 view_local_made_by_call_used_after_write.kama:106:11 view_local_made_by_call_used_after_write.kama:111:11 view_local_made_by_call_used_after_write.kama:116:11 view_local_made_by_call_used_after_write.kama:120:110 view_local_made_by_call_used_after_write.kama:129:11 view_local_made_by_call_used_after_write.kama:133:11 view_local_made_by_call_used_after_write.kama:19:11 view_local_made_by_call_used_after_write.kama:24:79 view_local_made_by_call_used_after_write.kama:30:80 view_local_made_by_call_used_after_write.kama:36:96 view_local_made_by_call_used_after_write.kama:41:87 view_local_made_by_call_used_after_write.kama:48:56 view_local_made_by_call_used_after_write.kama:56:103 view_local_made_by_call_used_after_write.kama:63:105 view_local_made_by_call_used_after_write.kama:71:0 view_local_made_by_call_used_after_write.kama:71:94 view_local_made_by_call_used_after_write.kama:78:104 view_local_made_by_call_used_after_write.kama:85:50 view_local_made_by_call_used_after_write.kama:91:71
 view_local_past_shared	view_local_past_shared.kama:15:0
 view_local_ternary_root	view_local_ternary_root.kama:10:4
 view_local_unbounded	view_local_unbounded.kama:9:4
@@ -2682,19 +2683,19 @@ view_ref_param	view_ref_param.kama:12:4 view_ref_param.kama:7:0
 view_ref_this_operator	view_ref_this_operator.kama:8:4
 view_ref_this_param	view_ref_this_param.kama:8:0
 view_return_contract_optional	view_return_contract_optional.kama:12:34
-view_return_fresh_receiver	view_return_fresh_receiver.kama:9:46
+view_return_fresh_receiver	view_return_fresh_receiver.kama:9:47
 view_return_name_of_earlier_param	view_return_name_of_earlier_param.kama:12:27
 view_return_over_local	view_return_over_local.kama:3:85
-view_return_own_storage	view_return_own_storage.kama:11:46
+view_return_own_storage	view_return_own_storage.kama:11:47
 view_return_ref_binding	view_return_ref_binding.kama:11:51
 view_static	view_static.kama:5:0
 view_store_past_shared	view_store_past_shared.kama:14:0
 view_store_shorter_window	view_store_shorter_window.kama:14:32
 view_store_unbounded	view_store_unbounded.kama:10:4
-view_swap_generic_ref	view_swap_generic_ref.kama:14:61
+view_swap_generic_ref	view_swap_generic_ref.kama:14:62
 view_through_binding	view_through_binding.kama:100:28 view_through_binding.kama:32:33 view_through_binding.kama:40:23 view_through_binding.kama:48:24 view_through_binding.kama:60:12 view_through_binding.kama:61:23 view_through_binding.kama:64:12 view_through_binding.kama:65:20 view_through_binding.kama:66:12 view_through_binding.kama:83:14 view_through_binding.kama:84:19 view_through_binding.kama:85:8 view_through_binding.kama:86:16 view_through_binding.kama:94:45
 view_window_overlap	view_window_overlap.kama:8:8
-view_window_overlap_locals	view_window_overlap_locals.kama:10:8 view_window_overlap_locals.kama:9:31
+view_window_overlap_locals	view_window_overlap_locals.kama:10:8 view_window_overlap_locals.kama:9:32
 viewable_grants_nothing	viewable_grants_nothing.kama:5:0
 viewable_mint_inner_place	viewable_mint_inner_place.kama:24:41 viewable_mint_inner_place.kama:26:36 viewable_mint_inner_place.kama:27:63 viewable_mint_inner_place.kama:28:43 viewable_mint_inner_place.kama:29:86 viewable_mint_inner_place.kama:30:50 viewable_mint_inner_place.kama:43:34 viewable_mint_inner_place.kama:51:38
 viewable_not_a_contract	viewable_not_a_contract.kama:5:0 viewable_not_a_contract.kama:7:4

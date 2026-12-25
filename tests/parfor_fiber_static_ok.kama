@@ -2,7 +2,7 @@
 // static, one that reads what every chunk only reads, and any use before the fiber starts or once the loop has ended; and an
 // alias a call made, read by chunks that only read, or open around a loop that does not use it.
 // xfail/parfor_fiber_static holds what does not.
-import { std::concurrent::Fiber, std::collections::View, std::collections::ConstView };
+import { std::concurrent::Fiber, std::collections::View };
 static InlineArray<int32>#(4) four = [1, 2, 3, 4];
 static int32 other = 0;
 fn void apart() { other = other + 1; }

@@ -1,4 +1,4 @@
-import { std::collections::ConstView };
+import { std::collections::View };
 export { Crc32, crc32 };
 
 // CRC-32 as gzip (RFC 1952), zip and PNG carry it, and as zlib's `crc32` computes it: the polynomial 0x04C11DB7,
@@ -49,12 +49,12 @@ export { Crc32, crc32 };
 }
 
 // The four bytes at `i`, the first lowest: CRC-32 is reflected, so it reads a word least significant byte first.
-@compileFor(HOSTED) fn uint32 word(ConstView<uint8> b, isize i) {
+@compileFor(HOSTED) fn uint32 word(View<const uint8> b, isize i) {
     return cast<uint32>(b[i]) | (cast<uint32>(b[i + 1]) << 8ui32) | (cast<uint32>(b[i + 2]) << 16ui32)
            | (cast<uint32>(b[i + 3]) << 24ui32);
 }
 
-@compileFor(HOSTED) fn uint32 step(uint32 from, ConstView<uint8> bytes) {
+@compileFor(HOSTED) fn uint32 step(uint32 from, View<const uint8> bytes) {
     if (!made) { makeTables(); }
     uint32 c = from;
     isize n = bytes.length();
@@ -89,7 +89,7 @@ export { Crc32, crc32 };
 
 @compileFor(!HOSTED) comptime InlineArray<uint32>#(256) TABLE = crcTable();
 
-@compileFor(!HOSTED) fn uint32 step(uint32 from, ConstView<uint8> bytes) {
+@compileFor(!HOSTED) fn uint32 step(uint32 from, View<const uint8> bytes) {
     uint32 c = from;
     isize n = bytes.length();
     isize i = 0;
@@ -105,12 +105,12 @@ type value Crc32 {
 
     public ctor make() { this.state = 0xFFFFFFFFui32; }
 
-    public fn void update(ConstView<uint8> bytes) { this.state = step(from: this.state, bytes: bytes); }
+    public fn void update(View<const uint8> bytes) { this.state = step(from: this.state, bytes: bytes); }
 
     public const fn uint32 finish() { return this.state ^ 0xFFFFFFFFui32; }
 }
 
-fn uint32 crc32(ConstView<uint8> bytes) {
+fn uint32 crc32(View<const uint8> bytes) {
     Crc32 c = Crc32.make();
     c.update(bytes: bytes);
     return c.finish();

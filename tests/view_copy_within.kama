@@ -1,9 +1,9 @@
 // KR-217: `View.copyWithin(from:, to:, count:)` copies a run over another inside one buffer, the two may overlap.
 // Values and an owning element (`string`: each overwritten one dropped, a copy put in), both directions, with and
 // without overlap, a gap of 1 (one-element pieces), and the two no-ops. ASan/LSan-clean on the san leg.
-import { std::collections::View, std::collections::ConstView };
+import { std::collections::View };
 
-fn bool same(ConstView<int32> xs, ConstView<int32> want) {
+fn bool same(View<const int32> xs, View<const int32> want) {
     if (xs.length() != want.length()) { return false; }
     isize i = 0;
     while (i < xs.length()) { if (xs[i] != want[i]) { return false; } i = i + 1; }

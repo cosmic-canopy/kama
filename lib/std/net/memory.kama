@@ -20,7 +20,7 @@ file @compileFor(HOSTED);
 // `WouldBlock` whatever was asked. Not `Sendable`: the two ends share their buffers through `Shared`, which never crosses
 // an isolate, so this is one isolate's pipe, and a wake takes no lock and no atomic. Between isolates, natively,
 // `UnixStreamPair` serves.
-import { std::io::IoError, std::io::IoErrorKind, std::collections::View, std::collections::ConstView,
+import { std::io::IoError, std::io::IoErrorKind, std::collections::View,
          std::collections::FixedArray, std::memory::Shared, std::time::Instant, std::time::monotonicNow,
          ReliableStream, Shutdown };
 
@@ -49,7 +49,7 @@ type resource Lane {
     // What fits, or -1 when nothing does (the end decides whether that waits), or -2 once either side has shut this
     // direction. A count rather than a `Result`, since these two are the whole of the pair's fast path, and only the end's
     // slow path needs the error.
-    public unsafe fn isize write(ConstView<uint8> bytes) {
+    public unsafe fn isize write(View<const uint8> bytes) {
         if (this.writerShut || this.readerGone) { return -2; }
         if (bytes.length() == 0) { return 0; }
         isize cap = this.buf.length();
@@ -131,12 +131,12 @@ type resource MemoryStream implements ReliableStream {
     // `std::io::writeAll`. A full direction parks on a fiber, and is `WouldBlock` when this end is non-blocking or no
     // scheduler runs here.
     @parks
-    public unsafe fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public unsafe fn Result<isize, IoError> write(View<const uint8> bytes) {
         isize n = this.writeBy == 0ui64 ? this.outbox.write(bytes: bytes) : -1;
         return n >= 0 ? Result::Ok(value: n) : this.writeWaiting(bytes: bytes);
     }
     @parks
-    unsafe fn Result<isize, IoError> writeWaiting(ConstView<uint8> bytes) {
+    unsafe fn Result<isize, IoError> writeWaiting(View<const uint8> bytes) {
         while (true) {
             if (this.writeBy != 0ui64 && bytes.length() != 0 && passed(by: this.writeBy)) { return failure(kind: IoErrorKind::TimedOut); }
             isize n = this.outbox.write(bytes: bytes);

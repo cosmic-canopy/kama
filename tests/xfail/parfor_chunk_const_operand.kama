@@ -1,5 +1,5 @@
 // A `View<T>` chunk is written, so its operand must be writable: over a `const ref` container the loop is refused, and
-// the message offers the read-only form, `ConstView<T>` chunks.
+// the message offers the read-only form, `View<const T>` chunks.
 import { std::collections::DynamicArray, std::collections::View };
 
 fn void bump(const ref DynamicArray<int32> xs) {

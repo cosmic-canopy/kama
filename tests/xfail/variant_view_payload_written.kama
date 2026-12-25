@@ -6,19 +6,19 @@
 // which may grow what the first part views: through 0.9.1301 `ownMint` built and read the freed buffer. A view inside a
 // payload's value is judged as that view: through 0.9.1313 `Optional::Some(value: a.view())`, a program's own generic
 // enum around one and a split's part a `match` yields (`splitPart`) were passed over, and `growArr` freed what they view.
-import { std::collections::DynamicArray, std::collections::ConstView, std::collections::View };
-type enum P { Both(ConstView<int32> v, int32 k), None }
+import { std::collections::DynamicArray, std::collections::View };
+type enum P { Both(View<const int32> v, int32 k), None }
 fn int32 growArr(ref DynamicArray<int32> a) { int32 i = 0; while (i < 100) { a.add(item: 0); i = i + 1; } return 2; }
 type resource H {
     DynamicArray<int32> d;
     public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); }
-    public const fn ConstView<int32> see() { return this.d.view(); }
+    public const fn View<const int32> see() { return this.d.view(); }
     public fn int32 grow() { int32 i = 0; while (i < 100) { this.d.add(item: 0); i = i + 1; } return 2; }
 }
 fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[0] + k; case None: 0; }; }
-type enum OP { Both(Optional<ConstView<int32>> v, int32 k) }
+type enum OP { Both(Optional<View<const int32>> v, int32 k) }
 type enum Box<T> { One(T v) }
-type enum GP { Both(Box<ConstView<int32>> v, int32 k) }
+type enum GP { Both(Box<View<const int32>> v, int32 k) }
 fn int32 useOP(OP o) { return match (o) { case Both(v: v, k: k): match (v) { case Some(value: w): w[0] + k; case None: 0; }; }; }
 fn int32 useGP(GP o) { return match (o) { case Both(v: v, k: k): match (v) { case One(v: w): w[0] + k; }; }; }
 fn uint8 main() { DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40); int32 k = useP(p: P::Both(v: a.view(), k: growArr(a: ref a))); return cast<uint8>(k); }

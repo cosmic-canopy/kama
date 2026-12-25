@@ -42,7 +42,7 @@ import {
                 UnsafePtr<uint8> mark = cast<UnsafePtr<uint8>>(addr(of: this.used[s]));
                 mark[0] = 1;
                 this.live.fetchAdd(delta: 1);
-                UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
+                UnsafePtr<const uint64> p = addr(of: this.storage[0]);
                 return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + cast<usize>(s) * 2048));
             }
         }
@@ -50,7 +50,7 @@ import {
     }
     public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
         if (cast<usize>(pointer) == 0) { return; }
-        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
+        UnsafePtr<const uint64> p = addr(of: this.storage[0]);
         isize s = cast<isize>((cast<usize>(pointer) - cast<usize>(p)) / 2048);
         if (this.used[s] == 0) { this.twice.fetchAdd(delta: 1); return; }
         UnsafePtr<uint8> mark = cast<UnsafePtr<uint8>>(addr(of: this.used[s]));

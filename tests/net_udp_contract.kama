@@ -10,11 +10,11 @@ import {
     std::io::IoError,
     std::collections::DynamicArray,
     std::collections::FixedArray,
-    std::collections::View, std::collections::ConstView,
+    std::collections::View,
 };
 
 // These take the CONTRACT by value (a fat-pointer borrow of the concrete) — dispatch is dynamic.
-fn int32 sendVia(DatagramSocket<SocketAddr> d, ConstView<uint8> msg, const ref SocketAddr to) {
+fn int32 sendVia(DatagramSocket<SocketAddr> d, View<const uint8> msg, const ref SocketAddr to) {
     Result<usize, IoError> r = d.sendTo(bytes: msg, to: to);
     return match (r) { case Ok(value: w): cast<int32>(w); case Err(error: e): -1; };
 }

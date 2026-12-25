@@ -1,4 +1,4 @@
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 export { encode, decode, PercentSet, DecodeError };
 
 // Percent-encoding — RFC 3986 §2.1: a byte as `%` and two hex digits, so data can sit inside a URL component
@@ -88,7 +88,7 @@ fn uint8 nibble(uint8 c) {
 
 // Every byte `set` does not keep, as `%XX`. Any bytes at all, so a string's UTF-8 goes in as `s.bytes()`.
 @compileFor(!NOHEAP)
-unsafe fn string encode(ConstView<uint8> bytes, PercentSet set) {
+unsafe fn string encode(View<const uint8> bytes, PercentSet set) {
     isize n = bytes.length();
     if (n == 0) { return ""; }
     DynamicArray<uint8> text = DynamicArray::<uint8>.withCapacity(capacity: n);

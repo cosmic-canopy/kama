@@ -4,7 +4,7 @@
 // flush never finished). And `write` takes all of its bytes or none: an `Err` buffered nothing, where it used to
 // buffer them and THEN report the drain's error, so a caller that wrote again sent them twice. Returns 42.
 import { std::io::Writer, std::io::BufWriter, std::io::IoError, std::io::IoErrorKind,
-         std::collections::ConstView, std::collections::FixedArray, std::memory::Shared };
+         std::collections::View, std::collections::FixedArray, std::memory::Shared };
 
 type resource Tally {
     isize got = 0;
@@ -21,7 +21,7 @@ type resource Trickle implements Writer {
     Shared<Tally> tally;
     bool blockNext = false;
     public ctor make(Shared<Tally> tally) { this.tally = give tally; }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         if (this.blockNext) { this.blockNext = false; return Result::Err(error: IoError.make(kind: IoErrorKind::WouldBlock)); }
         this.blockNext = true;
         isize n = bytes.length() < 3 ? bytes.length() : 3;
@@ -35,7 +35,7 @@ type resource Trickle implements Writer {
 type resource Gate implements Writer {
     Shared<Tally> tally;
     public ctor make(Shared<Tally> tally) { this.tally = give tally; }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         if (!this.tally.isOpen()) { return Result::Err(error: IoError.make(kind: IoErrorKind::WouldBlock)); }
         this.tally.add(n: bytes.length());
         return Result::Ok(value: bytes.length());

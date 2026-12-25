@@ -88,13 +88,13 @@ and so is a value above `\u{10FFFF}`, in a string or a `char`. <!-- xfail: lex_c
 Two ways to traverse it, kept distinct by type so bytes and characters never blur:
 
 - **bytes** — `s[i]` returns the i-th byte as a **`uint8`** (bounds-checked); `foreach (uint8 b in s)`
-  iterates bytes; `s.bytes()` hands out a **`ConstView<uint8>`** over the string's own storage — borrowed,
+  iterates bytes; `s.bytes()` hands out a **`View<const uint8>`** over the string's own storage — borrowed,
   **no copy** — which is what the byte-taking stdlib takes (`sha256(bytes:)`, `base64::encode(bytes:)`,
   `File.write(bytes:)`). It is a second-class borrow like any other view: fine as an argument, and a
-  *local* needs the window `borrow s.bytes() as v { … }`, which `BytesViewable<ConstView<uint8>>` grants.
+  *local* needs the window `borrow s.bytes() as v { … }`, which `BytesViewable<View<const uint8>>` grants.
   There is no writable twin — `string` is immutable. Needs `std::collections` in the program (the view is
   a stdlib type); <!-- test: string_bytes -->
-  without it `.bytes()` is refused with the import it needs. <!-- xfail: string_bytes_no_constview -->
+  without it `.bytes()` is refused with the import it needs. <!-- xfail: string_bytes_no_view -->
   `give s.intoBytes()` moves the bytes out as a **`DynamicArray<uint8>`** that takes the string's block as its own,
   the reverse of `utf8::adopt` (Rust's `String::into_bytes`), so `adopt(bytes: give s.intoBytes())` copies nothing;
   a literal owns no block and is copied once. <!-- test: string_into_bytes -->
@@ -412,8 +412,8 @@ or **discard it to drop** (`xs.remove(index: i);` drops cleanly). This is the on
 across every container — a single method that hands ownership back (matching `Deque.popFront`/`popBack` and
 Rust's `Vec::remove`/`pop`), never a silent drop.
 
-**Bulk copies take a view.** `DynamicArray.addAll(items: ConstView<T>)` appends a copy of every element in one <!-- test: range_triad -->
-growth, and `View.copyFrom(source: ConstView<T>)` replaces every element of a window with a copy of the
+**Bulk copies take a view.** `DynamicArray.addAll(items: View<const T>)` appends a copy of every element in one <!-- test: range_triad -->
+growth, and `View.copyFrom(source: View<const T>)` replaces every element of a window with a copy of the
 same-position one — the source must be exactly as long, and a mismatch traps (`copy_from_slice`'s rule). Both <!-- test: view_copy_from_length -->
 exist only for a `Copyable` element, and both are ONE `memcpy` when the element's copy is its bytes, in any
 build — they lower to the floor's [`copyElements`](#writing-a-collection-in-kama--sizeof-panicassert-place-returning-methods-),
@@ -427,8 +427,8 @@ refused, naming the overlap and this method. `capacity()` answers how
 many elements fit before the next append moves the buffer: `reserve(n:)` raises it to exactly `n`, and
 `add`/`addAll` raise it geometrically (double, or straight to what a large `addAll` needs).
 **`View.splitAt(index:)` makes two views of one**, `[0, index)` and `[index, length())`, answered as a `ViewHalves<T>` <!-- test: view_split_at -->
-and taken apart by `match`, as every split in std is: `case Halves(before: l, after: r)`. `ConstView.splitAt` answers a
-`ConstViewHalves<T>`. The two halves never overlap, and a recursion over them needs no index arithmetic of its own; an <!-- test: view_split_at_past_end -->
+and taken apart by `match`, as every split in std is: `case Halves(before: l, after: r)`. Over a `View<const T>` it
+answers a `ViewHalves<const T>`, whose halves are read-only too. The two halves never overlap, and a recursion over them needs no index arithmetic of its own; an <!-- test: view_split_at_past_end -->
 index past either end traps, as `slice` does.
 **A capacity whose bytes do not fit an `isize` traps `capacity overflow`** before any allocator is asked, in every <!-- test: dynamic_array_capacity_overflow, deque_capacity_overflow, slot_map_capacity_overflow, map_capacity_overflow, ordered_map_capacity_overflow, fixed_array_capacity_overflow, channel_capacity_overflow -->
 collection that grows and in a channel's ring, as Rust's `Layout::array` bounds every array. Through `0.9.994` the byte
@@ -463,17 +463,17 @@ so a length read from a stranger's header answers instead of ending the program.
 from an arena it must not outgrow reserves once and fills to its limit, where the infallible `add` would end the
 program. The infallible members are unchanged, so the default stays the mainstream one: Rust, C++, Swift and Go trap.
 
-### Slices / spans — `View<T>` and `ConstView<T>` ✅
+### Slices / spans — `View<T>` and `View<const T>` ✅
 
 A **`View<T>`** is a non-owning window over a contiguous run of `T` — a slice / span (zero copy, no
-ownership transfer) — and **`ConstView<T>`** is its read-only half (Rust `&mut [T]` / `&[T]`, C# `Span<T>` /
-`ReadOnlySpan<T>`). Both are a **`type view`** (the stack-only-borrow kind; see *Type declarations*): the
-escape check keeps them from being stored, and **the window rule below keeps them from outliving their
-buffer**, so neither can dangle — without a borrow checker, and without lifetimes.
+ownership transfer) — and **`View<const T>`** is the same window read-only (Rust `&mut [T]` / `&[T]`, C# `Span<T>` /
+`ReadOnlySpan<T>`). A view is a **`type view`** (the stack-only-borrow kind; see *Type declarations*): the
+escape check keeps it from being stored, and **the window rule below keeps it from outliving its
+buffer**, so it cannot dangle — without a borrow checker, and without lifetimes.
 
 ```kama
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
-fn void uploadToGpu(ConstView<float32> window) { }
+import { std::collections::DynamicArray, std::collections::View };
+fn void uploadToGpu(View<const float32> window) { }
 
 fn uint8 main() {
     DynamicArray<float32> verts = DynamicArray.empty();  // … fill …
@@ -499,7 +499,7 @@ per binding, no runtime cost — no lifetime annotation, and no programmer's pro
 borrow xs[i] as e { … }                    // an element — `e` IS `xs[i]`
 borrow this.rig.joints[k] as j { … }       // a field path, and elements inside it
 borrow m.getRefMut(key: name) as v { … }   // a call returning `ref`/`const ref`, with any arguments
-borrow d.view() as v { … }                 // a view mint: `Viewable<ConstView<T>>` grants `view()`
+borrow d.view() as v { … }                 // a view mint: `Viewable<View<const T>>` grants `view()`
 borrow m.values() as vals { … }            // `ValuesIterable<I>` grants `values()` — `Map` has no `view()`
 borrow firstRows(v: v, count: 4) as r { … } // a call returning a view, with any arguments
 ```
@@ -684,7 +684,7 @@ Lines::<File>.make(src: give f))`) belongs to the loop, which drops it when it i
 is copied into the loop, as every value is.
 
 **So is a `match` arm that binds a view of a lookup.** A container may return an `Optional` view (`public const fn <!-- test: match_view_window -->
-Optional<ConstView<int32>> find(int32 k)`), and `match (s.find(k: 1))` takes it apart: an arm that binds the view
+Optional<View<const int32>> find(int32 k)`), and `match (s.find(k: 1))` takes it apart: an arm that binds the view
 holds the subject's roots — here `s` — still for that arm, its binding takes the arm's depth (rule 4), so it is <!-- xfail: match_window_frozen_write, match_window_give_root, match_window_ref_root, match_window_reseat -->
 stored nowhere outside the arm, and it is as returnable as the subject (a lookup on a `ref` parameter, yes; on a <!-- xfail: match_window_store_out, match_window_return, match_window_value_view -->
 local, no). An arm that binds no view holds nothing, since the subject is reachable only through an arm's bindings, so
@@ -702,26 +702,29 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
 
 - Obtain one from a container: `DynamicArray`/`FixedArray`/`InlineArray` expose **`view()`** (whole) and
   **`slice(from:, count:)`** (bounds-checked sub-range), both `const fn`, minting the read-only
-  **`ConstView<T>`** — so a `const ref` container can open a window — and **`viewMut()`**/**`sliceMut()`**,
-  minting the writable `View<T>`. `View<T>` has `slice` (writable), `splitAt`, `length()`, `isEmpty()`, `operator[]`
-  (a mutate-through place), `swap`/`reverse`, and `iterator()`/`iterMut()`; `ConstView<T>` has `slice`
-  (read-only), `splitAt`, `length()`, `isEmpty()`, a **`const ref T operator[]`** — the read-only place, which indexes
-  any element, copyable or not, without copying it, so there is no `get(index:)` — `iterator()`, and
-  `dataPtr()` (the `UnsafePtr<const T>` for C). `InlineArray` is built in, so its `view()`/`viewMut()` exist
-  only in a program that has the view types; without them the call is refused with the import it needs. <!-- xfail: inline_array_view_no_constview -->
+  **`View<const T>`** — so a `const ref` container can open a window — and **`viewMut()`**/**`sliceMut()`**,
+  minting the writable `View<T>`. A view has `slice` and `splitAt`, each as writable as the view; `length()` and
+  `isEmpty()`; an **`operator[]`** that hands back a place, read-only through `View<const T>`, which indexes any element,
+  copyable or not, without copying it, so there is no `get(index:)`; `iterator()`, `iterConst()` and `dataPtr()` (the
+  `UnsafePtr<const T>` for C); and the writers, `swap`, `reverse`, `copyFrom`, `copyWithin` and `iterMut()`, each
+  declared `when [T: nonconst]`, so a `View<const T>` has none of them. `InlineArray` is built in, so its `view()`/`viewMut()` exist
+  only in a program that has the view types; without them the call is refused with the import it needs. <!-- xfail: inline_array_view_no_view -->
   A view a call returns indexes directly — `s.bytes()[1]`, `d.viewMut()[0] = 7` — as does any value: an
   array returned by value, or a member of one. <!-- test: index_rvalue_receiver -->
 - A view **flows down the call stack** as a by-value parameter. A callee that only reads takes a
-  **`ConstView<T>`**, and a `View<T>` argument **narrows to it implicitly** at every sink — an argument, an
+  **`View<const T>`**, and a `View<T>` argument **narrows to it implicitly** at every sink — an argument, an
   initializer, an assignment, a `return` — the direction kama already takes for `const ref` parameters
-  and `UnsafePtr<T>` → `UnsafePtr<const T>`; a generic `ConstView<T>` parameter infers `T` from a `View<T>`
+  and `UnsafePtr<T>` → `UnsafePtr<const T>`; a generic `View<const T>` parameter infers `T` from a `View<T>`
   argument through the same pair. The reverse is refused, naming `viewMut()`, and a write through a <!-- xfail: const_view_to_mut -->
-  `ConstView<T>` — `cv[0] = x`, a `foreach (ref …)`, a `parallel_for` — is refused as a write through a <!-- xfail: const_view_write, foreach_ref_const_view, parfor_const_view -->
+  `View<const T>` — `cv[0] = x`, a `foreach (ref …)`, a `parallel_for` — is refused as a write through a <!-- xfail: const_view_write, foreach_ref_const_view, parfor_const_view -->
   `const ref` place; `viewMut()` on a `const ref` container is refused like any non-`const fn` call. <!-- xfail: view_from_const_receiver -->
 - `View` is marked `@handleFor(T)` (*`nonconst` is the third structural bound*), so **`View<const T>`** is its
-  read-only form, and a `View<T>` read through a `const` place is one. It is the window `ConstView<T>` is, and narrows <!-- test: const_view_form_ok -->
-  to it, until `ConstView` folds into it (KR-532). Its derives are read-only too: `slice` hands back a `View<const T>`
-  and `splitAt` a `ViewHalves<const T>`. Nothing reached through it is written, and it widens to nothing. <!-- xfail: const_view_form_write, const_view_form_writers -->
+  read-only form, and a `View<T>` read through a `const` place is one: a `const View<int32>` slices to a <!-- test: const_view_form_ok -->
+  `View<const int32>` and splits into a `ViewHalves<const int32>`. Nothing reached through it is written, and it widens <!-- xfail: const_view_form_write, const_view_form_writers -->
+  to nothing. Over handles, `View<const Shared<Pane>>` spelled over a type is deep, its handles read-only too, while a
+  container's `view()` hands back `View<const T>` with `T` as bound, read-only slots of writable handles (*`const` as a
+  type argument*). That one narrows to the deep one, and never back: nothing is stored through a read-only argument, so
+  what it holds may be read as its read-only form.
   A view may **not** be stored in a field of anything but another view, a collection element, a `static`, or <!-- xfail: view_field, view_collection_elem, view_optional_field, view_static -->
   a box (`Owned`/`Shared` of a contract), each of which outlives every window — a type that holds a view is a <!-- xfail: view_into_owned_contract, view_into_shared_contract -->
   view itself (*Views compose*, below). It may be **returned only** when it borrows `this` or a `ref`/view
@@ -756,7 +759,7 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   the order of the arguments sees, as `ref v[0]` is (`useV(v: v[0].view(), k: zap(p: v))` is refused), and one a loop <!-- xfail: view_argument_writes_elements -->
   reading a payload binding of an element sees on its next pass. A view parameter writes its elements handed on <!-- xfail: view_argument_writes_elements -->
   inside a value too (`zapO(o: Optional::Some(value: p))`). The window's own alias, or a view made from it, handed <!-- xfail: view_argument_writes_elements -->
-  over is what the window is for; a read-only view writes nothing (`ConstView<T>`, `View<const T>`, a marked view's <!-- test: view_argument_writes_elements_ok, readonly_view_rawptr_ok -->
+  over is what the window is for; a read-only view writes nothing (`View<const T>`, a marked view's <!-- test: view_argument_writes_elements_ok, readonly_view_rawptr_ok -->
   read-only form, a reader below), and replacing an element that owns nothing frees nothing, so neither is judged.
 - **`foreach` needs a place to iterate from.** `foreach (x in d.view())` has nowhere to put the view and
   nothing holding the buffer still — open a window and iterate the alias. An operand that *is* its own
@@ -777,16 +780,16 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   @viewable type contract Viewable<V>    for resource, value, view { fn V view(); }      // the read-only window
   @viewable type contract ViewableMut<V> for resource, value, view { fn V viewMut(); }   // the writable one
 
-  type resource DynamicArray<T, A> implements …, Viewable<ConstView<T>>, ViewableMut<View<T>> {
-      public unsafe const fn ConstView<T> view() { return ConstView::<T>.over(at: this.data, count: this.len); }
+  type resource DynamicArray<T, A> implements …, Viewable<View<const T>>, ViewableMut<View<T>> {
+      public unsafe const fn View<const T> view() { return View::<const T>.over(at: this.data, count: this.len); }
       public unsafe fn View<T> viewMut()         { return View::<T>.over(at: this.data, count: this.len); }
   }
   ```
 
   Two contracts rather than two members of one, because a grant is read **by member name**: `borrow
   d.viewMut()` and `parallel_for` each look for exactly their own mint, and a type that can only ever be
-  read grants `view()` alone. `View<T>` itself implements `Viewable<ConstView<T>>` — its `view()` is the
-  narrowing, and the one route outside `ConstView` to that view's private constructor.
+  read grants `view()` alone. `View<T>` itself implements `Viewable<View<const T>>`: its `view()` is the one way to ask
+  a view for its read-only window, which a `View<T>` also narrows to by itself.
 
   The marked contracts in tree are `Viewable<V>`/`ViewableMut<V>`, `Iterable<T>`/`IterableMut<T>` (prelude) and
   `ValuesIterable`/`ValuesIterableMut`/`EntriesIterable` (`std::collections`). A **`@viewable` contract is a
@@ -826,16 +829,16 @@ borrows what the caller holds, and a local of it bounded by a window. So absence
 sentinel:
 
 ```kama
-import { std::collections::ConstView };
+import { std::collections::View };
 
 type view Tokens {
-    ConstView<uint8> rest;
-    public ctor over(ConstView<uint8> input) { this.rest = input; }   // no raw pointer: a public constructor
-    public fn Optional<ConstView<uint8>> next() {                      // an Optional of a view is a view
+    View<const uint8> rest;
+    public ctor over(View<const uint8> input) { this.rest = input; }   // no raw pointer: a public constructor
+    public fn Optional<View<const uint8>> next() {                      // an Optional of a view is a view
         isize n = 0;
         while (n < this.rest.length() && this.rest[n] != 32) { n = n + 1; }
         if (n == 0 && this.rest.length() == 0) { return Optional::None; }
-        ConstView<uint8> word = this.rest.slice(from: 0, count: n);   // a derive off `this`
+        View<const uint8> word = this.rest.slice(from: 0, count: n);   // a derive off `this`
         isize skip = n < this.rest.length() ? n + 1 : n;
         this.rest = this.rest.slice(from: skip, count: this.rest.length() - skip);
         return Optional::Some(value: word);
@@ -854,7 +857,7 @@ fn uint8 main() {
 ```
 
 `Tokens` is the view's pointer and length — 16 bytes on a 64-bit target, on the stack — and
-`Optional<ConstView<uint8>>` is that plus its tag. Nothing is allocated and no byte is copied.
+`Optional<View<const uint8>>` is that plus its tag. Nothing is allocated and no byte is copied.
 
 - **A public constructor** is allowed when the view reaches no raw pointer at any depth (through a value's <!-- xfail: view_ctor_public_raw_deep, view_ctor_public_ref -->
   fields, an `Optional`, an `InlineArray`, a bare type parameter), and every parameter that carries its borrow
@@ -864,11 +867,11 @@ fn uint8 main() {
   holder. So a composite's non-`const` method may be handed only views that outlive its receiver —
   `t.reset(other: vb)` with `vb` from a window nested inside `t`'s is refused at the call. <!-- xfail: view_field_store_param -->
 - **Not held:** a view that closes its window (it lives only as its `borrow` alias, which runs its destructor), <!-- xfail: view_field_closing, view_enum_closing_payload -->
-  as a field or a payload; and a view field handed out as a mutable place (`fn ref ConstView<uint8> …`), <!-- xfail: view_field_place_return -->
+  as a field or a payload; and a view field handed out as a mutable place (`fn ref View<const uint8> …`), <!-- xfail: view_field_place_return -->
   through which it could be reseated where rule 4 cannot see.
 - **An enum of a view** passes by value only, as a view does, and a `match` binds its payload as a view rooted <!-- xfail: view_enum_ref_param, view_match_unbounded_subject -->
   where the subject roots — copied out, never read in place. Over a subject nothing else bounds, a lookup such as
-  `match (s.find(k: 1))`, an arm that binds the view is a window (*The window*, below). Its other cases may own: `Result<ConstView<uint8>, Owned<Error>>` is kama's own error convention, and
+  `match (s.find(k: 1))`, an arm that binds the view is a window (*The window*, below). Its other cases may own: `Result<View<const uint8>, Owned<Error>>` is kama's own error convention, and
   it is moved and drops its `Err` exactly once, as any enum does. A user enum with a view case is no collection <!-- xfail: view_enum_in_collection, view_enum_store_shorter_window -->
   element, and its stores obey rule 4.
 
@@ -884,7 +887,7 @@ A plain `value` that a program sends, hashes or uploads as-is wants its own in-m
 pass. The type hands them out itself, as `string` hands out `s.bytes()`: <!-- test: bytes_view_value -->
 
 ```kama
-import { std::collections::ConstView, std::collections::View };
+import { std::collections::View };
 type enum Phase : uint8 { Lobby, Play }
 
 @generate(BytesViewable)            // read: numbers, `bool`, `char`, an enum with a declared integer type
@@ -893,7 +896,7 @@ type value Round { public uint32 tick; public Phase phase; public bool live; pub
 @generate(Blittable)                // read and write: numbers only
 type value Snapshot { public uint32 tick; public InlineArray<float32>#(64) pos; }
 
-fn uint32 sum(ConstView<uint8> b) { uint32 s = 0; for (isize i = 0; i < b.length(); i++) { s = s + cast<uint32>(b[i]); } return s; }
+fn uint32 sum(View<const uint8> b) { uint32 s = 0; for (isize i = 0; i < b.length(); i++) { s = s + cast<uint32>(b[i]); } return s; }
 fn void receive(View<uint8> into) { }
 fn void step(ref Round r, ref Snapshot snap) {
     uint32 h = sum(b: r.bytes());                        // an argument needs no window
@@ -901,7 +904,7 @@ fn void step(ref Round r, ref Snapshot snap) {
 }
 ```
 
-`bytes()` is a `ConstView<uint8>` over the value's storage and `bytesMut()` a `View<uint8>`; both are minted by the
+`bytes()` is a `View<const uint8>` over the value's storage and `bytesMut()` a `View<uint8>`; both are minted by the
 type, so the window rule applies as to any view. Two facts make them sound, and the compiler proves both:
 
 - **Every byte belongs to a field.** Padding holds whatever the memory held before, so two equal values could hash
@@ -918,7 +921,7 @@ pointer and anything that owns or borrows memory are refused, naming the field; 
 a type that already has a `bytes()`. On a generic type the view is conditional, as every derive is: each <!-- xfail: bytes_view_clash -->
 instance gets the strongest level its fields allow, and a use that wants more says why. <!-- xfail: bytes_view_instance -->
 
-A run of plain elements is plain bytes too: an `InlineArray`, a `ConstView<T>` and a `View<T>` over such a `T` give
+A run of plain elements is plain bytes too: an `InlineArray`, a `View<const T>` and a `View<T>` over such a `T` give
 `bytes()` (and over numbers `bytesMut()`), `len * sizeof(T)` bytes of the same buffer — `borrow list.view() as v <!-- test: bytes_view_arrays -->
 { send(bytes: v.bytes()); }`. `BytesViewable` and `Blittable<R, W>` are the prelude contracts a bound names;
 `Blittable` refines `BytesViewable`.
@@ -2598,7 +2601,7 @@ follow the rule two `spawn`s over one container follow: distinct constant indice
 and any other pair is compared when the call runs, which traps as an index out of range traps when the two name
 the same storage. So `swap2(a: ref xs[i], b: ref xs[j])` and `bs[i].collide(other: ref bs[j])` compile, and run <!-- test: ref_arg_elements -->
 when `i != j`. The comparison is by address, which holds only where element `i` never owns element `j`: std's <!-- test: ref_arg_same_element, ref_arg_same_element_receiver, ref_arg_element_field -->
-contiguous containers (`InlineArray`, `DynamicArray`, `FixedArray`, `InlineDynamicArray`, `View`, `ConstView`).
+contiguous containers (`InlineArray`, `DynamicArray`, `FixedArray`, `InlineDynamicArray`, `View`).
 A container indexed through its own `operator[]` is refused instead, and so is an argument reached through an <!-- xfail: ref_arg_element_user_index -->
 element's own storage, as `grid[k][l]` beside `grid[i]` is: growing `grid[i]` frees what `grid[k][l]` points <!-- xfail: ref_arg_element_in_element -->
 into, at any `l`. Two `const ref` elements only read, so they may name the same one.
@@ -2856,7 +2859,7 @@ reach for one — a `Fixed<int64>` backing's intermediate product, an unbiased r
 product, which is four 32-bit limb multiplies in plain unsigned arithmetic on every target. The unsigned pair was
 `Wide64` through `0.9.1112`, and is named for its element as `WideI64` is.
 
-**A number at a byte offset, in a stated order** — `loadU16`/`loadU32`/`loadU64(from: ConstView<uint8>, at:, order:)` <!-- test: endian_load_store -->
+**A number at a byte offset, in a stated order** — `loadU16`/`loadU32`/`loadU64(from: View<const uint8>, at:, order:)` <!-- test: endian_load_store -->
 and `storeU16`/`storeU32`/`storeU64(into: View<uint8>, at:, value:, order:)`, with `ByteOrder { Little, Big }` the
 format's order (KR-270): `loadU32(from: hdr.view(), at: 8, order: ByteOrder::Little)` reads a glTF header's length.
 The order is one typed argument, as Go's `binary.LittleEndian` and Zig's `.little` are, not a suffix on twelve names;
@@ -3715,7 +3718,7 @@ release-stripped `debugAssert` naming `takeBytes()` instead. `readFile` still ac
 bytes are not text" is a fact about the file, not a reason to refuse it.
 
 The checked conversion itself is **`std::encoding::utf8`**: `decode(bytes:) -> Result<string, Utf8Error>`
-and `validate(bytes:) -> bool` over a `ConstView<uint8>`, with `Utf8Error::Invalid(at:)` carrying the byte
+and `validate(bytes:) -> bool` over a `View<const uint8>`, with `Utf8Error::Invalid(at:)` carrying the byte
 offset where the text stopped being well-formed (Rust's `valid_up_to`). Rejection is full RFC 3629 — a
 non-lead byte, a truncated tail, an overlong encoding, a UTF-16 surrogate, and anything above U+10FFFF.
 There is deliberately **no `encode`**: a `string` *is* UTF-8 bytes, so that direction is `s.bytes()`, borrowed, or
@@ -3975,7 +3978,7 @@ when it drops. It is `UdpSocket`'s shape over a `UnixAddr`, and both implement *
 over the address type `A` a datagram's peer is named by: `UdpSocket`, `WtConnection` and `RtcConnection` are
 `DatagramSocket<SocketAddr>`, `UnixDatagram` is `DatagramSocket<UnixAddr>`, and `recvFrom` answers `RecvFrom<A>`. So a
 syslog client that sends to `/dev/log` or to UDP 514 by configuration is one generic path — `fn emit<S:
-DatagramSocket<A>, A>(ref S s, ConstView<uint8> line, const ref A to)` — and `A` is inferred from the socket where no
+DatagramSocket<A>, A>(ref S s, View<const uint8> line, const ref A to)` — and `A` is inferred from the socket where no
 argument names it. The address is always spelled, never defaulted: it is what kind of socket this is, not a policy
 knob. An empty `into` is `InvalidInput` from every `recvFrom`: it cannot hold a datagram, and answering would invent
 a sender. Windows' AF_UNIX is stream-only, so the type is not declared there. On **Linux**
@@ -4195,10 +4198,10 @@ the program's decision. Windows bounds sockets by memory and has no such limit, 
 than faked. A portable program reaches it from a file gated to POSIX, with a twin.
 
 **The streaming byte substrate.** `std::io` also defines two contracts that unify every byte source/sink:
-`type contract Writer` (the partial-write primitive `write(ConstView<uint8>) -> Result<isize, IoError>` +
+`type contract Writer` (the partial-write primitive `write(View<const uint8>) -> Result<isize, IoError>` +
 `flush`) and `type contract Reader` (`read(View<uint8>) -> Result<isize, IoError>`, `Ok(0)` = EOF). Buffers
 are always views (a non-owning span — zero-copy sub-slicing, no charset assumptions: binary-native, text
-backends layer UTF-8 on top): the read-only `ConstView<uint8>` where the callee only reads (`write`,
+backends layer UTF-8 on top): the read-only `View<const uint8>` where the callee only reads (`write`,
 `send`), the writable `View<uint8>` where it fills (`read`, `recv`). Write-all looping, `pump` (Go `io.Copy`), and `readAll` are **free helpers** over the
 primitive (contracts carry no default methods: a contract is purely an interface, so conformance is total and every body lives in the implementing type — helpers compose over the primitive); `StringWriter`/`SliceReader` are the in-memory impls and
 `BufWriter<W>`/`BufReader<R>` the buffering layer (each **owns** its inner sink/source by value — kama forbids
@@ -4361,7 +4364,7 @@ a promise: an unmarked value stays free to change, which is what keeps every oth
 own. What passes unmarked is what is not a kama composite — a primitive, a pointer (`UnsafePtr<T>`, `ref`), an
 `fnptr`, a name the header itself declares — and kama's own intrinsics,
 whose layout is its ABI: `string` (the runtime header's `kama_string`, on an `extern fn`), `InlineArray`/`Simd`,
-and `View`/`ConstView`. An `InlineArray` lays its elements out inline, so its element answers the same question:
+and `View`. An `InlineArray` lays its elements out inline, so its element answers the same question:
 an array of a plain value is refused. Fixture: `tests/extern_value_crossing.d/`, both directions against a <!-- xfail: crossing_inline_array_plain -->
 real C file. <!-- test: extern_value_crossing -->
 
@@ -4854,7 +4857,7 @@ covers a `DynamicArray`, a `FixedArray` or a sub-range alike — the `sort` shap
 ### Digest (`std::digest`) ✅
 
 `import { std::digest::sha256::Sha256, std::digest::sha256::sha256, std::digest::sha1::sha1 };` — three
-submodules, `sha1`, `sha256` and `sha512`, each exporting a streaming hasher (`make()`, `update(ConstView<uint8>)`, <!-- test: digest_sha512 -->
+submodules, `sha1`, `sha256` and `sha512`, each exporting a streaming hasher (`make()`, `update(View<const uint8>)`, <!-- test: digest_sha512 -->
 `finish()`), a one-shot function of the same name as the module, its HMAC one-shot (`hmacSha1`, `hmacSha256`,
 `hmacSha512`), and `DIGESTBYTES`/`BLOCKBYTES`. The digest is an `InlineArray<uint8>#(N)` — 20, 32 or 64 bytes on
 the stack, no allocation anywhere, so all three are present in a `--no-heap` build.
@@ -4875,8 +4878,8 @@ needs one carries it.
 
 ```kama
 import { std::digest::sha256::sha256, std::digest::sha1::Sha1, std::encoding::base64::encode as b64Encode,
-         std::collections::DynamicArray, std::collections::ConstView };
-fn string demo(ConstView<uint8> v, ref DynamicArray<uint8> key, ref DynamicArray<uint8> guid) {
+         std::collections::DynamicArray, std::collections::View };
+fn string demo(View<const uint8> v, ref DynamicArray<uint8> key, ref DynamicArray<uint8> guid) {
     InlineArray<uint8>#(32) d = sha256(bytes: v);          // one shot
     Sha1 h = Sha1.make();                                    // streaming: any number of updates, one finish
     h.update(bytes: key.view());
@@ -4927,8 +4930,8 @@ container that takes an `A` gets the same promise. This is the shape of Botan's 
   matters.
 
 ```kama
-import { std::memory::wipe, std::memory::Wiping, std::collections::DynamicArray, std::collections::ConstView };
-fn void use(ConstView<uint8> key) { }
+import { std::memory::wipe, std::memory::Wiping, std::collections::DynamicArray, std::collections::View };
+fn void use(View<const uint8> key) { }
 unsafe fn void demo() {
     DynamicArray<uint8, Wiping> key = DynamicArray.empty();     // over the default heap
     isize i = 0;
@@ -4990,8 +4993,8 @@ hibernation file, and a crash may write them into a core dump. A secret's buffer
   hibernating while one exists.
 
 ```kama
-import { std::memory::SecureHeap, std::collections::DynamicArray, std::collections::ConstView };
-fn void use(ConstView<uint8> key) { }
+import { std::memory::SecureHeap, std::collections::DynamicArray, std::collections::View };
+fn void use(View<const uint8> key) { }
 unsafe fn bool demo() {
     DynamicArray<uint8, SecureHeap> key = DynamicArray.empty();
     // Ask for the whole key first: an OS that will lock no more answers here, and an `add` within it allocates nothing.
@@ -5066,7 +5069,7 @@ Go, Rust and Zig leave UUIDs to a package, and the ubiquity of that package is t
 
 `import { std::encoding::base64::encode, std::encoding::base64::decode, std::encoding::base64::encodeUrl,
 std::encoding::base64::decodeUrl, std::encoding::hex::encode as hexEncode, std::encoding::hex::decode as
-hexDecode };` — two submodules, `base64` and `hex`, each exporting `encode(ConstView<uint8>) -> string` and
+hexDecode };` — two submodules, `base64` and `hex`, each exporting `encode(View<const uint8>) -> string` and
 `decode(string) -> Result<DynamicArray<uint8>, DecodeError>`. That is the shape Go (`encoding/base64` +
 `encoding/hex`), Rust (`base64` + `hex`), Zig and Python all converged on; only C# prefixes
 (`Convert.ToBase64String`). Both export the same two names, so a file that wants both renames at the
@@ -5075,8 +5078,8 @@ import — the same `as` any colliding pair uses.
 ```kama
 import { std::encoding::base64::encode, std::encoding::base64::decode, std::encoding::base64::encodeUrl,
          std::encoding::base64::DecodeError, std::encoding::hex::encode as hexEncode,
-         std::collections::DynamicArray, std::collections::ConstView };
-fn void demo(ConstView<uint8> v) {
+         std::collections::DynamicArray, std::collections::View };
+fn void demo(View<const uint8> v) {
     string t = encode(bytes: v);                                    // "Zm9vYmFy" — RFC 4648 § 4, padded
     Result<DynamicArray<uint8>, DecodeError> b = decode(text: t);
     string u = encodeUrl(bytes: v);                                 // § 5 alphabet, UNPADDED — what a JWT carries
@@ -5100,7 +5103,7 @@ fn void demo(ConstView<uint8> v) {
 5. **A decode fails, it does not come up absent** — `Result`, never `Optional`, the `parse` line.
 
 Both directions allocate their result, so they are `@compileFor(!NOHEAP)` and absent from a `--no-heap`
-build, as `sort` is. The byte substrate is `ConstView<uint8>` in and `DynamicArray<uint8>` out; a `string`'s
+build, as `sort` is. The byte substrate is `View<const uint8>` in and `DynamicArray<uint8>` out; a `string`'s
 bytes reach `encode` through a `DynamicArray<uint8>` built by `foreach (uint8 b in s)`.
 
 **Percent-encoding (`std::encoding::percent`)** is RFC 3986 §2.1, a byte as `%XX` so data can sit inside a URL <!-- test: encoding_percent -->
@@ -5119,7 +5122,7 @@ the same pair.
 **Forms (`std::encoding::form`)** are `application/x-www-form-urlencoded`, the WHATWG URL Standard's §5: what an HTML <!-- test: encoding_form -->
 form posts and most query strings hold. `decode(text:) -> Result<DynamicArray<FormField>, DecodeError>` yields the
 fields **in order, a repeated name kept** — WHATWG's own list of name-value tuples, where Go's `Values` is a map and
-loses the order — and `encode(fields: ConstView<FormField>) -> string` writes them back. A `FormField` is
+loses the order — and `encode(fields: View<const FormField>) -> string` writes them back. A `FormField` is
 `FormField.make(name:, value:)`, read through `name()` and `value()`.
 - **Decoding** splits on `&` alone, so `;` is data (Python split on it too, until CVE-2021-23336), skips an empty
   piece, splits a piece at its first `=` (none is an empty value), and reads `+` as a space. It is as strict as
@@ -6244,7 +6247,7 @@ An element with no equality is refused, naming it, and an `InlineArray` has no o
 (a `const fn`) returns an `UnsafePtr<const T>` for C and `dataPtrMut()` the writable `UnsafePtr<T>` —
 both safe to obtain, `unsafe` to dereference; `string.cstr()` is the same read-only bridge, and never null (an empty
 string's is a NUL, whether written `""` or computed) — and `view()` returns
-the read-only `ConstView<T>` and `viewMut()` the writable `View<T>` for kama — which is what reaches `borrow`,
+the read-only `View<const T>` and `viewMut()` the writable `View<T>` for kama — which is what reaches `borrow`,
 `parallel_for` (`viewMut()`) and every view-taking algorithm in the stdlib (`sort`, `sortWith`,
 `binarySearch`). This matters most for `InlineArray<T>#(N)`, the one
 container that is stack-allocated, fixed-size and allocation-free — so the one a `@noheap` region is
@@ -6613,7 +6616,7 @@ expose fn int32 version() { return 3; }                                    // dl
   through a pointer or `ref` — its layout stays kama's to change; a `type extern enum` by its C name, including
   its header like a `type extern value`; a `type expose enum` as its integer typedef plus one constant per value
   (`geo_Kind_Square = 4`, or `@linkName`'s name for the type); a `fnptr` as a function-pointer typedef; and a layout kama owns and
-  promises — `View`/`ConstView`, `InlineArray`, `Simd` — from its real fields (a compiler intrinsic in no module
+  promises — `View`, `InlineArray`, `Simd` — from its real fields (a compiler intrinsic in no module
   is prefixed `kama_`). A read-only form is a struct of its own, its pointee `const`: `View<const int32>` is
   `std_collections_View_const_int32 { int32_t const* data; ptrdiff_t len; }`, so a host hands it a `const` buffer
   with no cast. Two types that would share a host name are refused. The header is regenerated by
@@ -6737,7 +6740,7 @@ surface: an `extern fn` whose C name has `__` inside it is bound with `@linkName
 
 **The declared C surface keeps its spelling**, because code on the other side depends on it: `extern fn`
 names, `type extern value` fields, `type expose value` / `expose enum` fields and values, and the parameter
-and type names in a published host header (§ *Exposing to a host*), where an instance is still `ConstView_int32`.
+and type names in a published host header (§ *Exposing to a host*), where an instance is still `View_const_int32`.
 
 None of this reaches a human: a diagnostic, a hover, a `kama query` answer and an editor completion all
 show the name as written.
@@ -7572,8 +7575,11 @@ binds either. `const` at a handle's argument is deep, so `Shared<const Box<Share
 `Shared<const Box<Shared<const Leaf>>>`, one type written either way, and reaches a `Box<Shared<const Leaf>>`. Through a
 type parameter it keeps the binding, a type of its own: in a `Lst<Shared<Leaf>>`, a member's `Win<const T>`, over a
 program's own `@handleFor(T)` window, holds writable handles in read-only slots, which a writable `Win<Shared<Leaf>>` <!-- test: const_form_typeparam_ok -->
-narrows to and a `Win<const Shared<Leaf>>` does not. Neither form narrows to the other, and read through a `const` <!-- xfail: const_form_typeparam_deep, const_form_typeparam_one_level -->
-place it is the deep form. A type whose bounds its read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) <!-- xfail: const_form_typeparam_ro_read -->
+narrows to and a `Win<const Shared<Leaf>>` does not. That form narrows to the deep one and never back, the one level <!-- xfail: const_form_typeparam_deep, const_form_typeparam_one_level -->
+down a read-only argument allows (GUT's covariance where the result is read-only): nothing is stored through it, so <!-- test: const_view_form_ok -->
+what it holds may be read as its read-only form, and a container's `view()` reaches a reader that spells the deep
+`View<const Shared<Leaf>>`. A generic body's own `Win<const T>` is the template's type, so it reaches no parameter
+spelled over a type, as its `Win<T>` reaches no `Win<int32>`. Read through a `const` place it is the deep form. A type whose bounds its read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) <!-- xfail: const_form_typeparam_ro_read -->
 has none. An `Owned` has none, since it never leaves
 a `const` place, so what a call through a `const` one reaches is read through that place: a generic's `const fn` called <!-- xfail: const_owned_reach -->
 through a `const Owned<Box<Shared<Leaf>>>` hands back a `Shared<const Leaf>`. A generic contract over handles has one as <!-- test: const_owned_read -->
@@ -7742,9 +7748,9 @@ receiver, a type with only `ref T operator[]` is refused, naming the declaration
 its `const` receiver is its read-only form (*A marked type's members are checked as its read-only form reads them*).
 A writable `operator[]` is a method that is not `const` to every rule that guards a write — a frozen place, an
 argument a later argument writes — except on std's buffer containers (`DynamicArray`, `FixedArray`, `InlineDynamicArray`, `Deque`, `View`), whose <!-- test: index_pair_writes_in_place -->
-operator hands out a slot and moves nothing. Each of std's indexed types declares both; `View`'s second goes when
-`ConstView` folds into `View<const T>` (KR-532). A type whose elements are read-only by construction declares
-`const ref T operator[]` alone, as `ConstView` does.
+operator hands out a slot and moves nothing. Each of std's indexed types declares both; `View`'s second goes once the
+rule that subsumes it is measured (KR-532's step 3), since through `View<const T>` its first hands back a read-only
+place already. A type whose elements are read-only by construction declares `const ref T operator[]` alone.
 
 ### Constness in a contract
 
@@ -7775,7 +7781,7 @@ What it deliberately does **not** mark is as informative:
 - **`viewMut()`, `sliceMut()`, `iterMut()`, `dataPtrMut()`, `getRefMut()`, `peekRefMut()`, `derefMut()`,
   `innerRefMut()`** hand out a mutable window into the receiver. Const on any of them would launder exactly
   what the rule above closes. Each has a read-only twin that IS const — `view()`/`slice()` mint the
-  `ConstView<T>`, `dataPtr()`/`cstr()` hand out the `UnsafePtr<const T>`, and `getRef()`/`peekRef()`/
+  `View<const T>`, `dataPtr()`/`cstr()` hand out the `UnsafePtr<const T>`, and `getRef()`/`peekRef()`/
   `deref()`/`innerRef()`/`Entry.key()`/`value()`/`Output.stdout()` hand out a `const ref T` place — which
   is **the naming convention**: for a read/write pair the unmarked name is the read-only form and `Mut`
   marks the writable one (`view`/`viewMut`, `iterator`/`iterMut`, `dataPtr`/`dataPtrMut`,
@@ -10395,7 +10401,7 @@ one name; another handle reaches the same field by a path no rule can see, so th
 Where a lend is refused, take the value out of the object for the `scope`, with `std::memory`'s `replace`, lend the <!-- xfail: fiber_lend_waits -->
 local, and put it back after. <!-- test: scope_lend_ok, fiber_lend_ok, scope_lend_fiber_ok -->
 
-**A view is held by its storage** (KR-3 decision 17). A child of every `spawn` form may take a `View` or a `ConstView`, <!-- test: spawn_view_children -->
+**A view is held by its storage** (KR-3 decision 17). A child of every `spawn` form may take a `View` or a `View<const T>`, <!-- test: spawn_view_children -->
 given by a name whose storage the compiler can tell apart: a `borrow` alias, which stands for its window's host; a view
 parameter, which stands for the caller's storage; or a half of `splitAt` (`case Halves(before: l, after: r)`), which
 stands for its receiver's storage narrowed by that split, so the two halves of one split are disjoint and go to two
@@ -10407,7 +10413,7 @@ match (v.splitAt(index: m)) {
 };
 ```
 
-A `View` writes what it covers and a `ConstView` reads and shares, by the rules above: one half to two writers, halves of <!-- xfail: spawn_job_view_half_twice, spawn_job_view_two_splits -->
+A `View` writes what it covers and a `View<const T>` reads and shares, by the rules above: one half to two writers, halves of <!-- xfail: spawn_job_view_half_twice, spawn_job_view_two_splits -->
 two different splits of one view, and a writer beside a reader of one half are refused, <!-- xfail: spawn_job_view_writer_reader -->
 and while a child holds a half the scope's body may not use it, the view it was split from, or their host; the other half <!-- xfail: spawn_job_view_body_use -->
 stays usable. A view made by `slice` or another call is refused: it names no storage the compiler tells apart from the <!-- xfail: spawn_job_view_slice -->
@@ -10435,7 +10441,7 @@ match (g.rowsAt(at: 2)) { case Halves(top: t, bottom: b): { scope { spawn job bl
 
 Without the attribute an enum's payloads each stand for the whole storage, so two writers of them are refused; two <!-- xfail: views_enum_not_disjoint -->
 views of one buffer in one case, one of them written, are refused where it is built, as two in one call's arguments <!-- xfail: variant_view_payload_alias -->
-are, and on a `@disjoint` enum only its `View`s are checked apart, so a `ConstView` beside them is refused too, and <!-- xfail: variant_view_payload_alias -->
+are, and on a `@disjoint` enum only its writable `View`s are checked apart, so a `View<const T>` beside them is refused too, and <!-- xfail: variant_view_payload_alias -->
 so are two `View`s one of which views storage an element of the other's holds (`g.viewMut()` beside <!-- xfail: variant_view_payload_alias -->
 `g[0].viewMut()`), whose bytes are apart while a write through the first frees what the second views. Where an element
 of one could own the other's buffer, the two are apart only when each is minted where the case is built from a place the <!-- test: variant_view_payload_ok -->
@@ -10447,7 +10453,7 @@ since which object each holds is a run-time fact: `all: s1.rows.viewMut()` besid
 and the case traps when the row `one` views, or any place on the way to it, lies in `all`'s bytes, as it does when `s1` <!-- test: trap/disjoint_two_handles_one_object -->
 and `s2` hold one object, or `this` and a handle, or the handles inside two other objects; a place that names again only <!-- test: trap/disjoint_this_beside_handle, trap/disjoint_ref_param_beside_handle, trap/disjoint_handles_inside_two_objects -->
 by running code (`s2.rows[idx()]`) is refused, and through one handle the pair is refused outright; two <!-- xfail: disjoint_owner_index_runs_code -->
-`ConstView`s read and share, so `@disjoint` on an enum no case of which holds two `View`s claims nothing and is refused, <!-- xfail: disjoint_claims_nothing, disjoint_args -->
+`View<const T>`s read and share, so `@disjoint` on an enum no case of which holds two writable `View`s claims nothing and is refused, <!-- xfail: disjoint_claims_nothing, disjoint_args -->
 as are arguments to it. A split held in a local before its `match` names no place, as a view held in a local does, <!-- xfail: disjoint_split_in_local -->
 and nor does a split of a view held in a local, whose later uses would not be told from its parts; <!-- xfail: disjoint_split_over_local -->
 and a call holds two `@disjoint` values of one buffer apart as it holds two views (above). The check is a few <!-- xfail: disjoint_two_args_one_buffer -->
@@ -10465,8 +10471,8 @@ receiver of the call unless the compiler sees them apart: two hosts, two parts o
 caller, each held apart by that caller's own call. So one window handed twice, two slices of one window, and a written <!-- xfail: view_call_same_window, view_call_two_slices -->
 view beside a reader of its host are refused, as two windows of one buffer at a receiver are (*Bulk copies*); the parts <!-- xfail: view_call_writer_reader, view_const_receiver_writer -->
 of a `splitAt` never overlap. A program's own `type view` is a writer unless each of its fields is a reader, a <!-- xfail: readonly_view_type_writer -->
-`ConstView`, a read-only raw pointer (`UnsafePtr<const T>`) or a `type view` that is one, or a plain scalar: one <!-- test: readonly_view_type_ok, readonly_view_rawptr_ok -->
-holding a `ConstView` reads and shares as that does (`twoArgs(a: RO.over(v: d.view()), b: d.view())`), and so does a
+`View<const T>`, a read-only raw pointer (`UnsafePtr<const T>`) or a `type view` that is one, or a plain scalar: one <!-- test: readonly_view_type_ok, readonly_view_rawptr_ok -->
+holding a `View<const T>` reads and shares as that does (`twoArgs(a: RO.over(v: d.view()), b: d.view())`), and so does a
 marked view's read-only form, whose `UnsafePtr<T>` is `UnsafePtr<const X>` there. A view held in a local stands for what it was made from and every view stored into it, <!-- xfail: view_window_overlap_locals -->
 a store later in a loop included, since that runs first on the loop's next pass. A view parameter or a part of a split <!-- xfail: view_call_local_loop -->
 may be narrowed from itself (`v = v.slice(…)`), never pointed at another view, which would name that storage too once <!-- xfail: view_param_repoint, view_half_repoint -->
@@ -10517,7 +10523,7 @@ the parameter, <!-- xfail: spawn_ref_bad_label --> the argument is what the para
 runs the body over each in place on the job pool, and returns at its own closing brace once every chunk has run. It is
 safe **by disjointness** — two workers never touch the same element — so it needs no lock and no
 borrow checker. Workers that only READ say so — `parallel_for (const ref T e in coll)` — and then the operand may
-be read-only (a `const ref` parameter): the slices are `ConstView`s through `view()`, and each binding is a
+be read-only (a `const ref` parameter): the slices are `View<const T>`s through `view()`, and each binding is a
 read-only place. A `ref` worker over a read-only operand is refused, naming that form. <!-- test: foreach_const_ref --> <!-- xfail: parfor_ref_const_ref -->
 A container a call returns, or a view minted from one (`parallel_for (const ref int64 x in totals(), chunks: 4)`), is
 kept for a loop that reads it and dropped once every chunk has run, as `foreach` keeps one; a loop that writes needs a <!-- test: parallel_temporary_operand -->
@@ -10549,7 +10555,7 @@ chunking below surprising. Now `grep 'chunks:'` finds every parallelism-width de
 `ref` is mandatory: disjoint *mutable* access is the entire point. The input is a `View<T>` or any
 contiguous container that exposes `.viewMut()` (`DynamicArray`, `FixedArray` are auto-viewed); a
 non-contiguous container such as a `Map` has no `.viewMut()` and is rejected, and so is a read-only <!-- xfail: parfor_noncontiguous -->
-`ConstView<T>` (nothing to bind `ref` to). <!-- xfail: parfor_const_view -->
+`View<const T>` (nothing to bind `ref` to). <!-- xfail: parfor_const_view -->
 The element and every captured local reach the workers by `ref`, which is the borrow form of a `spawn`
 argument, so each faces the same sendability gate: a user element type must declare `implements Sendable` <!-- xfail: parfor_elem_undeclared -->
 (a primitive needs nothing — see *Channels* below for the whole rule), and `parallel_spawn` shares the gate. <!-- test: ecs_pattern, parallel_spawn_pool -->
@@ -10572,15 +10578,15 @@ taken before the loop and a `const ref` split's own container stay readable.
 so 40,000 elements need not become 40,000 tasks.
 
 **A chunk may be bound in place of an element** (`0.9.891`). `parallel_for (View<T> part in coll, chunks: K)` runs the body
-once per chunk, with `part` that chunk's view, and `ConstView<T> part` reads it as `const ref` does. What a chunk keeps for
+once per chunk, with `part` that chunk's view, and `View<const T> part` reads it as `const ref` does. What a chunk keeps for
 itself is then a local of the body: scratch made once per chunk, or a sum added to a captured `Atomic` once per chunk rather
 than once per element, which over 10,000,000 `int32` on 10 cores is 0.35 ms against 250 ms. <!-- test: parfor_chunk -->
 
 ```kama
-import { std::collections::DynamicArray, std::collections::ConstView, std::concurrent::Atomic, std::concurrent::cpuCount };
+import { std::collections::DynamicArray, std::collections::View, std::concurrent::Atomic, std::concurrent::cpuCount };
 fn int64 sum(const ref DynamicArray<int32> xs) {
     Atomic<int64> total = Atomic.make(value: 0i64);
-    parallel_for (ConstView<int32> part in xs, chunks: cpuCount() * 4) {
+    parallel_for (View<const int32> part in xs, chunks: cpuCount() * 4) {
         int64 s = 0;                                        // this chunk's own, on its stack
         foreach (const ref int32 e in part) { s = s + cast<int64>(e); }
         total.fetchAdd(delta: s);                           // one add per chunk
@@ -10591,7 +10597,7 @@ fn int64 sum(const ref DynamicArray<int32> xs) {
 
 The binding is the chunk's view, so it is written as the view the operand splits into, and another is refused; so is a <!-- xfail: parfor_chunk_mismatch -->
 binding that is neither an element by reference nor a view (`int32 e`). It holds what an element does: a `View<T>` chunk <!-- xfail: parfor_chunk_not_view -->
-writes its operand, which must then be writable, a `ConstView<T>` chunk only reads it, and the body reaches what a <!-- xfail: parfor_chunk_const_operand, parfor_chunk_reads -->
+writes its operand, which must then be writable, a `View<const T>` chunk only reads it, and the body reaches what a <!-- xfail: parfor_chunk_const_operand, parfor_chunk_reads -->
 `View<T>` split splits only through its own chunk. A `View<T>` chunk may split again. Where one chunk ends and the next <!-- xfail: parfor_chunk_operand_use -->
 begins follows `chunks:`, so a body whose answer depends on it gives one that depends on `chunks:` too. `parallel_spawn`
 gives each worker one element and binds no chunk. <!-- xfail: parallel_spawn_chunk -->

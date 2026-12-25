@@ -1,7 +1,7 @@
 // What stays legal beside a `scope` child that reads a module `static` (KR-735): a place a call hands out of another
 // static, of the receiver, or of a disjoint field, a read through one, and any write before the `spawn` or after the
 // `scope`. xfail/scope_static_lend_place holds what does not.
-import { std::concurrent::Isolate, std::concurrent::Fiber, std::collections::ConstView };
+import { std::concurrent::Isolate, std::concurrent::Fiber, std::collections::View };
 type contract Grab for value { fn ref int32 grab(); }
 type contract Give for value { fn ref int32 given(); }
 type value P implements Grab, Give {

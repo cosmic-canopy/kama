@@ -5,9 +5,9 @@
 // semantics. Each step is its own bit, and a step that fails names its error on stderr. Returns 0.
 import { core::eprintln, std::fs::File, std::fs::OpenMode, std::fs::rename, std::fs::remove, std::fs::exists,
          std::fs::writeText, std::fs::readText, std::io::IoError, std::collections::FixedArray,
-         std::collections::ConstView, std::encoding::utf8::decode, std::encoding::utf8::Utf8Error };
+         std::collections::View, std::encoding::utf8::decode, std::encoding::utf8::Utf8Error };
 
-fn string text(ConstView<uint8> b) { Result<string, Utf8Error> t = decode(bytes: b); return match (give t) { case Ok(value: s): { := give s; } case Err(error: e): { := "?"; } }; }
+fn string text(View<const uint8> b) { Result<string, Utf8Error> t = decode(bytes: b); return match (give t) { case Ok(value: s): { := give s; } case Err(error: e): { := "?"; } }; }
 
 unsafe fn string at(const ref File f, isize n) {      // the first n bytes, through the open file
     FixedArray<uint8> b = FixedArray.make(size: n);

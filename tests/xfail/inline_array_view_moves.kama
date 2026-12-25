@@ -3,11 +3,11 @@
 // drops the strings the view reads). So is one of an array a `Shared` holds, which the run-time hold traps on when any
 // write reaches the object while the view is held (`shared`, `sharedReceiver`: refused here, not built to panic).
 // tests/inline_array_view_later_write holds the array where nothing moves it.
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 fn isize grow(ref DynamicArray<InlineArray<int32>#(2)> a) { for (int32 i = 0; i < 100; i++) { a.add(item: [1, 2]); } return 0; }
 fn isize clear(ref Optional<InlineArray<string>#(2)> o) { o = Optional::None; return 0; }
-fn int32 sumv(ConstView<int32> v, isize k) { return v[0] + v[1] + cast<int32>(k); }
-fn int32 lens(ConstView<string> v, isize k) { return cast<int32>(v[0].length() + v[1].length()) + cast<int32>(k); }
+fn int32 sumv(View<const int32> v, isize k) { return v[0] + v[1] + cast<int32>(k); }
+fn int32 lens(View<const string> v, isize k) { return cast<int32>(v[0].length() + v[1].length()) + cast<int32>(k); }
 fn int32 element() {
     DynamicArray<InlineArray<int32>#(2)> d = DynamicArray.empty(); d.add(item: [40, 2]);
     return sumv(v: d[0].view(), k: grow(a: ref d));

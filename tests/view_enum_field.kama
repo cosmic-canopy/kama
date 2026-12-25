@@ -1,11 +1,11 @@
 // A composite view may hold an enum of a view — a peek slot — filled by its constructor with a case that borrows
 // nothing and later with a derive off its own field (KR-225 decisions 1 and 4).
-import { std::collections::ConstView };
+import { std::collections::View };
 type view Peeker {
-    ConstView<uint8> rest;
-    Optional<ConstView<uint8>> peeked;
-    public ctor over(ConstView<uint8> input) { this.rest = input; this.peeked = Optional::None; }
-    public fn Optional<ConstView<uint8>> peek() {
+    View<const uint8> rest;
+    Optional<View<const uint8>> peeked;
+    public ctor over(View<const uint8> input) { this.rest = input; this.peeked = Optional::None; }
+    public fn Optional<View<const uint8>> peek() {
         match (this.peeked) { case Some(value: w): { return Optional::Some(value: w); } case None: { } };
         this.peeked = Optional::Some(value: this.rest.slice(from: 0, count: 1));
         return this.peeked;

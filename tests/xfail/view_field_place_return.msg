@@ -1,1 +1,1 @@
-hands out a `ref ConstView` — a view by reference
+hands out a `ref View` — a view by reference

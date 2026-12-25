@@ -1,12 +1,12 @@
 // KR-487: what a call's view arguments may share, and what reaches two children through them. Two parameters of one
 // function go to two children when its caller held them apart: two parts of one split, two windows over two hosts.
 // A parameter narrowed from itself stays its own storage; two readers of one buffer share it. Returns 42.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 
 fn void fill(View<int32> v, int32 with) { foreach (ref int32 e in v) { e = with; } }
 fn void both(View<int32> a, View<int32> b, int32 x, int32 y) { scope { spawn job fill(v: a, with: x); fill(v: b, with: y); } }
 fn void tail(View<int32> v) { v = v.slice(from: 1, count: v.length() - 1); scope { spawn job fill(v: v, with: 7); } }
-fn int64 sum(ConstView<int32> v, const ref DynamicArray<int32> d) {
+fn int64 sum(View<const int32> v, const ref DynamicArray<int32> d) {
     int64 s = 0;
     foreach (int32 e in v) { s = s + cast<int64>(e); }
     return s + cast<int64>(d[0]);

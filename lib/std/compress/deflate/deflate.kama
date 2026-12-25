@@ -1,4 +1,4 @@
-import { std::collections::View, std::collections::ConstView, std::collections::FixedArray,
+import { std::collections::View, std::collections::FixedArray,
          std::collections::DynamicArray, std::io::Reader, std::io::Writer, std::io::BufReader, std::io::IoError,
          std::io::IoErrorKind, std::io::Unfinished };
 export { DeflateReader, DeflateWriter, DeflateLevel };
@@ -121,7 +121,7 @@ type value Huffman {
 
     // Builds the code from `lengths`, one per symbol, 0 for a symbol with no code. Answers how much of the code space is
     // left: 0 for a complete code, more for an incomplete one, -1 for an over-subscribed one, which nothing may send.
-    public fn int32 build(ConstView<uint8> lengths) {
+    public fn int32 build(View<const uint8> lengths) {
         int32 n = cast<int32>(lengths.length());
         for (int32 l = 0; l < 16; l = l + 1) { this.count[l] = 0; }
         for (int32 s = 0; s < n; s = s + 1) { this.count[lengths[s]] = this.count[lengths[s]] + 1ui16; }
@@ -193,7 +193,7 @@ type resource DeflateReader<R: Reader> implements Reader {
     // A stream whose matches may reach into `dictionary`, bytes both ends agreed on before it: RFC 1950's preset
     // dictionary. Its last 32 KiB are what a match can reach, and they are copied, so the view is not kept. A raw stream
     // has nowhere to name its dictionary, so this trusts the one it is given; `ZlibReader` checks it by its Adler-32.
-    public ctor withDictionary(BufReader<R> source, uint64 limit, ConstView<uint8> dictionary) {
+    public ctor withDictionary(BufReader<R> source, uint64 limit, View<const uint8> dictionary) {
         this.src = give source;
         this.limit = limit;
         this.produced = 0;
@@ -768,7 +768,7 @@ type resource DeflateWriter<W: Writer> implements Writer {
     // the level and the dictionary. `Store` makes no matches, so it writes what it writes without one. The dictionary's
     // last two positions have no third byte to hash until input arrives, and this encoder hashes a position only when it
     // decides it, so a match starting at one of them is not found.
-    public ctor withDictionary(W sink, DeflateLevel level, ConstView<uint8> dictionary) {
+    public ctor withDictionary(W sink, DeflateLevel level, View<const uint8> dictionary) {
         int32 chain = 0;
         bool lazy = true;
         match (level) {
@@ -816,7 +816,7 @@ type resource DeflateWriter<W: Writer> implements Writer {
 
     // Takes up to `bytes.length()` bytes. How the writes are split changes nothing in the output. An error from the sink
     // loses nothing: what it did not take stays here, and the next call offers it first.
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         if (this.finalWritten) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }
         isize k = 0;
         while (k < bytes.length()) {

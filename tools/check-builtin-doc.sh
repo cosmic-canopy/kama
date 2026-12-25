@@ -96,7 +96,7 @@ awk "/string\`'s intrinsic method set/,/_classes\[cName\] = ci;/" "$ROOT/src/kam
     | grep -oE 'addMethod\("[a-zA-Z]+"' | sed 's/addMethod("//; s/"//' > "$tmp/reg_methods"
 
 # ...plus the ones registered in the LATE pass. A string intrinsic whose return type is a stdlib type
-# cannot be registered in registerCollection at all: whether `std::collections::ConstView` exists depends
+# cannot be registered in registerCollection at all: whether `std::collections::View` exists depends
 # on the user's imports, and collection runs while units are still being read. So `bytes()` is minted in
 # registerIntrinsicViews, which runs once everything is collected, and writes `sci.methods["…"]` directly
 # rather than through the local `addMethod` lambda. Scanning only the first site made this check report

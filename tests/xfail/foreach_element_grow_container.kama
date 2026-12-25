@@ -1,6 +1,6 @@
 // A `foreach` over an element freezes the container that holds it: `arr.add` may move `arr[0]` out from under
 // the loop's iterator. Through 0.9.727 it froze nothing, and the loop ended in a double free (ASan).
-import { std::collections::DynamicArray, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::View };
 
 fn uint8 main()
 {

@@ -6,14 +6,14 @@
 // one byte past it, stored blocks past the point a block's input is kept, a match at the full 32,768-byte distance, a
 // long run of one byte, and a run of everything. Returns 42.
 import { std::compress::deflate::DeflateWriter, std::compress::deflate::DeflateLevel, std::collections::DynamicArray,
-         std::collections::ConstView, std::io::Writer, std::io::IoError, std::digest::sha256::sha256,
+         std::collections::View, std::io::Writer, std::io::IoError, std::digest::sha256::sha256,
          std::encoding::hex::encode };
 
 // Every byte goes into an array.
 type resource Sink implements Writer {
     DynamicArray<uint8> got;
     public ctor make() { this.got = DynamicArray.empty(); }
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         for (isize k = 0; k < bytes.length(); k = k + 1) { this.got.add(item: bytes[k]); }
         return Result::Ok(value: bytes.length());
     }

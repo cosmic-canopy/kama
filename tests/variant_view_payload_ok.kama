@@ -5,7 +5,7 @@
 // where each is minted from a place the compiler names and neither place is inside the other (`rows: g.viewMut(),
 // first: h.viewMut()`), and std's `splitAt` builds its halves of a list of nodes that own lists of nodes, as it builds
 // a view of an element of one half beside the other half. Returns 42.
-import { std::collections::DynamicArray, std::collections::FixedArray, std::collections::View, std::collections::ConstView };
+import { std::collections::DynamicArray, std::collections::FixedArray, std::collections::View };
 @disjoint type enum Halves { Two(View<int32> top, View<int32> bottom); }
 @disjoint type enum Grid { Two(View<DynamicArray<int32>> rows, View<int32> first); }
 fn int32 useGrid(Grid t) { return match (t) { case Two(rows: r, first: f): cast<int32>(r.length()) + f[0]; }; }
@@ -15,7 +15,7 @@ type resource Node {
     public const fn int32 val() { return this.v; }
 }
 fn int32 sum(View<Node> a) { int32 s = 0; foreach (ref Node n in a) { s = s + n.val(); } return s; }
-type enum Q { Both(Optional<ConstView<DynamicArray<int32>>> v, int32 k) }
+type enum Q { Both(Optional<View<const DynamicArray<int32>>> v, int32 k) }
 fn int32 useH(Halves h) { return match (h) { case Two(top: a, bottom: b): a[0] + b[0]; }; }
 fn int32 zap(ref InlineArray<DynamicArray<int32>>#(1) x) { x[0] = DynamicArray.empty(); return 2; }
 fn int32 useQ(Q q) {

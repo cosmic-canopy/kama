@@ -2,7 +2,7 @@ file @compileFor(HOSTED);
 // WebTransport through the host's transport: hosted targets only (KR-341).
 import {
     std::io::IoError, std::io::IoErrorKind,
-    std::collections::View, std::collections::ConstView,
+    std::collections::View,
     std::net::DatagramSocket,
     std::net::SocketAddr,
     std::net::IpAddr,
@@ -66,7 +66,7 @@ type resource WtConnection implements DatagramSocket<SocketAddr> {
     // ECDSA. No hash at all is Err(InvalidInput): that is `connect`; so is a URL `connect` refuses. Returns immediately;
     // poll state() until Connected.
     public unsafe ctor Result<WtConnection, IoError> connectPinned(const ref Url url,
-                                                                 ConstView<InlineArray<uint8>#(32)> certificateHashes) {
+                                                                 View<const InlineArray<uint8>#(32)> certificateHashes) {
         if (certificateHashes.length() == 0 || !webUrl(url: url, plain: "https", secure: "https")) {
             return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput));
         }
@@ -85,7 +85,7 @@ type resource WtConnection implements DatagramSocket<SocketAddr> {
     }
 
     // Send one datagram to the connected peer.
-    public unsafe fn Result<usize, IoError> send(ConstView<uint8> bytes) {
+    public unsafe fn Result<usize, IoError> send(View<const uint8> bytes) {
         if (bytes.length() == 0) { return Result::Ok(value: cast<usize>(0)); }
         if (kama_wt_send(h: this.handle, buf: bytes.dataPtr(), n: cast<usize>(bytes.length())) != 0) {
             return Result::Err(error: IoError.make(kind: IoErrorKind::Other));
@@ -104,7 +104,7 @@ type resource WtConnection implements DatagramSocket<SocketAddr> {
 
     // DatagramSocket conformance: WebTransport has a single peer, so sendTo ignores `to` (delegates to send)
     // and recvFrom reports a nil sender (0.0.0.0:0) — datagrams carry no per-packet address here.
-    public fn Result<usize, IoError> sendTo(ConstView<uint8> bytes, const ref SocketAddr to) {
+    public fn Result<usize, IoError> sendTo(View<const uint8> bytes, const ref SocketAddr to) {
         return this.send(bytes: bytes);
     }
     public fn Result<RecvFrom<SocketAddr>, IoError> recvFrom(View<uint8> into) {
