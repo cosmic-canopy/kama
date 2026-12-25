@@ -13146,7 +13146,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         // `ref` is mandatory here — every worker WRITES its slice — so the read-only window cannot serve.
         // Said here, or the foreach lowering below would report a missing `iterMut()` and leave the reader
         // to work out that a `ConstView` never has one.
-        if (isConstViewCType(itCls)) {
+        if (isConstViewTemplateCType(itCls)) {
             unsupported((KW + " binds " + writes + " — every worker writes its slice — and a "
                          "`ConstView<T>` is read-only. Pass the writable window: `viewMut()` where the "
                          "view was made, or read it: `" + readForm + "`").c_str(), pf);
@@ -28753,7 +28753,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         // lets an rvalue operand (`m.valuesMut()`) work, exactly as `s.chars()` does for the by-value form.
         // The read-only window has no writable iteration to offer, and "must `implements IterableMut<T>`"
         // would be true and useless — the remedy is the other half of the pair, not a conformance.
-        if (isConstViewCType(container)) {
+        if (isConstViewTemplateCType(container)) {
             unsupported("a `ConstView<T>` is read-only, so it has no `foreach (ref …)` — a `ref` binding is a "
                         "writable place. Read each element in place with `foreach (const ref …)`, iterate it by "
                         "value, or take the writable window (`viewMut()`) where the view was made", fe);
@@ -44501,6 +44501,11 @@ bool CEmitter::carriesMutView(const std::string& ct)
                 if (fc == ct) return true;
                 auto fi = _classes.find(fc);
                 if (fi != _classes.end() && (fi->second.isBorrow || isViewCType(fc))) { if (carriesMutView(fc)) return true; }
+                // A read-only raw pointer reads, as the `ConstView` it is the field of does: so a marked view's read-only
+                // form (`Win<const X>`, whose `UnsafePtr<T>` is `UnsafePtr<const X>` there) and a reader written over
+                // `UnsafePtr<const T>` read. Through 0.9.1448 either was a writer, and handed to a call beside a window
+                // it was made from, refused as a write of what the window views.
+                else if (isConstRawCType(fc)) continue;
                 // A payload-less enum is in `_enums` alone unless it declares members (isScalarEnum): a scalar either
                 // way, so a reader holding a `Mode` stays a reader.
                 else if (!(fi != _classes.end() ? fi->second.isScalarEnum() : isEnum(fc) || isScalarPrimKey(primKeyOfCType(fc))))
@@ -49233,24 +49238,36 @@ std::string CEmitter::rawPtrText(const std::string& ct)
 // ---- `ConstView<T>` — the read-only window ----------------------------------------------------------
 // The same seam one level up: `View<T>` is to `ConstView<T>` what `UnsafePtr<T>` is to `UnsafePtr<const T>`.
 // Both stdlib windows are `type view`s (`isBorrow`), so isViewCType cannot tell them apart; the TEMPLATE
-// can, identified structurally (viewTemplateKeyFor), never by a hardcoded path.
-bool CEmitter::isConstViewCType(const std::string& ct)
+// can, identified structurally (viewTemplateKeyFor), never by a hardcoded path. A read-only window is either
+// `ConstView<X>` or `View<const X>`, the same window spelled as `View`'s read-only form until `ConstView` folds into
+// it (KR-532's step 3): through 0.9.1448 `View<const X>` was a writable view to every judge below, so handed to a call
+// beside a window over one of its owning elements it was refused as a write of that element.
+bool CEmitter::isConstViewTemplateCType(const std::string& ct)
 {
     auto gi = _genericTypeInsts.find(ct);
     return gi != _genericTypeInsts.end() && !constViewTemplateKey().empty()
         && gi->second.templateKey == constViewTemplateKey();
 }
-bool CEmitter::isMutViewCType(const std::string& ct)
+bool CEmitter::isViewTemplateCType(const std::string& ct)
 {
     auto gi = _genericTypeInsts.find(ct);
     return gi != _genericTypeInsts.end() && !viewTemplateKey().empty()
         && gi->second.templateKey == viewTemplateKey();
 }
+static bool constFirstArg(const std::vector<SharedIdentifier>& a) { return a.size() == 1 && isConstTypeArg(a[0]); }
+bool CEmitter::isConstViewCType(const std::string& ct)
+{
+    return isConstViewTemplateCType(ct) || (isViewTemplateCType(ct) && constFirstArg(_genericTypeInsts[ct].typeArgs));
+}
+bool CEmitter::isMutViewCType(const std::string& ct)
+{
+    return isViewTemplateCType(ct) && !constFirstArg(_genericTypeInsts[ct].typeArgs);
+}
 // `dst` is `ConstView<X>` and `src` is `View<X>` — the one implicit conversion between the two — or `View<const X>`, the
 // same window spelled as `View`'s read-only form until `ConstView` folds into it (KR-532's step 3).
 bool CEmitter::constViewOf(const std::string& dstCType, const std::string& srcCType)
 {
-    if (dstCType == srcCType || !isConstViewCType(dstCType) || !isMutViewCType(srcCType)) return false;
+    if (dstCType == srcCType || !isConstViewTemplateCType(dstCType) || !isViewTemplateCType(srcCType)) return false;
     const auto& d = _genericTypeInsts[dstCType].typeArgs;
     const auto& s = _genericTypeInsts[srcCType].typeArgs;
     if (d.size() != 1 || s.size() != 1 || !d[0] || !s[0]) return false;

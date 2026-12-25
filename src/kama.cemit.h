@@ -4477,8 +4477,10 @@ private:
     // them — `View<X>` narrows to `ConstView<X>` at every sink — and `narrowViewValue` spells it (a by-value
     // call to the stdlib's own `View<X>.narrow`, so an rvalue source is evaluated once). The reverse is
     // refused in rejectClassIdentityMismatch, naming `viewMut()`.
-    bool isConstViewCType(const std::string& ct);
-    bool isMutViewCType(const std::string& ct);
+    bool isConstViewCType(const std::string& ct);   // a read-only window: `ConstView<X>` or `View<const X>`
+    bool isMutViewCType(const std::string& ct);     // a writable one: `View<X>`
+    bool isConstViewTemplateCType(const std::string& ct);   // `ConstView<X>` alone, and `View`'s template alone: until
+    bool isViewTemplateCType(const std::string& ct);        // the rename, for what is said or narrowed by name
     bool constViewOf(const std::string& dstCType, const std::string& srcCType);
     std::string narrowViewValue(const std::string& dstCType, SharedExpression src, const std::string& emitted, int line);
     bool rejectRawOutsideUnsafe(const char* what, int line);

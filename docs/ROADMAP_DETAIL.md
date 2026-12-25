@@ -4921,12 +4921,12 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     - the twelve packages answer byte for byte the same;
     - the native suite passed 4,505, none failing.
 - **Replayed onto origin's `ec23abcf`, renumbered by two.** Origin moved 5 commits (the Windows box's fixes of three
-  rows, a guard teardown that waits out a file Windows still holds, and KR-711 and KR-712 filed) and issued `0.9.1324`
+  rows, a guard teardown that waits out a file Windows still holds, and two rows filed) and issued `0.9.1324`
   and `0.9.1325`, the arc's first two numbers, so the held range is `0.9.1421` to `0.9.1448`, renumbered in one
   descending pass before the rebase (the rewrite checked as the number map alone). The held diff over origin is the
   same as over the old base, sorted line for line, but VERSION's base line. One hunk by hand: the commit that fixes a
   derived type's writes to its base's `const` field deletes that defect's section, beside which origin had put
-  KR-711's. Two held sentences that named rows origin shipped are reworded. The grammar pin set again.
+  a new row's. Two held sentences that named rows origin shipped are reworded. The grammar pin set again.
 - **The instruments on the replayed head:** step 3's probes, the spike's and the prototype's answer as on commit 4; the
   matrix 1,319 cells; the generator identical chain for chain; `kama check` over every fixture the same but origin's
   six new ones; the twelve packages the same; the native suite passed 4,511, none failing.
@@ -4934,9 +4934,42 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   the sanitizers 4,512, wasm 4,363 and 138 guards, none failing, in 2 h 10 min (`check-compiler-asan` 82 min of it).
   `check-treesitter` parsed 5,015 files, and the guards that skip on this box skipped as at the last gate. Its worktree
   and the safety ref before the replay onto `ec23abcf` are removed.
-- **Origin moved 8 commits after the replay** (to `75af111f`), issuing `0.9.1421` to `0.9.1426` and six row ids.
-  Four are the Mac's fixes to what a view holds and when it ends, on the fold's
-  ground: the next session opens with a replay renumbered by six, and reads what they change before commit 5.
+- **Replayed again, onto origin's `75af111f`, renumbered by six.** Origin moved 8 commits after the first replay (four
+  of the Mac's fixes to what a view holds and when it ends, the Windows box's fixes of two rows the held record had
+  cited, a claim and a brief) and issued `0.9.1326` to `0.9.1331`, so the held range is `0.9.1421` to `0.9.1448`,
+  renumbered in one descending pass before the rebase (the rewrite checked as the number map alone, 209 lines). The
+  held diff over origin is the same as over the old base, sorted line for line (43,501 lines), but VERSION's base line.
+  One hunk by hand, at the same commit as before: the fix of a derived type's writes to its base's `const` field
+  deletes that defect's section, beside which origin had deleted the two it shipped. The grammar pin set again.
+- **What the replay broke, and its fix (`0.9.1449`).** Origin's new rule that a writable view handed to a call writes
+  its elements (judged where they own storage: beside a window over one, a loop over one) asks `isMutViewCType` and
+  `carriesMutView`. The first called `View<const X>` writable, since it asked for `View`'s template alone; the second
+  judges a program's own view by its fields and counted a read-only raw pointer among the writers. So the held arc's
+  read-only views were refused as writers: the fixture `const_form_typeparam_ok` (a marked view's read-only form made by
+  a call inside the window it came from), `p03` (the same shape; 6 on commit 4) and `p57` (std's
+  `View<const DynamicArray<int32>>` handed beside a window over a row). Origin has no `const` type argument, so none of
+  it is origin's. The fix is the fold's general one, built early: a read-only window is `ConstView<X>` or
+  `View<const X>` to every judge that asks (`isConstViewCType`; `isMutViewCType` is the rest of `View`), and a read-only
+  raw-pointer field reads, as the `ConstView` it is the field of does (origin's rule for a program's view counts one
+  holding a `ConstView` a reader), so a marked view's read-only form reads. `constViewOf` and the two refusals that name
+  `ConstView<T>` in their text keep the template test until the rename. With it: the cells `stdview.argwin.read` and
+  `ownhandle.argwin.read`, each `const` side refused and each control accepted on the replayed head; the fixture
+  `readonly_view_rawptr_ok`, whose three calls are each refused there; SPEC's reader sentence and its view-argument
+  sentence.
+  - *The instruments against the replayed head:* step 3's probes the same but `p03` (6) and `p56`, still refused at
+    the same column, now as a write through a read-only window's element (a `ConstViewHalves` half's refusal); the
+    spike's and the prototype's the same; the matrix 1,321 cells; the generator identical chain for chain; `kama check`
+    over every fixture the same but the two above; the twelve packages the same; the corpus C byte-identical over
+    1,639 fixtures; the native suite passed 4,528, none failing; the new fixture clean under ASan, UBSan and the
+    leak checker.
+  - *Seen for commit 5, probed on the fix:* a `const` binding of `View<const int32>` cannot `slice` or `splitAt` (`p59`:
+    "cannot call non-const method `slice` on a const receiver"), where `const ConstView<int32>` can (`p59b`: 11), and a
+    `const fn` of a type holding a `View<const int32>` field cannot slice it (`p59e`; a `ConstView` field, `p59f`: 4).
+    `View`'s two are plain `fn`s, since they hand out a writable sub-view; so the rename makes them `const fn`s, which a
+    `const` receiver reads through its read-only form, handing back `View<const T>`. Probe with it that a
+    `const View<int32>` then slices to `View<const int32>` (`p59c`) and that the slice does not widen (`p59d`, refused
+    today). And `parallel_for (View<const int32> part in xs, …)` is refused on both builds, since the chunks are made
+    `ConstView<int32>` by name: once `view()` hands back `View<const T>`, that binding is the read-only chunk.
 
 **Done in a twenty-first session (2026-12-24).**
 - **The whole gate on the head replayed onto origin's `1157305f`, its two fixes in it, green** (left running by session
@@ -5040,7 +5073,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   skip on this box skipped as at the last gate. Its worktree and the two older safety refs are removed.
 - **Replayed again that evening, onto `1157305f`, and renumbered by 44.** Origin had moved 56 commits (44 emitter
   fixes, `0.9.1280` to `0.9.1323`: an operator as a call, the index pair, operators reading `this` as `const`, holds
-  through contracts and payloads, and rows to KR-710). The held fixes are `0.9.1421` to `0.9.1446`. Unlike the last
+  through contracts and payloads, and rows filed). The held fixes are `0.9.1421` to `0.9.1446`. Unlike the last
   replays, this one had real conflicts: 13 emitter hunks between the two end states and 2 in SPEC. Each was resolved
   at the held commit that met it, keeping both sides' intent:
   - origin's inline casts of a read-only receiver, its parfor mint's among them, go through `receiverAddr`;
@@ -5289,9 +5322,10 @@ commits 1 and 2, option (a) and point h's two walks, point h down a `Deref` chai
 and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), step 3's commits 1 and 2 (`0.9.1443`, `0.9.1444`), and the two
 fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`), replayed onto origin's `b57009a6` on
 2026-12-24 (a docs-only claim; no hunk by hand), and step 3's commits 3 and 4 (`0.9.1447`, `0.9.1448`), replayed onto
-origin's `ec23abcf` the same day, renumbered by two (one hunk by hand). The last full gate ran on that replayed head,
-step 3's commit 4 in it, on 2026-12-24: native 4,511, the sanitizers 4,512, wasm 4,363 and 138 guards, none failing
-(2 h 10 min; `check-treesitter` parsed 5,015 files).
+origin's `ec23abcf` the same day, renumbered by two (one hunk by hand), then onto `75af111f`, renumbered by six (one
+hunk by hand), with the fix that replay needed (`0.9.1449`). The last full gate ran on the head replayed onto
+`ec23abcf`, step 3's commit 4 in it, on 2026-12-24: native 4,511, the sanitizers 4,512, wasm 4,363 and 138 guards,
+none failing (2 h 10 min; `check-treesitter` parsed 5,015 files). The head on `75af111f` and its fix has had none.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5324,7 +5358,8 @@ waiting programs, its whole gate green.
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
    **Prepared** (*Step 3, prepared*, below), and its commits 1 to 4 are built (`0.9.1443`, `0.9.1444`, `0.9.1447`,
    `0.9.1448`): the two defects of the held arc its map found, with S1, decision 7's second part, and `View` marked.
-   Next: commit 5, the rename, with S2 as ruled on 2026-12-24.
+   Next: commit 5, the rename, with S2 as ruled on 2026-12-24, and `View`'s `slice` and `splitAt` as `const fn`s
+   (*Done in a twenty-second session*, the second replay's fix).
    Origin's evening batch reached the fold's ground (*What origin's batch changed for the fold*, below): read it before
    commit 4.
 

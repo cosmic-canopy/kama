@@ -756,8 +756,8 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   the order of the arguments sees, as `ref v[0]` is (`useV(v: v[0].view(), k: zap(p: v))` is refused), and one a loop <!-- xfail: view_argument_writes_elements -->
   reading a payload binding of an element sees on its next pass. A view parameter writes its elements handed on <!-- xfail: view_argument_writes_elements -->
   inside a value too (`zapO(o: Optional::Some(value: p))`). The window's own alias, or a view made from it, handed <!-- xfail: view_argument_writes_elements -->
-  over is what the window is for; a `ConstView` writes nothing, and replacing an element that owns <!-- test: view_argument_writes_elements_ok -->
-  nothing frees nothing, so neither is judged.
+  over is what the window is for; a read-only view writes nothing (`ConstView<T>`, `View<const T>`, a marked view's <!-- test: view_argument_writes_elements_ok, readonly_view_rawptr_ok -->
+  read-only form, a reader below), and replacing an element that owns nothing frees nothing, so neither is judged.
 - **`foreach` needs a place to iterate from.** `foreach (x in d.view())` has nowhere to put the view and
   nothing holding the buffer still — open a window and iterate the alias. An operand that *is* its own
   iterator (`"ab".chars()`, `m.valuesMut()`) is copied by value and stays legal.
@@ -10465,8 +10465,9 @@ receiver of the call unless the compiler sees them apart: two hosts, two parts o
 caller, each held apart by that caller's own call. So one window handed twice, two slices of one window, and a written <!-- xfail: view_call_same_window, view_call_two_slices -->
 view beside a reader of its host are refused, as two windows of one buffer at a receiver are (*Bulk copies*); the parts <!-- xfail: view_call_writer_reader, view_const_receiver_writer -->
 of a `splitAt` never overlap. A program's own `type view` is a writer unless each of its fields is a reader, a <!-- xfail: readonly_view_type_writer -->
-`ConstView` or a `type view` that is one, or a plain scalar: one holding a `ConstView` reads and shares as that does <!-- test: readonly_view_type_ok -->
-(`twoArgs(a: RO.over(v: d.view()), b: d.view())`). A view held in a local stands for what it was made from and every view stored into it, <!-- xfail: view_window_overlap_locals -->
+`ConstView`, a read-only raw pointer (`UnsafePtr<const T>`) or a `type view` that is one, or a plain scalar: one <!-- test: readonly_view_type_ok, readonly_view_rawptr_ok -->
+holding a `ConstView` reads and shares as that does (`twoArgs(a: RO.over(v: d.view()), b: d.view())`), and so does a
+marked view's read-only form, whose `UnsafePtr<T>` is `UnsafePtr<const X>` there. A view held in a local stands for what it was made from and every view stored into it, <!-- xfail: view_window_overlap_locals -->
 a store later in a loop included, since that runs first on the loop's next pass. A view parameter or a part of a split <!-- xfail: view_call_local_loop -->
 may be narrowed from itself (`v = v.slice(…)`), never pointed at another view, which would name that storage too once <!-- xfail: view_param_repoint, view_half_repoint -->
 the call or the split had held them apart. An element reached through a view is in the storage that view covers: a
