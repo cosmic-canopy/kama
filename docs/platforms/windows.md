@@ -67,6 +67,13 @@ msys2's clang compiles for both ABIs. CI runs it as its own job, beside the ming
 POSIX header (`<pthread.h>`, `<unistd.h>`) builds on mingw, whose headers carry them, and fails here, so such C wants
 a `_WIN32` arm, as `tests/app_event_wait.d` has.
 
+`tools/check-gdk-windows.sh` builds, packs and runs the real `@kama/gdk_windows` against the Microsoft GDK (KR-463).
+It runs in `./dev check` where the GDK is installed, whose installer sets `GameDK` and `GameDKCoreLatest`, with a
+checkout of [kama-gdk-windows](https://github.com/cosmic-canopy/kama-gdk-windows) beside kama or named by
+`KAMA_GDK_WINDOWS`. Elsewhere it says what it lacks and skips. The run also needs Gaming Services. CI's windows-x64 leg
+supplies the GDK, extracted from Microsoft's GitHub release, and the package, so every push builds and packs it. A
+hosted runner is Windows Server, which has no Gaming Services, so the title runs only on a machine like this one.
+
 ```sh
 make -j4                    # ~100 s here
 ./run_tests.sh              # ~1819 s; the cost is per-fixture C compilation, not the tests

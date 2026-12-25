@@ -177,6 +177,43 @@ jobs:
         run: make -j4
       - name: Version
         run: ./kama --version
+      # KR-463 E4: tools/check-gdk-windows.sh, one of this leg's guards, builds the real `@kama/gdk_windows` against the
+      # Microsoft GDK and packs it with the GDK's makepkg. The GDK is Microsoft's own GitHub release, extracted without
+      # installing it by the GDK's SetupScripts/ExtractXboxOneDKs.ps1 (`msiexec /a` over each MSI, 3.2 GB), and cached
+      # by release, as SDL's CI does. That release's licence (November 2026) grants hosting and testing a language
+      # projection of the GDK and disclosing it publicly. The title's run is the Windows box's: a hosted runner is Windows
+      # Server, which has no Gaming Services. A new GDK changes the release, the digest GitHub publishes for its zip and
+      # the cache key together.
+      - name: The Microsoft GDK (cached)
+        id: gdk
+        uses: actions/cache/restore@v5
+        with: { path: '${{ runner.temp }}\gdk', key: gdk-October-2026-v2610.0.9661 }
+      - name: The Microsoft GDK, extracted without its installer (on a cache miss)
+        if: steps.gdk.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\GDK.zip"; $src = "$env:RUNNER_TEMP\gdk-src"; $gdk = "$env:RUNNER_TEMP\gdk"
+          curl.exe -fsSL -o $zip https://github.com/microsoft/GDK/releases/download/October-2026-v2610.0.9661/GDK_2610.0.9661.zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'b5773c5fdf0b5b1af0c35f9b7d22cf27d58c6f3fafd4f61e0e01477e0194480b') {
+            throw 'the GDK zip is not the release this step names' }
+          New-Item -ItemType Directory -Force $src | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $src   # Windows' own tar reads a zip; Git's does not
+          & "$src\SetupScripts\ExtractXboxOneDKs.ps1" "$src\Installers" $gdk
+          # The script ends without a status when it finds nothing, so what the guard reads is checked before it is cached.
+          foreach ($f in 'Microsoft GDK\bin\makepkg.exe', 'Microsoft GDK\261000\windows\include\XGameRuntime.h') {
+            if (-not (Test-Path "$gdk\$f")) { throw "the extracted GDK has no $f" } }
+          Remove-Item -Recurse -Force $zip, $src
+      - name: The Microsoft GDK (saved, on a cache miss)
+        if: steps.gdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with: { path: '${{ runner.temp }}\gdk', key: gdk-October-2026-v2610.0.9661 }
+      - name: The GDK platform package, and where its guard finds the GDK
+        shell: pwsh
+        run: |
+          git clone --quiet --depth 1 --branch v0.1.0 https://github.com/cosmic-canopy/kama-gdk-windows "$env:RUNNER_TEMP\kama-gdk-windows"
+          "KAMA_GDK_WINDOWS=$env:RUNNER_TEMP\kama-gdk-windows" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "GameDK=$env:RUNNER_TEMP\gdk\Microsoft GDK\" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "GameDKCoreLatest=$env:RUNNER_TEMP\gdk\Microsoft GDK\261000\" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Test suite   # full suite incl. fs_* / net_* over the Windows kama_os.h branch
         run: . tools/ci-term-trap.sh ./run_tests.sh   # KR-485: the step's shell names a SIGTERM and outlives it
         timeout-minutes: 180   # see the build-test legs

@@ -9638,6 +9638,33 @@ SDK 10.0.26100. It has no Gaming Services: the runtime services arrive as Store 
 5. **E4 then closes.** The row keeps the registry publish (the Mac's) and the console leg (the maintainer's Series X,
    once in ID@Xbox).
 
+**Ruled 2026-12-24: all five as recommended** (the maintainer: "I'll take your rec"), the 2026 text read as governing
+the GitHub release.
+
+**E4 built 2026-12-24, at `0.9.1331`.** It closes when CI's windows-x64 leg first prints the guard's OK line.
+- *Measured before any build.* The release zip (`GDK_2610.0.9661.zip`) matches the sha256 GitHub publishes. It holds
+  five MSIs, all signed by Microsoft, and `SetupScripts/ExtractXboxOneDKs.ps1`. The script runs `msiexec /a <msi>
+  TARGETDIR=<dir> /qb` for each MSI under the folder it is given. The MSIs' own tables, read without installing anything,
+  put `makepkg.exe` in `<dir>\Microsoft GDK\bin` and the headers and `xgameruntime.lib` in
+  `<dir>\Microsoft GDK\261000\windows\{include,lib\x64}`, the installed layout. So the leg sets `GameDK` and
+  `GameDKCoreLatest` there, and the package needs no change. All five unpack to 3.2 GB, 2.2 GB of it in the two the
+  package reads.
+- *The guard,* `tools/check-gdk-windows.sh`. It copies the package's working tree into its own temporary folder
+  (without `.git`, `out`, `.kama` or `kama.local.json`), installs `examples/hello`'s path dependency, and then:
+  - `kama check` for `GDK_WINDOWS` passes;
+  - `kama build` leaves the `.msixvc`, the symbols' `.zip` and a validator log with `Success` and no failures;
+  - where `Get-AppxPackage Microsoft.GamingServices` finds Gaming Services, `kama run` exits 0 with the title's line.
+  A GDK or a package that is named but unusable fails; one that is not named skips, and says so.
+- *Proven on the Windows box.* The guard passes in 29 s, and the worktree and the package checkout are untouched. Each
+  of these fails where it should: `GameDKCoreLatest` naming an empty folder, `KAMA_GDK_WINDOWS` naming no package, a run
+  hook that adds 3 to the status (the run, exit 3), and a game config whose image is missing (the build, naming the
+  file). A GDK that is not named skips.
+- *CI.* The windows-x64 leg restores the extracted GDK from the cache keyed on the release. On a miss it downloads the
+  zip, checks its digest, extracts it with Windows' own `tar` and the GDK's script, and checks that `makepkg.exe` and
+  `XGameRuntime.h` are there before the cache is saved. Then it clones the package at `v0.1.0` and sets the guard's three
+  variables. The first run is unmeasured: the extraction's time on a runner, the cache's size, and whether the runner's
+  Visual Studio 2022 builds the package.
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)
