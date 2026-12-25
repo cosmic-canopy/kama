@@ -4388,6 +4388,140 @@ field's holder and, since `0.9.1336`, a copy constructor's source can read none 
 
 **Fix:** the first two now, the third with its decision. **Size:** S (first two), S? (third).
 
+#### The third cause: a synchronized cell through a `const` place (brief, 2026-12-25, peer-reviewed)
+
+**The problem.** SPEC rules that `const` is deep and that "the only safe interior mutability is `Atomic<T>` and
+`Locked<T>`, both safe to share" (*Readers share*), and the `const` audit's table (§2, 2026-12-15) answers C++'s
+`mutable` and `const_cast` with "neither: `Locked<T>` and `Atomic<T>` are the shared cells that write". std does not
+follow it: the cells' members are plain `fn`s (`ReadWriteLocked.lockShared()` and `ConcurrentMap.shardCount()` are the
+only `const fn`s), so a `const` place can use almost none of them. Programs route around it, and kama's own rule for
+`parallel_for` prescribes the route ("`copy` a `Locked<T>` handle in the body"): a handle copied out of a `const` place
+is writable. Measured on `0.9.1338`:
+
+```kama fragment
+fn void poke(const ref Locked<int32> l) { Locked<int32> c = copy l; borrow c.lock().value() as v { v = 41; } }
+fn void put(const ref ConcurrentMap<int32, int32> m) { ConcurrentMap<int32, int32> c = copy m; c.put(key: 1, value: 1); }
+```
+
+Both build, and `main` reads the payload 41 and the entry present; a `ReadWriteLocked` is written the same way (the
+review's `r1`, 41), against its own comment that "a `const ref ReadWriteLocked` can read but not write". So for the
+four copyable handles (`Locked`, `ReadWriteLocked`, `ConcurrentMap`, `Waker`) `const` protects nothing of the
+contents; it costs a detour. For a `ConcurrentMap` the detour copies the handle (an array of shard handles and an atomic
+increment per shard): `contains` through a writable holder against through a `const` one measured 5 against 110 ns in
+one interleaved run and 7–43 against 277–491 ns in the review's run under load, an order of magnitude either way
+(release, one isolate, 64 shards on a 10-core Mac). The cost is every reader's that holds the map `const`: a `const
+ref` parameter, a `const` field's `const fn`, a copy constructor's source. `Atomic`, `Sender` and `Receiver` are
+move-only, so through `const` they cannot be used at all.
+
+The compiler makes up the difference by name, and one of those exemptions is unsound. `isAtomicClass` exempts `Atomic`
+in four rules (two `scope` children borrowing one place, a `parallel_for` body writing a capture, `parallel_spawn`'s
+freeze, an `@onPanic` region's `ref` parameter); each lets a child or a worker *replace* the whole cell
+(`c = Atomic.make(value: 0)`, a plain C struct store) while another runs atomic operations on it: a data race in safe
+code, filed as KR-730. `isSyncHandle` lists `Locked`, `ReadWriteLocked`, `ConcurrentMap` and `Waker` by name, and
+answers something constness does not: that the payload is outside the handle's own storage, so a body may lock it
+beside a child reading the handle (the review's `lk2`, refused for a look-alike type not on the list, against `lk3`,
+which builds with std's `Locked` and answers 12).
+
+**What other languages do** (read 2026-12-25):
+
+| language | lock / atomic through a read-only place | mechanism | stated reason | source |
+|---|---|---|---|---|
+| Rust | yes: `pub fn lock(&self)`; atomics "are safe to share between threads (they implement `Sync`)" | `UnsafeCell` under safe std cells | "Values of the cell types types may be mutated through shared references (i.e. the common `&T` type)"; `UnsafeCell` "opts-out of the immutability guarantee for `&T`"; "interior mutability is something of a last resort" | doc.rust-lang.org/std/cell/index.html, …/std/cell/struct.UnsafeCell.html, …/std/sync/struct.Mutex.html#method.lock, …/std/sync/atomic/index.html |
+| Swift | yes: `public borrowing func withLock`, and `let counter = Atomic<Int>(0)` then `counter.wrappingAdd(1, ordering: .relaxed)` | `~Copyable` cells that may not be `var`: "you will not be able to declare a variable of type `Mutex` as `var`" | the cells need "a stable address 'for the duration of a borrow access'"; "We do not want to introduce dynamic exclusivity checking" | swift-evolution 0433-mutex.md, 0410-atomics.md |
+| C++ | a mutex only if the member is `mutable`; `atomic::load` is `const`, `store` is not | `mutable` on any member | "`mutable` is used to specify that the member does not affect the externally visible state of the class (as often used for mutexes, memo caches, lazy evaluation, and access instrumentation)"; "The "M&M rule": mutable and mutex go together" | en.cppreference.com/w/cpp/language/cv, …/atomic/atomic/load, …/atomic/atomic/store |
+| D | no | transitive `const`, no `mutable`; shared mutable data is `shared`, cast for the extent of a lock | "The problem with logical const is that const is no longer transitive. Not being transitive means there is the potential for threading race conditions"; "It must be mathematically sound. That means there are no legal escapes from it." | dlang.org/articles/const-faq.html, dlang.org/spec/const3.html |
+
+(Rust's atomic method signatures could not be read: the page answered 404 twice. `Mutex::lock(&self)` was read.)
+
+**Why D refuses, and why that is not kama's question.** D's reason is against *logical* const: an escape any type may
+use (C++'s `mutable` on any member, for a cache as well as a lock) lets a type hide writes under `const`, and threads
+then race. kama's audit refused `mutable` and `const_cast` for the same reason, and that stays. Rust's and Swift's
+answer is a different shape: no field qualifier, but a short list of std cells built on one unsafe primitive, each
+write of which is synchronized. That is what kama's SPEC sentence already says kama has. So the question is not
+whether to add logical const, but whether the sanctioned cells' operations work through `const`, as SPEC implies.
+
+**Four answers:**
+
+1. **Every synchronized operation is a `const fn`** (Rust, Swift). Each member whose every effect on shared state is
+   made under the cell's own synchronization (an atomic instruction or the cell's lock) is an `unsafe const fn` in std.
+   The handle types keep their state behind an `UnsafePtr` field, so their bodies need no cast (`lockShared` is built
+   so already; the review's `lk1`, std's `Locked` with `lock()` an `unsafe const fn`, builds and is written through a
+   `const ref`); only `Atomic`'s inline cell casts. `const` then means "nothing is written here but through a
+   synchronized cell". *Sacrifice:* a `const fn` of a program's type may write a cell it holds, and a `const ref
+   ConcurrentMap` may `put`, `drain` or `clear` (as it may today through `copy`); for `Atomic`, `Sender` and `Receiver`,
+   which cannot be copied, this is a real widening (sound: each operation is atomic, or takes the channel's mutex in
+   `kama_channel.h`; Rust's `send` and `recv` take `&self`). A program's own type can write through `const` only in an
+   `unsafe` body, by casting a pointer (the review's `c2`, a `Sendable` type bumped by two `const ref` readers, loses
+   increments): the trusted boundary, whose obligation SPEC must state, that an `unsafe const fn` that writes
+   synchronizes. *Deletes:* the copy detour and its cost, and the four `Atomic` exemptions: a child takes `const ref
+   Atomic` and shares as a reader, a body's call on a read-only capture is a `const fn` call, and a write of the cell
+   itself (`c = Atomic.make(…)`) needs `ref`, which the readers' rule then refuses beside a reader. That is KR-730's
+   fix; it is the one answer under which the exemptions go rather than each being narrowed.
+2. **Readers only** (C++'s atomics). `Atomic.load`, `ConcurrentMap.get` / `contains` / `keys` and a new read-only
+   window on `Locked` are `const fn`; every write keeps wanting a writable place. *Sacrifice:* `Locked` gains a second
+   mint (a read-only window, exclusive, beside `lock()`), a second way to lock; the copy route stays open, so `const`
+   still does not mean "no writes" for these types, which is the claim this answer would be paying for; and the four
+   `Atomic` exemptions stay, so KR-730 is fixed by narrowing each of the four rules.
+3. **As today** (D for `Atomic`), the readers' plain fixes above made. *Sacrifice:* the copy detour's order of
+   magnitude, an `Atomic` written only through `ref` with the exemptions (KR-730 narrowed rule by rule), and `const`
+   still not meaning "no writes" for the copyable handles.
+4. **Transitive `const` with read-only handle copies** (D; KR-532 step 2's direction extended to `Locked`): a handle
+   copied out of a `const` place is a read-only handle. *Refused:* it breaks `parallel_for`'s prescribed route (a
+   capture is read-only, and its copied `Locked` must lock) and SPEC's ruling that a `Locked<T>` copies freely to each
+   isolate.
+
+**Recommendation: 1** (agreed by the peer review). It is the answer of both languages with safe shared-memory
+concurrency, it is what kama's SPEC and audit already state (the cells are the one sanctioned interior mutability;
+`parallel_for` already lets a read-only capture write an `Atomic`; `lockShared` is already a `const fn`; a `const`
+holder already writes a copyable handle's cell), and it deletes the special cases that hold KR-730 rather than
+narrowing them. Consistent with kama's practice; answers 2 and 3 are the ones that need new rules. **Decisions:**
+
+- **D1.** Answer 1, 2, 3 or 4. Recommended 1.
+- **D2.** The set, by the criterion (every effect synchronized by the cell): `Atomic`'s operations; `Locked.lock`;
+  `ReadWriteLocked.lock` and `lockShared`; `Waker.wake`; `Sender.send` / `trySend` / `sendTimeout`; `Receiver.recv` /
+  `tryRecv` / `recvTimeout` / `wakeOnSend`; `Channel.sender` / `receiver` (they take the channel's mutex); and every
+  `ConcurrentMap` member that works under one shard's lock, `drain`, `clear` and `reserve` included. Not `intoInner`,
+  a constructor, a drop or replacing the handle. In the same change: `ReadWriteLocked`'s comment, SPEC's *Readers
+  share* argument ("Rust needs a second trait for this (`Sync`), because its safe code can mutate through `&`; kama's
+  cannot"), and the obligation on an `unsafe const fn` that writes. Follows from D1.
+- **D3.** The `Atomic` exemptions are deleted, and the 89 `ref Atomic<…>` parameters in 62 corpus files (std's own
+  doc example among them) become `const ref`; this is KR-730's fix. `isSyncHandle` stays, but keyed on a property the
+  types declare rather than on their names (`Locked` and `ReadWriteLocked` already implement the `@viewable`
+  `Lockable` / `LockableShared` contracts; `ConcurrentMap` and `Waker` need theirs), designed when built. Follows from D1.
+- **D4.** No `mutable` for a program's own types (the audit's "neither" stands). Not a fork.
+
+**Size:** M (std signatures and bodies; the exemptions deleted, the `ref Atomic` sites migrated; the name list keyed).
+
+<a id="s2-atomic-replaced-while-shared"></a>
+
+### A write replaces an `Atomic` other isolates are using (KR-730)
+
+Found 2026-12-25 on the Mac by the peer review of KR-726's brief; reproduced on `0.9.1338` and `0.9.1331`.
+
+```kama fragment
+import { std::concurrent::Atomic };
+fn void bump(ref Atomic<int32> c) { int32 i = 0; while (i < 20000000) { c.fetchAdd(delta: 1); i = i + 1; } }
+fn void reset(ref Atomic<int32> c) { int32 i = 0; while (i < 20000000) { c = Atomic.make(value: 0); i = i + 1; } }
+fn uint8 main() {
+    Atomic<int32> counter = Atomic.make(value: 0);
+    scope { spawn bump(c: ref counter); spawn reset(c: ref counter); }
+    return cast<uint8>(counter.load() & 1);
+}
+```
+
+`kama check` answers OK, and `reset` lowers to `(*k_c) = …Atomic…make(0)`, a plain struct store, while `bump`'s
+`__atomic_fetch_add` runs on the same bytes in another thread: a data race (C11), in safe code. The exemption that lets
+two `scope` children borrow one `Atomic` by `ref` (`isAtomicClass`, "its ops are race-free") covers the cell's
+operations, but `ref` also lets a child replace the cell. The same through a `parallel_for` body replacing a captured
+`Atomic`, through the `scope` body replacing one that `parallel_spawn` workers use, and through a `@globalAllocator`
+pool's safe method doing `this.live = Atomic.make(value: 0)` while another isolate allocates (the review's `a2`, `a3`,
+`g1`); a `--release` build shows the children overlapping. ThreadSanitizer was silent on the `scope` case while a C
+reproduction of the same race is flagged; whether that is KR-722's blind spot is not yet known.
+
+**Fix:** with KR-726's answer 1, the exemptions go: the children take `const ref`, and a replacement needs `ref`, which
+the readers' rule refuses beside them. Under any other answer, each of the four rules refuses a whole-cell write
+beside a sharer. **Size:** S (with KR-726), M (alone).
+
 <a id="s2-copy-ctor-handle-writable"></a>
 
 ### A copy constructor hands out writable handles of its `const` source (KR-727)
@@ -4424,43 +4558,183 @@ writable handles), which closes by typing with KR-532's step 2: a handle read th
 
 ### Whether `++` and `--` are values (KR-728)
 
-Raised 2026-12-25 on the Mac by the adversarial review of `0.9.1334` (an assignment is a statement, whatever it stores).
+Raised 2026-12-25 on the Mac by the adversarial review of `0.9.1334` (an assignment is a statement, whatever it
+stores). Briefed the same day.
+
+**The problem.** Since `0.9.1334` an assignment is a statement: `int32 z = (x += 1)` is refused. `int32 z = x++;`
+builds. And `x++` means two things: on a number it hands back the old value (SPEC, *A compound assignment and
+`++`/`--` follow the same rule*: "`i++` hands back the old value"), and on a program's own type it hands back what
+`operator++` returns, which is the new value in every fixture, so there `c++` and `++c` are one thing. Measured on
+`0.9.1338`:
 
 ```kama fragment
-fn uint8 main() { int32 x = 41; int32 z = x++; int32 w = ++x; return cast<uint8>(z + w - 41); }
+type value C { public int32 n; public ctor make() { this.n = 5; } public int32 operator++() { this.n = this.n + 1; return this.n; } }
+fn uint8 main() {
+    int32 i = 5;  int32 a = i++;          // 5, the old value
+    C c = C.make(); int32 b = c++;        // 6, the new value
+    C d = C.make(); int32 e = ++d;        // 6
+    return cast<uint8>(a * 100 + b * 10 + e - 500);   // answers 66
+}
 ```
 
-Builds and answers 43: `x++` hands back the old value and `++x` the new one, as SPEC says (*A compound assignment and
-`++`/`--` follow the same rule*) and `tests/post_increment_expr.kama` holds. `0.9.1334` made `=` and every compound
-assignment a statement, so `int32 z = (x += 1)` is refused while `int32 z = ++x` builds: two spellings of a store, one
-a value. In the corpus a value `++` appears in three fixtures only (`post_increment_expr`, `arith_compound_place_once`,
-`inline_array_element_step`); std and the examples use it as a statement.
+A program's `operator++` mutates `this` in place (both forms call it, "pre/post alike" in the emitter), so a postfix
+that handed back the old value would have to copy the object first: for a resource, an allocation no one wrote.
 
-**Decision wanted:** keep `++`/`--` as values, or make them statements as `0.9.1334` made assignments, the old value then
-read before the step (`int32 z = x; x++;`). Recommended: statements, by GOALS' one way to do a thing; the cost is the
-three fixtures and SPEC's sentence. The language comparison is to be read and cited before the ruling. **Size:** S.
+**What the corpus does** (a compiler built to refuse a value `++`/`--`, run over the 2,191 fixture, example and bench
+files; and a scan of `lib/`, `prelude/`, `examples/`, `bench/` and `seed/`, whose files cannot be checked alone; the
+peer review's own scan agrees): 10 value uses in 6 fixtures (`post_increment_expr` ×4, `contract_value_operator` ×2,
+`arith_compound_place_once`, `inline_array_element_step`, `index_pair_writes_in_place`, `operator_unary_result_drop`),
+none anywhere else, no `a[i++]` and no generic body that needs one; std's 23 `++`/`--` are all statements. As
+statements, `tests/` holds about 300 postfix (270 of them `for` updates) and 12–15 prefix, beside 145 `x += 1`; `bench/`
+20 postfix, `lib/` 3; std mostly writes `i = i + 1`. No std type declares `operator++`; five fixtures do, and one
+contract (`contract_value_operator`'s `int32 operator++();`). `for (…; i += 1)` builds today.
+
+**What other languages do** (read 2026-12-25):
+
+| language | `++`/`--` | value or statement | stated reason | source |
+|---|---|---|---|---|
+| C# | both forms | values; `=` is a value too | "The result of `x++` is the value of `x` *before* the operation"; "The result of an assignment expression is the value assigned to the left-hand operand". C# 14 adds an instance `public void operator ++()` ("An operator shall have `void` return type"), and picks the static operator where a postfix's result is used (read by the peer review) | learn.microsoft.com …/operators/arithmetic-operators, …/assignment-operator; dotnet/csharplang proposals/csharp-14.0/user-defined-compound-assignment.md |
+| Kotlin | both forms | values, though "Assignments are NOT expressions in Kotlin" | none given; `a++` stores `a0`, assigns `a0.inc()` and returns `a0`, and `inc()` "shouldn't mutate the object" | kotlinlang.org/docs/operator-overloading.html |
+| Go | postfix only | statements | "By removing them from the expression hierarchy altogether, expression syntax is simplified and the messy issues around order of evaluation of `++` and `--` (consider `f(i++)` and `p[i] = q[++i]`) are eliminated as well" | go.dev/doc/faq, go.dev/ref/spec (*IncDec statements*) |
+| Carbon | prefix only, `++a;` | statements, with `=` and `+=`: they "can only be used as complete statements, not as subexpressions of other operators, even when parenthesized" | `++a` means "move to the next value", "not simply syntactic sugar for `a = a + 1;`"; for integers the same as `+= 1` | carbon-lang docs/design/assignment.md |
+| Swift | removed in 3.0 | — | "Their expressive advantage is minimal - `x++` is not much shorter than `x += 1`"; "Code that actually uses the result value of these operators is often confusing and subtle"; Swift's `=` and `+=` return `Void` | swift-evolution 0004 |
+| Rust | none | `x += 1` "always produce[s] the unit value" | the FAQ page that gave the reason no longer loads (404) | doc.rust-lang.org/reference/expressions/operator-expr.html |
+| Zig | none (`a ++ b` concatenates) | — | none for the absence | ziglang.org/documentation/master/#Operators |
+| Python | none | `=` is a statement | PEP 572: "The syntactic similarity between `if (x == y)` and `if (x = y)` belies their drastically different semantics" | peps.python.org/pep-0572 |
+
+Kotlin is the one column with kama's present mix (assignment a statement, `++` a value), and it gives no reason. Its
+value form works because `inc()` returns a fresh object and never mutates; kama's `operator++` mutates `this`, so the
+Kotlin rule would cost kama a copy of the object at every postfix on a program's type.
+
+**kama's own rulings.** `0.9.1334` (ruled 2026-12-23): an assignment is a statement, one rule whatever the type, because a
+chained store is a second way to write two statements and `if (x = 5)` cannot then be written. `int32 z = x++;` is
+two stores in one statement, and `f(a: i++, b: i)` is Go's ordering puzzle. GOALS 4 (one way) also bears on the
+statement forms: `x++;`, `++x;` and `x += 1;` are three spellings of one step.
+
+**Four answers.** A refusal is the compiler's in every one of them, not the grammar's: `0.9.1334` refused an
+assignment's value in the emitter with no grammar edit, the message in kama's words, and tree-sitter still parses
+`assignment_expression`. So no answer needs the grammar's four artifacts for its refusals; answer 3 needs them for
+`void operator++()`, which is a parse error today ("unexpected VOID": the operator declarator takes a `type`, and
+`void` is only in the `fn void` rule).
+
+1. **As today, with the postfix fixed** (C# before 14): a program's `c++` hands back the old value. *Sacrifice:* a
+   copy of the object at every postfix value of a program's type (an allocation for a resource); the assignment rule
+   keeps an exception; the ordering puzzles stay.
+2. **Statements, both forms** (Go and Carbon for the rule). *Sacrifice:* the 10 value lines; `x++;`, `++x;` and
+   `x += 1;` all stay, three spellings of one step.
+3. **Statements, postfix only** (Go's form): `++x;` refused, naming `x++;`; a program's `operator++` returns `void`
+   (C# 14's rule). *Sacrifice:* the 10 value lines and the 12–15 prefix ones; a grammar change for `void operator++()`
+   (four artifacts) and the contract member's form; `x += 1;` stays a second spelling of a step on a number.
+4. **Removed** (Swift, Rust, Python, Zig): `x += 1` is the one way, and `++`/`--` are refused with a message naming it.
+   *Sacrifice:* about 330 corpus lines (mechanical; 270 are `for` updates), the `operator++` / `operator--` overloads (a
+   program's type steps through a named method or an `operator+` taking an integer), SPEC's examples, and the C-family
+   habit: `i++` in a `for` is what a C, Java or JavaScript programmer, and an assistant, writes first, and each will now
+   meet the refusal once. *Deletes:* the increment nodes' value paths, the place operator's post variant, the contract
+   `operator++` member, and the leak class `operator_unary_result_drop` guards (`++a;` leaked through `0.9.1296`).
+
+**Recommendation: 4, changed after the peer review** (the first draft recommended 3). Every answer refuses the value form, for
+the reasons `0.9.1334`'s ruling gives and because on a program's type it either hands back the wrong value (today) or
+costs a hidden copy (answer 1). Between the statement answers, the case for 3 rested on two things the review showed
+false: that it was the smaller change (it needs the grammar change too, and 4 needs none), and that a type-level "next
+value" operator earns its place (no std type declares one; kama iterates with `next()` and `foreach`, where Carbon's
+reason assumes C++'s `++it`; a named step method is the explicit spelling). Once `x++` is a statement it is `x += 1`
+on every number, so 4 is GOALS 4 with no exception, and it deletes code. **Not certain:** this is a fork between GOALS
+4 and the C-family habit, and Go and Carbon, both designed for clarity, kept the statement; answer 3 is defensible.
+
+**Decisions:**
+- **D1.** A value `++`/`--` is refused (answers 2–4 against 1). Recommended: refused. A defect today (a program's `c++`
+  hands back the new value where a number's hands back the old), so this half is fixed whatever D2 decides.
+- **D2.** The statement forms: both (2), postfix only (3), or none (4). Recommended: none. A real fork.
+- **D3.** With 3: `void operator++()` and its grammar change; with 4: `operator++` / `operator--` are no longer
+  declarable, a contract's included. Follows from D2.
+
+**Size:** S (D1 alone, or 2), M (3, the grammar's four artifacts; 4, the corpus rewrite).
 
 <a id="s2-operator-const-ref-operand"></a>
 
 ### An operator's operand by `const ref` (KR-729)
 
-Raised 2026-12-25 on the Mac by the adversarial review of `0.9.1333` (`operator[]` takes a `string` key).
+Raised 2026-12-25 on the Mac by the adversarial review of `0.9.1333` (`operator[]` takes a `string` key). Briefed the
+same day.
 
-```kama fragment
-type resource T {
-    public ctor make() { }
-    public const ref int32 operator[](const ref string name) { … }
-}
-```
+**The problem.** Every operand of a program's operator is handed over as a by-value argument (SPEC, *An operand taken
+by value is an argument*), except a contract-typed one, which borrows (written `const` when it only reads, SPEC *Operator overloading*:
+`Sum operator+(const Counter rhs)`). So:
 
-A parse error, whose words are about another construct: "unexpected REF — a local cannot be a `ref`: a place is
-passed (`ref`/`const ref` parameters) and returned (`fn ref T`), never stored". SPEC takes every operand by value
-(*An operand taken by value is an argument*), so a named `string` key costs a copy at each lookup, `t[copy k]`, where a
-call to a method taking `const ref string` costs none. Two things: the message, which should say that an operator's
-operand is taken by value; and whether an operator may take its operand by `const ref`, which would make a keyed
-lookup free.
+- a `string` key costs a copy at every lookup: `t[k]` is refused ("passing a collection/`string` by value transfers
+  ownership — say `give` (move) or `copy` (deep), or pass by `ref` to borrow"), whose last advice an operator cannot
+  take; the program writes `t[copy k]`;
+- a resource operand moves, and is refused afterwards, or under `Copyable(bare: copy)` is deep-copied unseen. Measured
+  on `0.9.1338`, a `Big` holding a `DynamicArray<int32>`, with `Big operator+(Big rhs)`: `a + b + c` makes 2 deep copies
+  (two allocations) that no line of the program spells;
+- the borrow spelling every function uses is a parse error here, with words about another construct:
+  `operator[](const ref string name)` answers "unexpected REF — a local cannot be a `ref`: a place is passed …".
 
-**Decision wanted** on the second; the first is due whatever is decided. **Size:** —.
+kama's own comparison contracts already borrow: `Equatable` is `const fn bool equals(const ref T other)` and
+`Comparable` is `const fn Ordering compareTo(const ref T other)`. `Additive` and `Arithmetic` take `T rhs` by value,
+and every std type implementing them is a `value` (`Fixed`, the `…Vec` types); a primitive conforms through the
+compiler, which follows the contract's spelling. Conformance is strict: an implementation whose operand differs from the
+contract's in ref-ness is refused ("a conformance must match the signature the contract declares").
+
+**What other languages do** (read 2026-12-25):
+
+| language | operands by default | a read-only borrowed operand | quote | source |
+|---|---|---|---|---|
+| C++ | as declared | `const X&`; the canonical `+` takes lhs by value, rhs by `const&`, `==` both by `const&` | `friend X operator+(X lhs, const X& rhs)`, "passing lhs by value helps optimize chained a+b+c"; F.16: "pass cheaply-copied types by value and others by reference to `const`" | en.cppreference.com/w/cpp/language/operator_overloading_guide; CppCoreGuidelines F.16 |
+| Rust | by value: `fn add(self, rhs: Rhs)` | implement the trait for references (`impl Add<&Saturating<i8>> for &Saturating<i8>`); `HashMap` is `Index<&Q>` | "When collections store owned values (String), they can still be queried using references (&str)" | doc.rust-lang.org/std/ops/trait.Add.html, …/trait.Index.html, …/collections/struct.HashMap.html |
+| C# | by value | `in`: operator arguments "are always passed as value parameters … or input parameters"; `ref`/`out` not supported | `in` exists because for large structs "the cost of copying those structures is substantial" | learn.microsoft.com …/keywords/method-parameters; C# spec §12.4.3 |
+| Swift | borrowed | the default | "Other functions default to _borrowing_ their parameters"; initializers and setters consume | swift-evolution 0377 |
+| D | as declared | `ref const` | `bool opEquals(ref const S s)`, `int opCmp(ref const S s) const` | dlang.org/spec/operatoroverloading.html |
+| Carbon | a value binding: read-only, no copy promised | the default | "This is the desired default for many pattern contexts, especially function parameters"; consuming needs `var` | carbon-lang docs/design/values.md, …/expressions/arithmetic.md |
+
+**kama is alone in having no borrowed operand of a concrete type for its arithmetic, bitwise and index operators**
+(`==` and `<` already borrow one: they call `equals(const ref T)` and `compareTo(const ref T)`). **Why?** Operators came in for value types (every std
+operator is on a vector, a `Duration`, a `Fixed` or a primitive), where by value is right (F.16). The `string` and
+resource cases arrived later and were made sound one at a time (`0.9.960` fixed a by-value resource operand handed over
+bitwise, a use-after-free; `0.9.1333` admitted the `string` key); no ruling chose by-value for them.
+
+**Three answers:**
+
+1. **As today, the message fixed.** *Sacrifice:* the copies above, at every lookup and every chained `+` on a
+   heap-owning type, against GOALS 3 (allocation is explicit).
+2. **An operand may be declared `const ref T x`**, the spelling every function uses for a read-only borrow; the call
+   site writes the operand bare (`t[k]`, `a + b`), as a `const ref` argument is passed bare today. It applies to an
+   operand whose type is not a contract: a contract operand keeps `const Counter rhs`, as a function's contract
+   parameter does (on a function, `const ref Counter c` is a borrow of a contract-value place and refuses a concrete
+   argument), so the operator's modes are exactly a function's and no second spelling appears. It is not refused on a
+   `value` operand (a function takes `const C c` and `const ref C c` alike), and it covers both operands of the free
+   form (`T operator+(T a, T b)`). The declarator reuses the function parameter production, so `ref` and `out` are
+   refused in the compiler, in words about operators (C# also excludes them; an operator writes its target, never its
+   operand). A result that is a place roots in its `const ref` operands as a function's does (`const ref T
+   operator[](const ref string k)` borrows `this` and `k`). A by-value operand keeps today's rules.
+   *Sacrifice:* a grammar change, so four artifacts (`kama.y`, `docs/grammar.bnf`, `tree-sitter-kama/`, then the Zed
+   and Helix pins); and conformance, since ref-constness is part of a signature (D3).
+3. **A resource or `string` operand borrows by default** (Swift, Carbon). *Sacrifice:* `T rhs` would borrow in an
+   operator and move in a function, two meanings of one spelling (GOALS 4, 5); an operator that wants to consume (C++'s
+   lhs, Rust's `String +`) has no way to say so.
+
+**Recommendation: 2** (agreed by the peer review, with the scope above). One spelling of a read-only borrow
+everywhere, the copy visible only where the program writes `copy`, and the precedent of C++, C#, D, Rust's `Index<&Q>`
+and kama's own `Equatable`. It is consistent with kama's practice: function parameters already have exactly these
+modes, and the contract operand already borrows.
+
+**Decisions:**
+- **D1.** Answer 1, 2 or 3. Recommended 2.
+- **D2.** The messages: `ref`, `out` (and, with 1, `const ref`) in an operator's parameter list are refused in words
+  about operators, and the by-value refusal stops advising `ref` there; and `equals`' hint, which says `equals(ref This
+  other)` where the prelude declares `const fn bool equals(const ref T other)` (its comment says `ref This` too). Due
+  whatever D1 decides.
+- **D3.** `Additive` / `Arithmetic` move to `const ref T rhs` (changed after the peer review; the first draft kept `T
+  rhs`). The contracts are declared `for value, resource, intrinsic`, conformance is strict, and a type has one operator
+  per symbol and operand type, so a heap-owning numeric type that implements `Arithmetic` is pinned to a by-value
+  operand at every call (2 hidden deep copies in `a + b + c`); "keep it until a big-number type exists" is a deferral
+  for want of a consumer, which AGENTS.md's *Working style* refuses, and a later change breaks every implementer.
+  `Equatable` and `Comparable` in the same file already borrow. *Cost:* about 20 std `value` implementers rewritten to
+  `const ref`. *Unmeasured:* whether the vector, `Duration` and `Fixed` operators lose speed through a pointer (an
+  inlined call should not); measure before and after, and if a cost shows, let conformance accept a by-value operand
+  from a `value` or `intrinsic` implementer instead. **Not certain** until that measurement.
+
+**Size:** M (the grammar's four artifacts, the operand's lowering, the messages, the contracts' implementers).
 
 <a id="s2-contract-value-index"></a>
 
