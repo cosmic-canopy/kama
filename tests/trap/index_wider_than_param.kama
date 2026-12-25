@@ -1,0 +1,14 @@
+// An index of a wider type than its `operator[]`'s parameter is checked at its own width (KR-674): 4294967297 is no
+// `int32`, so it traps where the conversion is made. Through 0.9.1331 C converted it, to 1, and the operator read
+// element 1 as if that had been the index.
+import { std::collections::DynamicArray };
+type resource U {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 7); this.xs.add(item: 9); }
+    public const ref int32 operator[](int32 i) { return this.xs[i]; }
+}
+fn uint8 main() {
+    U u = U.make();
+    int64 i = 4294967297;
+    return cast<uint8>(u[i]);   // un-trapped: 9
+}

@@ -1099,6 +1099,7 @@ index_give_element	index_give_element.kama:3:0 index_give_element.kama:5:29 inde
 index_impure_first_object	index_impure_first_object.kama:16:14 index_impure_first_object.kama:17:14
 index_moves_collection	index_moves_collection.kama:11:95 index_moves_collection.kama:14:11 index_moves_collection.kama:16:88
 index_no_operator	index_no_operator.kama:10:39
+index_not_integer	index_not_integer.kama:11:104 index_not_integer.kama:19:14 index_not_integer.kama:19:21 index_not_integer.kama:19:28 index_not_integer.kama:19:35 index_not_integer.kama:19:43 index_not_integer.kama:19:51 index_not_integer.kama:19:59 index_not_integer.kama:19:66 index_not_integer.kama:19:73 index_not_integer.kama:20:9
 index_one_expression	index_one_expression.kama:16:16 index_one_expression.kama:16:32 index_one_expression.kama:16:47 index_one_expression.kama:17:7
 infer_generic_variant_arg	infer_generic_variant_arg.kama:4:32
 inherit_depth_exceeded	inherit_depth_exceeded.kama:20:0

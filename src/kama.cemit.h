@@ -3638,7 +3638,9 @@ private:
     MethodInfo* indexOpOf(const std::string& cls, bool constTwin);   // `ref T operator[]`, or its `const ref` twin
     void refuseIndexPairMismatch(const ClassOperatorDeclaratorNode* d, const MethodInfo* twin, const std::string& where,
                                  int line);   // the two `operator[]`s agree (KR-579)
-    bool indexParamIsInteger(const MethodInfo* op) const;   // an integer index, converted as C converts it (KR-674)
+    bool indexParamIsInteger(const MethodInfo* op) const;   // an `operator[]` whose index is an integer (KR-674)
+    bool indexValueC(SharedExpression ix, const std::string& dst, int line, std::string& c);   // an index's C (KR-674)
+    bool intFits(const std::string& dst, const std::string& src) const;   // every `src` value is a `dst` one, here
     MethodInfo* pickIndexOp(ElementAccessNode* ea, bool written);    // the one `ea` calls (KR-579)
     bool elementHoldsWritableHandle(ElementAccessNode* ea);          // ...the writable one on a writable receiver
     std::map<std::string, bool> _elemHoldsHandle;                     // its answer, per element type

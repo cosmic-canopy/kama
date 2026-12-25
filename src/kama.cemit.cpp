@@ -7819,8 +7819,12 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             SharedExpression recv = ea->expression ? ea->expression
                                   : std::static_pointer_cast<ExpressionNode>(ea->identifier);
             if (refuseUnindexable(recv, ea)) return "0";
-            std::string ridx = (ea->expressionlist && !ea->expressionlist->empty())
-                             ? emitExpression((*ea->expressionlist)[0]) : "0";
+            std::string ridx = "0";
+            if (ea->expressionlist && !ea->expressionlist->empty()) {   // any integer type, at its own width (KR-674)
+                const SharedExpression ix = (*ea->expressionlist)[0];
+                if (!indexValueC(ix, "ptrdiff_t", ea->line, ridx)) return "0";
+                if (ridx.empty()) ridx = emitExpression(ix);
+            }
             if (!_inUnsafe) {
                 unsupported("raw pointer access requires an `unsafe fn`", ea);
                 return "0";
@@ -8036,8 +8040,12 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         SharedExpression recv = ea->expression ? ea->expression
                               : std::static_pointer_cast<ExpressionNode>(ea->identifier);
         if (refuseUnindexable(recv, ea)) return "0";
-        std::string ridx = (ea->expressionlist && !ea->expressionlist->empty())
-                         ? emitExpression((*ea->expressionlist)[0]) : "0";
+        std::string ridx = "0";
+        if (ea->expressionlist && !ea->expressionlist->empty()) {   // any integer type, at its own width (KR-674)
+            const SharedExpression ix = (*ea->expressionlist)[0];
+            if (!indexValueC(ix, "ptrdiff_t", ea->line, ridx)) return "0";
+            if (ridx.empty()) ridx = emitExpression(ix);
+        }
         if (!_inUnsafe) {
             // A receiver that resolves to nothing is not a raw pointer: `nosuch[0]` — and `copy[0]` with no `copy` in
             // reach — said "raw pointer access requires an `unsafe fn`". Emitting it names what is wrong.
@@ -25232,7 +25240,9 @@ bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll, st
         // In a body entered clean, an index run while its collection is held is emitted as inside a window, so a write
         // through `this` there is checked against the hold (insideOwnWindow).
         ScopedSpan heldSpan(_holdSpans, !holds.empty() && _thisClean && willHold(recv, false, true, true));
-        idx = idxExpr ? emitExpression(idxExpr) : "0";
+        std::string ixC;   // any integer type, checked at its own width (KR-674)
+        if (idxExpr && !indexValueC(idxExpr, "ptrdiff_t", ea->line, ixC)) idx = "0";
+        else idx = !ixC.empty() ? ixC : idxExpr ? emitExpression(idxExpr) : "0";
     }
     if (!holds.empty()) {   // let go once the index is evaluated, before the access reads or writes the element
         std::string drops;
@@ -25310,12 +25320,21 @@ std::string CEmitter::emitPlace(SharedExpression e)
                                           + "&(" + indexReceiverPlace(recv, ownerCls, ea->line) + ")");
             // The index is the operator's argument, lowered as a call's is: a contract borrows its object (and a writable
             // one is judged against a `const` or `?:` place), a value is handed off. Through 0.9.1283 it was emitted bare,
-            // so `t[leaf]` over `operator[](Counter d)` reached clang (KR-655). An INTEGER index keeps C's conversion to
-            // the parameter until KR-674 rules which integers index: it is handed over with no type to be judged against.
+            // so `t[leaf]` over `operator[](Counter d)` reached clang (KR-655).
             if (!ix) return "(*" + op->cName + "(" + recvAddr + ", 0))";   // the parser gives `[]` an index; never reached
+            // An INTEGER index is any integer type, converted to the parameter's with a range check (indexValueC,
+            // KR-674): it is handed over untyped, so the argument rule's "no implicit numeric conversion" stays the
+            // call's, with its C converted ahead of the call.
             std::vector<ParamSig> untyped;
-            if (indexParamIsInteger(op)) { untyped = op->params; untyped[0].className.clear(); untyped[0].kindCType.clear(); }
-            return "(*" + emitOperatorCall(judged, op, recv, recvAddr, ea->line, untyped.empty() ? nullptr : &untyped) + ")";
+            std::string ixC;
+            if (indexParamIsInteger(op)) {
+                if (!op->params.empty() && !indexValueC(ix, op->params[0].className, ea->line, ixC)) return "0";
+                untyped = op->params; untyped[0].className.clear(); untyped[0].kindCType.clear();
+            }
+            if (!ixC.empty()) _chainTemps[ix.get()] = ixC;
+            const std::string call = emitOperatorCall(judged, op, recv, recvAddr, ea->line, untyped.empty() ? nullptr : &untyped);
+            if (!ixC.empty()) _chainTemps.erase(ix.get());
+            return "(*" + call + ")";
         }
     }
     return emitExpression(e);
@@ -25433,12 +25452,59 @@ void CEmitter::refuseIndexPairMismatch(const ClassOperatorDeclaratorNode* d, con
                  + std::string(onlyConst ? ", `const` included" : " and hand out the same element type")).c_str(), line);
 }
 
-// An `operator[]` whose index is an integer (`isize i`), which takes any integer index today (KR-674).
+// An `operator[]` whose index is an integer (`isize i`), which any integer type indexes (KR-674, indexValueC).
 bool CEmitter::indexParamIsInteger(const MethodInfo* op) const
 {
     if (!op || op->params.empty()) return true;
     const std::string& c = op->params[0].className;
     return (cNumBits(c) && !cNumFloat(c) && c != "kama_char") || cNumTargetWidth(c);
+}
+
+// Does every value of the integer type `src` fit `dst`, on the target being built? cNumContains, with a target-width
+// type (`isize`, `usize`, `clong`) at its width where the target is modelled: an `int32` fits an `isize` on every
+// 32- and 64-bit target, which cNumContains cannot say, since `PTR16` is a pointer width kama names.
+bool CEmitter::intFits(const std::string& dst, const std::string& src) const
+{
+    if (cNumContains(dst, src)) return true;
+    const int db = cNumTargetWidth(dst) ? targetIntBits(dst) : cNumBits(dst);
+    const int sb = cNumTargetWidth(src) ? targetIntBits(src) : cNumBits(src);
+    if (!db || !sb) return false;
+    if (cNumSigned(dst) == cNumSigned(src)) return db >= sb;
+    return cNumSigned(dst) && db > sb;
+}
+
+// An index, into an integer parameter `dst` (an `operator[]`'s, a built-in collection's or a raw pointer's `isize`).
+// Ruled 2026-12-23 (KR-674): any integer type indexes, converted with the range check a narrowing `cast` has, so a
+// value `dst` cannot hold traps rather than being truncated into range first (an `int64` on wasm32, a `uint64` past
+// `isize`'s top); a constant that cannot fit is refused here. A float, a `bool`, a `char` and anything else that is not
+// an integer are refused, as an argument of another type is. Through 0.9.1331 the index was emitted bare and C
+// converted it: `a[1.7]` and `a[true]` read element 1 and `a['a']` element 97. Answers false when it refused the
+// index; `c` is its C, or empty where it is emitted as written (it is `dst` already, or every value fits).
+bool CEmitter::indexValueC(SharedExpression ix, const std::string& dst, int line, std::string& c)
+{
+    c.clear();
+    if (!ix || _probingTemplate) return true;
+    const std::string src = typeOfExpr(ix);
+    const bool integer = cNumBits(src) ? !cNumFloat(src) && src != "kama_char" : cNumTargetWidth(src);
+    const std::string shown = demangleForDisplay(primKeyOfCType(dst));
+    if (!src.empty() && !integer) {
+        unsupported(("an index is an integer, and `" + unparseExpr(ix) + "` is " + aOrAn(demangleForDisplay(primKeyOfCType(src)))
+                     + " — kama has no implicit conversion to one; write `cast<" + shown + ">(" + unparseExpr(ix)
+                     + ")` where that is what is meant").c_str(), line);
+        return false;
+    }
+    int64_t cv, lo, hi;
+    if (constValue(ix, cv)) {
+        if (primIntRangeC(dst, lo, hi) && (cv < lo || cv > hi)) {
+            unsupported(("the index " + std::to_string(cv) + " does not fit `" + shown + "`, the type this index is ["
+                         + std::to_string(lo) + ", " + std::to_string(hi) + "]").c_str(), line);
+            return false;
+        }
+        return true;
+    }
+    if (src.empty() || intFits(dst, src)) return true;
+    c = narrowCheck(dst, ix);
+    return true;
 }
 
 MethodInfo* CEmitter::indexOpOf(const std::string& cls, bool constTwin)

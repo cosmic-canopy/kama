@@ -3621,73 +3621,6 @@ The field step auto-derefs the handle by its address, and a call's by-value resu
 rvalue. A method call through the same handle (`f.expr().getV()`) builds, and so does a named local; the field step
 wants its handle held where it can be addressed, and dropped as a call's result is. **Size:** S.
 
-<a id="s2-index-scalar-type"></a>
-
-### An index of any scalar type is accepted and converted by C (KR-674)
-
-**Found 2026-12-21** on `0.9.1280`, while a user `operator[]`'s index was made an argument (`0.9.1284`).
-
-```kama
-DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40); a.add(item: 42);
-float32 v = 1.7;
-int32 x = a[v];        // builds: element 1, the float truncated by C
-bool t = true;
-int32 y = a[t];        // builds: element 1
-char c = 'a';
-int32 z = a[c];        // builds: element 97, an out-of-bounds trap at run time
-```
-
-An `InlineArray` takes the same three. Every integer width indexes too: `usize`, `uint32`, `int64`, `uint8` and
-`int32` all build, where a call to `fn g(isize i)` refuses each of them ("argument `i` expects `isize`, so it cannot be
-given an `int32` — kama has no implicit numeric conversion"). Nothing checks an index's type: a `DynamicArray`'s
-`operator[](isize i)` gets its index emitted bare, and so does an `InlineArray`'s. SPEC says the opposite twice: § "`isize`
-is the size type" makes every `operator[]` and index parameter an `isize`, and § "There is no implicit numeric
-conversion" names an argument as a crossing.
-
-**Two answers; a float, a `bool` and a `char` are refused under both:**
-
-1. **SPEC as written.** An index is an `isize`, a literal typed by it; any other integer wants `cast<isize>(…)`, as an
-   argument does. One rule for an index and an argument. The cost is every index written with a counter of another
-   width, in the corpus and in packages; it has not been measured.
-2. **Any integer indexes.** An index of another integer type converts with the range check a narrowing `cast` has, so a
-   value no `isize` holds traps as an out-of-bounds index does; SPEC gains the exception.
-
-Making the index an argument (`0.9.1284`) left the integer case as it found it (`indexParamIsInteger`) for this
-ruling; a user `operator[]` with any other index type already answers to the argument rules.
-
-**A user `operator[]` with an integer parameter has the same hole (probed 2026-12-23, `0.9.1323`).** Over
-`public const ref int32 operator[](isize i)`, `u[1.7]` and `u[true]` build and read element 1, `u['a']` traps out of
-bounds, and an `int32` or a `uint64` index builds; over `operator[](int32 i)` an `isize`, an `int64` and a `float32`
-index build. So one rule decides the built-in collections, std's and a program's own.
-
-**What other languages do** (read 2026-12-23):
-
-- Rust (Reference, *Array and slice indexing expressions*): "Array and slice-typed values can be indexed by writing a
-  square-bracket-enclosed expression of type `usize` (the index) after them."
-- Java (JLS 21 §15.10.3): "The index expression undergoes unary numeric promotion (§5.6). The promoted type must be
-  int, or a compile-time error occurs."
-- C# (ECMA-334 draft, §12.8.12.2 *Array access*): each index expression shall be "of type `int`, `uint`, `long`, or
-  `ulong`", or "implicitly convertible to one or more of the above types".
-- Go (spec, *Index expressions*): "the index x must be an untyped constant, or its type must be an integer or a type
-  parameter whose type set contains only integer types"; "the index x is in range if 0 <= x < len(a), otherwise it is
-  out of range". Go has no implicit numeric conversion elsewhere, as kama has none.
-
-Each keeps a platform-width size type, as kama's `isize` is: Rust's `usize` has "the same number of bits as the
-platform's pointer type", Go's `len` returns `int` ("either 32 or 64 bits"), and Swift's `Int` "has the same size as
-the current platform’s native word size".
-
-**Recommendation: 2**, for every `operator[]` whose parameter is an integer, built in or a program's own. "No implicit
-numeric conversion" exists so that a value never changes unseen, and an index is range-checked where it is used, so it
-cannot, provided the check runs at the index's own width before any narrowing (a 64-bit index on a 32-bit target must
-not be truncated first; not yet probed on wasm32). Option 1 buys no safety over that check and costs a
-`cast<isize>(…)` at every index held in another width. A float, a `bool` and a `char` are refused (the corpus has not
-been counted for them). An argument keeps the strict rule. **Size:** S.
-
-**Ruled 2026-12-23: answer 2, as recommended.** Any integer type indexes an `operator[]` whose parameter is an
-integer, the built-in collections', std's and a program's own, checked at the index's own width. A float, a `bool` and
-a `char` are refused. An argument keeps the strict rule.
-
-
 <a id="s2-store-order"></a>
 
 ### A plain `=` runs its value first through an operator, a method or a field, and its place first into a built-in collection (KR-676)
@@ -4697,9 +4630,9 @@ derived type's refusal named `kama_op_not`, at line 0, advising an `override` no
 **The design.** An index operator is keyed by its index type as a binary operator is by its operand (`kama_op_index__Key`,
 `kama_op_index__const__Key`), and every lookup that names `kama_op_index` today chooses by the index's type: `indexOpOf`
 and `pickIndexOp`, `refuseUnindexable`, the pair rule (`refuseIndexPairMismatch`, compared per key), the derived-type pair
-check, the conformance twin and a contract's index members (`0.9.1292`). **It waits on KR-674**, which decides the
-integer case: under its option 1 an index is an `isize`, and `operator[](int32 i)` is keyed like any other type; under
-option 2 every integer converts, so the integer forms share one key and a second integer form is a duplicate. **Size:** M.
+check, the conformance twin and a contract's index members (`0.9.1292`). Every integer index type converts to an integer
+parameter, checked at its own width (ruled 2026-12-23, `0.9.1335`), so the integer forms share one key and a second
+integer form is a duplicate. **Size:** M.
 
 <a id="s2-place-diagnostics"></a>
 

@@ -2850,6 +2850,13 @@ container answered `false` for a value it held (`tests/constref_literal_width.ka
 `operator[]`, every index parameter, `string`/`Fixed`/`View` included. `usize` is reserved for quantities
 crossing into C: `sizeof`, an allocation size, an `extern fn` mirroring a `size_t`.
 
+**An index of any integer type indexes**, the one exception to "no implicit numeric conversion": `a[b]` with a <!-- test: index_integer_types -->
+`uint8 b`, an `int64` or a `usize` converts to the index's own type (`isize`, or the integer a program's `operator[]`
+takes) with the range check a narrowing `cast` has, so a value it cannot hold traps where it is converted and is never <!-- test: trap/index_wider_than_param -->
+truncated into range first (an `int64` on wasm32, whose `isize` is 32 bits). The conversion is free where every value
+fits. A float, a `bool` and a `char` are refused, and so is a constant that does not fit; an argument keeps the strict <!-- xfail: index_not_integer -->
+rule. Every index is range-checked where it is used, so no value changes unseen.
+
 `isize`/`usize` are platform-varying (`ptrdiff_t`/`size_t` — 8 bytes on x86_64/arm64, 4 on wasm32/thumbv6m),
 which is why they keep `size` in their names: the name is what says a crossing to a fixed width needs a
 cast, and `isize → int32` is a genuine narrowing on a 64-bit host. The other two platform-varying types

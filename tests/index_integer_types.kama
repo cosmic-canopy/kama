@@ -1,0 +1,44 @@
+// Any integer type indexes, checked at its own width (KR-674, ruled 2026-12-23): a built-in collection's `isize`, std's
+// `operator[]`, a program's own over another integer, a raw pointer's, and a `string`'s byte. A value that fits is
+// converted as written; `xfail/index_not_integer` refuses a float, a `bool` and a `char`, and `trap/index_wider_than_param`
+// traps on a value the parameter cannot hold. Through 0.9.1331 C converted every index: `a[1.7]` read element 1.
+import { std::collections::DynamicArray };
+type resource U {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 1); this.xs.add(item: 2); this.xs.add(item: 4); }
+    public const ref int32 operator[](int32 i) { return this.xs[i]; }
+    public ref int32 operator[](int32 i) { return this.xs[i]; }
+}
+type value W {
+    InlineArray<int32>#(3) v;
+    public ctor make() { this.v = [8, 16, 32]; }
+    public const ref int32 operator[](uint16 i) { return this.v[i]; }
+}
+unsafe fn int32 raw(ref DynamicArray<int32> d, int64 i, uint8 j) {
+    UnsafePtr<int32> p = d.dataPtrMut();
+    p[j] = p[j] + 1;
+    return p[i];
+}
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 10); a.add(item: 20); a.add(item: 30);
+    InlineArray<int32>#(3) ia = [100, 200, 300];
+    U u = U.make();
+    W w = W.make();
+    uint8 b = 1;
+    int16 h = 2;
+    int32 k = 0;
+    int64 l = 2;
+    uint32 m = 1;
+    usize z = 0;
+    isize s = 2;
+    int32 r = a[b] + a[l] + a[z];             // 20 + 30 + 10
+    r += ia[h] + ia[m] - ia[k];               // + 300 + 200 - 100
+    u[s] += 1;                                // a program's `operator[](int32)` given an `isize`
+    r += u[s] + u[l] + u[b];                  // + 5 + 5 + 2
+    uint8 two = 2;
+    r += w[k] + w[s] + w[two];                // + 8 + 32 + 32
+    string t = "kama";
+    r += cast<int32>(t[b]) - 97;              // 'a' - 97
+    r += raw(d: ref a, i: l, j: b) - 30;   // a[1] becomes 21, a[2] is read
+    return cast<uint8>(r - 502);              // 544 - 502
+}
