@@ -6,19 +6,19 @@ import { std::concurrent::Atomic, std::collections::DynamicArray };
     InlineArray<uint64>#(65536) storage;
     Atomic<int32> lock;                 // the pool's own spin lock, as in the SPEC's example
     Atomic<usize> bumped;
-    fn void acquire() { int32 open = 0; while (!this.lock.compareExchange(expected: open, desired: 1)) { open = 0; } }
-    fn void release() { this.lock.store(value: 0); }
-    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+    const fn void acquire() { int32 open = 0; while (!this.lock.compareExchange(expected: open, desired: 1)) { open = 0; } }
+    const fn void release() { this.lock.store(value: 0); }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
         this.acquire();
         usize slot = this.bumped.load();
         isize check = 1024 / (cast<isize>(bytes) - 777);     // a fault while the lock is held (any bounds/overflow would do)
         this.bumped.store(value: slot + 1);
         this.release();
-        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
         return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
     }
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
-    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
         Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
         match (fresh) {
             case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); }

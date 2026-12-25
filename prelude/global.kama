@@ -155,16 +155,20 @@ type contract Allocator for value {
 // is what makes a container's `A` copyable (widening `Allocator` to `for value, resource` broke every container).
 // SPEC *Global allocator*.
 //
-// READING the instance: `globalHeap::<Pool>()` gives the one instance as a place (`ref Pool`), so a program can
-// ask its own heap what it has handed out — an MCU measures its memory, and the pool is the only object that
+// The members are `const fn`s, as Rust's `GlobalAlloc` takes `&self`: every isolate calls them on the one instance at
+// once, so a member writes the pool only through a synchronized cell (an `Atomic` field) or, in its `unsafe` body,
+// through raw storage whose discipline is the pool's own (KR-730).
+//
+// READING the instance: `global::<Pool>()` gives the one instance as a read-only place (`const ref Pool`), so a program
+// can ask its own heap what it has handed out — an MCU measures its memory, and the pool is the only object that
 // knows. It is NOT declared here, and there is nothing to declare: the compiler recognizes the call by NAME and
 // lowers it to the instance it emitted, as it does for `addr`, `sizeof`, `panic` and `drop`. The type argument
 // is checked against the declared `@globalAllocator` — naming another type, or calling it in a program that
 // declares none, is refused. What comes back is the pool's ordinary surface, access control included.
 type contract GlobalHeap for resource {
-    fn Optional<UnsafePtr> allocate(usize bytes, usize align);
-    fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align);
-    fn void deallocate(UnsafePtr pointer, usize bytes, usize align);
+    const fn Optional<UnsafePtr> allocate(usize bytes, usize align);
+    const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align);
+    const fn void deallocate(UnsafePtr pointer, usize bytes, usize align);
 }
 // The base error contract (Model C — Kama's answer to exceptions). Every fallible constructor (eventually
 // every fallible fn) returns `Result<This, Error>`; a concrete error is an ordinary `type enum` that

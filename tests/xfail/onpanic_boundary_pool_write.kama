@@ -1,5 +1,6 @@
 // KR-502 step 2: a boundary writes its isolate's own module statics (S2), but `global::<T>()` is the program's one pool
 // or board clock, which every isolate shares: a boundary that half-wrote it would leave it half-written for the rest.
+// Since 0.9.1341 `global::<T>()` is also a read-only place (KR-730), so `setPair`, a plain `fn`, is refused there too.
 import { std::concurrent::Atomic, std::concurrent::Isolate, std::concurrent::Panicked };
 @globalAllocator type resource Pool implements GlobalHeap {
     InlineArray<uint64>#(4096) storage;
@@ -8,14 +9,14 @@ import { std::concurrent::Atomic, std::concurrent::Isolate, std::concurrent::Pan
     public fn void setPair(int32 d) { this.pair[0] = 1; int32 x = 10 / d; this.pair[1] = 1; }
     public const fn int32 first() { return this.pair[0]; }
     public const fn int32 second() { return this.pair[1]; }
-    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
         usize slot = this.bumped.fetchAdd(delta: 1);
         if (slot >= 32 || bytes > 1024) { return Optional::None; }
-        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
         return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
     }
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
-    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
 }
 @onPanic
 fn void worker(int32 d) { global::<Pool>().setPair(d: d); }   // ERROR: writes `global::<Pool>()`

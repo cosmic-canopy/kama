@@ -1014,10 +1014,12 @@ global_allocator_generic	global_allocator_generic.kama:2:0
 global_allocator_mutable_field	global_allocator_mutable_field.kama:3:0
 global_allocator_no_contract	global_allocator_no_contract.kama:2:0
 global_allocator_noheap_heap_pool	global_allocator_noheap_heap_pool.kama:24:0
+global_allocator_plain_members	global_allocator_plain_members.kama:8:0
 global_allocator_reach_private	global_allocator_reach_private.kama:15:37
 global_allocator_reach_undeclared	global_allocator_reach_undeclared.kama:9:37
 global_allocator_reach_wrong_type	global_allocator_reach_wrong_type.kama:17:37
 global_allocator_reaches_itself	global_allocator_reaches_itself.kama:3:0
+global_allocator_replaced_atomic	global_allocator_replaced_atomic.kama:22:4
 global_allocator_two	global_allocator_two.kama:7:0
 global_allocator_value	global_allocator_value.kama:2:0
 global_retired_capability	global_retired_capability.kama:3:18 global_retired_capability.kama:3:26
@@ -1550,7 +1552,7 @@ onpanic_boundary_fiber_sendfile	onpanic_boundary_fiber_sendfile.kama:9:0
 onpanic_boundary_fiber_writeall	onpanic_boundary_fiber_writeall.kama:9:0
 onpanic_boundary_job	onpanic_boundary_job.kama:7:0
 onpanic_boundary_parallel_for	onpanic_boundary_parallel_for.kama:6:0
-onpanic_boundary_pool_write	onpanic_boundary_pool_write.kama:21:0
+onpanic_boundary_pool_write	onpanic_boundary_pool_write.kama:22:0 onpanic_boundary_pool_write.kama:22:26
 onpanic_boundary_recursive	onpanic_boundary_recursive.kama:8:0
 onpanic_boundary_static_table	onpanic_boundary_static_table.kama:11:0
 onpanic_contract_input	onpanic_contract_input.kama:7:0
@@ -1567,7 +1569,7 @@ onpanic_parallel_for	onpanic_parallel_for.kama:10:0
 onpanic_park_channel	onpanic_park_channel.kama:11:0 onpanic_park_channel.kama:13:0
 onpanic_park_join	onpanic_park_join.kama:13:0
 onpanic_park_socket	onpanic_park_socket.kama:12:0 onpanic_park_socket.kama:14:0
-onpanic_pool_write	onpanic_pool_write.kama:21:0
+onpanic_pool_write	onpanic_pool_write.kama:22:0 onpanic_pool_write.kama:22:26
 onpanic_recover_case_other	onpanic_recover_case_other.kama:5:0
 onpanic_recover_case_payload	onpanic_recover_case_payload.kama:4:0
 onpanic_recover_place	onpanic_recover_place.kama:4:0

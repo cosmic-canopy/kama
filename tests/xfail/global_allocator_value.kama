@@ -1,7 +1,7 @@
 // The heap is one object with identity, shared by every isolate — a `value` would be copied.
 @globalAllocator type value Pool implements GlobalHeap {
-    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) { return Optional::None; }
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
-    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) { return Optional::None; }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
 }
 fn uint8 main() { return 0; }

@@ -1,12 +1,12 @@
 // A pool drawing from `GlobalAllocator` draws from the funnel, which with a declaration IS this pool: the first
 // allocation would recurse without end. Refused in every build, with the chain.
 @globalAllocator type resource Pool implements GlobalHeap {
-    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
         return GlobalAllocator.make().allocate(bytes: bytes, align: align);
     }
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
     // A new block, the bytes, and the old block back — the whole of `reallocate` for an allocator with nothing smarter.
-    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
         Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
         match (fresh) {
             case Some(value: q): {

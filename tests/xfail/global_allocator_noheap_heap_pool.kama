@@ -3,10 +3,10 @@
 extern "<vendor_pool.h>";
 @heap extern fn UnsafePtr vendor_block_alloc(usize n);
 @globalAllocator type resource Pool implements GlobalHeap {
-    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) { return Optional::Some(value: vendor_block_alloc(n: bytes)); }
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) { return Optional::Some(value: vendor_block_alloc(n: bytes)); }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
     // A new block, the bytes, and the old block back — the whole of `reallocate` for an allocator with nothing smarter.
-    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
         Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
         match (fresh) {
             case Some(value: q): {

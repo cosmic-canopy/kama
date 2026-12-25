@@ -1,8 +1,8 @@
 // A field initializer is a constructor in disguise, and would never run either.
 @globalAllocator type resource Pool implements GlobalHeap {
     UnsafePtr<uint8> region = cast<UnsafePtr<uint8>>(cast<usize>(4096));
-    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) { return Optional::None; }
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
-    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) { return Optional::None; }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
 }
 fn uint8 main() { return 0; }

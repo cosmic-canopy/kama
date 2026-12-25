@@ -12,8 +12,8 @@ import { std::time::MonotonicClock, std::time::monotonicNow, std::time::sleep, s
 @monotonicClock @bootClock
 type resource ReadClock implements MonotonicClock {
     Atomic<uint32> reads;   // starts at zero: the instance is a C global
-    public fn uint64 nanos() { return cast<uint64>(this.reads.fetchAdd(delta: 1ui32)) * 1000000ui64; }
-    public fn uint32 count() { return this.reads.load(); }
+    public const fn uint64 nanos() { return cast<uint64>(this.reads.fetchAdd(delta: 1ui32)) * 1000000ui64; }
+    public const fn uint32 count() { return this.reads.load(); }
 }
 
 fn void step(ref int32 n, const ref Atomic<int32> next) { n = next.fetchAdd(delta: 1); }

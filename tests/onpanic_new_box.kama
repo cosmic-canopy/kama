@@ -9,16 +9,16 @@ import { core::println, std::concurrent::Atomic, std::collections::Arena, std::c
     InlineArray<uint64>#(65536) storage;
     Atomic<usize> bumped;
     Atomic<isize> live;
-    public fn isize liveCount() { return this.live.load(); }
-    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+    public const fn isize liveCount() { return this.live.load(); }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
         usize slot = this.bumped.fetchAdd(delta: 1);
         if (slot >= 512 || bytes > 1024) { return Optional::None; }
         this.live.fetchAdd(delta: 1);
-        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
         return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
     }
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { this.live.fetchSub(delta: 1); }
-    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { this.live.fetchSub(delta: 1); }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
         Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
         match (fresh) {
             case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }

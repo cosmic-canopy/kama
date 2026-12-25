@@ -1,0 +1,15 @@
+// `GlobalHeap`'s members are `const fn`s, as Rust's `GlobalAlloc` takes `&self`: every isolate calls the one instance
+// at once, so its body may change it only through its cells' operations. A pool that declares them plain `fn` does
+// not implement the contract (KR-730): through 0.9.1340 its `allocate` could replace an `Atomic` another isolate used.
+import { std::concurrent::Atomic };
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(4096) storage;
+    Atomic<usize> bumped;
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {   // ERROR: not a `const fn`
+        this.bumped = Atomic.make(value: 1);
+        return Optional::Some(value: cast<UnsafePtr>(addr(of: this.storage[0])));
+    }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
+}
+fn uint8 main() { return 0; }

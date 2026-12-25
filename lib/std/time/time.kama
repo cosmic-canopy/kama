@@ -29,15 +29,15 @@ export { Duration, Instant, BootInstant, Timestamp, monotonicNow, bootNow, unixN
 //     @monotonicClock
 //     type resource SysTickClock implements MonotonicClock {
 //         Atomic<uint64> ticks;                                      // one per millisecond, from SysTick
-//         public fn uint64 nanos() { return this.ticks.load() * 1000000ui64; }
-//         public fn void tick() { _ = this.ticks.fetchAdd(delta: 1ui64); }
+//         public const fn uint64 nanos() { return this.ticks.load() * 1000000ui64; }
+//         public const fn void tick() { _ = this.ticks.fetchAdd(delta: 1ui64); }
 //     }
 //     @linkName("SysTick_Handler") @interrupt expose fn void onSysTick() { global::<SysTickClock>().tick(); }
 type contract MonotonicClock for resource {
-    fn uint64 nanos();       // nanoseconds from any fixed start, never running backward
+    const fn uint64 nanos();       // nanoseconds from any fixed start, never running backward
 }
 type contract WallClock for resource {
-    fn int64 unixNanos();    // signed nanoseconds from the UNIX epoch, as `Timestamp` holds them
+    const fn int64 unixNanos();    // signed nanoseconds from the UNIX epoch, as `Timestamp` holds them
 }
 
 extern "kama_time.h";

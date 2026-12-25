@@ -17,13 +17,13 @@ import { std::concurrent::Atomic, std::concurrent::Isolate, std::concurrent::Cha
     Atomic<int32> big;
     Atomic<int32> bad;
 
-    unsafe fn usize origin() { UnsafePtr<uint64> p = addr(of: this.storage[0]); return cast<usize>(p); }
-    fn void acquire() { int32 open = 0; while (!this.lock.compareExchange(expected: open, desired: 1)) { open = 0; } }
-    fn void release() { this.lock.store(value: 0); }
-    public fn int32 bigCount() { return this.big.load(); }
-    public fn int32 badCount() { return this.bad.load(); }
+    unsafe const fn usize origin() { return cast<usize>(addr(of: this.storage[0])); }
+    const fn void acquire() { int32 open = 0; while (!this.lock.compareExchange(expected: open, desired: 1)) { open = 0; } }
+    const fn void release() { this.lock.store(value: 0); }
+    public const fn int32 bigCount() { return this.big.load(); }
+    public const fn int32 badCount() { return this.bad.load(); }
 
-    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
         if (bytes + align - 1 > 2048) { return Optional::None; }
         this.acquire();
         usize slot = 0;
@@ -37,13 +37,16 @@ import { std::concurrent::Atomic, std::concurrent::Isolate, std::concurrent::Cha
             if (slot == 32) { this.release(); return Optional::None; }
             this.bumped.store(value: slot + 1);
         }
-        this.sizes[cast<int32>(slot)] = cast<uint64>(bytes);
+        // Every isolate allocates here, so `this` is read-only (KR-730): the lock is what makes this write sound, and the
+        // pointer says so.
+        UnsafePtr<uint64> size = cast<UnsafePtr<uint64>>(addr(of: this.sizes[cast<int32>(slot)]));
+        size[0] = cast<uint64>(bytes);
         this.release();
         if (bytes > 1024) { _ = this.big.fetchAdd(delta: 1); }
         usize at = (this.origin() + slot * 2048 + align - 1) & ~(align - 1);
         return Optional::Some(value: cast<UnsafePtr>(at));
     }
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
         usize slot = (cast<usize>(pointer) - this.origin()) / 2048;
         this.acquire();
         if (this.sizes[cast<int32>(slot)] != cast<uint64>(bytes)) { _ = this.bad.fetchAdd(delta: 1); }
@@ -52,7 +55,7 @@ import { std::concurrent::Atomic, std::concurrent::Isolate, std::concurrent::Cha
         this.head.store(value: slot + 1);
         this.release();
     }
-    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
         Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
         match (fresh) {
             case Some(value: q): {

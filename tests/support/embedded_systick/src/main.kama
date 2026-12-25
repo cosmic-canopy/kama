@@ -10,11 +10,11 @@ import { std::time::MonotonicClock, std::time::monotonicNow, std::time::sleep, s
 type resource SysTickClock implements MonotonicClock {
     Atomic<uint64> ticks;    // one a millisecond, from SysTick
     Atomic<uint64> shared;   // SysTick adds 1, `main` adds 1 << 32
-    public fn uint64 nanos() { return this.ticks.load() * 1000000ui64; }
-    public fn void tick() { _ = this.ticks.fetchAdd(delta: 1ui64); _ = this.shared.fetchAdd(delta: 1ui64); }
-    public fn void bump() { _ = this.shared.fetchAdd(delta: 0x100000000ui64); }
-    public fn uint64 total() { return this.shared.load(); }
-    public fn uint64 count() { return this.ticks.load(); }
+    public const fn uint64 nanos() { return this.ticks.load() * 1000000ui64; }
+    public const fn void tick() { _ = this.ticks.fetchAdd(delta: 1ui64); _ = this.shared.fetchAdd(delta: 1ui64); }
+    public const fn void bump() { _ = this.shared.fetchAdd(delta: 0x100000000ui64); }
+    public const fn uint64 total() { return this.shared.load(); }
+    public const fn uint64 count() { return this.ticks.load(); }
 }
 @linkName("SysTick_Handler") @interrupt expose fn void onSysTick() { global::<SysTickClock>().tick(); }
 

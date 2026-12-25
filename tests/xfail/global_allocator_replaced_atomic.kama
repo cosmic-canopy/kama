@@ -1,0 +1,25 @@
+// `global::<T>()` is the one pool every isolate allocates from, so it is a read-only place (KR-730): `reset` replaces
+// `live` with a plain store while another isolate's `allocate` runs `fetchAdd` on the same bytes, a data race. Through
+// 0.9.1340 it was a `ref Pool` and this built. A pool's state changes only through its cells' own operations.
+import { std::concurrent::Atomic, std::concurrent::Isolate, std::collections::DynamicArray };
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(65536) storage;
+    Atomic<usize> bumped;
+    Atomic<isize> live;
+    public fn void reset() { this.live = Atomic.make(value: 0); }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        usize slot = this.bumped.fetchAdd(delta: 1);
+        if (slot >= 512 || bytes > 1024) { return Optional::None; }
+        _ = this.live.fetchAdd(delta: 1);
+        return Optional::Some(value: cast<UnsafePtr>(cast<usize>(addr(of: this.storage[0])) + slot * 1024));
+    }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { _ = this.live.fetchSub(delta: 1); }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
+}
+fn void churn() { int32 i = 0; while (i < 100) { DynamicArray<int32> xs = DynamicArray.empty(); xs.add(item: i); i = i + 1; } }
+fn uint8 main() {
+    Isolate w = spawn churn();
+    global::<Pool>().reset();   // ERROR: `reset` is not a `const fn`, and the pool is read-only
+    give w.join();
+    return 0;
+}

@@ -1355,9 +1355,9 @@ import { std::concurrent::Atomic };
     Atomic<int32> lock;                   // every field starts at zero
     Atomic<usize> bumped;
     Atomic<usize> head;
-    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) { … }
-    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { … }
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { … }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) { … }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { … }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { … }
 }
 ```
 
@@ -1379,19 +1379,27 @@ declaration is held to rules that follow from that: <!-- test: global_allocator_
 - **Fields follow the sharing-seams rule**, because every isolate writes the same object. Each field is an
   `Atomic`, a deeply `immutable` value, raw storage (`UnsafePtr`), or an `InlineArray`/`Simd` of scalars. A plain
   `usize` would be written without synchronization. <!-- xfail: global_allocator_mutable_field -->
+- **Its members are `const fn`s, and so is every method a program calls on it.** Every isolate calls the one instance
+  at once, so a body changes it only through its cells' operations, which are `const fn`s too. Raw storage is written <!-- xfail: global_allocator_plain_members -->
+  through a pointer the body makes (`UnsafePtr<uint8> u = cast<UnsafePtr<uint8>>(addr(of: this.used[s])); u[0] = 1;`),
+  where the pool's own synchronization (a lock, or one isolate) is what `unsafe` vouches for. This is Rust's shape:
+  `GlobalAlloc::alloc` takes `&self`, and its documented example holds an `UnsafeCell<[u8; ARENA_SIZE]>` arena beside an
+  `AtomicUsize`. Through `0.9.1340` the members were plain `fn`s, and a pool's method could replace an `Atomic` field
+  with a plain store while another isolate's `allocate` ran on it (KR-730).
 - **A pool may not reach the funnel.** Once a pool is declared, the funnel *is* the pool, so a pool that draws from
   `GlobalAllocator`, or from anything that allocates through it, calls itself. It is refused in every build, and the <!-- xfail: global_allocator_reaches_itself -->
   diagnostic names the cycle.
 
 **Reaching the instance — `global::<Pool>()`.** The pool is the only object that knows what the program has
-allocated, so a program can ask it: `global::<Pool>()` is a place (`ref Pool`) naming the one instance. It is the one form
+allocated, so a program can ask it: `global::<Pool>()` is a read-only place (`const ref Pool`) naming the one <!-- xfail: global_allocator_replaced_atomic -->
+instance, through which a program calls the pool's `const fn`s and nothing else. It is the one form
 for every declared instance, a bare-metal board's clock as much (*Building* below); until `0.9.881` it was `globalHeap`.
 <!-- test: global_allocator_reach, global_allocator_reach_units -->
 
 ```kama fragment
 @globalAllocator type resource Pool implements GlobalHeap {
     Atomic<isize> live;                                       // blocks out and not yet returned
-    public fn isize liveCount() { return this.live.load(); }   // …published by the pool, like any method
+    public const fn isize liveCount() { return this.live.load(); }   // …published by the pool, like any method
     …
 }
 
@@ -1403,7 +1411,7 @@ call site rather than resolved silently. Naming a type that is not the declared 
 and so is the call in a program that declares none. <!-- xfail: global_allocator_reach_undeclared -->
 The result is the pool's ordinary surface: a private field stays private through it. <!-- xfail: global_allocator_reach_private -->
 `Pool` itself obeys the file rung like any other name, so a pool read from another file is `export`ed and
-`import`ed there. A `fn ref Pool` of the program's own may return the place — it roots in static storage
+`import`ed there. A `fn const ref Pool` of the program's own may return the place — it roots in static storage
 (see *Writing a collection in kama*, place-returning methods).
 
 **No-heap.** `@noheap` and `--no-heap` keep one meaning: *never reaches the system heap*. With a declaration, the
@@ -1524,7 +1532,9 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   - a write to a module `static` in any body the region reaches with recovery on, named with the chain, however it <!-- xfail: onpanic_static_write -->
     is reached: a mutating method or a `ref` loop on it, a function or method that hands out its place, a `borrow` <!-- xfail: onpanic_static_ref_fn, onpanic_static_ref_method, onpanic_pool_write -->
     of one of its elements or fields, a constructor the region runs, and `global::<T>()`, the program's one pool or <!-- xfail: onpanic_static_borrow_alias, onpanic_static_ctor_write -->
-    board clock, which is a static by another spelling. A destructor and a body C can enter run with recovery off
+    board clock, which is a static by another spelling. That place is read-only, so a region writes it only by its
+    cells' operations, each whole at every instant, as it may an `Atomic` it takes `const ref` (Rust's atomics are
+    `RefUnwindSafe`, and its `UnsafeCell` is not). A destructor and a body C can enter run with recovery off
     (below), so no recovery stops one of their writes part-way, and they may write one; so may anything through an
     `UnsafePtr` static, the vouched way out.
 
@@ -10899,15 +10909,16 @@ one type each, whose instance is a C global that starts as zero bytes. `@monoton
 one implementing `WallClock` is what `unixNow` reads; `@bootClock` on one implementing `MonotonicClock` is what `bootNow`
 reads, and a board that never suspends puts it on the same resource as its `@monotonicClock`, which says so. One resource
 that is several clocks is one instance. Their fields are `Atomic`, deeply `immutable` or `UnsafePtr`, since `main` <!-- xfail: board_clock_plain_field, board_clock_no_contract, board_clock_two -->
-and an interrupt handler share them, and `global::<T>()` reaches the instance from either:
+and an interrupt handler share them, and `global::<T>()` reaches the instance from either as the pool's is reached, a
+read-only place: `nanos` and `unixNanos` are `const fn`s, as is every method the board calls on it.
 
 ```kama fragment
 import { std::time::MonotonicClock, std::concurrent::Atomic };
 @monotonicClock
 type resource SysTickClock implements MonotonicClock {
     Atomic<uint64> ticks;                                       // one a millisecond, from SysTick
-    public fn uint64 nanos() { return this.ticks.load() * 1000000ui64; }
-    public fn void tick() { _ = this.ticks.fetchAdd(delta: 1ui64); }
+    public const fn uint64 nanos() { return this.ticks.load() * 1000000ui64; }
+    public const fn void tick() { _ = this.ticks.fetchAdd(delta: 1ui64); }
 }
 @linkName("SysTick_Handler") @interrupt expose fn void onSysTick() { global::<SysTickClock>().tick(); }
 ```

@@ -3,5 +3,5 @@
 // awake clock and reaches `bootNow()` is refused, with the chain, at its own call, rather than failing at the board's
 // link with the runtime's `kama_now_boot_ns` undefined.
 import { std::time::MonotonicClock, std::time::bootNow, std::concurrent::Atomic };
-@monotonicClock type resource Ticks implements MonotonicClock { Atomic<uint64> n; public fn uint64 nanos() { return this.n.load(); } }
+@monotonicClock type resource Ticks implements MonotonicClock { Atomic<uint64> n; public const fn uint64 nanos() { return this.n.load(); } }
 fn uint8 main() { _ = bootNow(); return 0; }

@@ -24,29 +24,31 @@ import {
     InlineArray<uint8>#(1024) used;
     Atomic<isize> live;
     Atomic<isize> twice;
-    public fn isize liveCount() { return this.live.load(); }
-    public fn isize doubleFrees() { return this.twice.load(); }
-    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+    public const fn isize liveCount() { return this.live.load(); }
+    public const fn isize doubleFrees() { return this.twice.load(); }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
         if (bytes > 4096) { return Optional::None; }
         for (isize s = 0; s < 1024; s++) {
             if (this.used[s] == 0) {
-                this.used[s] = 1;
+                UnsafePtr<uint8> mark = cast<UnsafePtr<uint8>>(addr(of: this.used[s]));
+                mark[0] = 1;
                 this.live.fetchAdd(delta: 1);
-                UnsafePtr<uint64> p = addr(of: this.storage[0]);
+                UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
                 return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + cast<usize>(s) * 4096));
             }
         }
         return Optional::None;
     }
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
         if (cast<usize>(pointer) == 0) { return; }
-        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
         isize s = cast<isize>((cast<usize>(pointer) - cast<usize>(p)) / 4096);
         if (this.used[s] == 0) { this.twice.fetchAdd(delta: 1); return; }
-        this.used[s] = 0;
+        UnsafePtr<uint8> mark = cast<UnsafePtr<uint8>>(addr(of: this.used[s]));
+        mark[0] = 0;
         this.live.fetchSub(delta: 1);
     }
-    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
         Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
         match (fresh) {
             case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }

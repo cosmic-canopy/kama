@@ -14,13 +14,13 @@ export { Pool };
     Atomic<usize> head;                   // free list: slot index + 1, 0 = empty
     Atomic<isize> live;                   // blocks handed out and not yet returned
 
-    unsafe fn usize origin() { UnsafePtr<uint64> p = addr(of: this.storage[0]); return cast<usize>(p); }
-    fn void acquire() { int32 open = 0; while (!this.lock.compareExchange(expected: open, desired: 1)) { open = 0; } }
-    fn void release() { this.lock.store(value: 0); }
+    unsafe const fn usize origin() { return cast<usize>(addr(of: this.storage[0])); }
+    const fn void acquire() { int32 open = 0; while (!this.lock.compareExchange(expected: open, desired: 1)) { open = 0; } }
+    const fn void release() { this.lock.store(value: 0); }
 
-    public fn isize liveCount() { return this.live.load(); }
+    public const fn isize liveCount() { return this.live.load(); }
 
-    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
         if (bytes + align - 1 > 1024) { return Optional::None; }
         this.acquire();
         usize slot = 0;
@@ -40,7 +40,7 @@ export { Pool };
         return Optional::Some(value: cast<UnsafePtr>(at));
     }
 
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
         usize p = cast<usize>(pointer);
         if (p < this.origin() || p >= this.origin() + 32768) { panic(msg: "the pool was handed a pointer it never returned"); }
         this.acquire();
@@ -52,7 +52,7 @@ export { Pool };
         this.release();
     }
     // A new block, the bytes, and the old block back — the whole of `reallocate` for an allocator with nothing smarter.
-    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
         Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
         match (fresh) {
             case Some(value: q): {

@@ -42422,6 +42422,10 @@ std::string CEmitter::placeKamaPrefix(bool isPlace, bool isConstPlace)
 bool CEmitter::invocationIsConstPlace(InvocationNode* iv)
 {
     if (!iv) return false;
+    // `global::<T>()`: the one instance every isolate (and an interrupt handler) reaches at once, so each reads it as a
+    // reader of a shared place does, through the hook's `const fn`s, as Rust's `GlobalAlloc` takes `&self`. Through
+    // 0.9.1340 it was a `ref T`, and a safe method replacing an `Atomic` field raced another isolate's allocation (KR-730).
+    if (isGlobalCall(iv)) return true;
     if (iv->identifier && iv->identifier->value) {
         if (callsThroughLocal(iv)) return false;   // a `fnptr` returns a value
         auto fit = _funcs.find(resolveFunc(*iv->identifier->value, iv->identifier->qualifier));
