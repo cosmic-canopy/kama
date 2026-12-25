@@ -77,15 +77,10 @@ type view ViewIterConst<T> implements IteratorConst<T> {
     public const fn isize length() { return this.len; }
     public const fn bool  isEmpty() { return this.len == 0; }
 
+    // The one index. Through `View<const T>`, and through a `const` view, which reads as that form, it hands back a
+    // `const ref T` place by substitution, so the read needs no second operator.
     @trackCaller
     public unsafe ref T operator[](isize i) {
-        if (i < 0 || i >= this.len) { panic(msg: "View index out of bounds"); }
-        return this.data[i];
-    }
-    // The read (KR-579). `View<const T>`'s one operator hands a read-only place back by substitution, so this goes once
-    // the rule that subsumes it is measured (KR-532's step 3).
-    @trackCaller
-    public unsafe const ref T operator[](isize i) {
         if (i < 0 || i >= this.len) { panic(msg: "View index out of bounds"); }
         return this.data[i];
     }

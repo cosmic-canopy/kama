@@ -23502,8 +23502,9 @@ void CEmitter::registerReadOnlyForm(const std::string& tmpl, const std::string& 
     // A marked instance has one too where it still holds a writable handle: the shallow form (`View<const T>`, `T` a
     // `Shared<Pane>`) is the deep one read through `const`. readOnlyFormArgs answers none for one already read-only all
     // through. Through 0.9.1449 a marked instance never had one, so a `const fn` returning `View<const T>` over a handle
-    // `T` was refused as its read-only caller sees it: the body's shallow form had no deep form to be.
-    if (_probingTemplate || _constFormOf.count(mangled)) return;
+    // `T` was refused as its read-only caller sees it: the body's shallow form had no deep form to be. A template's probe
+    // registers them too, so it reads its own `const View<T>` as its instances do (the probe's sandbox erases them).
+    if (_constFormOf.count(mangled)) return;
     std::vector<SharedIdentifier> form(concrete);
     if (!readOnlyFormArgs(tmpl, mangled, form)) return;
     const std::string formName = instanceOf(tmpl, form);
@@ -26454,6 +26455,11 @@ void CEmitter::probeSandboxBegin()
     _probeSnap.contractInsts = _genericContractInsts;             // already a set of names
     _probeSnap.typeInstOrder   = _genericTypeInstOrder.size();
     _probeSnap.collectionOrder = _collectionOrder.size();
+    _probeSnap.constFormOf = _constFormOf;
+    _probeSnap.constInstOf = _constInstOf;
+    snapKeys(_readOnlyAfterPlain,    _probeSnap.readOnlyAfterPlain);
+    snapKeys(_contractHandleInsts,   _probeSnap.contractHandleInsts);
+    snapKeys(_contractFormAfter,     _probeSnap.contractFormAfter);
 }
 
 void CEmitter::probeSandboxEnd()
@@ -26474,6 +26480,11 @@ void CEmitter::probeSandboxEnd()
             if (_genericInsts.count(it->second)) ++it; else it = kv.second.erase(it);
     eraseNew(_typeConsts,             _probeSnap.typeConsts);
     _genericContractInsts = _probeSnap.contractInsts;
+    _constFormOf = _probeSnap.constFormOf;
+    _constInstOf = _probeSnap.constInstOf;
+    eraseNew(_readOnlyAfterPlain,     _probeSnap.readOnlyAfterPlain);
+    eraseNew(_contractHandleInsts,    _probeSnap.contractHandleInsts);
+    eraseNew(_contractFormAfter,      _probeSnap.contractFormAfter);
     // The two ORDER vectors are append-only registration logs; a probe can only have pushed onto the end.
     if (_genericTypeInstOrder.size() > _probeSnap.typeInstOrder)
         _genericTypeInstOrder.resize(_probeSnap.typeInstOrder);
@@ -48686,8 +48697,8 @@ bool CEmitter::constFnTypeParamResult(InvocationNode* inv)
 // R3 (KR-532's step 2): a handle read through a `const` place has the type `H<const T>`, so what may be done with it, and
 // with every copy of it, is ordinary type checking: a write through it, a call that is not `const`, a copy kept writable.
 // A `const` field is such a place outside its constructor. What a call hands back by value is a new value, typed as the
-// call declares (R4); a call that hands back a `const ref` place is read through like a field. Until point h (step 2's
-// third increment), a value of the generic body's own type parameter keeps its plain type, and the copy rule judges it.
+// call declares (R4); a call that hands back a `const ref` place is read through like a field. A value of a generic
+// body's own type parameter is typed so too, in each of the two views point h walks the body in.
 std::string CEmitter::constFormIfReadOnly(const std::string& cls, SharedExpression e)
 {
     if (cls.empty() || _constFormOf.empty() || !e) return cls;
@@ -48909,8 +48920,8 @@ void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int li
     }
     if (constOnlyViaCopySource(v)) return;   // a copy constructor copies its source's handles (KR-677)
     // R6 (KR-532's step 2): a handle R3 typed read-only is checked as types are wherever it goes. What is left to this
-    // rule is what R3 does not type: a value whose type has no read-only form (a `Wrap` holding a `Shared`), a handle
-    // held inside another value, and, until point h, a value of the generic body's own type parameter.
+    // rule is what R3 does not type: a value whose type has no read-only form (a `Wrap` holding a `Shared`), and a
+    // handle held inside another value.
     //
     // Option (a) (KR-532's decision 2): only a HANDLE's read-only form is held writable. A copy of any other type's
     // read-only form out of a `const` place (`Sink<Shared<const Pane>>`, `DynamicArray<Shared<const Pane>>`) is held

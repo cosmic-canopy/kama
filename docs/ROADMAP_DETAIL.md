@@ -4145,6 +4145,7 @@ form narrowing to the deep one and never back (*Done in a twenty-second session*
 | a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
 | the immutable-replacement rule (its decision 3), derived from a handle's `Sendable` clause | step 2 | built in `0.9.1428`, derived from the clause as ruled (*Done in a twelfth session*) |
 | S1, F does not reach a handle's own template: its form's members take R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); probed and built in `0.9.1444`, since R5 requires it; put to the maintainer as built |
+| point h leaves a borrow type out: a generic view's `const fn T` hands a writable caller only a read-only handle (`p68e`, `genview.field.handle`) | step 4 | found 2026-12-25 (*Done in a twenty-third session*); to probe with `p41`'s question before either is put |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
@@ -4862,6 +4863,50 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a twenty-third session (2026-12-25).**
+- **Replayed onto origin's `4a8ebee3`, then onto `d0b99c25`.** Origin moved 3 commits (KR-463 E4's brief corrected, its
+  guard and CI leg, and its row closed), issuing no version and no row id, so the held arc was rebased as it was: the held
+  diff over origin hashes the same as over `75af111f`. Then this box filed three defects that are not `const` (on the
+  maintainer's yes, unclaimed): `downgrade()` over a contract untyped where it goes, and two arguments generic inference
+  cannot type (a `match` whose arms bind; an element of a generic body's `ref` parameter or raw pointer). Each was
+  reproduced on `0.9.1331` with a control that builds, and pushed alone; the held arc went on top by the read-tree loop, its
+  diff from the tip before only the three rows. The grammar pin was set again after each.
+- **Step 3's commit 6: `View` declares one `operator[]` (`0.9.1451`).** Its `const ref T operator[]` is deleted: through
+  `View<const T>`, and through a `const` view, which reads as that form (R3), the one `ref T operator[]` hands back a
+  `const ref T` place (R5), as a program's own marked view's did since commit 4 (`p23`).
+  - *What the deletion found: a generic body's own view had no read-only form.* A template's own check (the probe walk)
+    registered none: `registerReadOnlyForm` returned while probing, since R3 landed (`0.9.1431`). So a generic body that
+    reads its own `const MyView<T>` through a marked view's one operator was refused, "declare `const ref T operator[]`
+    beside it", on `0.9.1450` too (`p75`; through `this` in a generic view's `const fn`, `p75c`), where the same read at
+    `int32` builds (`p23`). With the deletion std's `View` joined them (`p68d`: `fn T first<T>(const View<T> v)`). Fixed by
+    the general rule, not at the index: the probe registers forms as an instance does, and its sandbox erases them with
+    the rest of what it registered (the form maps are snapshotted whole, since an entry may be patched as well as added).
+    With it `p75` and `p75c` answer 7, and `p68d` 52.
+  - *The own-`T` ordering constraint had no code left.* `isOwnTypeParamValue` lost its last caller in increment 3's
+    commit 2, and the exemptions in `constFormIfReadOnly` and `callReturnTypeRaw` went then; two comments still said a body's
+    own `T` keeps its plain type, and say what holds now.
+  - *Seen, not fixed (step 4's):* point h leaves a borrow type out (`pointHApplies`), so a generic view's `const fn T`
+    over a `View<T>` field is checked only as its read-only caller sees it, and a writable caller's handle copied out is
+    refused (`p68e`; `p68f`, the read-only caller, must stay refused). Listed `genview.field.handle` under KR-532, and
+    probed with `p41`'s question, which asks the same of a generic body's shallow form.
+  - *Probes:* step 3's 127, run each with the head it was written for (`all.sh`; session 22's record had run the
+    `IView`/`Lst` probes against `head.kama`, so they tested nothing there), and the new `p62` to `p75`: the same as on
+    the rename's head but `p75` and `p75c`. The new ones read and write through a `const` and a writable `View<T>`, a
+    view of lists, a window over a view's element, a generic body's `const View<T>`, a generic view's field, std's sort
+    and search, `foreach`, `parallel_for` chunks and a value `match` over an element: each answers alike on both builds.
+  - *Tests:* `const_view_form_ok` (81: a generic body's `const View<T>` and `const Win<T>`, and a generic view's `const
+    fn` over its `View<T>` field; refused on the rename's head at `ownFirst`); seven matrix cells, `genview.*`, of which
+    the three reads are refused by the deletion without the fix, and `genview.field.handle` listed; SPEC's index-pair
+    sentence and its marked-type sentence.
+  - *Measured against the rename's head:* the spike's and the prototype's probes, respelled again (now kept in
+    `.scratch/kr532/probes-c5/`), the same; the matrix 1,331 cells, none moved but the seven new; the generator identical
+    chain for chain (19,075); `kama check` over every fixture the same; the twelve packages the same, error for error; the
+    corpus C differing in 817 of 1,642 files, each only by the deleted operator (its declaration, its body, its frame
+    tables), its calls naming the one operator, std's view line numbers, and, in nine `onpanic_*` fixtures, the frame
+    flag the deleted operator carried set on the one operator instead; the native suite passed 4,530, none failing;
+    `const_view_form_ok` clean under ASan, UBSan and the leak checker; the doc guards, `check-roadmap`, `check-version`,
+    `check-builtin-doc`, `check-query`, `check-lsp` and `check-agents` pass.
+
 **Done in a twenty-second session (2026-12-24).**
 - **The whole gate on step 3's commit 3, green** (left running by session 21): native 4,501, the sanitizers 4,502, wasm
   4,353 and 138 guards, none failing, in 2 h 13 min with the box loaded (`check-compiler-asan` 79 min of it).
@@ -5388,10 +5433,11 @@ and commit 4, decision 5 (`0.9.1438` to `0.9.1442`), step 3's commits 1 and 2 (`
 fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`), replayed onto origin's `b57009a6` on
 2026-12-24 (a docs-only claim; no hunk by hand), and step 3's commits 3 and 4 (`0.9.1447`, `0.9.1448`), replayed onto
 origin's `ec23abcf` the same day, renumbered by two (one hunk by hand), then onto `75af111f`, renumbered by six (one
-hunk by hand), with the fix that replay needed (`0.9.1449`), and step 3's commit 5, the rename (`0.9.1450`). The last full gate ran on the head replayed onto
+hunk by hand), with the fix that replay needed (`0.9.1449`), and step 3's commit 5, the rename (`0.9.1450`), replayed onto
+origin's `d0b99c25` on 2026-12-25 (no hunk by hand), and commit 6, `View`'s one `operator[]` (`0.9.1451`). The last full gate ran on the head replayed onto
 `ec23abcf`, step 3's commit 4 in it, on 2026-12-24: native 4,511, the sanitizers 4,512, wasm 4,363 and 138 guards,
-none failing (2 h 10 min; `check-treesitter` parsed 5,015 files). The head on `75af111f`, its fix and the rename have
-had none.
+none failing (2 h 10 min; `check-treesitter` parsed 5,015 files). The fix, the rename and commit 6 have had none: the
+step's gate is next.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5424,8 +5470,8 @@ waiting programs, its whole gate green.
    `0.9.1436` honours too, and the raw-pointer copy defect's and the `const`-field getter defect's generic forms close with it.
    **Prepared** (*Step 3, prepared*, below), and its commits 1 to 4 are built (`0.9.1443`, `0.9.1444`, `0.9.1447`,
    `0.9.1448`): the two defects of the held arc its map found, with S1, decision 7's second part, and `View` marked.
-   Commit 5, the rename, is built (`0.9.1450`, *Done in a twenty-second session*), with S3 ruled on the way. Next:
-   commit 6, `View`'s second `operator[]` and the own-`T` ordering constraint, then the step's gate.
+   Commit 5, the rename, is built (`0.9.1450`, *Done in a twenty-second session*), with S3 ruled on the way, and so is
+   commit 6 (`0.9.1451`, *Done in a twenty-third session*). Next: the step's gate.
    Origin's evening batch reached the fold's ground (*What origin's batch changed for the fold*, below): read it before
    commit 4.
 
@@ -5617,9 +5663,10 @@ probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (
      - `ConstView` and `ConstViewHalves` are deleted.
      - The emitter's sites move over, with S2.
      - KR-545's lines come out of `expected.txt` and `holes.txt`.
-  6. *Delete what the general rule subsumes,* each where every instrument answers the same without it: `View`'s second
-     `operator[]` and the own-`T` ordering constraint (`constViewOf`, `narrowViewValue` and `viewPair` went with the
-     rename, dead with the type). Then close the step: the whole gate, the
+  6. *Delete what the general rule subsumes,* each where every instrument answers the same without it. **Built**
+     (`0.9.1451`, *Done in a twenty-third session*): `View`'s second `operator[]`, with the read-only forms a template's
+     own check needed for it; the own-`T` ordering constraint had no code left (`constViewOf`, `narrowViewValue` and
+     `viewPair` went with the rename, dead with the type). Then close the step: the whole gate, the
      generator at 3 moves, `kama check` CPU, and the packages respelled.
 
 **Increment 3, prepared (2026-12-22, evening).** Nothing in it waits on a ruling: the mechanism is point h's decision

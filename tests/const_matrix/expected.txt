@@ -36,6 +36,10 @@ pointh.copy.list refused right: option (a) as ruled (`y1`): a copy of a list of 
 genbody.newlist.read refused right: point h as ruled (Javari's `romaybe`): the body borrows each element `const ref` and copies it on into the `T` list it hands back, which a caller holding the bag writable may not have back writable; taken by value (`genbody.newlist.byvalue.read`), it is accepted
 form.param.declared refused right: point b as amended (2026-12-16) and F: under a `const` path a form is one type with the plain type it is the form of, so a `const ref Bag<Shared<const Leaf>>` may hold a bag built over writable handles (`form.param.formref`), and what goes in takes the writable form; held `ref`, the bag built over read-only handles takes one
 genbody.visitor.borrowed refused right: decision 7's second part, through a type parameter the two forms are never one type: through a `const ref` bag `each` is its read-only form's, whose `Visitor<T>` is a `Visitor<Shared<const Leaf>>`, and a contract over writable handles is another contract; spelled over read-only handles the visitor is accepted (`ref_handle_visitor_const`)
+# KR-532: point h leaves a borrow type out (pointHApplies), so a generic view's `const fn T` is checked only as its
+#   read-only caller sees it, and a writable caller's handle copied out of its `View<T>` field is refused; step 4
+#   probes lifting it, beside `p41`'s question
+genview.field.handle refused KR-532 point h leaves a borrow type out, so a generic view's `const fn T` hands a writable caller nothing but a read-only handle
 
 # ==== no control
 # R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the

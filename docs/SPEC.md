@@ -7189,7 +7189,7 @@ hands out a read-only place from `[]` through `Win<const int32>`, and `Owned<con
 pointer. A member that writes through what its marked parameter names and says nothing is refused in its own body: <!-- xfail: const_form_unclaused_writer -->
 `when [T: nonconst]` is how it says so. A `const` receiver is the form, so it indexes through the form's `ref T
 operator[]`: `const Win<int32> c` reads `c[0]` as a `const ref int32`, and a type needs no `const ref T operator[]` <!-- test: const_view_form_ok -->
-beside it. Through the form that operator reads `this` as a `const fn` does, so one that changes the handle itself is <!-- xfail: const_form_index_writes_this -->
+beside it, in a generic body too (`const Win<T> c`). Through the form that operator reads `this` as a `const fn` does, so one that changes the handle itself is <!-- xfail: const_form_index_writes_this -->
 refused in its own body.
 
 **A kind word names no type.** `value`, `resource`, `view`, `contract`, `adapter` and `intrinsic` say what a type
@@ -7748,9 +7748,9 @@ receiver, a type with only `ref T operator[]` is refused, naming the declaration
 its `const` receiver is its read-only form (*A marked type's members are checked as its read-only form reads them*).
 A writable `operator[]` is a method that is not `const` to every rule that guards a write — a frozen place, an
 argument a later argument writes — except on std's buffer containers (`DynamicArray`, `FixedArray`, `InlineDynamicArray`, `Deque`, `View`), whose <!-- test: index_pair_writes_in_place -->
-operator hands out a slot and moves nothing. Each of std's indexed types declares both; `View`'s second goes once the
-rule that subsumes it is measured (KR-532's step 3), since through `View<const T>` its first hands back a read-only
-place already. A type whose elements are read-only by construction declares `const ref T operator[]` alone.
+operator hands out a slot and moves nothing. Each of std's indexed types declares both but `View`, which is marked and
+declares the first alone: through `View<const T>`, and through a `const` view, which reads as that form, it hands
+back a read-only place. A type whose elements are read-only by construction declares `const ref T operator[]` alone.
 
 ### Constness in a contract
 

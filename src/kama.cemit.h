@@ -2058,6 +2058,10 @@ private:
         // call site, and those entries name an instance the walk is about to erase.
         std::set<const InvocationNode*> callInsts;
         size_t typeInstOrder = 0, collectionOrder = 0;
+        // The read-only forms (KR-532's R3) the walk registered beside its instances, whole: an entry may be patched
+        // (a `Weak`'s form named by its `Shared`'s), not only added.
+        std::map<std::string, std::string> constFormOf, constInstOf;
+        std::set<std::string> readOnlyAfterPlain, contractHandleInsts, contractFormAfter;
     };
     ProbeSnapshot _probeSnap;
     long _probeDeferBy[DK_Count] = {0};
