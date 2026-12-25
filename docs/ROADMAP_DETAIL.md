@@ -674,10 +674,24 @@ naming the path, as D11's walk names a region's.
 | a child writing its own `g`: a module `static` is per isolate (`_Thread_local`), so only a lend shares the parent's | accepted | accepted |
 | `g = g + 1;` or `t = g;` written in the scope | refused | refused |
 
+**Measured later the same day: the fiber routes** (the user: fold them into KR-564). A scope's close runs its fibers
+(`kama_sched_scopeWait`) before it joins its isolate children, and on an isolate with a scheduler the join itself parks
+(`kama__isolate_park`). So every fiber live on the lending isolate may run while the child holds the static. Each program
+below is the one above with `reader` reporting whether it saw `g` change under it: it did, on every run, natively and
+under TSan, which reported none of them (that blind spot is KR-722).
+
+| a fiber that writes `g`, its `bumpLoop` sleeping 2 ms first | today | right |
+|---|---|---|
+| spawned in the lending `scope`, after the child's `spawn` or before it | accepted | refused |
+| spawned in a caller's `scope`, around the call whose `scope` lends `g` | accepted | refused |
+| spawned and joined in a `scope` that closed before the lending one | accepted | accepted |
+| a call in an argument of the lending `spawn` that writes `g` (it runs before the child holds it) | accepted | accepted |
+| a call reading `g.b` beside a writing child of `ref g.a` | accepted | accepted |
+
 **The plan.** kama already has the pieces this check needs:
 
 1. *The window is a span of the C*, as a lock window is (`/*kama:lw±N*/`, `scopeRegion`, `checkLockWindows`). It opens after a `spawn` that lends a place rooted at a module `static`. A bare `spawn` is a direct statement of its `scope`, so the window covers that body's later statements, the same set the `ref`-lend check walks (`emitScope`, the `childBorrows` loop). It is paused around a jump's cleanups past the scope's join, as `emitUnwindToLoop` pauses a lock window, and it closes before the join. `scanCBodies` reads what the span's text calls, as it does for `lw` and `sp`.
-2. *The walk* runs once the graph is built. It follows each window's callees with `forEachRegionCallee` (direct calls, slots, and every function bound to a `fnptr` signature it calls through), as D11's walk does, and stops at another isolate's entry. A call whose target is unseen is refused, as a lock window refuses one.
+2. *The walk* runs once the graph is built. It follows each window's callees with `forEachRegionCallee` (direct calls, slots, and every function bound to a `fnptr` signature it calls through), as D11's walk does, and stops at another isolate's entry, never at a fiber's (a fiber shares its isolate's statics). A call whose target is unseen is refused, as a lock window refuses one. *The fiber edge:* the walk also enters each fiber that may be live on the lending isolate, since the join parks at the latest. That is a fiber spawned earlier in a `scope` around the lend in the lending body, or one spawned by a body that reaches the lending body on the same isolate.
 3. *Facts that know the field.* `recordStaticWrite` also keeps the place it writes (`elemPlaces`), in a record beside `_staticWrites`, which the job walk and D11 read unchanged. The walk asks `conflictsCanon` of the lent place, as the body rule does. A read keeps its place where it has one, else the whole static. A `ref` lend conflicts with a read or a write; a `const ref` lend conflicts only with a write.
 4. *One sentence per window, at the call.* It uses the body rule's words, adding the path and the write: "… is borrowed by the child `spawn`ed at line N until this `scope` joins it, and `bump()` writes it …".
 5. *Fixtures.* One xfail per refused route above, a positive fixture holding every accepted one (its exit code proving they ran), and a SPEC sentence beside the body rule's.
@@ -12269,6 +12283,39 @@ buffered, or a large body to a fast client, runs while every other fiber of its 
 a one-nanosecond `sleep`, a trip through the timer heap where a `yield` would be one run-queue push. Off a fiber it should be
 a no-op. Go preempts; tokio budgets 128 operations per task inside its resources, so no loop has to think about it, and that
 is the larger question to rule: a `yield` alone, or a budget in std's socket calls as well.
+
+<a id="s6-tsan-fiber-race"></a>
+
+### ThreadSanitizer reports no race that a fiber's write makes (KR-722)
+
+**Filed 2026-12-25 by the Windows box, found measuring KR-564's fiber routes.** The program below races: the child reads
+`g` through its `const ref` while the fiber, on the parent's thread, writes it. The child records seeing the value change,
+and the exit code says so: 1 on every run, natively (`0.9.1331`) and in a TSan build (`0.9.1323`, WSL's Ubuntu 26.04,
+`--cc "clang -fsanitize=thread -fno-omit-frame-pointer -g"`). TSan reports nothing, in 0 of 3 runs. With `spawn fiber
+bumpLoop()` before the child's `spawn`, and with the fiber spawned in a caller's `scope` around a call that lends `g`, the
+results are the same. The same write made by a plain call in the parent (`bump()` after the `spawn`, KR-564's filed program)
+is reported in 3 of 3 runs.
+
+```kama
+import { std::concurrent::Isolate, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+static int32 g = 0;
+fn void reader(const ref int32 c, ref int32 seen) { int32 first = c; for (int32 i = 0; i < 20000000; i = i + 1) { if (c != first) { seen = 1; } } }
+fn void bumpLoop() { sleep(d: Duration.fromMillis(ms: 2)); for (int32 i = 0; i < 100000; i = i + 1) { g = g + 1; } }
+fn uint8 main() {
+    int32 seen = 0;
+    scope {
+        spawn reader(c: ref g, seen: ref seen);
+        spawn fiber bumpLoop();   // the scope's fiber wait runs it while `reader` runs
+    }
+    return cast<uint8>(seen);     // 1: `reader` saw `g` change; TSan: no report
+}
+```
+
+kama_fiber.h hands each kama fiber to TSan (`__tsan_create_fiber(0)` on its first stack, `__tsan_switch_to_fiber(to, 0)`
+before each swap), so the annotation is there and something else drops the report. Not yet told apart: a module `static`
+is `_Thread_local`, so the write is to the thread's TLS made from a fiber's TSan state; the same race over a heap object
+(an `UnsafePtr` both sides hold) would separate TLS from the fiber. KR-564 makes this program a compile error; a race on a
+fiber that no rule refuses (a heap object written through `unsafe`) is what the TSan leg would still miss.
 
 ## 7. 2.0 — dual-mode: compiled + scripting/REPL (flagship)
 
