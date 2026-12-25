@@ -4309,6 +4309,159 @@ a field's is.
 
 **Fix:** type the element as a field's element is typed; the cause is not yet traced. **Size:** S?.
 
+<a id="s2-ternary-first-arm"></a>
+
+### A ternary is typed by its first arm (KR-724)
+
+Found 2026-12-25 on the Mac by the adversarial review of `0.9.1335`'s index rule; reproduced on `0.9.1337` and `0.9.1331`.
+
+```kama fragment
+fn uint8 main() {
+    bool flag = false;
+    int32 a = 1;
+    int64 b = 5000000298;
+    int32 x = flag ? a : b;
+    return cast<uint8>(x);
+}
+```
+
+`kama check` answers OK, and the program built holds 705033002 in `x`: the `int64` arm truncated to 32 bits, which
+the narrowing cast to `uint8` then traps on. With the arms' types the other way round, `int64 x = flag ? a : b` is
+refused, "a local is declared `int64`, so it cannot be initialized with an `int32`", so the conditional's type is its
+first arm's, and C's usual conversions decide its value. The same reaches an index (since `0.9.1335`): `ia[flag ? i : f]`, with
+an `isize i` and a `float32 f` holding 1.7, builds and reads element 1, the index rule reading the first arm's type.
+
+**Fix:** two arms of different types are refused, as any implicit numeric conversion is (SPEC: kama has none), a
+literal arm being typed by the other arm as by any destination. No ruling: the rule exists, the conditional escapes
+it. **Size:** S?.
+
+<a id="s2-shared-contract-index"></a>
+
+### Indexing a `Shared` over a contract passes `kama check` and stops at clang (KR-725)
+
+Found 2026-12-25 on the Mac by the adversarial review of `0.9.1335`'s index rule; reproduced on `0.9.1337` and `0.9.1331`.
+
+```kama fragment
+import { std::collections::DynamicArray };
+type contract Indexed for value, resource { const ref int32 operator[](isize i); }
+type resource Bag implements Indexed {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 40); }
+    public const ref int32 operator[](isize i) { return this.xs[i]; }
+}
+fn uint8 main() {
+    Shared<Indexed> s = new Bag.make();
+    return cast<uint8>(s[0]);
+}
+```
+
+`kama check` answers OK; `kama build` stops at clang, "call to undeclared function
+`std__memory__Shared__kama_of__…Indexed…__get`". Over the class, `Shared<Bag> s`, the same index is refused in kama's
+words ("`std::memory::Shared<Bag>` has no `operator[]`, so it cannot be indexed"). Two tools disagree. Neighbours:
+KR-719 (`downgrade()` over a contract is not typed) and KR-680 (a contract value cannot be indexed).
+
+**Fix:** the class's refusal for the contract too, until KR-680 decides what indexing a contract means. **Size:** S.
+
+<a id="s2-std-readers-not-const"></a>
+
+### std readers a `const` holder cannot call (KR-726)
+
+Found 2026-12-25 on the Mac by the adversarial review of `0.9.1336` (a copy constructor's source reads as `const`);
+reproduced on `0.9.1337`.
+
+```kama fragment
+import { std::collections::SortedMap, std::concurrent::Atomic, std::concurrent::ConcurrentMap };
+fn bool look(const ref SortedMap<int32, int32> m) { return m.get(key: 1).isSome(); }
+fn int32 at(const ref Atomic<int32> a) { return a.load(); }
+fn bool cm(const ref ConcurrentMap<int32, int32> c) { return c.contains(key: 1); }
+```
+
+Each call is refused, "cannot call non-const method … on a const receiver". So a `const ref` parameter, a `const`
+field's holder and, since `0.9.1336`, a copy constructor's source can read none of them. Three causes:
+
+- `SortedMap.get` (`lib/std/collections/sorted_map.kama`) descends through `kids()` where `kidsConst()` exists;
+  `contains` beside it is `const fn` already. A plain fix.
+- `Atomic.load` / `loadExplicit` (`lib/std/concurrent/atomic.kama`) reach the C load through an `out` parameter over
+  `addr(of: this.value)`; the load writes nothing, so the path wants a `const` spelling.
+- `ConcurrentMap.get` / `contains` / `keys` take a shard's lock, which writes the lock: a read through a `const` place
+  that locks is interior mutability, and wants a decision of its own (a `Locked` read through a `const` place).
+
+**Fix:** the first two now, the third with its decision. **Size:** S (first two), S? (third).
+
+<a id="s2-copy-ctor-handle-writable"></a>
+
+### A copy constructor hands out writable handles of its `const` source (KR-727)
+
+Found 2026-12-25 on the Mac by the adversarial review of `0.9.1336`; reproduced on `0.9.1337`.
+
+```kama fragment
+type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } public fn void set(int32 v) { this.n = v; } }
+type resource H implements Copyable<This>(bare: copy) {
+    Shared<Pane> h;
+    public ctor make(int32 n) { Shared<Pane> p = new Pane.make(n: n); this.h = give p; }
+    public ctor copy(ref H source) {
+        this.h = copy source.h;
+        Shared<Pane> p = copy source.h;
+        p.set(v: 99);
+    }
+    public const fn int32 get() { return this.h.get(); }
+}
+fn int32 peek(const ref H x) { const H y = copy x; return 0; }
+fn uint8 main() { H a = H.make(n: 1); int32 r = peek(x: a); return cast<uint8>(a.get()); }
+```
+
+Answers 99: `peek` holds `a` by `const ref`, and copying it wrote the pane `a`'s handle holds. Since `0.9.1336` the body
+may copy a handle out of the source (the count is what its `ref` exists for), and the copy is writable, so the pane is
+written through a `const` object. Outside a copy constructor, `Shared<Pane> p = copy x.h` from a `const` `x` is
+refused unless `p` is `const`. The same through `this.h` (`this.h.set(v: 99)`) is the general case: a copied object
+shares what its handles hold, and its handle is writable. That is KR-545's shape (a read-only source handing out
+writable handles), which closes by typing with KR-532's step 2: a handle read through a `const` place is a
+`Shared<const Pane>`.
+
+**Fix:** with KR-532 step 2, as KR-545; today's copy rule is not patched first. **Size:** S?.
+
+<a id="s2-increment-value"></a>
+
+### Whether `++` and `--` are values (KR-728)
+
+Raised 2026-12-25 on the Mac by the adversarial review of `0.9.1334` (an assignment is a statement, whatever it stores).
+
+```kama fragment
+fn uint8 main() { int32 x = 41; int32 z = x++; int32 w = ++x; return cast<uint8>(z + w - 41); }
+```
+
+Builds and answers 43: `x++` hands back the old value and `++x` the new one, as SPEC says (*A compound assignment and
+`++`/`--` follow the same rule*) and `tests/post_increment_expr.kama` holds. `0.9.1334` made `=` and every compound
+assignment a statement, so `int32 z = (x += 1)` is refused while `int32 z = ++x` builds: two spellings of a store, one
+a value. In the corpus a value `++` appears in three fixtures only (`post_increment_expr`, `arith_compound_place_once`,
+`inline_array_element_step`); std and the examples use it as a statement.
+
+**Decision wanted:** keep `++`/`--` as values, or make them statements as `0.9.1334` made assignments, the old value then
+read before the step (`int32 z = x; x++;`). Recommended: statements, by GOALS' one way to do a thing; the cost is the
+three fixtures and SPEC's sentence. The language comparison is to be read and cited before the ruling. **Size:** S.
+
+<a id="s2-operator-const-ref-operand"></a>
+
+### An operator's operand by `const ref` (KR-729)
+
+Raised 2026-12-25 on the Mac by the adversarial review of `0.9.1333` (`operator[]` takes a `string` key).
+
+```kama fragment
+type resource T {
+    public ctor make() { }
+    public const ref int32 operator[](const ref string name) { … }
+}
+```
+
+A parse error, whose words are about another construct: "unexpected REF — a local cannot be a `ref`: a place is
+passed (`ref`/`const ref` parameters) and returned (`fn ref T`), never stored". SPEC takes every operand by value
+(*An operand taken by value is an argument*), so a named `string` key costs a copy at each lookup, `t[copy k]`, where a
+call to a method taking `const ref string` costs none. Two things: the message, which should say that an operator's
+operand is taken by value; and whether an operator may take its operand by `const ref`, which would make a keyed
+lookup free.
+
+**Decision wanted** on the second; the first is due whatever is decided. **Size:** —.
+
 <a id="s2-contract-value-index"></a>
 
 ### A contract value cannot be indexed (KR-680)

@@ -1,0 +1,22 @@
+// `@disjoint` parts one inside the other through `this` and a `Shared` handle of the same object trap where the case is
+// built (KR-705): `go` is called on `s` and handed `t`, a second handle of `s`'s object, so `this.rows` and
+// `other.rows[0]` are one object's rows and one of its rows. Through 0.9.1337 the pair was judged apart by its roots,
+// and `all[0] = mk()` freed the buffer `one` then read. Over two objects it builds (`disjoint_two_handles_two_objects`).
+import { std::collections::DynamicArray, std::collections::View };
+@disjoint type enum Mix { Both(View<DynamicArray<int32>> all, View<int32> one); }
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 9); return d; }
+fn int32 useMix(Mix m) {
+    int32 r = 0;
+    match (m) { case Both(all: a, one: o): { a[0] = mk(); r = o[2]; } };
+    return r;
+}
+type resource H {
+    DynamicArray<DynamicArray<int32>> rows;
+    public ctor make() {
+        this.rows = DynamicArray.empty();
+        DynamicArray<int32> r = DynamicArray.empty(); r.add(item: 1); r.add(item: 2); r.add(item: 3);
+        this.rows.add(item: give r);
+    }
+    public fn int32 go(Shared<H> other) { return useMix(m: Mix::Both(all: this.rows.viewMut(), one: other.rows[0].viewMut())); }
+}
+fn uint8 main() { Shared<H> s = new H.make(); Shared<H> t = copy s; return cast<uint8>(s.go(other: give t)); }   // un-trapped: a read of freed memory

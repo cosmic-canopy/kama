@@ -1826,9 +1826,10 @@ so `ctor copy(const ref This source)` does not conform even when it never writes
 nothing at the call: a `Copyable` resource element still copies out of a `const ref` container, since the one <!-- test: copy_resource_const_ref -->
 copy funnel casts the const place. **In its body the source reads as `const`**, as `this` does in a `const fn`: <!-- xfail: copy_ctor_source_const -->
 the body copies a handle out of it (`copy source.items`, the count the `ref` exists for), and any other write, <!-- test: copy_ctor_source_handle -->
-a non-`const fn` call or a `ref` argument is refused; a program's own handle writes its count through a raw pointer <!-- xfail: copy_ctor_source_const -->
-laundered out loud (`cast<UnsafePtr<Ctrl>>(source.c)`). Through 0.9.1335 the body could write any field of the
-source, and a caller's `const` object changed (`copy f` of a `const ref F`). Copying never consumes
+a non-`const fn` call or a `ref` argument is refused; a program's own handle writes its count through the raw pointer <!-- xfail: copy_ctor_source_const -->
+it holds, in an `unsafe ctor copy` (`rc[0].strong = rc[0].strong + 1`). Through 0.9.1335 the body could write any field
+of the source, and a caller's `const` object changed (`copy f` of a `const ref F`). A handle copied out shares its
+object, which the copy may write (KR-727). Copying never consumes
 it. Opting in **requires declaring the bare-hand-off default**: `Copyable<This>(bare: give)` (a bare hand-off moves)
 or `Copyable<This>(bare: copy)` (a bare hand-off deep-copies). A marker (**`give x`** / **`copy x`**) always
 overrides the default; there is no "ambiguous — must annotate" error. Because `copy`/`give` are markers only
@@ -2858,8 +2859,8 @@ crossing into C: `sizeof`, an allocation size, an `extern fn` mirroring a `size_
 `uint8 b`, an `int64` or a `usize` converts to the index's own type (`isize`, or the integer a program's `operator[]`
 takes) with the range check a narrowing `cast` has, so a value it cannot hold traps where it is converted and is never <!-- test: trap/index_wider_than_param -->
 truncated into range first (an `int64` on wasm32, whose `isize` is 32 bits). The conversion is free where every value
-fits. A float, a `bool` and a `char` are refused, and so is a constant that does not fit; an argument keeps the strict <!-- xfail: index_not_integer -->
-rule. Every index is range-checked where it is used, so no value changes unseen.
+fits. A float, a `bool`, a `char` and an enum are refused, and so is a constant that does not fit (a negative one into <!-- xfail: index_not_integer -->
+a `uint64` or a `usize` too); an argument keeps the strict rule. Every index is range-checked where it is used, so no value changes unseen.
 
 `isize`/`usize` are platform-varying (`ptrdiff_t`/`size_t` — 8 bytes on x86_64/arm64, 4 on wasm32/thumbv6m),
 which is why they keep `size` in their names: the name is what says a crossing to a fixed width needs a
@@ -6366,8 +6367,8 @@ the one case this rule cannot close, and it is a bug to report rather than a haz
 casts. Branching on an enum is done with **`match`** (see Enums & `match` below); arbitrary-integer branching
 is done with `if` / `else if`. There is no `switch` statement: `match` on an enum, `if`/`else if` on an integer — one construct per concept (GOALS 4). A value pattern (`case 1:`) and a `match` over an integer, a string or a bool are refused, naming that rule. <!-- xfail: match_integer_pattern, match_integer_subject -->
 **An assignment is a statement**, whatever it stores: it has no value, so `a = b = 0`, `int32 m = (x = 5)` and <!-- xfail: assignment_used_as_value -->
-`if ((x += 1) > 0)` are refused, and C's `if (x = 5)` cannot be written. Two stores are two statements, the one way
-to write them; a value with a drop would otherwise have two owners. A `for` clause's store is a statement.
+`if ((x += 1) > 0)` are refused, and C's `if (x = 5)` cannot be written. Two assignments are two statements, the one
+way to write them; a value with a drop would otherwise have two owners. A `for` clause's store is a statement.
 `&&`, `||` and `?:` evaluate an operand only when the result needs it, so `n > 0 && a[0].isEmpty()` never
 indexes an empty `a`, and the arm `?:` does not choose never runs — its calls, its temporaries, its drops. <!-- test: short_circuit_hoist -->
 
@@ -9849,10 +9850,12 @@ so are two `View`s one of which views storage an element of the other's holds (`
 of one could own the other's buffer, the two are apart only when each is minted where the case is built from a place the <!-- test: variant_view_payload_ok -->
 compiler names (a container, a field or element of one, a window, a split's part, `this`) and neither place holds the
 other, the two parts of one split holding neither; a function's result, a `match` expression's value, a view local, <!-- test: variant_view_payload_ok -->
-a `match` or `foreach (ref …)` binding or a handle's storage is refused beside it, as is an element of any of them; two <!-- xfail: variant_view_payload_alias, view_through_binding -->
-handles of one pointee type are the exception, since which object each holds is a run-time fact: `all: s1.rows.viewMut()` <!-- test: disjoint_two_handles_two_objects -->
-beside `one: s2.rows[0].viewMut()` builds, and the case traps where it is built when `s1` and `s2` hold one object, <!-- test: trap/disjoint_two_handles_one_object -->
-refusing another payload that runs code, which could reseat a handle first (through one handle it is refused); two <!-- xfail: disjoint_two_handles_payload_acts -->
+or a `match` or `foreach (ref …)` binding is refused beside it, as is an element of any of them. Two places named by <!-- xfail: variant_view_payload_alias, view_through_binding -->
+two roots that may hold one object (a `Shared` handle, `this`, a `ref` parameter) are judged where the case is built, <!-- test: disjoint_two_handles_two_objects -->
+since which object each holds is a run-time fact: `all: s1.rows.viewMut()` beside `one: s2.rows[0].viewMut()` builds,
+and the case traps when the row `one` views, or any place on the way to it, lies in `all`'s bytes, as it does when `s1` <!-- test: trap/disjoint_two_handles_one_object -->
+and `s2` hold one object, or `this` and a handle, or the handles inside two other objects; a place that names again only <!-- test: trap/disjoint_this_beside_handle, trap/disjoint_ref_param_beside_handle, trap/disjoint_handles_inside_two_objects -->
+by running code (`s2.rows[idx()]`) is refused, and through one handle the pair is refused outright; two <!-- xfail: disjoint_owner_index_runs_code -->
 `ConstView`s read and share, so `@disjoint` on an enum no case of which holds two `View`s claims nothing and is refused, <!-- xfail: disjoint_claims_nothing, disjoint_args -->
 as are arguments to it. A split held in a local before its `match` names no place, as a view held in a local does, <!-- xfail: disjoint_split_in_local -->
 and nor does a split of a view held in a local, whose later uses would not be told from its parts; <!-- xfail: disjoint_split_over_local -->

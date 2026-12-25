@@ -1,8 +1,9 @@
 // A copy constructor's source reads as `const` in its body, and the body copies handles out of it (KR-677, ruled
-// 2026-12-23): `copy source.h`, a collection of handles and a deep copy each build, and a caller's `const` object is
-// left as it was. Through 0.9.1335 the body could write any field of the source, so `copy f` of a `const ref F`
+// 2026-12-23): `copy source.h`, a collection of handles and a deep copy each build, and a caller's `const` object's
+// own fields are left as they were (a handle copied out shares its object, which the copy may write: KR-727). Through
+// 0.9.1335 the body could write any field of the source, so `copy f` of a `const ref F`
 // changed the caller's `F`; `xfail/copy_ctor_source_const` refuses each write. A program's own handle bumps its count
-// through a raw pointer laundered out loud (`tests/rc_basic.kama`).
+// through the raw pointer it holds, in an `unsafe ctor copy` (`tests/rc_basic.kama`).
 import { std::collections::DynamicArray };
 type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } }
 type resource F implements Copyable<This>(bare: copy) {

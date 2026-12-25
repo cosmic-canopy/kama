@@ -1,0 +1,23 @@
+// A `@disjoint` case whose parts may be one inside the other through two roots of one object is tested where it is
+// built (KR-705): the row the inner part views is named again, for its address, against the outer part's bytes. Where
+// naming it again runs code (`s2.rows[idx()]`, a call that could answer differently the second time) the pair is
+// refused: compute the index into a local first. Through one handle the nested pair is refused outright.
+import { std::collections::DynamicArray, std::collections::View };
+@disjoint type enum Mix { Both(View<DynamicArray<int32>> all, View<int32> one); }
+fn int32 useMix(Mix m) { int32 r = 0; match (m) { case Both(all: a, one: o): { r = o[0]; } }; return r; }
+fn isize idx() { return 0; }
+type resource H {
+    DynamicArray<DynamicArray<int32>> rows;
+    public ctor make() {
+        this.rows = DynamicArray.empty();
+        DynamicArray<int32> r = DynamicArray.empty(); r.add(item: 1); this.rows.add(item: give r);
+    }
+    public static fn int32 run() {
+        Shared<H> s1 = new H.make();
+        Shared<H> s2 = copy s1;
+        int32 r = useMix(m: Mix::Both(all: s1.rows.viewMut(), one: s2.rows[idx()].viewMut()));
+        r += useMix(m: Mix::Both(all: s1.rows.viewMut(), one: s1.rows[0].viewMut()));
+        return r;
+    }
+}
+fn uint8 main() { return cast<uint8>(H::run()); }

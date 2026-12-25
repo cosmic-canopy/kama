@@ -1,12 +1,23 @@
-// An index is an integer (KR-674): a float, a `bool` and a `char` are refused on a built-in collection, std's
+// An index is an integer (KR-674): a float, a `bool`, a `char` and an enum are refused on a built-in collection, std's
 // `operator[]`, a program's own over an integer and a raw pointer, as an argument of another type is. Through 0.9.1331
 // C converted each: `a[1.7]` and `a[true]` read element 1, `a['a']` element 97. A constant that the parameter cannot
-// hold is refused where it is written.
+// hold is refused where it is written, a negative one into a `uint64` or a `usize` too (it wrapped to the top).
 import { std::collections::DynamicArray };
 type resource U {
     DynamicArray<int32> xs;
     public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 40); }
     public const ref int32 operator[](int32 i) { return this.xs[i]; }
+}
+type enum Color { R, G, B }
+type value W {
+    public int32 n;
+    public ctor make() { this.n = 7; }
+    public const ref int32 operator[](uint64 i) { return this.n; }
+}
+type value Z {
+    public int32 n;
+    public ctor make() { this.n = 7; }
+    public const ref int32 operator[](usize i) { return this.n; }
 }
 unsafe fn int32 raw(ref DynamicArray<int32> d, float32 f) { UnsafePtr<int32> p = d.dataPtrMut(); return p[f]; }
 fn uint8 main() {
@@ -18,5 +29,10 @@ fn uint8 main() {
     char c = 'a';
     int32 r = a[v] + a[t] + a[c] + ia[v] + ia[t] + ia[c] + u[v] + u[t] + u[c] + raw(d: ref a, f: v);
     r += u[5000000000];
+    W w = W.make();
+    Z z = Z.make();
+    r += w[-1] + z[-1];
+    Color col = Color::G;
+    r += ia[col] + a[col];
     return cast<uint8>(r);
 }

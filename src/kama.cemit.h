@@ -5621,9 +5621,9 @@ private:
     bool inSyncCell(SharedExpression e);   // a place a synchronized handle's method hands out (a lock's value)
     bool hasViewStorage(const std::string& name) const;
     bool typeOwnsBufferOf(const std::string& t, const std::string& elem, std::set<std::string>& seen);
-    // A `@disjoint` view payload reached through a `Shared` (KR-705): the handle, its pointee type and the path below it.
-    struct BelowHandle { SharedExpression handle; std::string handleCls, pointee; std::vector<std::string> below; };
-    bool payloadBelowHandle(SharedExpression arg, BelowHandle& out);
+    // The container whose buffer a `@disjoint` view payload views, and the places from the root down to it (KR-705).
+    struct ViewOwner { std::vector<SharedExpression> places; std::string root; bool pure = true, aliasable = false, viaShared = false; };
+    bool viewOwnerOf(SharedExpression arg, ViewOwner& out, int depth = 0);
     std::set<std::string> _viewStorageResolving;
     static bool isSplitStep(const std::string& s) { return !s.empty() && s[0] == '%'; }   // `%<line>#<id>/<half>`
     // A child's hold on a place, once it is known to outlive the scope: the loop rule, the moved check, the scope's

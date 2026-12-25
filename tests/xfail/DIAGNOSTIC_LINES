@@ -700,10 +700,10 @@ discarded_result_for_clause	discarded_result_for_clause.kama:7:29
 discarded_result_match_arm	discarded_result_match_arm.kama:8:24
 disjoint_args	disjoint_args.kama:3:0
 disjoint_claims_nothing	disjoint_claims_nothing.kama:4:0
+disjoint_owner_index_runs_code	disjoint_owner_index_runs_code.kama:18:28 disjoint_owner_index_runs_code.kama:19:23
 disjoint_split_in_local	disjoint_split_in_local.kama:11:64
 disjoint_split_over_local	disjoint_split_over_local.kama:10:82
 disjoint_two_args_one_buffer	disjoint_two_args_one_buffer.kama:8:30
-disjoint_two_handles_payload_acts	disjoint_two_handles_payload_acts.kama:16:28 disjoint_two_handles_payload_acts.kama:17:23
 dot_on_type_const_read	dot_on_type_const_read.kama:9:25
 dot_on_type_field	dot_on_type_field.kama:7:25
 dot_on_type_field_read	dot_on_type_field_read.kama:7:25
@@ -1101,7 +1101,7 @@ index_give_element	index_give_element.kama:3:0 index_give_element.kama:5:29 inde
 index_impure_first_object	index_impure_first_object.kama:16:14 index_impure_first_object.kama:17:14
 index_moves_collection	index_moves_collection.kama:11:95 index_moves_collection.kama:14:11 index_moves_collection.kama:16:88
 index_no_operator	index_no_operator.kama:10:39
-index_not_integer	index_not_integer.kama:11:104 index_not_integer.kama:19:14 index_not_integer.kama:19:21 index_not_integer.kama:19:28 index_not_integer.kama:19:35 index_not_integer.kama:19:43 index_not_integer.kama:19:51 index_not_integer.kama:19:59 index_not_integer.kama:19:66 index_not_integer.kama:19:73 index_not_integer.kama:20:9
+index_not_integer	index_not_integer.kama:22:104 index_not_integer.kama:30:14 index_not_integer.kama:30:21 index_not_integer.kama:30:28 index_not_integer.kama:30:35 index_not_integer.kama:30:43 index_not_integer.kama:30:51 index_not_integer.kama:30:59 index_not_integer.kama:30:66 index_not_integer.kama:30:73 index_not_integer.kama:31:9 index_not_integer.kama:34:17 index_not_integer.kama:34:9 index_not_integer.kama:36:19 index_not_integer.kama:36:9
 index_one_expression	index_one_expression.kama:16:16 index_one_expression.kama:16:32 index_one_expression.kama:16:47 index_one_expression.kama:17:7
 infer_generic_variant_arg	infer_generic_variant_arg.kama:4:32
 inherit_depth_exceeded	inherit_depth_exceeded.kama:20:0

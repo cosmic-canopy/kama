@@ -1,1 +1,1 @@
-`Mix::Both` built with `all` and `one` through two handles of one object, one inside the other
+`Mix::Both` built with `one` viewing storage an element of `all` holds

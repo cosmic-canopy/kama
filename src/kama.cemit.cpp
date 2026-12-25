@@ -25495,6 +25495,11 @@ bool CEmitter::indexValueC(SharedExpression ix, const std::string& dst, int line
     }
     int64_t cv, lo, hi;
     if (constValue(ix, cv)) {
+        if (cv < 0 && (cNumBits(dst) || cNumTargetWidth(dst)) && !cNumSigned(dst)) {   // `uint64` and a 64-bit `usize` have no range here
+            unsupported(("the index " + std::to_string(cv) + " does not fit `" + shown + "`, which holds no negative "
+                         "value").c_str(), line);
+            return false;
+        }
         if (primIntRangeC(dst, lo, hi) && (cv < lo || cv > hi)) {
             unsupported(("the index " + std::to_string(cv) + " does not fit `" + shown + "`, the type this index is ["
                          + std::to_string(lo) + ", " + std::to_string(hi) + "]").c_str(), line);
@@ -44533,51 +44538,50 @@ bool CEmitter::typeNodeIsView(SharedIdentifier t, std::set<std::string>& seen) c
 // classes are collected and again once the instances asked for are built. An instance built later is marked as it is
 // registered (registerGenericTypeInst). Only `isBorrow` is set: a destructible one (`Result<ConstView, Owned<Error>>`)
 // keeps its kind, so it is still moved and still drops its `Err` exactly once.
-// A `@disjoint` view payload minted through a `Shared` handle (KR-705): `s2.rows[0].viewMut()` views storage in the
-// object `s2` holds, at `rows[…]`. The handle is the first link from the root whose type is a `Shared`; the path below
-// it is its fields and elements (`[]`), a mint or a slice adding nothing, since it views its receiver's storage. False
-// when no handle is passed, or the chain runs code (a call's argument, an index that is not a name or a literal): the
-// handle is named again where the case is built, so it must read the same handle there.
-bool CEmitter::payloadBelowHandle(SharedExpression arg, BelowHandle& out)
+// The container whose buffer a `@disjoint` view payload views (KR-705): the receiver of the mint that made it
+// (`s2.rows[0]` in `s2.rows[0].viewMut()`, a slice of that view adding nothing), or a window's host, with every place
+// from the root down to it. `pure`: each can be named again without running code. `aliasable`: storage another root
+// may reach too, since the root is `this`, a `ref` parameter or a field, or a `Shared` is passed on the way: two such
+// payloads may name one object by two roots. False when the payload is no mint the compiler can follow, or a view's
+// own slice (its storage is the receiver view's, placed by the caller's judgement).
+bool CEmitter::viewOwnerOf(SharedExpression arg, ViewOwner& out, int depth)
 {
-    std::vector<ASTNode*> chain;   // the payload first, its root last
-    for (ASTNode* n = arg.get(); n; ) {
+    if (!arg || depth > 8) return false;
+    if (auto* h = dynamic_cast<HandoffNode*>(arg.get())) return viewOwnerOf(h->value, out, depth + 1);
+    if (auto* id = dynamic_cast<IdentifierNode*>(arg.get()))
+        if (id->value && (!id->qualifier || id->qualifier->empty()))
+            if (SharedExpression host = borrowPlaceHost(*id->value)) return viewOwnerOf(host, out, depth + 1);
+    SharedExpression owner = arg;
+    bool minted = false;
+    while (auto* inv = dynamic_cast<InvocationNode*>(owner.get())) {
+        auto* cm = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+        if (!cm || !cm->expression) return false;
+        if (inv->args) for (auto& a : *inv->args) if (a && !handleReadIsPure(a->expression.get())) out.pure = false;
+        owner = cm->expression;
+        minted = true;
+        if (!isViewCType(exprClass(owner))) break;   // a view's own slice: its receiver is a view, minted further in
+    }
+    if (!minted || isViewCType(exprClass(owner))) return false;
+    std::vector<SharedExpression> chain;   // the owner first, its root last
+    for (SharedExpression n = owner; n; ) {
         chain.push_back(n);
-        if (auto* h = dynamic_cast<HandoffNode*>(n)) n = h->value.get();
-        else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) n = ma->expression.get();
-        else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
-            if (ea->expressionlist) for (auto& ix : *ea->expressionlist) if (!handleReadIsPure(ix.get())) return false;
-            n = ea->expression ? ea->expression.get() : static_cast<ASTNode*>(ea->identifier.get());
-        } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
-            auto* cm = dynamic_cast<MemberAccessNode*>(inv->expression.get());
-            if (!cm) return false;
-            if (inv->args) for (auto& a : *inv->args) if (a && !handleReadIsPure(a->expression.get())) return false;
-            chain.push_back(cm);   // the callee, so the walk below reads its receiver next
-            n = cm->expression.get();
-        } else break;
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(n.get())) n = ma->expression;
+        else if (auto* ea = dynamic_cast<ElementAccessNode*>(n.get())) {
+            if (ea->expressionlist) for (auto& ix : *ea->expressionlist) if (!handleReadIsPure(ix.get())) out.pure = false;
+            n = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+        } else if (dynamic_cast<IdentifierNode*>(n.get()) || dynamic_cast<ThisAccessNode*>(n.get())) break;
+        else { out.pure = false; return true; }   // a call or a value on the way: nothing to name again
     }
-    for (size_t i = chain.size(); i-- > 0; ) {
-        ASTNode* n = chain[i];
-        if (dynamic_cast<InvocationNode*>(n) || dynamic_cast<HandoffNode*>(n)) continue;
-        auto* ex = dynamic_cast<ExpressionNode*>(n);
-        if (!ex) return false;
-        SharedExpression e(arg, ex);
-        const std::string cls = dynamic_cast<ThisAccessNode*>(n) && _currentClass ? _currentClass->name : exprClass(e);
-        if (!sharedHandleKind(cls)) continue;
-        if (!handleReadIsPure(n)) return false;
-        out.handle = e; out.handleCls = cls; out.pointee = handleElemOf(cls); out.below.clear();
-        for (size_t j = i; j-- > 0; ) {
-            ASTNode* m = chain[j];
-            if (dynamic_cast<InvocationNode*>(m) || dynamic_cast<HandoffNode*>(m)) continue;
-            if (auto* ma = dynamic_cast<MemberAccessNode*>(m)) {
-                // a method's name (the callee a mint walked through) is no step: it views its receiver's storage
-                if (j > 0 && dynamic_cast<InvocationNode*>(chain[j - 1])) continue;
-                if (ma->identifier && ma->identifier->value) out.below.push_back(*ma->identifier->value);
-            } else if (dynamic_cast<ElementAccessNode*>(m)) out.below.push_back("[]");
-        }
-        return !out.pointee.empty();
+    ASTNode* root = chain.back().get();
+    auto* rid = dynamic_cast<IdentifierNode*>(root);
+    out.root = dynamic_cast<ThisAccessNode*>(root) ? std::string("this") : rid && rid->value ? *rid->value : std::string();
+    out.aliasable = dynamic_cast<ThisAccessNode*>(root) || (rid && rid->value && (_refParams.count(*rid->value) || isImplicitField(rid)));
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        out.places.push_back(*it);
+        const std::string c = dynamic_cast<ThisAccessNode*>(it->get()) && _currentClass ? _currentClass->name : exprClass(*it);
+        if (sharedHandleKind(c)) out.aliasable = out.viaShared = true;
     }
-    return false;
+    return true;
 }
 
 // KR-459 decision 3: `@disjoint` says the `View` payloads of each case never overlap, checked pairwise when a case is built.
@@ -48827,6 +48831,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
         for (size_t i : apart) sequence[i] = true;
         std::vector<std::string> fieldC(vc->payload.size());
         std::vector<bool> filled(vc->payload.size(), false);
+        std::map<size_t, std::pair<bool, size_t>> seqSlot;   // a sequenced field's declaration: hoisted?, at which index
         // A view payload borrows its storage from its emission on, as a view argument does, so a move of that storage
         // in a later field is refused (KR-644): `E::P(v: x.view(), d: give x)` built a view of the array `d` owned.
         const HeldMark heldMark{ _heldInFlight, _heldInFlight.size() };
@@ -48997,6 +49002,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                     fc = "(kama__fe[" + std::to_string(ix) + "] = 0, " + t + ")";
                 }
                 if (_hoistOK) _hoisted.push_back(decl); else unhoisted.push_back(decl);
+                seqSlot[fi] = { _hoistOK, (_hoistOK ? _hoisted : unhoisted).size() - 1 };   // an owner test captures here
             }
             fieldC[fi] = fc; filled[fi] = true;
         }
@@ -49005,10 +49011,10 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
         // bottom: d.view())` on an enum that is not `@disjoint` built, and a write through one replaced a payload the
         // other's binding read (SEGV at an address the program chose). Two `View`s of a `@disjoint` enum are checked
         // apart when the case is built instead, and only they: a `ConstView` beside them is no part of the split.
-        // Two `@disjoint` parts one inside the other through two handles of one pointee type (KR-705): the handles are
-        // tested apart where the case is built, since their byte ranges never overlap.
-        struct HandleTest { size_t a, b; BelowHandle ha, hb; std::string an, bn; };
-        std::vector<HandleTest> handleTests;
+        // Two `@disjoint` parts that only the run time can tell apart (KR-705): the case tests that the container `inner`
+        // views is not inside an element of `outer`, from the places captured right after `inner` is made.
+        struct OwnerTest { size_t outer, inner; std::vector<SharedExpression> places; std::string on, in; };
+        std::vector<OwnerTest> ownerTests;
         auto judgeViewAliases = [&] {
             struct VB {
                 std::vector<std::vector<std::string>> places; bool known, writes, checked; std::string name;
@@ -49066,17 +49072,35 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                                     if (placesConflict(cx, cy)) inexact = true;
                             nest = inexact;
                         }
-                        // Through two handles their places name two roots, and two handles may hold one object: then the
-                        // paths below the handles are what nest (`s1.rows` beside `s2.rows[0]`). Through 0.9.1336 the pair
-                        // was judged apart by its roots, and a write through one part freed what the other viewed.
-                        BelowHandle ha, hb;
-                        if (!nest && payloadBelowHandle(o.arg, ha) && payloadBelowHandle(vb.arg, hb) && ha.pointee == hb.pointee
-                            && unparseExpr(ha.handle) != unparseExpr(hb.handle)) {
-                            std::vector<std::string> a{ "*" }, b{ "*" };
-                            a.insert(a.end(), ha.below.begin(), ha.below.end());
-                            b.insert(b.end(), hb.below.begin(), hb.below.end());
-                            if (placesConflict(a, b) && a.size() != b.size()) handleTests.push_back({ o.fi, vb.fi, ha, hb, o.name, vb.name });
-                        }
+                        // Places judged apart by their roots may still be one object: a `Shared` beside a second handle of
+                        // it, or beside `this` or a `ref` parameter that is its object (`s1.rows` beside `s2.rows[0]`,
+                        // `this.rows` beside `other.rows[0]`, `o1.inner.rows` beside `o2.inner.rows[0]`). Through 0.9.1337
+                        // each built, and a write through one part freed what the other viewed. Such a pair is tested where
+                        // the case is built: the container the inner part views, and each place on the way to it, must be
+                        // outside the outer part's bytes, which is exactly when a write through the outer cannot free it.
+                        // Refused when naming that container again would run code. A part no mint the compiler follows
+                        // (a view's own slice, as `splitAt`'s halves are) was placed exactly above, or refused there.
+                        if (!nest)
+                            for (int dir = 0; dir < 2; ++dir) {
+                                const VB& outer = dir ? o : vb;
+                                const VB& inner = dir ? vb : o;
+                                std::set<std::string> ss;
+                                if (!(dir ? oOwns || typeOwnsBufferOf(o.elem, vb.elem, ss) : vbOwns)) continue;
+                                ViewOwner wo, wi;
+                                if (!viewOwnerOf(outer.arg, wo) || !viewOwnerOf(inner.arg, wi)) continue;
+                                // One root and no `Shared` on either way: one object's places, judged by their fields above.
+                                const bool sameRoot = !wo.root.empty() && wo.root == wi.root;
+                                if (!wo.aliasable || !wi.aliasable || (sameRoot && !wo.viaShared && !wi.viaShared)) continue;
+                                if (!wi.pure) {
+                                    unsupported(("the `@disjoint` view payloads `" + outer.name + "` and `" + inner.name + "` may be "
+                                                 "one inside the other: `" + inner.name + "` is reached through storage another "
+                                                 "root may name too (a `Shared`, `this` or a `ref` parameter), so the case tests "
+                                                 "where it is built that it is outside `" + outer.name + "`, and naming its place "
+                                                 "again here runs code. Compute the index into a local first").c_str(), srcLine);
+                                    return;
+                                }
+                                ownerTests.push_back({ outer.fi, inner.fi, wi.places, outer.name, inner.name });
+                            }
                     }
                     if (!(vb.writes || o.writes) || (vb.checked && o.checked && !nest)) continue;
                     std::string shared;
@@ -49123,22 +49147,6 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
             }
         };
         if (_diagAttempts == payloadsSaid) judgeViewAliases();
-        // A handle test reads each handle again where the case is built, so nothing else the case evaluates may reseat
-        // one in between: another payload that runs code is refused, to be computed first.
-        if (!handleTests.empty() && _diagAttempts == payloadsSaid) {
-            std::set<size_t> tested;
-            for (auto& t : handleTests) { tested.insert(t.a); tested.insert(t.b); }
-            for (size_t fi = 0; fi < vc->payload.size(); ++fi) {
-                auto ai = byName.find(vc->payload[fi].name);
-                if (tested.count(fi) || ai == byName.end() || !ai->second->expression || !operandMayAct(ai->second->expression)) continue;
-                unsupported(("the `@disjoint` view payloads `" + handleTests[0].an + "` and `" + handleTests[0].bn + "` are "
-                             "reached through `" + unparseExpr(handleTests[0].ha.handle) + "` and `"
-                             + unparseExpr(handleTests[0].hb.handle) + "`, which may hold one object, so the handles are "
-                             "tested apart where the case is built; `" + vc->payload[fi].name + "` runs code that could "
-                             "reseat one before then. Compute it into a local first").c_str(), srcLine);
-                break;
-            }
-        }
         if (_diagAttempts == payloadsSaid) judgeViewPayloads();
         if (!apart.empty() && !_probingTemplate) {
             std::string tmpl = ci.name;
@@ -49163,17 +49171,31 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                         + "\", " + trapLoc(srcLine) + ");";
                     if (_hoistOK) _hoisted.push_back(chk); else unhoisted.push_back(chk);
                 }
-            for (auto& t : handleTests) {
-                if (!filled[t.a] || !filled[t.b]) continue;
-                AccessTarget ta, tb;
+            for (auto& t : ownerTests) {
+                if (!filled[t.outer] || !filled[t.inner] || !seqSlot.count(t.inner)) continue;
+                // Each place on the way to the inner part's container is captured where the inner part was made, so a
+                // later payload cannot move what is named; the outer part's bytes are its own value's.
+                std::string caps;
+                std::vector<std::string> names;
                 {
-                    ScopedBool _addr(_placeAddressOnly, true);   // the handle is named again for its address, as an access's is
-                    if (!handleAccessTarget(t.ha.handleCls, emitPlace(t.ha.handle), t.an, ta)
-                        || !handleAccessTarget(t.hb.handleCls, emitPlace(t.hb.handle), t.bn, tb)) continue;
+                    ScopedBool _addr(_placeAddressOnly, true);   // named again for its address, as an access's place is
+                    for (auto& pl : t.places) {
+                        const std::string nm = "kama_vown" + std::to_string(_tempCounter++);
+                        caps += " const void* " + nm + " = (const void*)&(" + emitPlace(pl) + ");";
+                        names.push_back(nm);
+                    }
                 }
-                const std::string chk = "kama_handles_distinct(" + ta.obj + ", " + tb.obj + ", \"" + cEscapeStringBody(shown)
-                    + "\", \"" + t.an + "\", \"" + t.bn + "\", " + trapLoc(srcLine) + ");";
-                if (_hoistOK) _hoisted.push_back(chk); else unhoisted.push_back(chk);
+                const auto& slot = seqSlot[t.inner];
+                (slot.first ? _hoisted : unhoisted)[slot.second] += caps;
+                const std::string vcls = fieldCType(ci.name, vc->payload[t.outer]);
+                const std::string d = fieldC[t.outer] + "." + kMember(_classes[vcls], "data");
+                const std::string lo = "(const void*)" + d, n = "(size_t)" + fieldC[t.outer] + "." + kMember(_classes[vcls], "len")
+                                     + " * sizeof(*" + d + ")";
+                for (const std::string& nm : names) {
+                    const std::string chk = "kama_view_holds(" + lo + ", " + n + ", " + nm + ", \"" + cEscapeStringBody(shown)
+                        + "\", \"" + t.on + "\", \"" + t.in + "\", " + trapLoc(srcLine) + ");";
+                    if (_hoistOK) _hoisted.push_back(chk); else unhoisted.push_back(chk);
+                }
             }
         }
         bool first = true;

@@ -1,8 +1,11 @@
 // `@disjoint` parts one inside the other through two `Shared` handles of one object trap where the case is built
 // (KR-705, ruled 2026-12-23): `all` covers the rows and `one` a row's own buffer, so their bytes never overlap, and
-// the two handles are compared instead. Through 0.9.1336 the pair was judged apart by its roots, `s1` and `s2`, and
-// `all[0] = mk()` freed the buffer `one` then read (ASan heap-use-after-free). Through one handle the pair is refused
-// at compile time; over two objects it builds and runs (`tests/disjoint_two_handles_two_objects.kama`).
+// the row `one` views (`s2.rows[0]`, and each place on the way to it) is tested against `all`'s bytes instead. Through
+// 0.9.1337 the pair was judged apart by its roots, `s1` and `s2`, and `all[0] = mk()` freed the buffer `one` then read
+// (ASan heap-use-after-free). Through one handle the pair is refused at compile time; over two objects it builds and
+// runs (`tests/disjoint_two_handles_two_objects.kama`). `this`, a `ref` parameter and a handle inside another object
+// are other roots of one object (`trap/disjoint_this_beside_handle`, `trap/disjoint_ref_param_beside_handle`,
+// `trap/disjoint_handles_inside_two_objects`).
 import { std::collections::DynamicArray, std::collections::View };
 @disjoint type enum Mix { Both(View<DynamicArray<int32>> all, View<int32> one); }
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 9); return d; }
