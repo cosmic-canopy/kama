@@ -1,0 +1,57 @@
+// A module `static` lent to a `scope` child: every call the statements around the lend may still make. The window runs
+// from the `spawn` to the join, and what reaches the static from inside it is refused (tests/xfail/scope_static_lend_*);
+// all of this is outside it, or touches a part the child does not hold. The exit code counts each route that ran.
+import { std::concurrent::Isolate, std::concurrent::Fiber };
+type value P { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+static int32 g = 0;
+static P p = P.make();
+fn void reader(const ref int32 c, int32 n) { int32 s = c + n; }
+fn void writer(ref int32 c) { c = c + 1; }
+fn void bump() { g = g + 1; }
+fn int32 peek() { return g; }
+fn void bumpB() { p.b = p.b + 1; }
+fn int32 peekB() { return p.b; }
+fn void w(ref int32 x) { x = x + 1; }
+fn void viaRefB() { w(x: ref p.b); }      // a `ref` to the sibling, one call down
+fn int32 bumpGet() { g = g + 1; return 1; }
+fn void bumper() { bump(); }   // a second child: its `g` is its own isolate's
+fn void lendRef() { scope { spawn writer(c: ref g); } }   // one fiber, which lends it on: nothing runs beside it
+type resource Tick {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    ~Tick() { g = g + 1; }
+}
+fn int32 early() {
+    Tick outer = Tick.make();   // a `return` leaves the window before this destructor runs
+    scope {
+        spawn reader(c: ref g, n: 0);
+        if (g > 0) { return 1; }
+    }
+    return 0;
+}
+fn uint8 main() {
+    bump();                                       // before the spawn                          g = 1
+    int32 t = 0;
+    scope {
+        spawn reader(c: ref g, n: bumpGet());     // the arguments run before the child holds it g = 2
+        t = peek();                               // reading beside a reader                   t = 2
+        spawn bumper();
+    }
+    bump();                                       // after the join                            g = 3
+    scope {
+        spawn reader(c: ref g, n: 0);
+        Tick k = Tick.make();                     // its destructor runs after the join        g = 4
+    }
+    t = t + early();                              // ...and so does `outer`'s                  g = 5, t = 3
+    scope {
+        spawn writer(c: ref p.a);
+        bumpB();                                  // a DISJOINT sibling field, by call          p.b = 1
+        p.b = p.b + 1;                            // ...and directly                           p.b = 2
+        viaRefB();                                //                                           p.b = 3
+        t = t + peekB();                          //                                           t = 6
+    }
+    scope { spawn fiber bump(); }                 // a fiber that ended before the lend        g = 6
+    scope { spawn reader(c: ref g, n: 0); }
+    scope { spawn fiber lendRef(); }              // a lone fiber that lends it on             g = 7
+    return cast<uint8>(g * 10 + t + p.a * 100);   // 7 * 10 + 6 + 1 * 100
+}

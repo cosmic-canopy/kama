@@ -1985,6 +1985,9 @@ scope_op_field_leak	scope_op_field_leak.kama:8:36
 scope_op_field_on_type	scope_op_field_on_type.kama:7:28
 scope_op_on_ctor	scope_op_on_ctor.kama:10:14
 scope_op_on_value	scope_op_on_value.kama:14:21
+scope_static_lend_call	scope_static_lend_call.kama:32:0 scope_static_lend_call.kama:33:0 scope_static_lend_call.kama:34:0 scope_static_lend_call.kama:35:0 scope_static_lend_call.kama:36:0 scope_static_lend_call.kama:37:0 scope_static_lend_call.kama:38:0 scope_static_lend_call.kama:42:0 scope_static_lend_call.kama:44:0
+scope_static_lend_fiber	scope_static_lend_fiber.kama:22:0 scope_static_lend_fiber.kama:23:0 scope_static_lend_fiber.kama:24:0 scope_static_lend_fiber.kama:25:0 scope_static_lend_fiber.kama:26:0 scope_static_lend_fiber.kama:27:0 scope_static_lend_fiber.kama:28:0 scope_static_lend_fiber.kama:29:0 scope_static_lend_fiber.kama:30:0
+scope_static_lend_ref	scope_static_lend_ref.kama:16:0 scope_static_lend_ref.kama:20:0 scope_static_lend_ref.kama:24:0
 scoped_bound_wrong_contract	main.kama:11:11 main.kama:11:4
 section_nonstring	section_nonstring.kama:2:0
 select_inherits_derived	-

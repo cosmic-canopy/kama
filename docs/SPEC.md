@@ -9579,6 +9579,19 @@ A place reached through a binding or an alias is held as what it stands for: a c
 binding over `dd`, holds an element of `dd`, so the body's `dd[0] = mk()` is refused beside it, and so is a write of <!-- xfail: scope_child_binding_borrow -->
 a `match` payload's subject or a read of a `borrow` alias's place beside a writing child. A field apart from the
 child's stays usable through the alias, and the place is the parent's again once the `scope` joins. <!-- test: scope_child_binding_ok -->
+A module `static` a child holds is held through calls too. A call the statements after the `spawn` make, a destructor
+that runs there, and a fiber of this isolate, which may run while the child holds it (at the `scope`'s join, which
+waits, at the latest), may not reach a write of a `static` a `const ref` child holds, or any use of one a `ref` child
+or a `parallel_spawn`'s workers hold: such a call is refused, and the chain that reaches the `static` is named. <!-- xfail: scope_static_lend_call, scope_static_lend_ref, scope_static_lend_fiber -->
+One that reaches only a disjoint sibling field stays legal, and so does what the `spawn`'s own arguments call, which
+runs before the child holds anything, and what another isolate runs, since its statics are its own. <!-- test: scope_static_lend_ok -->
+A `scope`'s fiber is live from that `scope`'s brace to its closing one, loops included, and in what is called from
+inside it. A lend made in a fiber has beside it the code that started the fiber, which runs on in that `scope` while
+the fiber waits, and that fiber's siblings, itself among them when two of it may run at once. A held `Fiber` may be
+moved anywhere and started more than once, so it is live wherever its isolate's code reaches, and a lend made in one
+has all of that isolate's code beside it. The graph is the one a lock window is judged over: a contract call reaches
+every implementer, and a `fnptr` call every function bound to its signature. What it cannot see is C that calls back
+into kama.
 
 **Sendability applies to every argument**, exactly as it does to a channel element: each argument's type must
 declare `implements Sendable` (see *Channels* below for the whole rule), and the error names the argument; <!-- xfail: sendable_undeclared_spawn_arg -->

@@ -1,0 +1,46 @@
+// A module `static` a `scope` child holds by `const ref` is the child's to read until the scope joins, and a call made
+// while it is held may not reach a write of it (KR-564). One `scope` per route, so each route is its own error; the
+// positions are pinned in DIAGNOSTIC_LINES. tests/scope_static_lend_ok.kama holds the routes that stay legal. Must fail.
+import { std::concurrent::Isolate };
+fnptr void Act();
+type value P { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+static int32 g = 0;
+static P p = P.make();
+fn void reader(const ref int32 c) { int32 s = c; }
+fn void bump() { g = g + 1; }
+fn void twice() { bump(); bump(); }
+fn void callIt(Act f) { f(); }
+fn void w(ref int32 x) { x = x + 1; }
+fn void viaRef() { w(x: ref p.a); }
+fn void bumpA() { p.a = p.a + 1; }
+fn void bumpB() { p.b = p.b + 1; }
+type resource T {
+    int32 n;
+    public ctor make() { this.n = 0; g = g + 1; }
+    public fn void poke() { g = g + 1; }
+}
+type resource Tick {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn int32 get() { return this.n; }
+    ~Tick() { g = g + 1; }
+}
+fn uint8 main() {
+    T t = T.make();
+    Act a = bump;
+    int32 k = 0;
+    scope { spawn reader(c: ref g); bump(); }                // a call
+    scope { spawn reader(c: ref g); twice(); }               // ...one that reaches a write
+    scope { spawn reader(c: ref g); t.poke(); }              // a method
+    scope { spawn reader(c: ref g); T u = T.make(); }        // a constructor
+    scope { spawn reader(c: ref g); callIt(f: bump); }       // a function handed on as a value
+    scope { spawn reader(c: ref g); a(); }                   // ...and called through a `fnptr`
+    scope { spawn reader(c: ref g); k = Tick.make().get(); } // a temporary's destructor, which runs before the join
+    scope {
+        spawn reader(c: ref p.a);
+        bumpB();                                             // a DISJOINT sibling field: legal
+        bumpA();                                             // the field itself
+    }
+    scope { spawn reader(c: ref p.a); viaRef(); }            // ...written through a `ref` one call down
+    return cast<uint8>(k);
+}

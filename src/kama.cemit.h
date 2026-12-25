@@ -2319,6 +2319,40 @@ private:
     bool _lockGroupPending = false;            // the region's begin marker waits for the group's end
     void noteParksBlind(int line, bool noParks);
     void checkLockWindows();
+    // KR-564: a module `static` a `scope` child is lent stays the child's until the scope joins it, and the body rule
+    // (emitScope's `childBorrows` loop, rejectFrozenPlaces' `fromChild`) sees only what the body itself writes. So each lend
+    // is a window of the C, `/*kama:sl+N*/` once the `spawn`'s C is written to `/*kama:sl-N*/` just before the scope's isolate
+    // joins (its fibers' wait and its jobs' joins run while the child does), paused around a jump's cleanups past the join.
+    // `scanCBodies` reads what its text calls, and `checkStaticLends` walks that over the graph, beside every fiber that may
+    // be live on the lending isolate: a fiber runs while the child holds the static, at the scope's join at the latest.
+    // A `scope`'s fibers are live within its span (`/*kama:fs±N*/`) and in what is called from inside it; a held `Fiber`
+    // may be moved anywhere, so it is live wherever its isolate's code reaches.
+    struct StaticLend { std::vector<std::string> place; std::string shown, who, file; bool reads = false; int line = 0; };
+    std::vector<StaticLend> _staticLends;                         // window N is _staticLends[N - 1]
+    std::vector<int> _pendingLends;                               // lent by the `spawn` being written, opened after it
+    std::vector<int> _lendOpen;                                   // the windows open where the emitter is writing
+    std::map<int, std::map<std::string, CallEdge>> _lendEdges;    // window -> what its text calls
+    std::map<int, std::map<std::string, int>> _lendSigs;          // window -> the `fnptr` signatures it calls through
+    std::map<int, std::string> _lendBody;                         // window -> the C body its text is in
+    std::map<int, std::vector<int>> _lendSpans;                   // window -> the fiber spans open around it
+    int _fiberSpanCount = 0;
+    std::vector<int> _fiberSpanOpen;                              // the fiber spans open where the emitter is writing
+    std::map<int, std::set<std::string>> _fiberSpanEntries;       // span -> the entries of the fibers its scope starts
+    std::map<int, std::set<std::string>> _fiberSpanMulti;         // ...of which it may run two at once (two spawns, a loop)
+    std::map<int, std::string> _fiberSpanOwner;                   // span -> the body whose text it is
+    // A span's text runs beside its fibers, so what the text reads and writes directly is kept as a body's facts are.
+    static std::string spanFacts(int k) { return "\x01" + std::to_string(k); }
+    std::map<std::string, std::map<std::string, std::set<int>>> _spanEdges;   // body -> callee -> the spans open at a call
+    std::map<std::string, std::map<std::string, std::set<int>>> _spanSigs;    // body -> `fnptr` signature -> the same
+    void noteStaticLend(const std::vector<std::string>& place, bool reads, int line, const std::string& who);
+    void openPendingLends(int depth);
+    int openFiberSpan(int depth);   // a new span, open from here: its id
+    // A span of the C a graph check reads (`/*kama:<tag>±N*/`): closed where its scope's text ends it, and opened again
+    // after a jump's cleanups, which more of the span's text follows.
+    void closeSpans(std::vector<int>& open, const char* tag, const std::vector<int>& ids, int depth);
+    void reopenSpans(std::vector<int>& open, const char* tag, const std::vector<int>& ids, int depth);
+    void checkStaticLends();
+    std::vector<std::string> isolateRoots() const;   // `main`, the thread entries, the exported and foreign entries
     // KR-3 decisions 5 and 7, the job walk: a `parallel_for` chunk, a `spawn job`'s entry, and every function bound to a
     // `@noparks` signature, may wait on no other task, call through no `fnptr` that is not `@noparks`, and read or write no module `static`.
     // KR-3 decision 4: the job pool starts before `main` when the program's `@noheap` code reaches a hand-out
@@ -2392,6 +2426,15 @@ private:
     std::map<std::string, std::set<std::string>>             _staticWriters;    // static key -> every fn that assigns it
     std::map<std::string, std::map<std::string, StaticRead>> _staticWrites;     // fn -> static key -> first assignment
     std::string                                              _staticWriteLhs;   // the static a plain `=` is storing to: its LHS mention is not a read
+    std::vector<std::string>                                 _staticReadPath;   // KR-564: the field path a member read of a static names
+    // KR-564: the PLACE each of those touches, rooted at the static's key (`g.a` for a write of `g.a`; the whole static where
+    // one names no field), each first site once: what a lend of part of a static is judged against. Beside the two above,
+    // which the job walk, D11 and the foreign-entry walk read by static alone.
+    struct StaticPlace { std::vector<std::string> place; StaticRead at; };
+    std::map<std::string, std::vector<StaticPlace>>          _staticWritePlaces, _staticReadPlaces;   // fn -> places
+    static void noteStaticPlace(std::vector<StaticPlace>& facts, const std::vector<std::string>& place, const StaticRead& at);
+    std::string staticKeyOf(const std::string& root);   // the module static a place's root names here, or ""
+    void noteStaticFact(bool write, const std::vector<std::string>& place, const StaticRead& at);   // the body's, and its open spans'
     void recordStaticRead(const std::string& key, const std::string& name, int line);
     void recordStaticWrite(SharedExpression target, int atLine = 0);
     // A `fn ref` that hands out a place into a static -> (that static's key, its name); one that returns another's call ->
@@ -2455,7 +2498,7 @@ private:
     std::map<std::string, std::set<std::string>> _sigTargets;   // `fnptr` signature (C name) -> the functions bound to it
     std::map<std::string, std::set<std::string>> _sigCalls;     // body -> the signatures it calls through
     std::map<std::string, std::set<std::string>> _frameDropEdges;   // body -> the callees only its frame drop adds (F5)
-    void        noteSigCall(const std::string& sigC);
+    void        noteSigCall(const std::string& sigC, int line);
     template <class F> void forEachRegionCallee(const std::string& f, F visit);   // _callEdges, slot edges, `fnptr` calls
     std::set<std::string>        _disarmDtors;      // ...of those, the destructors
     std::set<std::string>        _cCallableFns;     // bodies C can enter: `expose`, `@interrupt`, `@foreignEntry`, a crossing bind
@@ -3033,6 +3076,11 @@ private:
                                         // that statement, after it, runs beside the child too (emitScope)
                                         const ASTNode* nestedSpawn = nullptr; };
                    std::vector<ChildBorrow> childBorrows;
+                   // KR-564: the windows its children's lends of a module `static` opened (`/*kama:sl±N*/`), closed just
+                   // before its isolates' joins; and the span of its fibers (`/*kama:fs±N*/`), from its brace, since a
+                   // fiber a loop starts runs beside the loop's next pass, to their wait.
+                   std::vector<int> staticLends;
+                   int fiberSpan = 0;
                    // View locals whose root is already lifetime-bounded, so a DERIVE off one is bounded
                    // too (`View<T> mid = whole.slice(…)` where `whole` came from a window) — each with its
                    // DEPTH, the innermost window open where it was declared (`kViewCaller` when none was), which

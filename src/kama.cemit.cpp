@@ -7425,7 +7425,18 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<MemberAccessNode*>(n)) {
-        return emitMemberAccess(v);
+        // KR-564: a read of `g.b` reads that field, not all of `g`. The outermost access of a field chain rooted at a
+        // module static names its path, and the identifier arm, which records the read fact, takes it; an inner access
+        // leaves it alone, so the path kept is the longest.
+        if (!_staticReadPath.empty() || _probingTemplate) return emitMemberAccess(v);
+        std::vector<std::string> p = placePath(expr);
+        const std::string key = p.size() > 1 ? staticKeyOf(p[0]) : std::string();
+        if (key.empty()) return emitMemberAccess(v);
+        p[0] = key;
+        _staticReadPath = p;
+        std::string out = emitMemberAccess(v);
+        _staticReadPath.clear();
+        return out;
     }
 
     if (auto* ba = dynamic_cast<BaseAccessNode*>(n)) {   // `base.f` is a member of a BaseThisNode (KR-647)
@@ -8533,6 +8544,7 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
         indent(depth); *_out << "kama_sched_scopeWait(&" << s.fiberScope << ");"
                              << (s.fiberScopeEntry >= 0 ? " kama__fe[" + std::to_string(s.fiberScopeEntry) + "] = 0;" : "") << "\n";
     }
+    if (s.fiberSpan) closeSpans(_fiberSpanOpen, "fs", { s.fiberSpan }, depth);   // its fibers have ended (KR-564)
     // Newest first, which is not a matter of taste (jobs.kama): workers take the oldest first, so the first job this finds
     // taken has every older one taken too, and the caller never waits on one while another of its own stands untaken.
     for (auto it = s.jobChildren.rbegin(); it != s.jobChildren.rend(); ++it) { indent(depth); *_out << *it << "\n"; }
@@ -8545,6 +8557,8 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
     // Each child's entry is let go once it has joined: on an isolate that runs fibers a landing may end this fiber inside
     // a join (F2: once that child has ended), and the entry is then the landing's, to join what is left. A group joins
     // from its newest down, its count following, so the landing joins the rest and none twice (KR-502 step 2 item 3).
+    // A static a child was lent is its own again once the join returns: its window closes just before it (KR-564).
+    closeSpans(_lendOpen, "sl", s.staticLends, depth);
     for (auto& c : s.taskChildren) {
         indent(depth);
         const std::string clear = c.frameIx >= 0 ? " " + frameClearText(c.frameIx, "join", "") : std::string();
@@ -9708,14 +9722,20 @@ void CEmitter::dropStmtTemps(size_t preLoc, int depth)
 void CEmitter::emitUnwindToLoop(int depth)
 {
     std::vector<int> left;   // the lock windows this jump leaves (KR-226): paused around the outer cleanups below
+    std::vector<int> lent;   // ...and the static lends' windows (KR-564), each closed by its scope's cleanup, before the join
+    std::vector<int> spans;  // ...and the fiber spans, each closed after its scope's fibers' wait
     for (size_t i = _scopes.size(); i-- > 0; ) {
         emitInFlightDrops(_scopes[i], depth);
         emitScopeCleanup(_scopes[i], depth);
         if (_scopes[i].lockRegion) { indent(depth); *_out << "/*kama:lw-" << _scopes[i].lockRegion << "*/\n"; left.push_back(_scopes[i].lockRegion); }
+        lent.insert(lent.end(), _scopes[i].staticLends.begin(), _scopes[i].staticLends.end());
+        if (_scopes[i].fiberSpan) spans.push_back(_scopes[i].fiberSpan);
         if (_scopes[i].isLoopBoundary) break;
     }
     // The jump itself calls nothing; the text after it is still the window's, so the region resumes there.
     for (auto it = left.rbegin(); it != left.rend(); ++it) { indent(depth); *_out << "/*kama:lw+" << *it << "*/\n"; }
+    reopenSpans(_lendOpen, "sl", lent, depth);
+    reopenSpans(_fiberSpanOpen, "fs", spans, depth);
 }
 
 // The scope of the innermost loop body around the statement being emitted, or -1. The walk stops at the
@@ -9852,12 +9872,17 @@ std::string CEmitter::holdReturnValue(const std::string& tmp, const std::string&
 void CEmitter::emitUnwindAll(int depth)
 {
     std::vector<int> left;   // as emitUnwindToLoop: a `return`'s outer cleanups run after every window it leaves
+    std::vector<int> lent, spans;
     for (size_t i = _scopes.size(); i-- > 0; ) {
         emitInFlightDrops(_scopes[i], depth);
         emitScopeCleanup(_scopes[i], depth);
         if (_scopes[i].lockRegion) { indent(depth); *_out << "/*kama:lw-" << _scopes[i].lockRegion << "*/\n"; left.push_back(_scopes[i].lockRegion); }
+        lent.insert(lent.end(), _scopes[i].staticLends.begin(), _scopes[i].staticLends.end());
+        if (_scopes[i].fiberSpan) spans.push_back(_scopes[i].fiberSpan);
     }
     for (auto it = left.rbegin(); it != left.rend(); ++it) { indent(depth); *_out << "/*kama:lw+" << *it << "*/\n"; }
+    reopenSpans(_lendOpen, "sl", lent, depth);
+    reopenSpans(_fiberSpanOpen, "fs", spans, depth);
 }
 
 // A `borrow` that makes a view closing its window marks its body as a REGION of the C (KR-226): `/*kama:lw+N*/` here,
@@ -9889,12 +9914,14 @@ int CEmitter::scopeRegion(int line, int depth)
 // switch fibers (KR-3 step 4). It is charged to every region open around it in THIS function: an outlined
 // `parallel_for` body saves `_scopes` and starts its own, so a worker never charges its spawner's window. A job may
 // call through it only when the signature is `@noparks` (KR-3 decision 5), whose binds were each held to its rule.
-void CEmitter::noteSigCall(const std::string& sigC)
+void CEmitter::noteSigCall(const std::string& sigC, int line)
 {
     if (_probingTemplate || sigC.empty()) return;
     const std::string& owner = factOwner();
     if (!owner.empty()) _sigCalls[owner].insert(sigC);
     for (int s : _landOpen) _landSigs[s].insert(sigC);
+    for (int w : _lendOpen) _lendSigs[w].emplace(sigC, line);   // KR-564: first call through it, for the sentence
+    if (!owner.empty()) for (int k : _fiberSpanOpen) _spanSigs[owner][sigC].insert(k);
 }
 
 // A body's callees as a region reaches them: its direct calls, its calls through a proven `@noheap` slot (a contract
@@ -10063,6 +10090,7 @@ void CEmitter::emitScope(ScopeNode* sc, int depth)
 
     *_out << "{\n";
     if (!s.fiberScope.empty()) {
+        _scopes.back().fiberSpan = openFiberSpan(depth + 1);   // from the brace: a loop's next pass runs beside its fibers
         indent(depth + 1); *_out << "kama_fiber_scope " << s.fiberScope << " = { 0, 0 };\n";
         // KR-502 step 2 item 3: an entry of the body's frame, so a landing waits for the scope's fibers (each ending where
         // it waits) before it leaves the frame they may hold places in, as it joins a scope's isolate children (S2).
@@ -10115,6 +10143,9 @@ void CEmitter::emitScope(ScopeNode* sc, int depth)
     // full cleanup (child joins included) via emitScopeCleanup — the double-destruction guard.
     if (!(last && stmtIsJump(last)))
         emitScopeCleanup(_scopes.back(), depth + 1);
+    // ...after a last jump, which re-opened them for text that is not there
+    closeSpans(_lendOpen, "sl", _scopes.back().staticLends, depth + 1);
+    if (_scopes.back().fiberSpan) closeSpans(_fiberSpanOpen, "fs", { _scopes.back().fiberSpan }, depth + 1);
     // ...and a landing waits for the children where this brace does (emitFrameDrop): after the body's blocks and the
     // statement under way, before its named locals.
     if (_frame) {
@@ -11102,6 +11133,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
             for (auto& q : held) {
                 _scopes.back().childBorrows.push_back(Scope::ChildBorrow{ q, pf->line, "the workers `parallel_spawn` started" });
                 _scopes.back().borrowedPlaces.push_back({ q, parforReads(pf) });   // and a later child may not borrow it
+                noteStaticLend(q, false, pf->line, "the workers `parallel_spawn` started");   // held as the body rule holds it
             }
         }
     }
@@ -11539,6 +11571,9 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         auto savedSlotDeclared        = _slotDeclared;
         auto savedMoveState           = _moveState;
         auto savedScopes              = _scopes;
+        auto savedLendOpen            = _lendOpen;   // KR-564: a worker runs on another thread, outside the spawner's windows
+        auto savedFiberSpanOpen       = _fiberSpanOpen;   // ...and outside its fiber spans
+        _lendOpen.clear(); _fiberSpanOpen.clear();
         const HeldPause heldPause(*this);
         const HeadFlow noHead(*this, nullptr);   // the body is no loop's head
         auto savedHoisted             = _hoisted;
@@ -11619,7 +11654,8 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         _localTypeNodes  = savedLocalTypeNodes; _constLocals  = savedConstLocals;
         _parCaptures     = savedParCaptures;
         _slotLocals      = savedSlotLocals;  _slotDeclared    = savedSlotDeclared;
-        _moveState       = savedMoveState;   _scopes          = savedScopes;
+        _moveState       = savedMoveState;   _scopes          = savedScopes;   _lendOpen = savedLendOpen;
+        _fiberSpanOpen = savedFiberSpanOpen;
         _hoisted         = savedHoisted;     _currentClass    = savedClass;
         _consumingThis   = savedConsuming;
         _currentReturnCType = savedRetC;     _tempCounter     = savedTemp;
@@ -12512,6 +12548,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     // into K non-overlapping sub-Views, run the body on each in a worker isolate, join all at the brace.
     if (auto* pf = dynamic_cast<ParallelForNode*>(n)) {
         emitParallelFor(pf, depth);
+        openPendingLends(depth);   // KR-564: a `parallel_spawn` of a static's elements holds it from here
         return;
     }
 
@@ -12519,6 +12556,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     // `scope { }` (M4). Scope-only; shared-nothing by construction (bare top-level entry + moved arg).
     if (auto* iso = dynamic_cast<IsolateNode*>(n)) {
         emitIsolate(iso, depth);
+        openPendingLends(depth);   // KR-564: a child lent a static holds it from here, once its `spawn` is written
         return;
     }
 
@@ -29029,6 +29067,7 @@ bool CEmitter::childHold(IsolateNode* iso, const std::vector<std::string>& place
         // `ref` child may write the place, so the body may not use it at all (checked by emitScope over
         // the statements that follow); a `const ref` child only reads it, so the body may read it too and
         // is frozen against writes only — the same freeze a `borrow` window applies to its host.
+        const std::string who = iso->fiber ? "the fiber spawned" : iso->job ? "the job spawned" : "the child `spawn`ed";
         for (auto& q : held) {
             if (reads) {
                 Scope::FrozenPlace fp;
@@ -29037,10 +29076,11 @@ bool CEmitter::childHold(IsolateNode* iso, const std::vector<std::string>& place
                 ts->frozen.push_back(fp);
             } else {
                 const bool nested = innermostTaskScopeIndex() != (int)_scopes.size() - 1;
-                Scope::ChildBorrow cb{ q, iso->line,
-                    iso->fiber ? "the fiber spawned" : iso->job ? "the job spawned" : "the child `spawn`ed", how, nested ? iso : nullptr };
+                Scope::ChildBorrow cb{ q, iso->line, who, how, nested ? iso : nullptr };
                 ts->childBorrows.push_back(cb);
             }
+            // ...and what the statements after it CALL, which the body rule cannot see, when it is a module `static`.
+            noteStaticLend(q, reads, iso->line, who);
         }
     }
 
@@ -29609,6 +29649,14 @@ void CEmitter::emitFiber(IsolateNode* iso, int depth)
     if (!sig) return;
     const std::string sym = symbolOf(*sig);
     const std::string tramp = "static inline void __kama_fib_" + sym + "(void* __p)";
+    {   // It runs until the scope's wait, and beside another of itself when this spawn is a second or in a loop (KR-564).
+        const Scope* t = innermostTaskScope();
+        bool loop = false;
+        for (size_t i = _scopes.size(); i-- > 0 && &_scopes[i] != t; ) loop = loop || _scopes[i].isLoopBoundary;
+        const std::string entry = "__kama_fib_" + sym;
+        if (loop || _fiberSpanEntries[t->fiberSpan].count(entry)) _fiberSpanMulti[t->fiberSpan].insert(entry);
+        _fiberSpanEntries[t->fiberSpan].insert(entry);
+    }
     std::string body;
     if (args.kind == SpawnArgs::None)
         body = "    (void)__p;\n" + fiberUnstarted("") + "    " + sym + "();\n";
@@ -46796,7 +46844,7 @@ std::string CEmitter::emitBindableInvoke(const std::string& shown, const std::st
                      + demangleForDisplay(_classes[cls].collElemClass) + "` lets it run a method that writes that object. "
                      "Declare the signature `const fnptr`, to which only a `const fn` binds, or call it through a place "
                      "that may be written").c_str(), line);
-    noteSigCall(_classes[cls].collElemClass);   // a region reaches what this call can run (KR-494)
+    noteSigCall(_classes[cls].collElemClass, line);   // a region reaches what this call can run (KR-494)
     // No-heap gate, and the same escape as the bare `fnptr`: a bindable's `Sig` IS an `fnptr` type, so a
     // `@noheap` signature has had every promotion and every `obj:`/`method:` bind checked against the
     // promise, and the call through it is provable.
@@ -49196,7 +49244,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
             if (!isSigType(sigName)) sigName = typeOfExpr(call->expression);
             if (isSigType(sigName)) {
                 const SigInfo& sig = _sigs.at(sigName);
-                noteSigCall(sigName);   // a region reaches what this call can run (KR-494)
+                noteSigCall(sigName, call->line);   // a region reaches what this call can run (KR-494)
                 noteParksBlind(call->line, sig.noParks);
                 if (!sig.noHeap) rejectNoHeapIndirect("through a `fnptr`", call->line);   // see the local arm
                 if (_ctCheck) { ctRefuse(ctNotComptimeCall(sigName, _ctFnBody && _ctInitFloor < 0), call->line); return "0"; }   // KR-102
@@ -49358,7 +49406,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
     if ((!call->identifier->qualifier || call->identifier->qualifier->empty())
         && _localTypes.count(name) && isSigType(_localTypes[name])) {
         const SigInfo& sig = _sigs.at(_localTypes[name]);
-        noteSigCall(_localTypes[name]);   // a region reaches what this call can run (KR-494)
+        noteSigCall(_localTypes[name], call->line);   // a region reaches what this call can run (KR-494)
         // No-heap gate: the target is unresolvable, so the proof crosses only where the SIGNATURE
         // declared it may. A `@noheap fnptr` has had every bind checked against that promise
         // (checkFnPtrBind), so the call is provable and nothing is recorded — the escape hatch this
@@ -49383,7 +49431,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         if (mit != _moduleStatics.end() && mit->second && mit->second->value
             && isSigType(cType(mit->second))) {
             const SigInfo& sig = _sigs.at(cType(mit->second));
-            noteSigCall(cType(mit->second));   // a region reaches what this call can run (KR-494)
+            noteSigCall(cType(mit->second), call->line);   // a region reaches what this call can run (KR-494)
             noteParksBlind(call->line, sig.noParks);
             if (!sig.noHeap) rejectNoHeapIndirect("through a `fnptr`", call->line);   // see the local arm
             recordRef(ms, call->identifier.get());
@@ -51316,6 +51364,10 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
         std::vector<std::set<int>> slotOnlyIn;
         std::set<int> landOpen;                  // F5: the land spans open here (`/*kama:sp±N*/`), and what each ref is under
         std::vector<std::set<int>> landIn, landSlotIn;
+        std::set<int> lendOpen;                  // KR-564: the static lends' windows open here (`/*kama:sl±N*/`)
+        std::vector<std::set<int>> lendIn, lendSlotIn;
+        std::set<int> spanOpen;                  // ...and the fiber spans open here (`/*kama:fs±N*/`)
+        std::vector<std::set<int>> spanIn, spanSlotIn;
         auto inRegions = [&](int at) { for (int r : regions) _lockRegionBlind.emplace(r, at); };
         for (size_t i = b.open + 1; i < b.close; ) {
             const char c = s[i];
@@ -51337,6 +51389,14 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                 if (!header && s.compare(i, 9, "/*kama:sp") == 0 && i + 10 < n) {   // a land span's edge (F5)
                     const int r = atoi(s.c_str() + i + 10);
                     if (s[i + 9] == '+') landOpen.insert(r); else landOpen.erase(r);
+                }
+                if (!header && s.compare(i, 9, "/*kama:sl") == 0 && i + 10 < n) {   // a static lend's window (KR-564)
+                    const int r = atoi(s.c_str() + i + 10);
+                    if (s[i + 9] == '+') { lendOpen.insert(r); _lendBody.emplace(r, b.name); } else lendOpen.erase(r);
+                }
+                if (!header && s.compare(i, 9, "/*kama:fs") == 0 && i + 10 < n) {   // a scope's fibers' span (KR-564)
+                    const int r = atoi(s.c_str() + i + 10);
+                    if (s[i + 9] == '+') spanOpen.insert(r); else spanOpen.erase(r);
                 }
                 i = skipComment(i); continue;
             }
@@ -51365,7 +51425,7 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             if (!member && afterType && (next == '=' || next == ';' || next == ',' || next == '['))
                 declared.insert(id);
             if (!member && id != b.name && defined.count(id)) {
-                refs.push_back(Ref{ id, line, next == '(' }); refIn.push_back(regions); landIn.push_back(landOpen);
+                refs.push_back(Ref{ id, line, next == '(' }); refIn.push_back(regions); landIn.push_back(landOpen); lendIn.push_back(lendOpen); spanIn.push_back(spanOpen);
                 if (!header && _onPanicFns.count(id)) _onPanicCallFiles.emplace(std::make_pair(b.name, id), file);
             }
             else if (!member && !header && id == b.name && next == '(' && _onPanicFns.count(id))
@@ -51380,7 +51440,7 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                 if (pool) {
                     refs.push_back(Ref{ id == "kama_free" ? "kama__global_deallocate"
                                         : id == "kama_realloc" ? "kama__global_reallocate" : "kama__global_allocate", line, true });
-                    refIn.push_back(regions); landIn.push_back(landOpen);
+                    refIn.push_back(regions); landIn.push_back(landOpen); lendIn.push_back(lendOpen); spanIn.push_back(spanOpen);
                 }
                 else if (!_allocSites.count(b.name) && !isCapacityGuardedDrop(b.name))
                     _allocSites[b.name] = AllocSite{ "calls `" + id + "`, the runtime's allocation funnel", line, file };
@@ -51457,9 +51517,9 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                         if (fl != _slotsByField.end()) ts = &fl->second;
                     }
                     if (ts && provenAt) {
-                        for (const SlotTarget& tg : *ts) if (defined.count(tg.fn)) { slotOnly.push_back(Ref{ tg.fn, line, true, tg.via }); slotOnlyIn.push_back(regions); landSlotIn.push_back(landOpen); }
+                        for (const SlotTarget& tg : *ts) if (defined.count(tg.fn)) { slotOnly.push_back(Ref{ tg.fn, line, true, tg.via }); slotOnlyIn.push_back(regions); landSlotIn.push_back(landOpen); lendSlotIn.push_back(lendOpen); spanSlotIn.push_back(spanOpen); }
                     } else if (ts) {
-                        for (const SlotTarget& tg : *ts) if (defined.count(tg.fn)) { refs.push_back(Ref{ tg.fn, line, true, tg.via }); refIn.push_back(regions); landIn.push_back(landOpen); }
+                        for (const SlotTarget& tg : *ts) if (defined.count(tg.fn)) { refs.push_back(Ref{ tg.fn, line, true, tg.via }); refIn.push_back(regions); landIn.push_back(landOpen); lendIn.push_back(lendOpen); spanIn.push_back(spanOpen); }
                     } else if (!knownType) {   // a `fnptr` field: no target to follow, so it may wait or lock (KR-226)
                         _parksBlind.emplace(b.name, line);
                         for (int sp : landOpen) _landBlind.insert(sp);
@@ -51487,11 +51547,15 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             out.emplace(r.name, CallEdge{ at, r.via });
             if (k < refIn.size()) for (int rg : refIn[k]) _lockRegionEdges[rg].emplace(r.name, CallEdge{ at, r.via });
             if (k < landIn.size()) for (int sp : landIn[k]) _landEdges[sp].insert(r.name);
+            if (k < lendIn.size()) for (int w : lendIn[k]) _lendEdges[w].emplace(r.name, CallEdge{ at, r.via });
+            if (k < spanIn.size() && !spanIn[k].empty()) _spanEdges[b.name][r.name].insert(spanIn[k].begin(), spanIn[k].end());
         }
         for (size_t k = 0; k < slotOnly.size(); ++k) {
             _parksSlotEdges[b.name].emplace(slotOnly[k].name, CallEdge{ slotOnly[k].line, slotOnly[k].via });
             for (int rg : slotOnlyIn[k]) _lockRegionEdges[rg].emplace(slotOnly[k].name, CallEdge{ slotOnly[k].line, slotOnly[k].via });
             for (int sp : landSlotIn[k]) _landEdges[sp].insert(slotOnly[k].name);
+            for (int w : lendSlotIn[k]) _lendEdges[w].emplace(slotOnly[k].name, CallEdge{ slotOnly[k].line, slotOnly[k].via });
+            if (!spanSlotIn[k].empty()) _spanEdges[b.name][slotOnly[k].name].insert(spanSlotIn[k].begin(), spanSlotIn[k].end());
         }
         line = 0; file.clear();   // a following body with no directive of its own must not inherit this one's
     }
@@ -51750,11 +51814,28 @@ void CEmitter::checkNoHeapTransitive()
 // emission, and the region is closed over the same call graph the no-heap proof walks.
 void CEmitter::recordStaticRead(const std::string& key, const std::string& name, int line)
 {
+    std::vector<std::string> place{ key };   // the field a member read names, else the whole static (KR-564)
+    if (!_staticReadPath.empty() && _staticReadPath[0] == key) { place = _staticReadPath; _staticReadPath.clear(); }
     if (_probingTemplate || factOwner().empty()) return;
     if (key == _staticWriteLhs) { _staticWriteLhs.clear(); return; }   // the store target of a plain `=` — not a read
     if (_constStatics.count(key)) return;                             // `comptime`: a C `static const`, ONE object
     auto& m = _staticReads[factOwner()];
     if (!m.count(key)) m[key] = StaticRead{ name, line, diagFile() };
+    noteStaticFact(false, place, StaticRead{ name, line, diagFile() });
+}
+
+void CEmitter::noteStaticPlace(std::vector<StaticPlace>& facts, const std::vector<std::string>& place, const StaticRead& at)
+{
+    for (const StaticPlace& f : facts) if (f.place == place) return;   // the first site of each place
+    facts.push_back(StaticPlace{ place, at });
+}
+
+// The module static a place's root names where the emitter is writing: not `this`, a local, a parameter or a bare field.
+std::string CEmitter::staticKeyOf(const std::string& root)
+{
+    if (root.empty() || root == "this" || _localTypes.count(root) || _paramNames.count(root)) return std::string();
+    if (_currentClass && findFieldOwner(_currentClass, root)) return std::string();   // a bare field name, not a static
+    return resolveModuleVar(root, nullptr);
 }
 
 // KR-502 D11, and the `@foreignEntry` read rule: a write through `counters().a` writes the static `counters` returns a
@@ -51811,6 +51892,12 @@ void CEmitter::resolvePlaceWrites()
             auto& m = _staticWrites[fw.first];
             if (!m.count(sp->second.first))
                 m[sp->second.first] = StaticRead{ sp->second.second, cw.second.line, cw.second.file };   // at the write
+            noteStaticPlace(_staticWritePlaces[fw.first], { sp->second.first },   // which part, the call does not say
+                            StaticRead{ sp->second.second, cw.second.line, cw.second.file });
+            for (auto& so : _fiberSpanOwner)   // ...nor where: a fiber span of the body may hold it (KR-564)
+                if (so.second == fw.first)
+                    noteStaticPlace(_staticWritePlaces[spanFacts(so.first)], { sp->second.first },
+                                    StaticRead{ sp->second.second, cw.second.line, cw.second.file });
         }
 }
 
@@ -51859,13 +51946,28 @@ void CEmitter::recordStaticWrite(SharedExpression target, int atLine)
             return;
         }
     }
-    if (root.empty() || root == "this" || _localTypes.count(root) || _paramNames.count(root)) return;
-    if (_currentClass && findFieldOwner(_currentClass, root)) return;   // a bare field name, not a static
-    const std::string key = resolveModuleVar(root, nullptr);
+    const std::string key = staticKeyOf(root);
     if (key.empty()) return;
     _staticWriters[key].insert(factOwner());
     auto& m = _staticWrites[factOwner()];   // the job walk refuses a write as it does a read (KR-3 decision 7)
     if (!m.count(key)) m[key] = StaticRead{ root, ln, diagFile() };
+    // KR-564: and the part it writes, at its widest nameable extent (an element is its container's, as forEachPlaceUse
+    // reads it), rooted at the key: a lend of `g.a` is not written by a write of `g.b`.
+    std::vector<std::vector<std::string>> ps;
+    std::vector<std::string> p = placePath(target);
+    if (!p.empty()) ps.push_back(p); else elemPlaces(target, ps);
+    bool kept = false;
+    for (auto& q : ps)
+        if (!q.empty() && q[0] == root) { q[0] = key; noteStaticFact(true, q, StaticRead{ root, ln, diagFile() }); kept = true; }
+    if (!kept) noteStaticFact(true, { key }, StaticRead{ root, ln, diagFile() });
+}
+
+void CEmitter::noteStaticFact(bool write, const std::vector<std::string>& place, const StaticRead& at)
+{
+    auto& facts = write ? _staticWritePlaces : _staticReadPlaces;
+    noteStaticPlace(facts[factOwner()], place, at);
+    for (int k : _fiberSpanOpen)   // ...and the fiber span it stands in, whose text runs beside the span's fibers
+        if (_fiberSpanOwner[k] == factOwner()) noteStaticPlace(facts[spanFacts(k)], place, at);
 }
 
 // The `@onPanic` gate the attribute cannot judge alone: recovery is a longjmp from the fault to the
@@ -51959,6 +52061,306 @@ void CEmitter::checkLockWindows()
     }
 }
 
+// KR-564: a lend of a place rooted at a module static, taken where the body rule takes it (childHold; a `parallel_spawn`
+// over a static's elements), with the fibers this body started in the scopes around it, which run while it is held. A
+// fiber the `spawn` itself starts is not one of them: its entry is recorded once its prep, which lends, is done.
+void CEmitter::noteStaticLend(const std::vector<std::string>& place, bool reads, int line, const std::string& who)
+{
+    if (_probingTemplate || place.empty()) return;
+    const std::string key = staticKeyOf(place[0]);
+    if (key.empty()) return;
+    StaticLend l;
+    l.place = place; l.place[0] = key;
+    l.shown = placeText(place); l.who = who; l.file = diagFile(); l.reads = reads; l.line = line;
+    _staticLends.push_back(l);
+    const int id = (int)_staticLends.size();
+    _pendingLends.push_back(id);
+    _lendSpans[id] = _fiberSpanOpen;
+}
+
+// ...and opened once the `spawn`'s C is written: what its arguments ran, the child never saw.
+void CEmitter::openPendingLends(int depth)
+{
+    Scope* ts = innermostTaskScope();
+    for (int id : _pendingLends) {
+        indent(depth); *_out << "/*kama:sl+" << id << "*/\n";
+        _lendOpen.push_back(id);
+        if (ts) ts->staticLends.push_back(id);
+    }
+    _pendingLends.clear();
+}
+
+int CEmitter::openFiberSpan(int depth)
+{
+    const int k = ++_fiberSpanCount;
+    _fiberSpanOpen.push_back(k);
+    _fiberSpanOwner[k] = factOwner();
+    indent(depth); *_out << "/*kama:fs+" << k << "*/\n";
+    return k;
+}
+
+void CEmitter::closeSpans(std::vector<int>& open, const char* tag, const std::vector<int>& ids, int depth)
+{
+    for (int id : ids) {
+        auto it = std::find(open.begin(), open.end(), id);
+        if (it == open.end()) continue;   // already closed: a last jump's path, then the brace
+        open.erase(it);
+        indent(depth); *_out << "/*kama:" << tag << "-" << id << "*/\n";
+    }
+}
+
+// A jump's own text calls nothing past its cleanups, and what follows it is still the span's.
+void CEmitter::reopenSpans(std::vector<int>& open, const char* tag, const std::vector<int>& ids, int depth)
+{
+    for (int id : ids) {
+        if (std::find(open.begin(), open.end(), id) != open.end()) continue;
+        open.push_back(id);
+        indent(depth); *_out << "/*kama:" << tag << "+" << id << "*/\n";
+    }
+}
+
+std::vector<std::string> CEmitter::isolateRoots() const
+{
+    std::vector<std::string> roots{ "main" };
+    for (auto& kv : _callEdges) if (threadEntryBody(kv.first)) roots.push_back(kv.first);
+    for (auto& e : _entryBodies) roots.push_back(e);
+    for (auto& fe : _foreignEntryFns) roots.push_back(fe.first);
+    return roots;
+}
+
+// KR-564: what runs while a `scope` child holds a module static it was lent may not touch it: write it where the child
+// reads it (a `const ref`), read or write it where the child may write it (a `ref`). That is the window's own text, the
+// statements after the `spawn` to the join, and what runs beside it on the lending isolate, whose statics are the ones lent:
+// the fibers live there and, when the lend is made inside a fiber, the code that started that fiber, which runs on beside
+// it. Over the graph the lock windows read, so a contract call reaches every implementer and a `fnptr` call every function
+// bound to its signature; another isolate's entry is a cut, since its statics are its own, and a fiber's never is.
+//
+// What runs beside a body is a dataflow over its isolate's calls, from the isolate's entries. Along a call the callee takes
+// what runs beside its caller, and the fibers of the caller's `scope` spans open at the call, none of which outlives its
+// span. Along a `spawn fiber` the new fiber takes the same, itself only when the spans may run two of it at once, and the
+// text of the span that started it (a node `\x01<span>\x01<entry>`: the span's own facts, and what it calls but that fiber).
+// A held `Fiber` may be moved anywhere and started more than once, so beside it runs everything its isolate runs (a node
+// `\x02<entry>`), and it runs beside everything its isolate's code reaches. The residual is C that calls back into kama,
+// which no graph holds (SPEC *Structured concurrency*).
+void CEmitter::checkStaticLends()
+{
+    if (_staticLends.empty()) return;
+    auto spanNode = [](int k, const std::string& fib) { return "\x01" + std::to_string(k) + "\x01" + fib; };
+    auto spanOf = [](const std::string& n, std::string& fib) { fib = n.substr(n.find('\x01', 1) + 1); return atoi(n.c_str() + 1); };
+    auto found = [](const std::map<std::string, std::map<std::string, std::set<int>>>& m, const std::string& a,
+                    const std::string& b) -> const std::set<int>* {
+        auto i = m.find(a);
+        if (i == m.end()) return nullptr;
+        auto j = i->second.find(b);
+        return j == i->second.end() ? nullptr : &j->second;
+    };
+    static const std::set<std::string> none;
+    auto entries = [&](int k) -> const std::set<std::string>& {
+        auto it = _fiberSpanEntries.find(k);
+        return it == _fiberSpanEntries.end() ? none : it->second;
+    };
+    std::set<std::string> held;
+    for (auto& kv : _callEdges)
+        for (auto& e : kv.second) if (e.first.compare(0, 12, "__kama_fibv_") == 0) held.insert(e.first);
+    const std::vector<std::string> roots =
+        _fiberSpanEntries.empty() && held.empty() ? std::vector<std::string>() : isolateRoots();
+    // What each isolate entry reaches on its own isolate: where a held fiber may run, and what may run beside one.
+    std::map<std::string, std::set<std::string>> reach;
+    if (!held.empty())
+        for (const std::string& root : roots) {
+            std::set<std::string>& seen = reach[root];
+            seen.insert(root);
+            std::vector<std::string> q{ root };
+            for (size_t qi = 0; qi < q.size(); ++qi) {
+                const std::string f = q[qi];   // a copy: the pushes below may move `q`
+                forEachRegionCallee(f, [&](const std::string& c) {
+                    if (!threadEntryBody(c) && seen.insert(c).second) q.push_back(c);
+                });
+            }
+        }
+    // A span's text as a node: what its body calls inside it.
+    std::map<int, std::set<std::string>> spanCallees;
+    for (auto& so : _fiberSpanOwner) {
+        std::set<std::string>& out = spanCallees[so.first];
+        auto se = _spanEdges.find(so.second);
+        if (se != _spanEdges.end()) for (auto& c : se->second) if (c.second.count(so.first)) out.insert(c.first);
+        auto ss = _spanSigs.find(so.second);
+        if (ss != _spanSigs.end())
+            for (auto& s : ss->second) {
+                auto tg = _sigTargets.find(s.first);
+                if (s.second.count(so.first) && tg != _sigTargets.end()) out.insert(tg->second.begin(), tg->second.end());
+            }
+    }
+    auto callees = [&](const std::string& f, const std::function<void(const std::string&)>& visit) {
+        if (f[0] == '\x01') {
+            std::string fib;
+            const int k = spanOf(f, fib);
+            for (const std::string& c : spanCallees[k]) if (c != fib) visit(c);   // the fiber is judged as itself
+        } else if (f[0] == '\x02') {
+            for (auto& r : reach) if (r.second.count(f.substr(1))) visit(r.first);
+        } else {
+            forEachRegionCallee(f, visit);
+        }
+    };
+    std::map<std::string, std::set<std::string>> beside;   // body -> what may run beside it on its isolate
+    if (!roots.empty()) {
+        std::set<std::string> reached;
+        std::vector<std::string> work;
+        for (const std::string& r : roots) if (reached.insert(r).second) work.push_back(r);
+        while (!work.empty()) {
+            const std::string x = work.back();
+            work.pop_back();
+            const std::set<std::string> bx = beside[x];   // a copy: `beside[y]` below may be `beside[x]`
+            auto flow = [&](const std::string& y, const std::set<int>* spans) {
+                if (threadEntryBody(y)) return;   // another isolate: its fibers are its own
+                std::set<std::string> add(bx);
+                int n = 0;   // how many of `y` the open spans may run at once
+                if (spans)
+                    for (int k : *spans) {
+                        if (!entries(k).count(y)) continue;
+                        auto m = _fiberSpanMulti.find(k);
+                        n += m != _fiberSpanMulti.end() && m->second.count(y) ? 2 : 1;
+                    }
+                if (spans)
+                    for (int k : *spans) {
+                        for (const std::string& e : entries(k)) if (e != y || n > 1) add.insert(e);
+                        if (entries(k).count(y)) add.insert(spanNode(k, y));   // the text that started it runs on beside it
+                    }
+                if (held.count(y)) add.insert("\x02" + y);
+                std::set<std::string>& by = beside[y];
+                bool grew = reached.insert(y).second;
+                for (const std::string& a : add) grew |= by.insert(a).second;
+                if (grew) work.push_back(y);
+            };
+            for (auto* edges : { &_callEdges, &_parksSlotEdges }) {
+                auto it = edges->find(x);
+                if (it != edges->end()) for (auto& e : it->second) flow(e.first, found(_spanEdges, x, e.first));
+            }
+            auto sc = _sigCalls.find(x);
+            if (sc != _sigCalls.end())
+                for (const std::string& sig : sc->second) {
+                    auto tg = _sigTargets.find(sig);
+                    if (tg != _sigTargets.end()) for (const std::string& t : tg->second) flow(t, found(_spanSigs, x, sig));
+                }
+        }
+    }
+    auto touch = [&](const StaticLend& l, const std::string& node, bool& wrote) -> const StaticPlace* {
+        std::string fib;
+        const std::string f = node[0] == '\x01' ? spanFacts(spanOf(node, fib)) : node;
+        auto w = _staticWritePlaces.find(f);
+        if (w != _staticWritePlaces.end())
+            for (const StaticPlace& p : w->second) if (placesConflict(l.place, p.place)) { wrote = true; return &p; }
+        auto r = l.reads ? _staticReadPlaces.end() : _staticReadPlaces.find(f);
+        if (r != _staticReadPlaces.end())
+            for (const StaticPlace& p : r->second) if (placesConflict(l.place, p.place)) { wrote = false; return &p; }
+        return nullptr;
+    };
+    // A body as the program spells it: a destructor as `~T`, a constructor's in-place form as the constructor, a fiber's
+    // entry as its function.
+    auto spelled = [&](const std::string& f) {
+        std::string d = displayBody(f.compare(0, 12, "__kama_fibv_") == 0 ? f.substr(12)
+                                    : f.compare(0, 11, "__kama_fib_") == 0 ? f.substr(11) : f);
+        auto ends = [&](const std::string& s) { return d.size() > s.size() && d.compare(d.size() - s.size(), s.size(), s) == 0; };
+        if (ends("::kama_dtor")) return "~" + d.substr(0, d.size() - 11);
+        if (ends("::into")) d.resize(d.size() - 6);
+        return d;
+    };
+    std::set<std::string> said;   // one sentence per static and site
+    for (size_t w = 0; w < _staticLends.size(); ++w) {
+        const int id = (int)w + 1;
+        const StaticLend& l = _staticLends[w];
+        // The seeds: what the window's text calls, at its line; what runs beside the lend, at the lend's.
+        std::map<std::string, std::string> parent;
+        std::map<std::string, int> seedLine;
+        std::set<std::string> liveSeed;
+        std::vector<std::string> q;
+        auto seed = [&](const std::string& f, int ln, bool live) {
+            if (threadEntryBody(f) || seedLine.count(f)) return;
+            seedLine[f] = ln;
+            if (live) liveSeed.insert(f);
+            q.push_back(f);
+        };
+        auto e = _lendEdges.find(id);
+        if (e != _lendEdges.end()) for (auto& c : e->second) seed(c.first, c.second.line, false);
+        auto sg = _lendSigs.find(id);
+        if (sg != _lendSigs.end())
+            for (auto& s : sg->second) {
+                auto tg = _sigTargets.find(s.first);
+                if (tg != _sigTargets.end()) for (const std::string& t : tg->second) seed(t, s.second, false);
+            }
+        auto ls = _lendSpans.find(id);
+        if (ls != _lendSpans.end()) for (int k : ls->second) for (const std::string& f : entries(k)) seed(f, l.line, true);
+        auto lb = _lendBody.find(id);
+        if (lb != _lendBody.end()) {
+            auto bs = beside.find(lb->second);
+            if (bs != beside.end()) for (const std::string& f : bs->second) seed(f, l.line, true);
+            for (auto& r : reach)   // ...and a held fiber its isolate's code may have started
+                if (r.second.count(lb->second))
+                    for (const std::string& h : held) if (r.second.count(h)) seed(h, l.line, true);
+        }
+        std::set<std::string> seen(q.begin(), q.end());
+        const StaticPlace* hit = nullptr;
+        bool wrote = false;
+        std::string at;
+        for (size_t qi = 0; qi < q.size(); ++qi) {
+            const std::string f = q[qi];   // a copy: the pushes below may move `q`
+            if ((hit = touch(l, f, wrote))) { at = f; break; }
+            callees(f, [&](const std::string& c) {
+                if ((threadEntryBody(c) && f[0] != '\x02') || !seen.insert(c).second) return;   // a held fiber's isolate is all of it
+                parent[c] = f;
+                q.push_back(c);
+            });
+        }
+        if (!hit) continue;
+        std::vector<std::string> chain;
+        for (std::string x = at; !x.empty(); x = parent.count(x) ? parent[x] : std::string()) chain.push_back(x);
+        std::reverse(chain.begin(), chain.end());
+        const std::string& head = chain.front();
+        std::string fib;   // the fiber a span's text or a held fiber's isolate runs beside
+        std::vector<std::string> shown;
+        for (const std::string& x : chain) {
+            if (x[0] == '\x01') { const int k = spanOf(x, fib); shown.push_back(spelled(_fiberSpanOwner[k])); }
+            else if (x[0] == '\x02') fib = x.substr(1);
+            else if (!fiberEntryBody(x)) shown.push_back(spelled(x));
+        }
+        if (shown.empty()) shown.push_back(spelled(head));
+        std::string path;
+        if (shown.size() > 1)
+            for (size_t k = 0; k < shown.size(); ++k) path += (k ? " -> `" : " (`") + shown[k] + "`" + (k + 1 == shown.size() ? ")" : "");
+        const bool live = liveSeed.count(head) > 0, starts = !live && fiberEntryBody(head);
+        const bool text = head[0] == '\x01', whole = head[0] == '\x02';
+        const bool drop = !live && !starts && shown.front()[0] == '~';
+        const int line = live ? l.line : seedLine[head];
+        if (!said.insert(l.file + "\x01" + std::to_string(line) + "\x01" + l.place[0]).second) continue;
+        const std::string by =
+              text  ? "`" + shown.front() + "`, which started the fiber `" + spelled(fib) + "` this lend is made in and runs on "
+                      "beside it,"
+            : whole ? "`" + shown.front() + "`, which may run beside the held fiber `" + spelled(fib) + "` this lend is made in "
+                      "(a held `Fiber` may be moved anywhere, and started more than once),"
+            : live  ? "the fiber `" + shown.front() + "`, which this isolate may run while the child holds it (at the "
+                      "`scope`'s join, which waits, at the latest),"
+            : starts ? "the fiber this starts, `" + shown.front() + "`,"
+            : drop  ? "the destructor `" + shown.front() + "()`, which runs here,"
+                    : "`" + shown.front() + "()`";
+        const std::string fix =
+              text  ? "Make that use before the fiber starts or after its `scope`, or lend the child a value of its own"
+            : whole ? "Lend the child a value of its own"
+            : live  ? "Let the fiber end before the `spawn`, or lend the child a value of its own"
+            : starts ? "Start the fiber after the `scope`"
+            : drop  ? "Hold the value in a local, which drops after the join"
+                    : "Make the call before the `spawn` or after the `scope`";
+        std::vector<std::string> touched = hit->place;   // the part touched, rooted as the program names it
+        touched[0] = hit->at.name;
+        ScopedStr _f(_emitDeclFile, l.file);
+        unsupported(("`" + l.shown + "` is lent to " + l.who + " at line " + std::to_string(l.line) + " until this `scope` "
+                     "joins it, and " + by + " " + (wrote ? "writes" : "reads") + " `" + placeText(touched) + "`" + path + " — "
+                     + (l.reads ? "the child reads it, so a write races with the child. " + fix + "; reading it, and "
+                                  "writing a DISJOINT sibling field, stay legal"
+                                : "the child may write it, so using it races with the child. " + fix + "; a DISJOINT "
+                                  "sibling field stays usable")).c_str(), line);
+    }
+}
+
 // A scheduler seam on a chain to a fiber switch, said in words rather than as the runtime's internals; "" for any other
 // body. Ends the rendered chain of both park walks (KR-3 step 4, decision 15).
 static std::string parkSeam(const std::string& f)
@@ -52019,10 +52421,7 @@ void CEmitter::checkParkWindows()
     };
 
     // 1. The code an isolate that runs fibers reaches.
-    std::vector<std::string> roots{ "main" };
-    for (auto& kv : _callEdges) if (threadEntry(kv.first)) roots.push_back(kv.first);
-    for (auto& e : _entryBodies) roots.push_back(e);
-    for (auto& fe : _foreignEntryFns) roots.push_back(fe.first);
+    const std::vector<std::string> roots = isolateRoots();
     std::set<std::string> fibered, rooted;
     for (const std::string& root : roots) {
         if (!rooted.insert(root).second) continue;
@@ -60989,7 +61388,7 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
                             canAccess(fo, f.visibility, method, srcLine);
                             recordFieldRef(fo, method, site);   // a call through the field reads it
                             const SigInfo& sig = _sigs.at(fc);
-                            noteSigCall(fc);   // a region reaches what this call can run (KR-494)
+                            noteSigCall(fc, srcLine);   // a region reaches what this call can run (KR-494)
                             noteParksBlind(srcLine, sig.noParks);
                             if (!sig.noHeap) rejectNoHeapIndirect("through a `fnptr`", srcLine);   // see the local arm
                             _blindCallee = srcLine;   // as the local arm
@@ -66693,6 +67092,7 @@ int CEmitter::emit(SharedCompilationUnit unit)
     checkForeignEntryStatics();       // the foreign-entry static-read walk, over the same finished call graph
     checkOnPanicRegions();            // ...and the `@onPanic` destructor-free walk, over the same graph
     checkLockWindows();               // ...and the lock windows (KR-226), over the same graph
+    checkStaticLends();               // ...and what a static lent to a `scope` child may meet while it is held (KR-564)
     checkParkWindows();               // ...and the park rule (KR-3 step 4): after it, so a window is refused once
     checkJobChunks();                 // ...and what a job may reach (KR-3 decisions 5 and 7)
     emitPoolBeforeMain();             // ...and what `main` does with the job pool, which checkNoHeapTransitive decided
@@ -66803,6 +67203,7 @@ int CEmitter::emitProgram(const std::vector<SharedCompilationUnit>& units,
     checkForeignEntryStatics();       // the foreign-entry static-read walk, over the same finished call graph
     checkOnPanicRegions();            // ...and the `@onPanic` destructor-free walk, over the same graph
     checkLockWindows();               // ...and the lock windows (KR-226), over the same graph
+    checkStaticLends();               // ...and what a static lent to a `scope` child may meet while it is held (KR-564)
     checkParkWindows();               // ...and the park rule (KR-3 step 4): after it, so a window is refused once
     checkJobChunks();                 // ...and what a job may reach (KR-3 decisions 5 and 7)
     emitPoolBeforeMain();             // ...and what `main` does with the job pool, which checkNoHeapTransitive decided

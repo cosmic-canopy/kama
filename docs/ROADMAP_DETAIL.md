@@ -636,66 +636,6 @@ Owed at the brief: where a chunk's panic goes (to the hand-out's caller once eve
 raises an isolate child's, S5, or elsewhere), whether the chunks no thread has taken are dropped, and what other pools do
 (Rayon, Go's `errgroup`, .NET's `Parallel.For`), read and cited.
 
-<a id="s1-static-lend-race"></a>
-
-#### A `scope` child lent a module `static`, written by a call (KR-564)
-
-**Filed 2026-12-14, found by KR-502 step 2's adversarial review. Older than KR-502: it reproduces with no region.**
-
-```kama
-import { std::concurrent::Isolate };
-static int32 g = 0;
-fn void reader(const ref int32 c) { int32 s = 0; for (int32 i = 0; i < 100000; i = i + 1) { s = c; } }
-fn void bump() { g = g + 1; }
-fn uint8 main() {
-    scope {
-        spawn reader(c: ref g);
-        for (int32 i = 0; i < 100000; i = i + 1) { bump(); }   // ThreadSanitizer: a data race on `g`
-    }
-    return 0;
-}
-```
-
-The lend freezes `g` in the body that makes it: `g = g + 1;` written in the `scope` is refused while the child holds it.
-`bump()` writes it one call down, and that write is known only to the call graph (`_staticWrites`, read after every
-body is written), which the lend never consults. The fix judges the lend there too: a call in the lending `scope`, after
-the spawn, whose reach writes a `static` a child holds (by `ref`, or `const ref` against a write) is refused at the call,
-naming the path, as D11's walk names a region's.
-
-**Measured 2026-12-25 at `0.9.1331`** (the Windows box, `kama check`; each program is the one above with one change):
-
-| the parent's statement after the spawn | today | right |
-|---|---|---|
-| `bump()` (above); a call two down; a method; a constructor; a call through a `fnptr` local or argument; a later statement's temporary whose destructor writes `g` | accepted | refused |
-| the child lent `ref g` (it writes), the parent reading `g` through a call | accepted | refused |
-| `bumpA()` writing `g.a` while `ref g.a` is lent | accepted | refused |
-| `bumpB()` writing `g.b` beside the lend of `g.a`, and the same write written in the scope | accepted | accepted: a disjoint sibling field |
-| a call before the spawn or after the `scope`; a local declared after the spawn whose destructor writes `g` (dropped after the join); a `return` in the scope that unwinds an outer local writing `g` | accepted | accepted |
-| a child writing its own `g`: a module `static` is per isolate (`_Thread_local`), so only a lend shares the parent's | accepted | accepted |
-| `g = g + 1;` or `t = g;` written in the scope | refused | refused |
-
-**Measured later the same day: the fiber routes** (the user: fold them into KR-564). A scope's close runs its fibers
-(`kama_sched_scopeWait`) before it joins its isolate children, and on an isolate with a scheduler the join itself parks
-(`kama__isolate_park`). So every fiber live on the lending isolate may run while the child holds the static. Each program
-below is the one above with `reader` reporting whether it saw `g` change under it: it did, on every run, natively and
-under TSan, which reported none of them (that blind spot is KR-722).
-
-| a fiber that writes `g`, its `bumpLoop` sleeping 2 ms first | today | right |
-|---|---|---|
-| spawned in the lending `scope`, after the child's `spawn` or before it | accepted | refused |
-| spawned in a caller's `scope`, around the call whose `scope` lends `g` | accepted | refused |
-| spawned and joined in a `scope` that closed before the lending one | accepted | accepted |
-| a call in an argument of the lending `spawn` that writes `g` (it runs before the child holds it) | accepted | accepted |
-| a call reading `g.b` beside a writing child of `ref g.a` | accepted | accepted |
-
-**The plan.** kama already has the pieces this check needs:
-
-1. *The window is a span of the C*, as a lock window is (`/*kama:lw±N*/`, `scopeRegion`, `checkLockWindows`). It opens after a `spawn` that lends a place rooted at a module `static`. A bare `spawn` is a direct statement of its `scope`, so the window covers that body's later statements, the same set the `ref`-lend check walks (`emitScope`, the `childBorrows` loop). It is paused around a jump's cleanups past the scope's join, as `emitUnwindToLoop` pauses a lock window, and it closes before the join. `scanCBodies` reads what the span's text calls, as it does for `lw` and `sp`.
-2. *The walk* runs once the graph is built. It follows each window's callees with `forEachRegionCallee` (direct calls, slots, and every function bound to a `fnptr` signature it calls through), as D11's walk does, and stops at another isolate's entry, never at a fiber's (a fiber shares its isolate's statics). A call whose target is unseen is refused, as a lock window refuses one. *The fiber edge:* the walk also enters each fiber that may be live on the lending isolate, since the join parks at the latest. That is a fiber spawned earlier in a `scope` around the lend in the lending body, or one spawned by a body that reaches the lending body on the same isolate.
-3. *Facts that know the field.* `recordStaticWrite` also keeps the place it writes (`elemPlaces`), in a record beside `_staticWrites`, which the job walk and D11 read unchanged. The walk asks `conflictsCanon` of the lent place, as the body rule does. A read keeps its place where it has one, else the whole static. A `ref` lend conflicts with a read or a write; a `const ref` lend conflicts only with a write.
-4. *One sentence per window, at the call.* It uses the body rule's words, adding the path and the write: "… is borrowed by the child `spawn`ed at line N until this `scope` joins it, and `bump()` writes it …".
-5. *Fixtures.* One xfail per refused route above, a positive fixture holding every accepted one (its exit code proving they ran), and a SPEC sentence beside the body rule's.
-
 <a id="s1-scope-panics"></a>
 
 #### A `scope` keeps only the first of its children's panics (KR-565)
@@ -1600,7 +1540,7 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
        instead would leave a thread no one waits for. And a landing joins a `scope`'s children before it drops anything
        older, so a child waiting for what an older `Sender` would send waits forever, as it does after a `return` out of
        the `scope`, and as a thread of Rust's `thread::scope` does. SPEC states both.
-     - Filed: KR-564, a `scope` child lent a `static` that a call in the parent writes (TSan, no region needed).
+     - Filed, and fixed in `0.9.1332`: a `scope` child lent a `static` that a call in the parent writes (TSan, no region needed).
    - *A recovered panic kept its message.* `panic(msg: "… ${n}")` built the message and handed it to the runtime, which
      copied its bytes and never dropped it: harmless while a panic ended the process, a leak at every recovery since step
      1 (the sanitizer leg's LeakSanitizer named it, on `onpanic_isolate_result`). A message built for the panic or a
@@ -12329,12 +12269,13 @@ is the larger question to rule: a `yield` alone, or a budget in std's socket cal
 
 ### ThreadSanitizer reports no race that a fiber's write makes (KR-722)
 
-**Filed 2026-12-25 by the Windows box, found measuring KR-564's fiber routes.** The program below races: the child reads
-`g` through its `const ref` while the fiber, on the parent's thread, writes it. The child records seeing the value change,
+**Filed 2026-12-25 by the Windows box, found measuring how a fiber reaches a module `static` a `scope` child holds** (refused
+since `0.9.1332`). The program below races: the child reads `g` through its `const ref` while the fiber, on the parent's
+thread, writes it. The child records seeing the value change,
 and the exit code says so: 1 on every run, natively (`0.9.1331`) and in a TSan build (`0.9.1323`, WSL's Ubuntu 26.04,
 `--cc "clang -fsanitize=thread -fno-omit-frame-pointer -g"`). TSan reports nothing, in 0 of 3 runs. With `spawn fiber
 bumpLoop()` before the child's `spawn`, and with the fiber spawned in a caller's `scope` around a call that lends `g`, the
-results are the same. The same write made by a plain call in the parent (`bump()` after the `spawn`, KR-564's filed program)
+results are the same. The same write made by a plain call in the parent (`bump()` after the `spawn`)
 is reported in 3 of 3 runs.
 
 ```kama
@@ -12355,7 +12296,7 @@ fn uint8 main() {
 kama_fiber.h hands each kama fiber to TSan (`__tsan_create_fiber(0)` on its first stack, `__tsan_switch_to_fiber(to, 0)`
 before each swap), so the annotation is there and something else drops the report. Not yet told apart: a module `static`
 is `_Thread_local`, so the write is to the thread's TLS made from a fiber's TSan state; the same race over a heap object
-(an `UnsafePtr` both sides hold) would separate TLS from the fiber. KR-564 makes this program a compile error; a race on a
+(an `UnsafePtr` both sides hold) would separate TLS from the fiber. Since `0.9.1332` this program is a compile error; a race on a
 fiber that no rule refuses (a heap object written through `unsafe`) is what the TSan leg would still miss.
 
 ## 7. 2.0 — dual-mode: compiled + scripting/REPL (flagship)

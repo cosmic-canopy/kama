@@ -1,0 +1,46 @@
+// A fiber of the lending isolate shares its statics, and it may run while a `scope` child holds one: at the scope's join,
+// which waits, at the latest. So a fiber that writes a module `static` a `const ref` child holds races with the child
+// (KR-564). The ways a fiber is live there, each over its own static so that none answers for another. Must fail.
+import { std::concurrent::Isolate, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+static int32 g = 0;
+static int32 h = 0;
+static int32 m = 0;
+static int32 s = 0;
+static int32 p = 0;
+static int32 x = 0;
+static int32 t = 0;
+static int32 u = 0;
+static int32 y = 0;
+fn void reader(const ref int32 c) { int32 v = c; }
+fn void bumpG() { g = g + 1; }
+fn void bumpH() { h = h + 1; }
+fn void bumpM() { m = m + 1; }
+fn void bumpS() { s = s + 1; }
+fn void bumpP() { p = p + 1; }
+fn int32 bumpX() { x = x + 1; return 0; }
+fn void writer(ref int32 c) { c = c + 1; }
+fn void before() { scope { spawn fiber bumpG(); spawn reader(c: ref g); } }   // started earlier in the scope
+fn void after() { scope { spawn reader(c: ref h); spawn fiber bumpH(); } }    // started while the child holds it
+fn void lendM() { scope { spawn reader(c: ref m); } }   // started by a caller, around the call
+fn void lendS() { scope { spawn reader(c: ref s); } }   // ...by a caller, beside the fiber that lends
+fn void lendP() { scope { spawn reader(c: ref p); } }   // ...by a caller, on a loop's earlier pass
+fn void lendX() { scope { spawn reader(c: ref x); } }   // held, so live wherever it is moved
+fn void lendT() { scope { spawn reader(c: ref t); } }   // made in a fiber, beside the code that started it
+fn void lendU() { scope { spawn writer(c: ref u); } }   // ...two of which run at once, each child writing it
+fn int32 lendY() { scope { spawn reader(c: ref y); } return 0; }   // ...a held one, beside all its isolate runs
+fn uint8 main() {
+    before();
+    after();
+    scope { spawn fiber bumpM(); lendM(); }
+    scope { spawn fiber lendS(); spawn fiber bumpS(); }
+    scope { for (int32 k = 0; k < 2; k = k + 1) { lendP(); spawn fiber bumpP(); } }
+    Fiber<int32> f = spawn fiber bumpX();
+    lendX();
+    scope { spawn fiber lendT(); sleep(d: Duration.fromMillis(ms: 1)); t = t + 1; }
+    scope { for (int32 k = 0; k < 2; k = k + 1) { spawn fiber lendU(); } }
+    Fiber<int32> fy = spawn fiber lendY();
+    y = y + 1;
+    int32 ry = give fy.join();
+    int32 rf = give f.join();
+    return cast<uint8>(rf + ry);
+}

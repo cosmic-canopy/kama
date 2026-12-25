@@ -1,0 +1,27 @@
+// A module `static` a `scope` child holds by `ref` may be written by the child, so a call made while it is held may not
+// reach it at all, a read included (KR-564); the elements a `parallel_spawn` hands its workers are held the same way.
+// Must fail.
+import { std::concurrent::Isolate, std::collections::View };
+type value P { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+static int32 g = 0;
+static P p = P.make();
+static InlineArray<int32>#(4) buf = [0; 4];
+fn void writer(ref int32 c) { c = c + 1; }
+fn int32 peek() { return g; }
+fn int32 peekA() { return p.a; }
+fn int32 peekB() { return p.b; }
+fn void poke() { buf[0] = buf[0] + 1; }
+fn uint8 main() {
+    int32 t = 0;
+    scope { spawn writer(c: ref g); t = peek(); }            // a read
+    scope {
+        spawn writer(c: ref p.a);
+        t = t + peekB();                                     // a DISJOINT sibling field: legal
+        t = t + peekA();                                     // the field itself
+    }
+    scope {
+        parallel_spawn (ref int32 x in buf) { x = x + 1; }
+        poke();                                              // an element the workers hold
+    }
+    return cast<uint8>(t);
+}
