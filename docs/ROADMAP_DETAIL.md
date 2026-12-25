@@ -4477,7 +4477,7 @@ whether to add logical const, but whether the sanctioned cells' operations work 
    capture is read-only, and its copied `Locked` must lock) and SPEC's ruling that a `Locked<T>` copies freely to each
    isolate.
 
-**Recommendation: 1** (agreed by the peer review). It is the answer of both languages with safe shared-memory
+**Ruled 2026-12-25 by the maintainer: answer 1, with D2–D4 as below.** **Recommendation: 1** (agreed by the peer review). It is the answer of both languages with safe shared-memory
 concurrency, it is what kama's SPEC and audit already state (the cells are the one sanctioned interior mutability;
 `parallel_for` already lets a read-only capture write an `Atomic`; `lockShared` is already a `const fn`; a `const`
 holder already writes a copyable handle's cell), and it deletes the special cases that hold KR-730 rather than
@@ -4641,7 +4641,7 @@ assignment's value in the emitter with no grammar edit, the message in kama's wo
    meet the refusal once. *Deletes:* the increment nodes' value paths, the place operator's post variant, the contract
    `operator++` member, and the leak class `operator_unary_result_drop` guards (`++a;` leaked through `0.9.1296`).
 
-**Recommendation: 3** (the first draft recommended 3, the peer review 4; back to 3 on 2026-12-25 when the maintainer
+**Ruled 2026-12-25 by the maintainer: D1 refused, D2 postfix only (answer 3), D3 `void operator++()`.** **Recommendation: 3** (the first draft recommended 3, the peer review 4; back to 3 on 2026-12-25 when the maintainer
 asked what a removal is for). Every answer refuses the value form, for the reasons `0.9.1334`'s ruling gives and
 because on a program's type it either hands back the wrong value (today) or costs a hidden copy (answer 1); that alone
 fixes the defect. What is left is no defect, only whether `x++;` beside `x += 1;` is redundant syntax (GOALS 4), and
@@ -4725,7 +4725,7 @@ bitwise, a use-after-free; `0.9.1333` admitted the `string` key); no ruling chos
    operator and move in a function, two meanings of one spelling (GOALS 4, 5); an operator that wants to consume (C++'s
    lhs, Rust's `String +`) has no way to say so.
 
-**Recommendation: 2** (agreed by the peer review, with the scope above). One spelling of a read-only borrow
+**Ruled 2026-12-25 by the maintainer: answer 2, with D2 and D3 as below.** **Recommendation: 2** (agreed by the peer review, with the scope above). One spelling of a read-only borrow
 everywhere, the copy visible only where the program writes `copy`, and the precedent of C++, C#, D, Rust's `Index<&Q>`
 and kama's own `Equatable`. It is consistent with kama's practice: function parameters already have exactly these
 modes, and the contract operand already borrows.
