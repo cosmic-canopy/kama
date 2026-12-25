@@ -4428,6 +4428,80 @@ is sound.
 **Fix (recommended):** the type test first (one condition in endInsideViews, given the written type through
 notePlaceWritten), then the loop rule's two cases. **Size:** M.
 
+<a id="s2-contract-downgrade-untyped"></a>
+
+### A `Shared` over a contract hands `downgrade()`'s result to any type (KR-719)
+
+Found 2026-12-24 on the Linux box while building another change; reproduced on `0.9.1331`.
+
+```kama fragment
+type contract Src for resource { const fn int32 get(); }
+type resource HS implements Src { public ctor make() { } public const fn int32 get() { return 1; } }
+fn uint8 main() {
+    Shared<Src> s = new HS.make();
+    int32 a = s.downgrade();
+    return cast<uint8>(a);
+}
+```
+
+`kama check` answers OK, and `kama build` stops at clang: "initializing 'int32_t' with an expression of incompatible
+type" (the `Weak` struct). Handed to an `int32` parameter, `take(x: s.downgrade())`, it is the same: accepted, then
+refused by clang. Over a class, `Shared<HS> s`, the line is refused in kama's words ("a local is declared `int32`, so
+it cannot be initialized with a `std::memory::Weak<HS>`"), and over the contract `int32 b = w.tryUpgrade();` is
+refused the same way. So it is `downgrade()` over a contract pointee whose result is not typed where it goes. Two
+tools disagree: the checker accepts what the C compiler refuses.
+
+**Fix:** type the call as it is typed over a class; the cause is not yet traced. **Size:** S?.
+
+<a id="s2-match-arm-infer"></a>
+
+### A `match` whose arms bind is not typed for a generic's inference (KR-720)
+
+Found 2026-12-24 on the Linux box while building another change; reproduced on `0.9.1331`.
+
+```kama fragment
+fn T id<T>(T x) { return x; }
+fn uint8 main() {
+    Optional<int32> o = Optional::Some(value: 7);
+    int32 r = id(x: match (o) { case Some(value: v): v; case None: 0; });
+    return cast<uint8>(r);
+}
+```
+
+Refused: "cannot infer generic type parameter 'T' — argument 'x' is not a literal or a locally-typed value". The same
+value builds and answers 7 each other way it can be written: through a local (`int32 m = match (o) { … }; id(x: m)`),
+as a ternary (`id(x: b ? m : 0)`, either arm's type) and with the turbofish (`id::<int32>(x: match (o) { … })`). The
+argument typing infers from a `match` only when every value arm is a literal (`isLiteralMatch`), its first arm
+speaking for it; an arm that names its binding (`v`) is typed by nothing, since the binding is not in scope there.
+
+**Fix:** type a value arm with its pattern's bindings, from the subject's payload types, as the arm's body is typed.
+**Size:** S?.
+
+<a id="s2-generic-param-element-infer"></a>
+
+### An element of a generic body's `ref` parameter is not typed for inference (KR-721)
+
+Found 2026-12-24 on the Linux box while building another change; reproduced on `0.9.1331`.
+
+```kama fragment
+fn T put<T>(ref DynamicArray<T> d, T x) { return replace(place: d[0], with: x); }
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty(); xs.add(item: 3);
+    int32 old = put(d: xs, x: 4);
+    int32 now = put(d: xs, x: 5);
+    return cast<uint8>(old * 10 + now);
+}
+```
+
+Refused at `replace`: "cannot infer generic type parameter 'T' — argument 'place' is not a literal or a
+locally-typed value". `replace::<T>(place: d[0], with: x)` builds and answers 34, and so does `replace(place: xs[0],
+with: 4)` in plain code and `replace(place: this.data[i], with: x)` in a generic type over a `DynamicArray<T>` field.
+In a generic `type view` holding `UnsafePtr<T> data`, `replace(place: this.data[i], with: x)` is refused the same way.
+So the element of a parameter, or of a raw pointer, whose type names the body's own type parameter is not typed where
+a field's is.
+
+**Fix:** type the element as a field's element is typed; the cause is not yet traced. **Size:** S?.
+
 <a id="s2-contract-value-index"></a>
 
 ### A contract value cannot be indexed (KR-680)
