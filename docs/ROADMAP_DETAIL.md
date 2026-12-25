@@ -4870,7 +4870,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   maintainer's yes, unclaimed): `downgrade()` over a contract untyped where it goes, and two arguments generic inference
   cannot type (a `match` whose arms bind; an element of a generic body's `ref` parameter or raw pointer). Each was
   reproduced on `0.9.1331` with a control that builds, and pushed alone; the held arc went on top by the read-tree loop, its
-  diff from the tip before only the three rows. Then onto `5f4d51e9` (the Windows box's claim of KR-564, and its plan),
+  diff from the tip before only the three rows. Then onto `5f4d51e9` (the Windows box's claim of a module `static` lent to a `scope` child, and its plan),
   by the same loop carrying origin's row and section, since that row sits beside three the held arc deletes; the diff
   from the tip before is origin's edit alone. The grammar pin was set again after each.
 - **Step 3's commit 6: `View` declares one `operator[]` (`0.9.1451`).** Its `const ref T operator[]` is deleted: through
@@ -5462,7 +5462,8 @@ fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`), repla
 2026-12-24 (a docs-only claim; no hunk by hand), and step 3's commits 3 and 4 (`0.9.1447`, `0.9.1448`), replayed onto
 origin's `ec23abcf` the same day, renumbered by two (one hunk by hand), then onto `75af111f`, renumbered by six (one
 hunk by hand), with the fix that replay needed (`0.9.1449`), and step 3's commit 5, the rename (`0.9.1450`), replayed onto
-origin's `5f4d51e9` on 2026-12-25 (no hunk by hand), and commit 6, `View`'s one `operator[]` (`0.9.1451`). The last full gate ran on the head replayed onto
+origin's `5f4d51e9` on 2026-12-25 (no hunk by hand), and commit 6, `View`'s one `operator[]` (`0.9.1451`), the whole
+held range then replayed onto origin's `9de9525c` the same day, renumbered by one (no hunk by hand). The last full gate ran on the head replayed onto
 `5f4d51e9`, step 3 whole, on 2026-12-25: native 4,530, the sanitizers 4,531, wasm 4,382 and 139 guards, none failing
 (2 h 19 min; `check-treesitter` parsed 5,034 files).
 macOS and Windows were not run.
