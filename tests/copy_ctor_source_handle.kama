@@ -1,0 +1,43 @@
+// A copy constructor's source reads as `const` in its body, and the body copies handles out of it (KR-677, ruled
+// 2026-12-23): `copy source.h`, a collection of handles and a deep copy each build, and a caller's `const` object is
+// left as it was. Through 0.9.1335 the body could write any field of the source, so `copy f` of a `const ref F`
+// changed the caller's `F`; `xfail/copy_ctor_source_const` refuses each write. A program's own handle bumps its count
+// through a raw pointer laundered out loud (`tests/rc_basic.kama`).
+import { std::collections::DynamicArray };
+type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } }
+type resource F implements Copyable<This>(bare: copy) {
+    int32 n;
+    DynamicArray<int32> xs;
+    public ctor make(int32 n) { this.n = n; this.xs = DynamicArray.empty(); this.xs.add(item: n); }
+    public ctor copy(ref F source) {
+        this.n = source.get() + 100;   // a `const fn` call reads it
+        this.xs = copy source.xs;
+    }
+    public const fn int32 get() { return this.n; }
+    public const fn int32 total() { return this.n + this.xs[0]; }
+}
+type resource H implements Copyable<This>(bare: copy) {
+    Shared<Pane> h;
+    DynamicArray<Shared<Pane>> hs;
+    public ctor make(int32 n) {
+        Shared<Pane> p = new Pane.make(n: n);
+        this.h = copy p;
+        this.hs = DynamicArray.empty(); this.hs.add(item: give p);
+    }
+    public ctor copy(ref H source) {
+        this.h = copy source.h;        // the handle copy the `ref` exists for
+        this.hs = copy source.hs;
+    }
+    public const fn int32 total() { return this.h.deref().get() + this.hs[0].deref().get() + cast<int32>(this.hs.length()); }
+}
+fn int32 peek(const ref F f) { F x = copy f; return x.total(); }
+fn int32 peekAt(const ref DynamicArray<F> a) { F x = copy a[0]; return x.total(); }
+fn uint8 main() {
+    F f = F.make(n: 1);
+    DynamicArray<F> a = DynamicArray.empty(); a.add(item: F.make(n: 2));
+    int32 r = peek(f: f) + peekAt(a: a);   // (101 + 1) + (102 + 2) = 206
+    H h = H.make(n: 5);
+    H k = copy h;
+    r += k.total() + h.total();            // 2 * (5 + 5 + 1) = 22
+    return cast<uint8>(r - 228 + f.get() + a[0].get() + 39);   // the sources still read 1 and 2
+}

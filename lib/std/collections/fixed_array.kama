@@ -242,7 +242,7 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
         this.allocBuffer(size: source.size);
         this.copyFrom(source: source);
     }
-    unsafe fn void copyFrom(ref FixedArray<T, A> source) when [T: Copyable<T>] {
+    unsafe fn void copyFrom(const ref FixedArray<T, A> source) when [T: Copyable<T>] {
         isize n = this.size;
         UnsafePtr<T> d = this.unpublish();
         FixedFill<T, A> g = FixedFill.make(data: d, size: n, alloc: this.alloc);   // the block (see fillDefault)

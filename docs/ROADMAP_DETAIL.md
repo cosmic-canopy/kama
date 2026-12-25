@@ -3695,38 +3695,6 @@ hands back (`h.rowAt(i: 0).ia[2] = h.grow()`); the other paths move their index 
 stored into, for every store form.
 
 
-<a id="s2-copy-ctor-const-source"></a>
-
-### A `copy` constructor writes a `const` source (KR-677)
-
-**Found 2026-12-21** by the adversarial review of the index pair (`0.9.1283`); the same on `0.9.1280` and `0.9.1289`.
-
-```kama fragment
-type resource F implements Copyable<This>(bare: copy) {
-    int32 n;
-    public ctor copy(ref F source) { this.n = source.n; source.n = 99; }
-}
-fn int32 peek(const ref F f) { F x = copy f; return x.get(); }   // the caller's `F` now holds 99
-```
-
-SPEC makes the source `ref This`, writable, "because a retaining copy bumps a refcount reached through the source", and
-the one copy funnel casts a `const` place to reach it, so a `Copyable` element copies out of a `const ref` container.
-Nothing holds the body to the refcount: any field of the source may be written, and the caller's `const` object changes
-(`copy f` of a `const ref F`, and `copy a[0]` of a `const ref DynamicArray<F>`: both callers read 99).
-
-**Two answers:**
-
-1. **The source reads as `const` in a `copy` ctor's body**, except the one write SPEC wants: a `copy` of a handle in it
-   (`copy source.items`, a refcount bump through the handle). Every other write is refused, as a `const fn`'s are.
-   The signature keeps `ref This`, so no declaration changes.
-2. **`ctor copy(const ref This source)`**, with a handle copy through a `const` place allowed. Every `Copyable`
-   declaration changes, in std and in packages, and SPEC's "does not conform" rule turns over.
-
-**Recommendation:** 1. It closes the hole where the cast is made, without a change to any conforming type. **Size:** S.
-
-**Ruled 2026-12-23: answer 1.** The source reads as `const` in a `copy` constructor's body, a handle copy in it
-excepted; the signature keeps `ref This`.
-
 <a id="s2-ref-base-slice"></a>
 
 ### A whole value written through a `ref B` that borrows a `D` (KR-684)

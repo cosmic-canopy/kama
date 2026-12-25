@@ -24,7 +24,7 @@ type resource Rc<T> implements Deref<T>, DerefMut<T>, HeapOwner<T>, Copyable<Thi
     public unsafe const fn const ref T deref() { return this.p[0]; }
     public unsafe fn ref T derefMut() { return this.p[0]; }
     public unsafe ctor copy(ref Rc<T> source) {                         // Copyable -> retain
-        source.c[0].strong = source.c[0].strong + 1;
+        UnsafePtr<Ctrl> rc = cast<UnsafePtr<Ctrl>>(source.c); rc[0].strong = rc[0].strong + 1;
         this.p = source.p; this.c = source.c;
     }
     unsafe ~Rc() {

@@ -25284,7 +25284,7 @@ std::string CEmitter::emitPlace(SharedExpression e)
                         unsupported(("cannot index `" + unparseExpr(recv) + "`: it is read-only here, and `"
                                      + demangleForDisplay(rc) + "` declares only `ref T operator[]`, which takes its "
                                      "receiver writable — declare `const ref T operator[]` beside it to index a read-only "
-                                     "one" + operatorThisNote(rootBinding(recv))).c_str(), ea);
+                                     "one" + constRootNote(rootBinding(recv))).c_str(), ea);
                     return "0";
                 }
                 if (!contiguousElemColl(rc)) {
@@ -35237,8 +35237,11 @@ bool CEmitter::operatorReadsThis(const ClassOperatorDeclaratorNode* d, const Met
 }
 
 // Why `this` is `const` in an operator's body, said where a write to it is refused; empty anywhere else.
-std::string CEmitter::operatorThisNote(const std::string& root)
+std::string CEmitter::constRootNote(const std::string& root)
 {
+    if (!_copySource.empty() && root == _copySource)   // KR-677
+        return " — a copy constructor reads its source as a `const fn` reads `this`: it is `ref` so that a handle can be "
+               "copied out of it (`copy " + root + ".h`), and it writes nothing else";
     if (!_operatorReadsThisBody || root != "this") return std::string();
     if (_returnIsPlace)   // the one operator that hands back a place and still reads `this`: `const ref T operator[]`
         return " — a `const ref T operator[]` reads `this` as a `const fn` does: a change belongs in the `ref T operator[]` "
@@ -43480,7 +43483,7 @@ void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
                      "defines").c_str(), srcLine);
     else if (rootIsConst(root))
         unsupported(("cannot write to `const " + root + "` (const is deep — neither the "
-                     "binding nor anything reached through it may be mutated)" + operatorThisNote(root)).c_str(), srcLine);
+                     "binding nor anything reached through it may be mutated)" + constRootNote(root)).c_str(), srcLine);
     else if (!constFieldStep(target.get(), /*teardown=*/false).empty())
         unsupported("cannot assign to a `const` field outside the constructor", srcLine);
     else if (!constFieldInChain(target).empty())
@@ -43685,6 +43688,7 @@ void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int li
         if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) _constCopyDeferred[av.get()] = d;
         return;
     }
+    if (constOnlyViaCopySource(v)) return;   // a copy constructor copies its source's handles (KR-677)
     bool viaThis = false, viaOther = false;
     constSources(v, viaThis, viaOther);
     if (!viaThis && !viaOther) return;
@@ -43710,10 +43714,24 @@ void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int li
                                                             : hides)).c_str(), line);
 }
 
+// Is `e` read-only only because it is read through a copy constructor's source? That source is `const` so the body
+// writes nothing through it, and `ref This` so it can copy the source's handles out (KR-677): a copy out of it is the
+// one hand-off the copy rule lets through, field by field (`copy source.h`), through a `const fn` (`source.entries()`)
+// or element by element (`foreach`).
+bool CEmitter::constOnlyViaCopySource(SharedExpression e)
+{
+    if (_copySource.empty() || !_constLocals.count(_copySource) || !constDerived(e)) return false;
+    _constLocals.erase(_copySource);
+    const bool still = constDerived(e);
+    _constLocals.insert(_copySource);
+    return !still;
+}
+
 // A by-value `foreach` binding is a hand-off of each element.
 void CEmitter::checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy, int line)
 {
     if (!fe || fe->isRef || _probingTemplate || !constDerived(fe->expression)) return;
+    if (constOnlyViaCopySource(fe->expression)) return;   // a copy constructor copies its source's handles (KR-677)
     const std::string nm = (fe->name && fe->name->value) ? *fe->name->value : "x";
     std::set<std::string> seen;
     const std::string reason = regionInputReason(elemTy, nm, seen, /*definite=*/true);
@@ -54852,6 +54870,14 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
                          "receiver the call consumes; return what owns the data").c_str(), body ? body->line : 0);
         seedConsumingReceiver(owner);
     }
+    // A `Copyable` copy constructor's source reads as `const` in its body (KR-677, ruled 2026-12-23): it is `ref This`
+    // because a retaining copy bumps a refcount through it, and the copy funnel casts a `const` place to reach it, so a
+    // write the body made changed a caller's `const` object (`copy f` of a `const ref F`). The one write SPEC wants, a
+    // handle copied out of it, stays (checkConstCopy); the signature keeps `ref This`.
+    const bool copyCtor = ctorBody && memberName && std::string(memberName) == "copy" && owner.copyable
+                       && owner.kind != TypeKind::Value && params && params->size() == 1 && (*params)[0]
+                       && (*params)[0]->identifier && (*params)[0]->identifier->value;
+    ScopedStr _cs(_copySource, copyCtor ? *(*params)[0]->identifier->value : std::string());
     if (params) {
         for (auto& p : *params) {
             if (!p->identifier || !p->identifier->value) continue;
@@ -54865,7 +54891,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
             // way a `slot` declaration does, so the first assignment does not emit a dtor for something
             // that was never constructed. (A SECOND assignment still drops: the first one clears this.)
             if (paramIsOut(p.get())) { _moveState[pn] = MoveState::Moved; _outParams.insert(pn); }
-            if (p->isConst) _constLocals.insert(pn);   // const param is immutable
+            if (p->isConst || pn == _copySource) _constLocals.insert(pn);   // const param is immutable
             std::string pty = p->type ? cType(p->type) : "";
             _localTypes[pn] = (isClass(pty) || isInterface(pty) || isSigType(pty)) ? pty : "";   // record (incl. fnptr params)
             _localCTypes[pn] = pty;                    // full C type (incl. enums/primitives) — e.g. a plain-enum `match` subject
@@ -64123,8 +64149,8 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         if (mi && !mi->isConst && !isConsumingMethod(mi))   // a consuming call's own refusal says it, once (KR-261)
             if (!rejectCaptureWrite(receiver, call->line) && !refuseTernaryWrite(receiver, call->line))
                 unsupported(("cannot call non-const method `" + method + "` on a const receiver"
-                         + (operatorThisNote(rootBinding(receiver)).empty() ? std::string(" (declare it `const fn` if it does not mutate)")
-                                                                           : operatorThisNote(rootBinding(receiver)))).c_str(), call);
+                         + (constRootNote(rootBinding(receiver)).empty() ? std::string(" (declare it `const fn` if it does not mutate)")
+                                                                           : constRootNote(rootBinding(receiver)))).c_str(), call);
         // A CONTRACT-typed receiver resolves in `_interfaces`, not `_classes`, so the lookup above comes
         // back null and the call sails through. The contract member is the only thing visible here — the
         // concrete implementation is behind a vtable slot — which is exactly why the member carries

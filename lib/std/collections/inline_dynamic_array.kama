@@ -155,7 +155,7 @@ type resource InlineDynamicArray<T> comptime(int32 N) value when [T: value]
         this.copyAllFrom(source: source);
         return this;
     }
-    unsafe fn void copyAllFrom(ref InlineDynamicArray<T>#(N) source) when [T: Copyable<T>] {
+    unsafe fn void copyAllFrom(const ref InlineDynamicArray<T>#(N) source) when [T: Copyable<T>] {
         if (source.len == 0) { return; }
         copyElements(ptr: this.items.dataPtrMut(), from: source.items.dataPtr(), count: source.length());
         this.len = source.len;

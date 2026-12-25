@@ -256,7 +256,7 @@ type resource Deque<T, A: Allocator = GlobalAllocator> implements Copyable<This>
         r.copyAllFrom(source: source);
         return give r;
     }
-    unsafe fn void copyAllFrom(ref Deque<T, A> source) when [T: Copyable<T>] {
+    unsafe fn void copyAllFrom(const ref Deque<T, A> source) when [T: Copyable<T>] {
         if (source.len == 0) { return; }
         this.growTo(nc: source.len);
         isize first = source.firstRun();

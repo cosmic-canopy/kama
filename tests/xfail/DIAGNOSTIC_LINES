@@ -623,6 +623,7 @@ copy_collection_cause	copy_collection_cause.kama:7:4
 copy_conditional_off	copy_conditional_off.kama:13:4
 copy_const_ref_retain_write	copy_const_ref_retain_write.kama:16:56
 copy_const_ref_signature	copy_const_ref_signature.kama:9:0
+copy_ctor_source_const	copy_ctor_source_const.kama:16:8 copy_ctor_source_const.kama:17:8 copy_ctor_source_const.kama:18:8 copy_ctor_source_const.kama:19:8 copy_ctor_source_const.kama:20:32 copy_ctor_source_const.kama:21:8
 copy_elements_mismatch	copy_elements_mismatch.kama:4:4
 copy_elements_not_copyable	copy_elements_not_copyable.kama:5:4
 copy_owned	copy_owned.kama:4:49

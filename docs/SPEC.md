@@ -1824,7 +1824,11 @@ the source and const is deep (the write is refused through a `const ref`, raw po
 ctor must spell that `ref` itself: a parameter's ref-constness is part of the signature (below, *const ref*), <!-- xfail: copy_const_ref_signature -->
 so `ctor copy(const ref This source)` does not conform even when it never writes through the source. That costs
 nothing at the call: a `Copyable` resource element still copies out of a `const ref` container, since the one <!-- test: copy_resource_const_ref -->
-copy funnel casts the const place. Copying never consumes
+copy funnel casts the const place. **In its body the source reads as `const`**, as `this` does in a `const fn`: <!-- xfail: copy_ctor_source_const -->
+the body copies a handle out of it (`copy source.items`, the count the `ref` exists for), and any other write, <!-- test: copy_ctor_source_handle -->
+a non-`const fn` call or a `ref` argument is refused; a program's own handle writes its count through a raw pointer <!-- xfail: copy_ctor_source_const -->
+laundered out loud (`cast<UnsafePtr<Ctrl>>(source.c)`). Through 0.9.1335 the body could write any field of the
+source, and a caller's `const` object changed (`copy f` of a `const ref F`). Copying never consumes
 it. Opting in **requires declaring the bare-hand-off default**: `Copyable<This>(bare: give)` (a bare hand-off moves)
 or `Copyable<This>(bare: copy)` (a bare hand-off deep-copies). A marker (**`give x`** / **`copy x`**) always
 overrides the default; there is no "ambiguous — must annotate" error. Because `copy`/`give` are markers only

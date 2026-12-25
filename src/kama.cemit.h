@@ -3410,7 +3410,7 @@ private:
     void rejectHandleOperand(const std::string& op, SharedExpression handle, const std::string& cls, bool unary, int line);
     static std::string operatorSpelling(const std::string& key);   // `kama_op_add__int32` -> `operator+`; "" otherwise
     static bool operatorReadsThis(const ClassOperatorDeclaratorNode* d, const MethodInfo* mi);   // KR-579
-    std::string operatorThisNote(const std::string& root);   // why `this` is const there, for a refusal (KR-579)
+    std::string constRootNote(const std::string& root);   // why a root is const there, for a refusal (KR-579, KR-677)
     void rejectPlainCrossing(const SharedIdentifier& t, const char* where, const std::string& fname,
                              bool isExternFn, int line);
     void rejectPlainCrossingC(const std::string& cty, const char* where, const std::string& fname,
@@ -5911,11 +5911,13 @@ private:
     };
     void        constSources(SharedExpression e, bool& viaThis, bool& viaOther);
     bool        constDerived(SharedExpression e) { bool t = false, o = false; constSources(e, t, o); return t || o; }
+    bool        constOnlyViaCopySource(SharedExpression e);   // read-only through a copy ctor's source alone (KR-677)
     bool        isVariantConstruction(InvocationNode* inv);
     void        checkConstCopy(SharedExpression v, const ConstCopyDest& d, int line);
     void        checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy, int line);
     std::set<const ASTNode*>                 _constCopyJudged;      // a variant payload the hand-off around it judged
     std::map<const ASTNode*, ConstCopyDest>  _constCopyDeferred;    // a `match` arm value, judged at the arm (its bindings live there)
+    std::string _copySource;   // a `Copyable` copy constructor's source: `const` in its body, a handle copy out of it excepted (KR-677)
     std::map<std::string, SharedExpression>  _constBindingSource;   // a `match` binding made `const` by its subject: that subject
     // Never-null definite assignment for `Owned`/`Shared` fields (Stage 1): each must be set before the
     // ctor returns and never read before it is set. `Weak` is exempt (nullable). v1 = straight-line.

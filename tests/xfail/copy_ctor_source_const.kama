@@ -1,0 +1,25 @@
+// A copy constructor's source reads as `const` in its body (KR-677, ruled 2026-12-23): a field write, a compound one,
+// a non-`const fn` call, a `ref` argument, a write through a `borrow` of it and a write through its raw pointer are
+// each refused. Through 0.9.1335 each built, and `copy f` of a `const ref F` changed the caller's `F`.
+import { std::collections::DynamicArray };
+type value Ctrl { public int32 strong; }
+type resource F implements Copyable<This>(bare: copy) {
+    int32 n;
+    DynamicArray<int32> xs;
+    UnsafePtr<Ctrl> c;
+    public unsafe ctor make(int32 n) { this.n = n; this.xs = DynamicArray.empty(); this.c = cast<UnsafePtr<Ctrl>>(0); }
+    public fn void bump() { this.n += 1; }
+    public unsafe ctor copy(ref F source) {
+        this.n = source.n;
+        this.xs = copy source.xs;
+        this.c = source.c;
+        source.n = 99;
+        source.n += 1;
+        source.bump();
+        touch(f: ref source);
+        borrow source.xs as x { x.add(item: 2); }
+        source.c[0].strong = 2;
+    }
+}
+fn void touch(ref F f) { }
+fn uint8 main() { F f = F.make(n: 1); F g = copy f; return 0; }

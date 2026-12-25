@@ -327,7 +327,7 @@ type resource DynamicArray<T, A: Allocator = GlobalAllocator> implements Copyabl
         r.copyAllFrom(source: source);
         return give r;
     }
-    unsafe fn void copyAllFrom(ref DynamicArray<T, A> source) when [T: Copyable<T>] {
+    unsafe fn void copyAllFrom(const ref DynamicArray<T, A> source) when [T: Copyable<T>] {
         if (source.len == 0) { return; }
         this.growTo(nc: source.len);
         copyElements(ptr: this.data, from: source.data, count: source.len);
