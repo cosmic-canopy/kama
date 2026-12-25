@@ -40,7 +40,7 @@ genbody.visitor.borrowed refused right: decision 7's second part, through a type
 #   read-only caller sees it, and a writable caller's handle copied out of its `View<T>` field is refused; step 4
 #   probes lifting it, beside `p41`'s question
 genview.field.handle refused KR-532 point h leaves a borrow type out, so a generic view's `const fn T` hands a writable caller nothing but a read-only handle
-ptrown.view.raw none a marked type's own `const fn` reads its `T` pointer through `const`, so `return this.data;` as an `UnsafePtr<T>` is refused for a writable caller too (KR-532 step 4, *Step 4, what is put*: S4-1 lifts it)
+ptrown.view.raw none a marked type's own `const fn` reads its `T` pointer through `const`, so `return this.data;` as an `UnsafePtr<T>` is refused for a writable caller too (KR-532 step 4, *Step 4, ruled*: S4-1 lifts it)
 
 # ==== no control
 # R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the

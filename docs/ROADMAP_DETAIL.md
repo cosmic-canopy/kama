@@ -4146,7 +4146,7 @@ form narrowing to the deep one and never back (*Done in a twenty-second session*
 | the immutable-replacement rule (its decision 3), derived from a handle's `Sendable` clause | step 2 | built in `0.9.1428`, derived from the clause as ruled (*Done in a twelfth session*) |
 | S1, F does not reach a handle's own template: its form's members take R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); probed and built in `0.9.1444`, since R5 requires it; put to the maintainer as built |
 | point h leaves a borrow type out: a generic view's `const fn T` hands a writable caller only a read-only handle (`p68e`, `genview.field.handle`) | step 4 | found 2026-12-25 (*Done in a twenty-third session*); to probe with `p41`'s question before either is put |
-| S4-1 (E2, a marked type's own `const fn` reads its `T` pointer as writable as `T`) and S4-2 (the eleven casts kept as std's acts) | step 4 | put 2026-12-25 (*Step 4, what is put*), each probed on the prototype first |
+| S4-3, the typed rule for a by-value iterator as built (romaybe at the pointer; a shallow form made only by narrowing), and S4-4, the mark's name | step 4 | to put with the prototype and its measurements (*Step 4, ruled*); S4-1 (E2) and S4-2 (the typed route, the casts as its fallback) ruled 2026-12-25 |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
@@ -4872,8 +4872,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   `VERSION`'s base line. One held line named the shipped row and is reworded; then the grammar pin. On that head the
   matrix (1,331 cells) and the generator (19,075 chains, 354 minimal) answer as before, the native suite passed 4,534
   (step 3's 4,530 and origin's four new fixtures), none failing, and step 3's 131 probes are the same.
-- **Step 4, prototyped.** Box-local probes `.scratch/kr532/probes/s4/` (`all.sh <kama>`: 32 programs, the step-4 map's
-  `q01` to `q03b`, `p41`, `p68e`, `p68f` and `r01` to `r11`), and a prototype branch never merged. Measured on `0.9.1451`
+- **Step 4, prototyped.** Box-local probes `.scratch/kr532/probes/s4/` (`all.sh <kama>`: 35 programs, the step-4 map's
+  `q01` to `q03b`, `p41`, `p68e`, `p68f` and `r01` to `r12c`), and a prototype branch never merged. Measured on `0.9.1451`
   and on the prototype; what each finding rests on was run, not read.
   1. *E2: a marked type's own `const fn` reads its `T` pointer as writable as `T` is.* In a `@handleFor(T)` type's
      template, a path from `this` through a field spelled `UnsafePtr<T>` (`T` the marked parameter) is not read through
@@ -4926,6 +4926,11 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
      not parse (`r03d`); `foreach (const ref T x …)` and a `const T` local build (`r03e`, `r03g`).
   - *Tests:* three matrix cells, `ptrown.addr.leak` (`q01`) and `ptrown.shallow.build` (`r11`), refusals that must stay,
     and `ptrown.view.raw` (`r02b`), listed `none` until E2: its control is refused on `0.9.1451`.
+- **Ruled the same day: the typed route, E2 first** (*Step 4, ruled*, below). What the ruling asked was run first: a
+  program's own iterator that launders with a cast, its constructor public, raises a pane it was lent `const ref`
+  (`r12`: 2); marked `@handleFor(T)` over `UnsafePtr<T>` with no cast, the same function is refused where it builds
+  one (`r12b`) and a writable pointer's handles are writable (`r12c`: 2); `DynamicArray<const int32>` names no type,
+  a `const ref DynamicArray<int32>` refuses `xs[0] = 9`, and a `DynamicArray<Shared<const Pane>>` builds and reads.
 
 **Done in a twenty-third session (2026-12-25).**
 - **Replayed onto origin's `4a8ebee3`, then onto `d0b99c25`.** Origin moved 3 commits (KR-463 E4's brief corrected, its
@@ -5569,67 +5574,107 @@ waiting programs, its whole gate green.
 3. Step 4, the iterators: `IteratorConst<T>` and `IteratorMut<T>` into `RefIterator<T>` (point e), each collection's
    `…IterConst` and `…IterMut` into its `…RefIter`, `BTreeConstFrame` into `BTreeFrame`, and the eleven launder casts in
    std's by-value iterators deleted. **Next.** Prototyped in a twenty-fourth session (*Done in a twenty-fourth
-   session*), and S4-1 and S4-2 are put (*Step 4, what is put*, below): E2 built, and the eleven casts kept as std's
-   own acts, so step 4 is E2, point e's rename and the casts' comments.
+   session*) and ruled the same day (*Step 4, ruled*, below): the typed route, E2 first, the casts deleted by typing
+   and kept only as the fallback. The next session opens on that section's order, at its step 1.
 
-**Step 4, what is put (2026-12-25).** From the prototype above (*Done in a twenty-fourth session*); each claim below
-was run there.
+**Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
+session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
+writes its own container, and wants the compiler to do the work rather than the programmer; the recommendation was
+revised to the typed route and taken the same day ("I'll take your rec"). The typed rule itself is not ruled: it comes
+back with its prototype and measurements (S4-3). Each claim below that names a probe was run on `0.9.1451`.
 
-*The problem.* Step 4 was to delete the eleven launder casts in std's by-value iterators. A cast hands a loop over a
-writable container the writable `T` that a read through `UnsafePtr<const T>` cannot give: a copy out of a read-only
-pointer is read-only, which is R3 and is right (`q01` must stay refused). The prototype found that the casts carry three
-different things, and only the first is a type's to say:
-- the *writable caller's pointer*, read-only only because a `const fn` read `this` through `const`. E2 says it for a
-  marked type's own body. It removes `Shared`'s and `Weak`'s casts, but no iterator's: each iterator holds the read-only
-  pointer and casts in its own `next()`.
-- the *shallow form's writable `T`s* (decision 7's second part: `View<const T>` in a generic body hands its by-value loop
-  the writable caller's handles, its index read-only ones, `p41`). No type says a shallow form came from narrowing, and
-  a generic body can build one straight from a read-only place (`r11`), so a rule that let its reads yield `T` leaks.
-  Making the loop read-only instead (E3b/E3d) reverses the ruling (`const_form_typeparam_ok`, `typeparam.view.*`).
-- a *resource container's romaybe at the pointer*: a `const fn iterator()` checked once at `int32`, and point h's
-  read-only walk at a handle, both refuse to mint a writable-pointer iterator. Typing it means point h for every instance
-  holding an `UnsafePtr<T>`, which is decision 9's ground (step 5), with the read-only walk minting the iterator's own form.
+*The problem.* `const` is deep, so a copy out of a read-only pointer is a read-only handle (R3; `q01` must stay
+refused). A by-value loop goes through `iterator()`, a `const fn` so that a `const` list can be looped at all, and a
+`const fn` reads `this` through `const`: the iterator gets the read-only pointer whoever calls. A writable caller's loop
+must still yield writable handles (`q03b`: 2) and a read-only caller's must not (`q03`: refused). Std says the first
+with a cast in each by-value iterator's `next()`, eleven in all, sound because each iterator's constructor is private
+and only its container mints it, with the caller's `T` (a `const` list's `T` is already the read-only handle).
 
-**S4-1. E2, recommended: build it.** In a `@handleFor(T)` type's own `const fn`, what its `T` pointer reaches is as
-writable as `T` is (finding 1). It is R5's rule for the read-only form, said for the plain instance too, and sound by
-construction: a read-only caller only ever holds the form, and the form checks the same body.
-- *Pros:* a marked type's `const fn` can hand its writable caller its own pointer (`r02c`), where today the body is
-  refused for every caller; std loses two casts; the refusal through `const` moves to the caller's write (`r02b`), which
-  is where the program wrote it.
-- *Cons:* a fourth case in `readThroughConst`, and a `const fn` gated `when [T: nonconst]` has no form to check it. The
-  prototype did not exclude those; the built rule must, so that such a member keeps the deep reading. None exists in std
-  today.
-- *Prior art:* C++'s `std::span<T>::data() const` returns `T*` (span's `const` is shallow, its element type carries
-  `const`); Rust's `&self` methods on `NonNull`-holding types hand out `*mut T`; Javari's type-argument mutability
-  (`readonly List<mutable Date>`).
+*Why the cast is not the production answer.* Std can carry that argument; a program cannot be asked to. A program's
+own iterator over `UnsafePtr<const T>` does not build at a handle without the cast (`q02`), so its author writes the
+cast, and then the soundness is theirs. With a public constructor, a function lent a pane `const ref` builds the
+iterator over it and raises the pane (`r12`: 2), and nothing refuses it. Rust and C++ leave this to std's `unsafe`
+code (`slice::Iter` holds `NonNull<T>` behind a private constructor, with `PhantomData<&'a T>`; `const_iterator` is a
+second type), and can, because their `const` is not deep across a handle. The languages whose `const` is deep type it:
+D's `inout`, Javari's `romaybe`.
 
-**S4-2. The eleven casts: recommended, keep them as std's acts and say why each is sound; drop "delete the eleven casts"
-from step 4.**
-- Each by-value iterator's constructor is private, and only its container mints it, with the container's instance `T`.
-  Point b and point h have already made that `T` the caller's view: a read-only caller's list mints the iterator over
-  read-only handles. So the cast is std's statement of a provenance argument the types cannot see. Each comment is
-  rewritten to say so, in place of "steps 3 and 4 delete the cast".
-- *Prior art:* this is how Rust's std writes it. `slice::Iter<'a, T>` holds `NonNull<T>`, a pointer that could write,
-  and its read-only promise lives in `unsafe` std code behind a private constructor, carried by a
-  `PhantomData<&'a T>` marker. C++'s `const_iterator` is a type of its own, which point e's `RefIterator<const T>`
-  already gives kama by one marked type.
-- *Cons:* a program writing its own container of handles casts in its by-value iterator the same way (`q02`), as Rust's
-  does with raw pointers. Most will wrap a `View` or a std container's iterator instead.
+*The typed form.* The type that points into storage is marked, and holds the pointer `T` says:
 
-The other directions, and why not:
-- *(b) Type the three.* Pointer-level romaybe for resources (finding 5), plus a rule that a shallow form is built only by
-  narrowing (refusing a marked type's constructor at a `const T` argument, `r11`). This deletes all eleven, but it is
-  the hardest code in the arc for nothing a program can do today that it cannot do then. It is the same question as
-  decision 9, and belongs with step 5 if anything.
-- *(L) By-value mints as plain `fn`s,* with a by-value loop over a read-only operand copying `iterConst()`'s places:
-  184 fixtures refused before the fallback is written, and `values()` gone from a `const` map.
-- *(L') No by-value container iterators,* a container's by-value loop being a copy of each place of its ref iteration.
-  It deletes eight types along with their casts, but containers stop being `Iterable<T>` to generic code (20 calls, 38
-  bounds, 70 `values()`/`entries()` calls and 19 files to move): a change to the language surface, not a step of this arc.
+    @handleFor(T) type value RingIter<T: Copyable<T>> implements Iterator<T> {
+        UnsafePtr<T> data; isize pos; isize len;      // not `UnsafePtr<const T>`: as writable as `T`
+        …
+        public unsafe fn Optional<T> next() { …; return Optional::Some(value: copy this.data[p]); }   // no cast
+    }
 
-**What step 4 is then:** S4-1 (E2, with its cells), point e's rename (`RefIterator<T>`, the `…RefIter` fold marked
-`@handleFor(T)`, `BTreeConstFrame` into `BTreeFrame`, `FixedArray`'s three deleted for `View`'s), and the eleven
-comments.
+The mark gives it a read-only form (`RingIter<const X>`: the pointer read-only, the handles it yields read-only), and
+each caller holds the one its container was held as. Built today from a writable pointer it yields writable handles
+(`r12c`: 2), and the function lent a pane `const ref` is refused where it builds one, the read-only pointer not
+converting (`r12b`). The container itself stays unmarked: it owns its elements, `DynamicArray<const int32>` names no
+type (as `std::vector<const int>` does not, g++ 13), and its read-only version is `const ref DynamicArray<T>`, deep.
+The rule of thumb to teach: mark a type that points at `T`, not one that holds `T`.
+
+*What is missing for it,* which is the work (findings 4 and 5):
+- **Romaybe at the pointer.** A resource container's `const fn iterator()` must mint the plain iterator for a writable
+  caller and the form for a read-only one, from one body. Point h's two walks do this where `T` has a read-only form;
+  they must run for every instance that holds an `UnsafePtr<T>` (`DynamicArray<int32>` too), with the read-only walk
+  minting the iterator's own form. This is D's `inout` on a pointer field, and decision 9's ground (step 5).
+- **A shallow form is made only by narrowing.** Decision 7's second part wants a shallow form's by-value loop to hand
+  out the writable caller's handles. That is sound only if a read-only-slots form (`X<const T>`, `T` a writable handle)
+  is never built from a read-only place, which a generic body can do today (`r11`). The construction is to be refused.
+- **E2,** the rule for a marked type's own `const fn` (finding 1), which the first of these rests on.
+
+*Pros:* a program's container of handles is written with a mark and a plain field, and misuse is refused at the line
+that does it; std's eleven casts and `Shared`'s and `Weak`'s two go; nothing at run time (the cast is no instruction);
+no new syntax. *Cons:* the most intricate addition to the `const` checker in the arc; step 4 grows to two to three
+sessions; `kama check` walks more `const fn` bodies twice (to measure: CPU over the corpus, three rounds in turn).
+
+**Decisions.**
+- **S4-1, ruled: build E2,** once it is production grade. It passed the corpus, the matrix, the generator and the
+  packages unchanged (finding 1). Still owed before it is built on `dev`: a `const fn` gated `when [T: nonconst]` keeps
+  the deep reading (it has no form to check it; std has none); the paths through `const` listed below, probed; the bite
+  test; the native suite and the sanitizers.
+- **S4-2, ruled: the typed route,** in the order below. **Fallback:** if the construction rule or the pointer-level walk
+  cannot be made sound without a second special case (*When to stop and bring it back*), the eleven casts stay as std's
+  own acts, each comment saying why it is sound. They are sound today, so nothing is exposed meanwhile.
+- **S4-3, to put with the prototype: the typed rule as built,** with its measurements and its mapping onto D's `inout`
+  and Javari's type-argument mutability (`readonly List<mutable Date>`). Not ruled until then.
+- **S4-4, to put with it: the mark's name.** `@handleFor` reads as a smart pointer, and every iterator or view a
+  program writes over its own storage would carry it. A name that says the rule (`@pointsTo(T)`, `@refersTo(T)`) costs
+  six marks in std and the prelude, with their fixtures and SPEC's sentences. And the refusal a missing mark gets (`q02`'s) must name the mark.
+
+**The order, soundness first.** A green corpus is not evidence here; each step names its instrument.
+1. *E2 to production.* Probe that a read-only caller never holds a marked type's plain instance, path by path: a
+   `const` binding, a `const ref` parameter, a field of a `const` object, an element through a read-only pointer, a
+   generic body's own `const T`, a bound and a contract dispatch, a `Deref` chain, a `?:` and a `match` arm, `this` in
+   another type's `const fn`, a closure capture, a value sent to an isolate. Add the gate exclusion. **Bite test:** E2
+   built without the form's check, and without the exclusion, must fail the matrix or the generator; an instrument
+   green on a broken rule tests nothing. Then build it (flip `ptrown.view.raw` out of `expected.txt`, delete
+   `Shared`'s and `Weak`'s two casts), with the native suite and the sanitizers.
+2. *The typed route's argument, before its code.* Write each rule's invariant: the C emitted from one walk is valid for
+   both callers and each caller's result type is its own walk's; a `X<const T>` value comes into being only by narrowing
+   (list every way one is made: a constructor, a default or zeroed value, a `cast`, deserialization, an `Optional` or
+   `Result` payload, inference binding `T` to a `const` argument, a copy from the deep form, which S3 refuses). Map both
+   onto D's `inout` (as recalled: inside the body it is `const`, it never converts to mutable, it is not stored in a
+   field; read its reference again when mapping) and Javari; where kama allows what they refuse, that is a hole or a difference with its own argument. Cited from their
+   references: no D compiler on the Linux box.
+3. *Its instruments, before its code.* Matrix: a program's own container and its marked iterator as a position and a
+   leaf, so every operation runs through them; `r11`'s construction; the gated `const fn`. Generator: steps for a
+   program's own marked iterator, for a form built from a raw pointer, and for a resource at `int32` (it has std's
+   loops, `each`, `feach`, `veach`, `iter`, and none of these). Bite-test each against a deliberately wrong rule.
+4. *The untried directions.* A marked type that holds `T` by value (today's misuse check takes it); several
+   parameters (`SortedMap`'s iterators carry `K`, `V` and `A`); a marked iterator boxed behind `Iterator<T>`; a marked
+   `type value` sent to an isolate; `p68e`. Read each probe's first error.
+5. *The prototype,* on `View` and `DynamicArray`, then all eight collections; measured against the head before it:
+   the matrix and the generator (3 moves) chain for chain, `kama check` over every fixture, the twelve packages, the
+   corpus C (differing only by the casts), `kama check` CPU, the native suite, the sanitizers. Then S4-3 and S4-4 are
+   put.
+6. *On a yes:* the rule on `dev`; then point e's rename on top, its `…RefIter` fold taking the same mark
+   (`RefIterator<T>`, `BTreeConstFrame` into `BTreeFrame`, `FixedArray`'s three deleted for `View`'s); the step's whole
+   gate.
+
+*Not taken, and why:* by-value mints as plain `fn`s (finding 6, (L): 184 fixtures, and `values()` gone from a `const`
+map); no by-value container iterators ((L'): containers stop being `Iterable<T>` to generic code, a change to the
+language surface); the loop read-only through a shallow form (finding 3: it reverses decision 7's second part).
 
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
@@ -6008,7 +6053,10 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   needed a fix of its own, and with S3 ruled on the way. Three to four more: step 3 one (commit 6 and the step's gate),
   step 4 one, steps 5 and 6 one, the push one. **Again on 2026-12-25, session 23:** step 3 done, its gate green, and a
   first map of step 4. Three to four more: step 4 one to two (its launders want a prototype first), steps 5 and 6 one,
-  the push one.
+  the push one. **Again the same day, session 24:** step 4 prototyped and ruled as the typed route, which is larger
+  than the casts' deletion was sized. Four to five more: step 4 two to three (E2 to production and the typed route's
+  argument and instruments; its prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, since
+  decision 9's ground is covered by the pointer-level walk, the push one. A guess, as each of these was.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
