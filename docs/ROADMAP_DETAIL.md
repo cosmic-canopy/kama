@@ -9641,7 +9641,7 @@ SDK 10.0.26100. It has no Gaming Services: the runtime services arrive as Store 
 **Ruled 2026-12-24: all five as recommended** (the maintainer: "I'll take your rec"), the 2026 text read as governing
 the GitHub release.
 
-**E4 built 2026-12-24, at `0.9.1331`.** It closes when CI's windows-x64 leg first prints the guard's OK line.
+**E4 built 2026-12-24, at `0.9.1331`, and closed 2026-12-25** by CI #677 on `4ce4c3df`.
 - *Measured before any build.* The release zip (`GDK_2610.0.9661.zip`) matches the sha256 GitHub publishes. It holds
   five MSIs, all signed by Microsoft, and `SetupScripts/ExtractXboxOneDKs.ps1`. The script runs `msiexec /a <msi>
   TARGETDIR=<dir> /qb` for each MSI under the folder it is given. The MSIs' own tables, read without installing anything,
@@ -9662,8 +9662,11 @@ the GitHub release.
 - *CI.* The windows-x64 leg restores the extracted GDK from the cache keyed on the release. On a miss it downloads the
   zip, checks its digest, extracts it with Windows' own `tar` and the GDK's script, and checks that `makepkg.exe` and
   `XGameRuntime.h` are there before the cache is saved. Then it clones the package at `v0.1.0` and sets the guard's three
-  variables. The first run is unmeasured: the extraction's time on a runner, the cache's size, and whether the runner's
-  Visual Studio 2022 builds the package.
+  variables.
+- *Its first run, CI #677.* On the cache miss the download, the digest check and the extraction took 28 s and the save
+  11 s, and the cache entry is 1,035 MB. The runner's Visual Studio 2022 built the package, and the guard printed "OK
+  (… built against the GDK and makepkg packed it, its validator passing; not run: this machine has no Gaming
+  Services)". The leg passed all 4,548 assertions and 135 guards.
 
 <a id="s5-stack-bound"></a>
 
