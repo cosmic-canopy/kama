@@ -4023,34 +4023,6 @@ materialized for the call. **Fix:** a case without payload of any enum is a cons
 `e21`, `e24`–`e27` as an `_ok` fixture. A case with a payload stays a value: as an argument it is materialized for the
 call, and into a contract local it is refused as any temporary is. **Size:** S.
 
-<a id="s2-disjoint-shared-handles"></a>
-
-### `@disjoint` parts through two `Shared` handles of one object are not judged nested (KR-705)
-
-Found by the second review of this batch (2026-12-22, probe `r73`). It predates the batch: `0.9.1314` builds and reads
-the freed row the same way.
-
-```kama fragment
-Shared<H> s1 = new H.make();
-Shared<H> s2 = s1;
-useMix(m: Mix::Both(all: s1.rows.viewMut(), one: s2.rows[0].viewMut()));   // useMix: all[0] = mk(); then o[2]
-```
-
-`0.9.1314` refuses `@disjoint` parts one of which may be inside an element of the other, judged by their places, and
-traps at run time when two parts' ranges overlap (`r74`, the same through two handles, exits 134). Nested parts never
-overlap as ranges: `one` is in a row's own buffer, `all` covers the rows themselves. So the place check is the only
-guard, and it compares `s1.rows` with `s2.rows[0]` by their roots, which differ, though both handles hold one object.
-
-**Fix (recommended):** judge nesting on the path below a handle. Where the two parts' roots are different handles of one
-pointee type and their paths nest, emit a run-time test that the handles hold different objects, trapping as the
-overlap check does; through one handle it stays a compile-time refusal. Refusing at compile time whenever the pointee
-type matches would also refuse two distinct objects, which `@disjoint` exists to allow. `r73` becomes a fixture that
-traps, beside a twin over two objects that builds and runs. **Size:** S.
-
-**Ruled 2026-12-23: the run-time test, as recommended.** Two different handles of one pointee type whose paths nest
-are tested for holding one object where the `@disjoint` value is built.
-
-
 <a id="s2-operator-place-field"></a>
 
 ### An element a program's `operator[]` hands back is read as anywhere in `this` (KR-707)

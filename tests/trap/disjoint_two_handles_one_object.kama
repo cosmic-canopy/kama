@@ -1,0 +1,27 @@
+// `@disjoint` parts one inside the other through two `Shared` handles of one object trap where the case is built
+// (KR-705, ruled 2026-12-23): `all` covers the rows and `one` a row's own buffer, so their bytes never overlap, and
+// the two handles are compared instead. Through 0.9.1336 the pair was judged apart by its roots, `s1` and `s2`, and
+// `all[0] = mk()` freed the buffer `one` then read (ASan heap-use-after-free). Through one handle the pair is refused
+// at compile time; over two objects it builds and runs (`tests/disjoint_two_handles_two_objects.kama`).
+import { std::collections::DynamicArray, std::collections::View };
+@disjoint type enum Mix { Both(View<DynamicArray<int32>> all, View<int32> one); }
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 9); return d; }
+fn int32 useMix(Mix m) {
+    int32 r = 0;
+    match (m) { case Both(all: a, one: o): { a[0] = mk(); r = o[2]; } };
+    return r;
+}
+type resource H {
+    DynamicArray<DynamicArray<int32>> rows;
+    public ctor make() {
+        this.rows = DynamicArray.empty();
+        DynamicArray<int32> r = DynamicArray.empty(); r.add(item: 1); r.add(item: 2); r.add(item: 3);
+        this.rows.add(item: give r);
+    }
+    public static fn int32 run() {
+        Shared<H> s1 = new H.make();
+        Shared<H> s2 = copy s1;
+        return useMix(m: Mix::Both(all: s1.rows.viewMut(), one: s2.rows[0].viewMut()));
+    }
+}
+fn uint8 main() { return cast<uint8>(H::run()); }   // un-trapped: a read of freed memory

@@ -44533,6 +44533,53 @@ bool CEmitter::typeNodeIsView(SharedIdentifier t, std::set<std::string>& seen) c
 // classes are collected and again once the instances asked for are built. An instance built later is marked as it is
 // registered (registerGenericTypeInst). Only `isBorrow` is set: a destructible one (`Result<ConstView, Owned<Error>>`)
 // keeps its kind, so it is still moved and still drops its `Err` exactly once.
+// A `@disjoint` view payload minted through a `Shared` handle (KR-705): `s2.rows[0].viewMut()` views storage in the
+// object `s2` holds, at `rows[…]`. The handle is the first link from the root whose type is a `Shared`; the path below
+// it is its fields and elements (`[]`), a mint or a slice adding nothing, since it views its receiver's storage. False
+// when no handle is passed, or the chain runs code (a call's argument, an index that is not a name or a literal): the
+// handle is named again where the case is built, so it must read the same handle there.
+bool CEmitter::payloadBelowHandle(SharedExpression arg, BelowHandle& out)
+{
+    std::vector<ASTNode*> chain;   // the payload first, its root last
+    for (ASTNode* n = arg.get(); n; ) {
+        chain.push_back(n);
+        if (auto* h = dynamic_cast<HandoffNode*>(n)) n = h->value.get();
+        else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) n = ma->expression.get();
+        else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+            if (ea->expressionlist) for (auto& ix : *ea->expressionlist) if (!handleReadIsPure(ix.get())) return false;
+            n = ea->expression ? ea->expression.get() : static_cast<ASTNode*>(ea->identifier.get());
+        } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+            auto* cm = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+            if (!cm) return false;
+            if (inv->args) for (auto& a : *inv->args) if (a && !handleReadIsPure(a->expression.get())) return false;
+            chain.push_back(cm);   // the callee, so the walk below reads its receiver next
+            n = cm->expression.get();
+        } else break;
+    }
+    for (size_t i = chain.size(); i-- > 0; ) {
+        ASTNode* n = chain[i];
+        if (dynamic_cast<InvocationNode*>(n) || dynamic_cast<HandoffNode*>(n)) continue;
+        auto* ex = dynamic_cast<ExpressionNode*>(n);
+        if (!ex) return false;
+        SharedExpression e(arg, ex);
+        const std::string cls = dynamic_cast<ThisAccessNode*>(n) && _currentClass ? _currentClass->name : exprClass(e);
+        if (!sharedHandleKind(cls)) continue;
+        if (!handleReadIsPure(n)) return false;
+        out.handle = e; out.handleCls = cls; out.pointee = handleElemOf(cls); out.below.clear();
+        for (size_t j = i; j-- > 0; ) {
+            ASTNode* m = chain[j];
+            if (dynamic_cast<InvocationNode*>(m) || dynamic_cast<HandoffNode*>(m)) continue;
+            if (auto* ma = dynamic_cast<MemberAccessNode*>(m)) {
+                // a method's name (the callee a mint walked through) is no step: it views its receiver's storage
+                if (j > 0 && dynamic_cast<InvocationNode*>(chain[j - 1])) continue;
+                if (ma->identifier && ma->identifier->value) out.below.push_back(*ma->identifier->value);
+            } else if (dynamic_cast<ElementAccessNode*>(m)) out.below.push_back("[]");
+        }
+        return !out.pointee.empty();
+    }
+    return false;
+}
+
 // KR-459 decision 3: `@disjoint` says the `View` payloads of each case never overlap, checked pairwise when a case is built.
 // An enum no case of which holds two `View`s has nothing to check and nothing to split, so the attribute claims nothing
 // and is refused, `ConstViewHalves` included: two readers share whatever they cover.
@@ -48958,10 +49005,15 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
         // bottom: d.view())` on an enum that is not `@disjoint` built, and a write through one replaced a payload the
         // other's binding read (SEGV at an address the program chose). Two `View`s of a `@disjoint` enum are checked
         // apart when the case is built instead, and only they: a `ConstView` beside them is no part of the split.
+        // Two `@disjoint` parts one inside the other through two handles of one pointee type (KR-705): the handles are
+        // tested apart where the case is built, since their byte ranges never overlap.
+        struct HandleTest { size_t a, b; BelowHandle ha, hb; std::string an, bn; };
+        std::vector<HandleTest> handleTests;
         auto judgeViewAliases = [&] {
             struct VB {
                 std::vector<std::vector<std::string>> places; bool known, writes, checked; std::string name;
                 std::string cls, elem; bool exact = false; std::vector<std::string> at;   // a checked `View`'s, for nesting
+                SharedExpression arg; size_t fi = 0;
             };
             std::vector<VB> seen;
             const bool disjoint = isDisjointEnum(ci.name);
@@ -48972,6 +49024,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                 if (!isViewCType(pc) && !carriesMutView(pc)) continue;
                 VB vb; vb.writes = carriesMutView(pc); vb.checked = disjoint && isMutViewCType(pc);
                 vb.name = vc->payload[order[w]].name;
+                vb.arg = ai->second->expression; vb.fi = order[w];
                 vb.known = viewStoragePlaces(ai->second->expression, vb.places);
                 if (vb.checked) {
                     vb.cls = pc;
@@ -49012,6 +49065,17 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                                 for (auto& y : o.places) for (auto& cy : canonPlacesDeep(y))
                                     if (placesConflict(cx, cy)) inexact = true;
                             nest = inexact;
+                        }
+                        // Through two handles their places name two roots, and two handles may hold one object: then the
+                        // paths below the handles are what nest (`s1.rows` beside `s2.rows[0]`). Through 0.9.1336 the pair
+                        // was judged apart by its roots, and a write through one part freed what the other viewed.
+                        BelowHandle ha, hb;
+                        if (!nest && payloadBelowHandle(o.arg, ha) && payloadBelowHandle(vb.arg, hb) && ha.pointee == hb.pointee
+                            && unparseExpr(ha.handle) != unparseExpr(hb.handle)) {
+                            std::vector<std::string> a{ "*" }, b{ "*" };
+                            a.insert(a.end(), ha.below.begin(), ha.below.end());
+                            b.insert(b.end(), hb.below.begin(), hb.below.end());
+                            if (placesConflict(a, b) && a.size() != b.size()) handleTests.push_back({ o.fi, vb.fi, ha, hb, o.name, vb.name });
                         }
                     }
                     if (!(vb.writes || o.writes) || (vb.checked && o.checked && !nest)) continue;
@@ -49059,6 +49123,22 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
             }
         };
         if (_diagAttempts == payloadsSaid) judgeViewAliases();
+        // A handle test reads each handle again where the case is built, so nothing else the case evaluates may reseat
+        // one in between: another payload that runs code is refused, to be computed first.
+        if (!handleTests.empty() && _diagAttempts == payloadsSaid) {
+            std::set<size_t> tested;
+            for (auto& t : handleTests) { tested.insert(t.a); tested.insert(t.b); }
+            for (size_t fi = 0; fi < vc->payload.size(); ++fi) {
+                auto ai = byName.find(vc->payload[fi].name);
+                if (tested.count(fi) || ai == byName.end() || !ai->second->expression || !operandMayAct(ai->second->expression)) continue;
+                unsupported(("the `@disjoint` view payloads `" + handleTests[0].an + "` and `" + handleTests[0].bn + "` are "
+                             "reached through `" + unparseExpr(handleTests[0].ha.handle) + "` and `"
+                             + unparseExpr(handleTests[0].hb.handle) + "`, which may hold one object, so the handles are "
+                             "tested apart where the case is built; `" + vc->payload[fi].name + "` runs code that could "
+                             "reseat one before then. Compute it into a local first").c_str(), srcLine);
+                break;
+            }
+        }
         if (_diagAttempts == payloadsSaid) judgeViewPayloads();
         if (!apart.empty() && !_probingTemplate) {
             std::string tmpl = ci.name;
@@ -49083,6 +49163,18 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                         + "\", " + trapLoc(srcLine) + ");";
                     if (_hoistOK) _hoisted.push_back(chk); else unhoisted.push_back(chk);
                 }
+            for (auto& t : handleTests) {
+                if (!filled[t.a] || !filled[t.b]) continue;
+                AccessTarget ta, tb;
+                {
+                    ScopedBool _addr(_placeAddressOnly, true);   // the handle is named again for its address, as an access's is
+                    if (!handleAccessTarget(t.ha.handleCls, emitPlace(t.ha.handle), t.an, ta)
+                        || !handleAccessTarget(t.hb.handleCls, emitPlace(t.hb.handle), t.bn, tb)) continue;
+                }
+                const std::string chk = "kama_handles_distinct(" + ta.obj + ", " + tb.obj + ", \"" + cEscapeStringBody(shown)
+                    + "\", \"" + t.an + "\", \"" + t.bn + "\", " + trapLoc(srcLine) + ");";
+                if (_hoistOK) _hoisted.push_back(chk); else unhoisted.push_back(chk);
+            }
         }
         bool first = true;
         for (size_t fi = 0; fi < vc->payload.size(); ++fi) {

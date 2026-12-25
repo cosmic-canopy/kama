@@ -775,6 +775,14 @@ static inline KAMA_NORETURN void kama_views_overlap_fail(const char* variant, co
     kama_panic_handler();
     for (;;) {}
 }
+// ...and with one view inside the other through two handles of one object (kama_handles_distinct, below).
+static inline KAMA_NORETURN void kama_views_nested_fail(const char* variant, const char* a, const char* b,
+                                                        const char* kama_f, int32_t kama_l) {
+    (void)variant; (void)a; (void)b; (void)kama_f; (void)kama_l;
+    kama_try_recover();
+    kama_panic_handler();
+    for (;;) {}
+}
 // On embedded the fatal handler IS the weak `kama_panic_handler` symbol (firmware provides a strong
 // override at link time), so a runtime setter doesn't apply — this stub lets the prelude `setPanicHandler`
 // surface still compile on --target embedded (a no-op; use the weak-symbol mechanism instead).
@@ -932,6 +940,18 @@ static inline KAMA_NORETURN void kama_views_overlap_fail(const char* variant, co
     kama_fail_puts(buf, &p, cap, "` overlapping");
     kama__fail(buf, sizeof buf, 6, p, kama_f, kama_l);
 }
+// ...and with one view inside the other through two handles that hold one object (KR-705): `all: s1.rows.viewMut()`
+// beside `one: s2.rows[0].viewMut()`, `s2` a second handle to `s1`'s object, would let a write through `all` free what
+// `one` views. Their byte ranges never overlap, so the handles are compared instead.
+static inline KAMA_NORETURN void kama_views_nested_fail(const char* variant, const char* a, const char* b,
+                                                        const char* kama_f, int32_t kama_l) {
+    KAMA__FAIL_BUF;
+    kama_fail_puts(buf, &p, cap, "`");                 kama_fail_puts(buf, &p, cap, variant);
+    kama_fail_puts(buf, &p, cap, "` built with `");    kama_fail_puts(buf, &p, cap, a);
+    kama_fail_puts(buf, &p, cap, "` and `");           kama_fail_puts(buf, &p, cap, b);
+    kama_fail_puts(buf, &p, cap, "` through two handles of one object, one inside the other");
+    kama__fail(buf, sizeof buf, 6, p, kama_f, kama_l);
+}
 // A `cast<T>` whose runtime value does not FIT `T`. Distinct from kama_bounds_fail: nothing is indexed,
 // so the message names the value and the range it missed. Same clean abort, same overridable hook.
 static inline KAMA_NORETURN void kama_narrow_fail_s(long long v, long long lo, unsigned long long hi, const char* kama_f, int32_t kama_l) {
@@ -1047,6 +1067,10 @@ static inline void kama_views_disjoint(const void* a, size_t na, const void* b, 
                                        const char* an, const char* bn, const char* kama_f, int32_t kama_l) {
     const uintptr_t pa = (uintptr_t)a, pb = (uintptr_t)b;
     if (na && nb && pa < pb + nb && pb < pa + na) kama_views_overlap_fail(variant, an, bn, kama_f, kama_l);
+}
+static inline void kama_handles_distinct(const void* a, const void* b, const char* variant, const char* an,
+                                         const char* bn, const char* kama_f, int32_t kama_l) {
+    if (a == b) kama_views_nested_fail(variant, an, bn, kama_f, kama_l);
 }
 
 // A NARROWING CAST TRAPS. `cast<T>(x)` preserves the VALUE, so a runtime value that does not fit `T` is

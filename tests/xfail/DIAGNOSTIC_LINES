@@ -703,6 +703,7 @@ disjoint_claims_nothing	disjoint_claims_nothing.kama:4:0
 disjoint_split_in_local	disjoint_split_in_local.kama:11:64
 disjoint_split_over_local	disjoint_split_over_local.kama:10:82
 disjoint_two_args_one_buffer	disjoint_two_args_one_buffer.kama:8:30
+disjoint_two_handles_payload_acts	disjoint_two_handles_payload_acts.kama:16:28 disjoint_two_handles_payload_acts.kama:17:23
 dot_on_type_const_read	dot_on_type_const_read.kama:9:25
 dot_on_type_field	dot_on_type_field.kama:7:25
 dot_on_type_field_read	dot_on_type_field_read.kama:7:25

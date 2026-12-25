@@ -1,0 +1,22 @@
+// A `@disjoint` case tested apart by its handles reads each handle again where it is built (KR-705), so another payload
+// that runs code, which could reseat one of them in between, is refused: compute it into a local first. Through one
+// handle the nested pair is refused outright.
+import { std::collections::DynamicArray, std::collections::View };
+@disjoint type enum Mix { Both(View<DynamicArray<int32>> all, View<int32> one, int32 k); }
+fn int32 useMix(Mix m) { int32 r = 0; match (m) { case Both(all: a, one: o, k: k): { r = o[0] + k; } }; return r; }
+type resource H {
+    DynamicArray<DynamicArray<int32>> rows;
+    public ctor make() {
+        this.rows = DynamicArray.empty();
+        DynamicArray<int32> r = DynamicArray.empty(); r.add(item: 1); this.rows.add(item: give r);
+    }
+    public static fn int32 run() {
+        Shared<H> s1 = new H.make();
+        Shared<H> s2 = copy s1;
+        int32 r = useMix(m: Mix::Both(all: s1.rows.viewMut(), one: s2.rows[0].viewMut(), k: count()));
+        r += useMix(m: Mix::Both(all: s1.rows.viewMut(), one: s1.rows[0].viewMut(), k: 0));
+        return r;
+    }
+}
+fn int32 count() { return 2; }
+fn uint8 main() { return cast<uint8>(H::run()); }

@@ -9850,6 +9850,9 @@ of one could own the other's buffer, the two are apart only when each is minted 
 compiler names (a container, a field or element of one, a window, a split's part, `this`) and neither place holds the
 other, the two parts of one split holding neither; a function's result, a `match` expression's value, a view local, <!-- test: variant_view_payload_ok -->
 a `match` or `foreach (ref …)` binding or a handle's storage is refused beside it, as is an element of any of them; two <!-- xfail: variant_view_payload_alias, view_through_binding -->
+handles of one pointee type are the exception, since which object each holds is a run-time fact: `all: s1.rows.viewMut()` <!-- test: disjoint_two_handles_two_objects -->
+beside `one: s2.rows[0].viewMut()` builds, and the case traps where it is built when `s1` and `s2` hold one object, <!-- test: trap/disjoint_two_handles_one_object -->
+refusing another payload that runs code, which could reseat a handle first (through one handle it is refused); two <!-- xfail: disjoint_two_handles_payload_acts -->
 `ConstView`s read and share, so `@disjoint` on an enum no case of which holds two `View`s claims nothing and is refused, <!-- xfail: disjoint_claims_nothing, disjoint_args -->
 as are arguments to it. A split held in a local before its `match` names no place, as a view held in a local does, <!-- xfail: disjoint_split_in_local -->
 and nor does a split of a view held in a local, whose later uses would not be told from its parts; <!-- xfail: disjoint_split_over_local -->
