@@ -643,6 +643,7 @@ raises an isolate child's, S5, or elsewhere), whether the chunks no thread has t
 **Filed 2026-12-14, found by KR-502 step 2's adversarial review. Older than KR-502: it reproduces with no region.**
 
 ```kama
+import { std::concurrent::Isolate };
 static int32 g = 0;
 fn void reader(const ref int32 c) { int32 s = 0; for (int32 i = 0; i < 100000; i = i + 1) { s = c; } }
 fn void bump() { g = g + 1; }
@@ -660,6 +661,26 @@ The lend freezes `g` in the body that makes it: `g = g + 1;` written in the `sco
 body is written), which the lend never consults. The fix judges the lend there too: a call in the lending `scope`, after
 the spawn, whose reach writes a `static` a child holds (by `ref`, or `const ref` against a write) is refused at the call,
 naming the path, as D11's walk names a region's.
+
+**Measured 2026-12-25 at `0.9.1331`** (the Windows box, `kama check`; each program is the one above with one change):
+
+| the parent's statement after the spawn | today | right |
+|---|---|---|
+| `bump()` (above); a call two down; a method; a constructor; a call through a `fnptr` local or argument; a later statement's temporary whose destructor writes `g` | accepted | refused |
+| the child lent `ref g` (it writes), the parent reading `g` through a call | accepted | refused |
+| `bumpA()` writing `g.a` while `ref g.a` is lent | accepted | refused |
+| `bumpB()` writing `g.b` beside the lend of `g.a`, and the same write written in the scope | accepted | accepted: a disjoint sibling field |
+| a call before the spawn or after the `scope`; a local declared after the spawn whose destructor writes `g` (dropped after the join); a `return` in the scope that unwinds an outer local writing `g` | accepted | accepted |
+| a child writing its own `g`: a module `static` is per isolate (`_Thread_local`), so only a lend shares the parent's | accepted | accepted |
+| `g = g + 1;` or `t = g;` written in the scope | refused | refused |
+
+**The plan.** kama already has the pieces this check needs:
+
+1. *The window is a span of the C*, as a lock window is (`/*kama:lw±N*/`, `scopeRegion`, `checkLockWindows`). It opens after a `spawn` that lends a place rooted at a module `static`. A bare `spawn` is a direct statement of its `scope`, so the window covers that body's later statements, the same set the `ref`-lend check walks (`emitScope`, the `childBorrows` loop). It is paused around a jump's cleanups past the scope's join, as `emitUnwindToLoop` pauses a lock window, and it closes before the join. `scanCBodies` reads what the span's text calls, as it does for `lw` and `sp`.
+2. *The walk* runs once the graph is built. It follows each window's callees with `forEachRegionCallee` (direct calls, slots, and every function bound to a `fnptr` signature it calls through), as D11's walk does, and stops at another isolate's entry. A call whose target is unseen is refused, as a lock window refuses one.
+3. *Facts that know the field.* `recordStaticWrite` also keeps the place it writes (`elemPlaces`), in a record beside `_staticWrites`, which the job walk and D11 read unchanged. The walk asks `conflictsCanon` of the lent place, as the body rule does. A read keeps its place where it has one, else the whole static. A `ref` lend conflicts with a read or a write; a `const ref` lend conflicts only with a write.
+4. *One sentence per window, at the call.* It uses the body rule's words, adding the path and the write: "… is borrowed by the child `spawn`ed at line N until this `scope` joins it, and `bump()` writes it …".
+5. *Fixtures.* One xfail per refused route above, a positive fixture holding every accepted one (its exit code proving they ran), and a SPEC sentence beside the body rule's.
 
 <a id="s1-scope-panics"></a>
 
