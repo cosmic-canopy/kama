@@ -4146,6 +4146,7 @@ form narrowing to the deep one and never back (*Done in a twenty-second session*
 | the immutable-replacement rule (its decision 3), derived from a handle's `Sendable` clause | step 2 | built in `0.9.1428`, derived from the clause as ruled (*Done in a twelfth session*) |
 | S1, F does not reach a handle's own template: its form's members take R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); probed and built in `0.9.1444`, since R5 requires it; put to the maintainer as built |
 | point h leaves a borrow type out: a generic view's `const fn T` hands a writable caller only a read-only handle (`p68e`, `genview.field.handle`) | step 4 | found 2026-12-25 (*Done in a twenty-third session*); to probe with `p41`'s question before either is put |
+| S4-1 (E2, a marked type's own `const fn` reads its `T` pointer as writable as `T`) and S4-2 (the eleven casts kept as std's acts) | step 4 | put 2026-12-25 (*Step 4, what is put*), each probed on the prototype first |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
@@ -4863,6 +4864,69 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a twenty-fourth session (2026-12-25).**
+- **Replayed onto origin's `9de9525c`, renumbered by one.** Origin moved 3 commits (a module `static` lent to a `scope`
+  child judged over the call graph, its row shipped; KR-722 and KR-723 filed) and issued `0.9.1332`, the held range's
+  first number. The filter-branch renumbered the range to `0.9.1421`..`0.9.1451` in 28 files, each the old one through
+  the sed and nothing else; the rebase stopped on `VERSION` and row hunks alone, and the symmetric check differed only in
+  `VERSION`'s base line. One held line named the shipped row and is reworded; then the grammar pin. On that head the
+  matrix (1,331 cells) and the generator (19,075 chains, 354 minimal) answer as before, the native suite passed 4,534
+  (step 3's 4,530 and origin's four new fixtures), none failing, and step 3's 131 probes are the same.
+- **Step 4, prototyped.** Box-local probes `.scratch/kr532/probes/s4/` (`all.sh <kama>`: 32 programs, the step-4 map's
+  `q01` to `q03b`, `p41`, `p68e`, `p68f` and `r01` to `r11`), and a prototype branch never merged. Measured on `0.9.1451`
+  and on the prototype; what each finding rests on was run, not read.
+  1. *E2: a marked type's own `const fn` reads its `T` pointer as writable as `T` is.* In a `@handleFor(T)` type's
+     template, a path from `this` through a field spelled `UnsafePtr<T>` (`T` the marked parameter) is not read through
+     `const` for R3 in a `const fn`. The receiver's `const` still freezes the handle's own fields, and a write through the
+     pointer is still refused there. What `T` points at is the type argument's to say, as R5 already says it for the
+     read-only form, whose `UnsafePtr<T>` is `X const*`. A read-only caller only ever holds that form (R3), and the form
+     checks the same body, so nothing read-only comes out writable. Today a marked type's `const fn` cannot hand its
+     writable caller its own pointer at all (`r02c`, refused at the body). With E2 it can (`r02c`: 9), and through a
+     `const` view the form's `raw()` is the read-only pointer, refused at the caller's write (`r02b`). The two
+     `cast<UnsafePtr<T>>(this.p)` in `Shared.downgrade()` and `Weak.tryUpgrade()` then go (std's own launders of the
+     handle's pointer; the `Ctrl` casts stay, as the counts are written). 41 lines in the prototype.
+     *Measured against `0.9.1451`:* `kama check` over all 3,955 fixtures the same; the matrix the same, cell for cell;
+     the generator identical chain for chain (19,075, 354 minimal); the twelve packages the same, error for error; of
+     the probes only `r02b` and `r02c` move. Not run on it: the native suite and the sanitizers, which the built rule
+     runs. Not probed: `p68e` (point h leaves a borrow type out), which E2 does not reach, its `Win<T>` being unmarked.
+  2. *A by-value iterator holding `UnsafePtr<T>`, marked, deletes `View`'s cast, and its form then needs two more
+     rules.* `ViewIter` marked `@handleFor(T)` over `UnsafePtr<T>` mints from `View<T>.iterator()` by plain substitution
+     once E2 holds. Its read-only form's `next()` was then refused at every program (column 0, raised in `view.kama`),
+     because an unmarked generic's `const X` argument is plain `X` (`dropConstArgs`, and the instance's name,
+     `mangleTypeArg`): the form's `Optional<T>` asked for a writable handle. Taking `X`'s read-only form there instead
+     (E3b and E3d, both needed; reading a by-value `const X` as the form in `cTypeSpelled` was not) makes every probe
+     answer as on `0.9.1451`, and the corpus too but two fixtures.
+  3. *Those two fixtures are decision 7's second part, and the matrix says so.* `const_form_typeparam_ok` (its
+     `copyFrom(Win<const T>)` loops `foreach (T x in src)`) is refused, `xfail/const_form_typeparam_deep` moves its first
+     error, and the matrix's `typeparam.view.*` cells have their controls refused. The shallow form (`View<const T>` in a
+     generic body, `T` bound to a writable handle: read-only slots of writable handles) hands its by-value loop writable
+     `T`s today, through the cast, as ruled; its index hands read-only ones (`p41`). E3b/E3d makes the loop agree with the
+     index, so it reverses the ruling: out.
+  4. *A shallow form's writable `T`s rest on where the form came from, which no type says (`r11`).* A generic body may
+     build a program's own marked type's shallow form straight from a read-only place, `Mk::<const T>.over(at: addr(of:
+     x))` with `x` a `const ref T`, on `0.9.1451` and on the prototype: only R3 on the copy keeps the handle read-only.
+     So a rule letting a shallow form's own reads yield `T` would leak a writable handle out of a `const ref T`. Std's
+     casts are sound because its iterators' constructors are private and a shallow `View` is born only by narrowing a
+     writable one; that is an argument about provenance, not a type.
+  5. *A resource container's `const fn iterator()` cannot mint a writable-pointer iterator.* `DynamicArrayIter` marked
+     over `UnsafePtr<T>`: at `int32` point h does not apply (nothing has a read-only form), so the one check reads `this`
+     `const` and the mint is refused; at a handle, point h's read-only walk refuses it and compares the field's plain
+     pointee with the form's. Deleting a resource's cast needs romaybe at the pointer: point h for every instance that
+     holds an `UnsafePtr<T>` (decision 9's ground, step 5), with the read-only walk minting the iterator's own form.
+     Not built.
+  6. *Two directions measured for cost only.* (L) By-value mints as plain `fn`s (`iterator()`, `values()`, `entries()`
+     of the eight collections): 184 fixtures refused, almost all "cannot call non-const method `iterator` on a const
+     receiver", std's `Set`, `OrderedMap` and `SortedSet` among them, unless `foreach (T x in c)` over a read-only operand
+     falls back to copying each place of `iterConst()` (not built). (L') No by-value container iterators at all, a
+     container's by-value loop being a copy of each place of its ref iteration: 20 `.iterator()` calls, 38 `Iterable<…>`
+     mentions, 70 `values()`/`entries()` calls and 19 files naming the types, and containers stop being `Iterable<T>` to
+     generic code.
+  7. *Seen, not step 4's:* a generic body cannot loop its `const ref DynamicArray<T>` by value at a handle (`r03`:
+     `foreach (T x in xs)` is refused, rightly, the elements being read-only handles), and `foreach (const T x in xs)` does
+     not parse (`r03d`); `foreach (const ref T x …)` and a `const T` local build (`r03e`, `r03g`).
+  - *Tests:* three matrix cells, `ptrown.addr.leak` (`q01`) and `ptrown.shallow.build` (`r11`), refusals that must stay,
+    and `ptrown.view.raw` (`r02b`), listed `none` until E2: its control is refused on `0.9.1451`.
+
 **Done in a twenty-third session (2026-12-25).**
 - **Replayed onto origin's `4a8ebee3`, then onto `d0b99c25`.** Origin moved 3 commits (KR-463 E4's brief corrected, its
   guard and CI leg, and its row closed), issuing no version and no row id, so the held arc was rebased as it was: the held
@@ -5504,8 +5568,68 @@ waiting programs, its whole gate green.
    commit 4.
 3. Step 4, the iterators: `IteratorConst<T>` and `IteratorMut<T>` into `RefIterator<T>` (point e), each collection's
    `…IterConst` and `…IterMut` into its `…RefIter`, `BTreeConstFrame` into `BTreeFrame`, and the eleven launder casts in
-   std's by-value iterators deleted. **Next.** A first map is in *Done in a twenty-third session*; it wants a
-   prototype before anything is put.
+   std's by-value iterators deleted. **Next.** Prototyped in a twenty-fourth session (*Done in a twenty-fourth
+   session*), and S4-1 and S4-2 are put (*Step 4, what is put*, below): E2 built, and the eleven casts kept as std's
+   own acts, so step 4 is E2, point e's rename and the casts' comments.
+
+**Step 4, what is put (2026-12-25).** From the prototype above (*Done in a twenty-fourth session*); each claim below
+was run there.
+
+*The problem.* Step 4 was to delete the eleven launder casts in std's by-value iterators. A cast hands a loop over a
+writable container the writable `T` that a read through `UnsafePtr<const T>` cannot give: a copy out of a read-only
+pointer is read-only, which is R3 and is right (`q01` must stay refused). The prototype found that the casts carry three
+different things, and only the first is a type's to say:
+- the *writable caller's pointer*, read-only only because a `const fn` read `this` through `const`. E2 says it for a
+  marked type's own body. It removes `Shared`'s and `Weak`'s casts, but no iterator's: each iterator holds the read-only
+  pointer and casts in its own `next()`.
+- the *shallow form's writable `T`s* (decision 7's second part: `View<const T>` in a generic body hands its by-value loop
+  the writable caller's handles, its index read-only ones, `p41`). No type says a shallow form came from narrowing, and
+  a generic body can build one straight from a read-only place (`r11`), so a rule that let its reads yield `T` leaks.
+  Making the loop read-only instead (E3b/E3d) reverses the ruling (`const_form_typeparam_ok`, `typeparam.view.*`).
+- a *resource container's romaybe at the pointer*: a `const fn iterator()` checked once at `int32`, and point h's
+  read-only walk at a handle, both refuse to mint a writable-pointer iterator. Typing it means point h for every instance
+  holding an `UnsafePtr<T>`, which is decision 9's ground (step 5), with the read-only walk minting the iterator's own form.
+
+**S4-1. E2, recommended: build it.** In a `@handleFor(T)` type's own `const fn`, what its `T` pointer reaches is as
+writable as `T` is (finding 1). It is R5's rule for the read-only form, said for the plain instance too, and sound by
+construction: a read-only caller only ever holds the form, and the form checks the same body.
+- *Pros:* a marked type's `const fn` can hand its writable caller its own pointer (`r02c`), where today the body is
+  refused for every caller; std loses two casts; the refusal through `const` moves to the caller's write (`r02b`), which
+  is where the program wrote it.
+- *Cons:* a fourth case in `readThroughConst`, and a `const fn` gated `when [T: nonconst]` has no form to check it. The
+  prototype did not exclude those; the built rule must, so that such a member keeps the deep reading. None exists in std
+  today.
+- *Prior art:* C++'s `std::span<T>::data() const` returns `T*` (span's `const` is shallow, its element type carries
+  `const`); Rust's `&self` methods on `NonNull`-holding types hand out `*mut T`; Javari's type-argument mutability
+  (`readonly List<mutable Date>`).
+
+**S4-2. The eleven casts: recommended, keep them as std's acts and say why each is sound; drop "delete the eleven casts"
+from step 4.**
+- Each by-value iterator's constructor is private, and only its container mints it, with the container's instance `T`.
+  Point b and point h have already made that `T` the caller's view: a read-only caller's list mints the iterator over
+  read-only handles. So the cast is std's statement of a provenance argument the types cannot see. Each comment is
+  rewritten to say so, in place of "steps 3 and 4 delete the cast".
+- *Prior art:* this is how Rust's std writes it. `slice::Iter<'a, T>` holds `NonNull<T>`, a pointer that could write,
+  and its read-only promise lives in `unsafe` std code behind a private constructor, carried by a
+  `PhantomData<&'a T>` marker. C++'s `const_iterator` is a type of its own, which point e's `RefIterator<const T>`
+  already gives kama by one marked type.
+- *Cons:* a program writing its own container of handles casts in its by-value iterator the same way (`q02`), as Rust's
+  does with raw pointers. Most will wrap a `View` or a std container's iterator instead.
+
+The other directions, and why not:
+- *(b) Type the three.* Pointer-level romaybe for resources (finding 5), plus a rule that a shallow form is built only by
+  narrowing (refusing a marked type's constructor at a `const T` argument, `r11`). This deletes all eleven, but it is
+  the hardest code in the arc for nothing a program can do today that it cannot do then. It is the same question as
+  decision 9, and belongs with step 5 if anything.
+- *(L) By-value mints as plain `fn`s,* with a by-value loop over a read-only operand copying `iterConst()`'s places:
+  184 fixtures refused before the fallback is written, and `values()` gone from a `const` map.
+- *(L') No by-value container iterators,* a container's by-value loop being a copy of each place of its ref iteration.
+  It deletes eight types along with their casts, but containers stop being `Iterable<T>` to generic code (20 calls, 38
+  bounds, 70 `values()`/`entries()` calls and 19 files to move): a change to the language surface, not a step of this arc.
+
+**What step 4 is then:** S4-1 (E2, with its cells), point e's rename (`RefIterator<T>`, the `…RefIter` fold marked
+`@handleFor(T)`, `BTreeConstFrame` into `BTreeFrame`, `FixedArray`'s three deleted for `View`'s), and the eleven
+comments.
 
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
