@@ -9561,37 +9561,81 @@ SDK 10.0.26100. It has no Gaming Services: the runtime services arrive as Store 
 - `makepkg genmap` and `pack /pc` on a real `MicrosoftGame.config`;
 - at best, the run, which is unmeasured without the runtime services.
 
-*The licence, which decides more than the runner.* Both nuspecs require acceptance of the "Microsoft Public Game
-Development Kit License Agreement". It grants use "internally only", installing "on Licensee's devices". It forbids
-copies on "public Internet websites", and disclosing "results of any evaluation" without written consent. A hosted
-runner is not the maintainer's device, and a public repository's CI logs are public. Microsoft's own vcpkg port
-`ms-gdk` downloads both packages, on the licensee's machine. The Windows SDK's NuGet packages, by contrast, are offered
-"for CI/CD integration", and Rust's CI fetches the Android NDK from Google's download site into its image.
+*The licence: two texts, and the newer one changes the answer.* Re-read 2026-12-24, after the brief first went up.
+- *The NuGet packages* embed the "Microsoft Public Game Development Kit License Agreement" of May 11, 2021, and their
+  nuspecs set `requireLicenseAcceptance`. It grants use "internally only", installing "on Licensee's devices". It
+  forbids copies on "public Internet websites", and disclosing "results of any evaluation" without written consent. A
+  hosted runner is not the maintainer's device, and a public repository's CI logs are public. The versions published
+  since still carry it: 2610.0.9661 on 2026-11-05 and 2604.6.7932 on 2026-11-16.
+- *`microsoft/GDK` on GitHub* publishes the same 2610 release (`GDK_2610.0.9661.zip`, 1.36 GB, 2026-11-04). That day
+  it replaced its licence with the "Microsoft Game Development Kit License Agreement" of November 3, 2026, which names
+  kama's kind of package: "Extensions and/or Middleware" include "bindings, projections, … engine integrations,
+  language projections" (§1.4). It grants the right to "download, install, access, use, copy, host, execute" the GDK
+  to "develop, create, test, debug" them (§2.1(a)), and to distribute them "through repositories, package managers,
+  distribution systems, build systems" with no further agreement (§2.1(c), §3). The licensee "may publicly disclose
+  the GDK" (§7), and no click-through is needed (§14). It replaces "all prior agreements … solely regarding the GDK"
+  (§15.1), and revised terms apply "prospectively to GDK versions and updates first made available on or after that
+  effective date" (§15.2).
+- So the 2026 text reaches a hosted runner with public logs on its face, and the 2021 text the packages still embed
+  does not. Which governs a package published after 2026-11-03 that embeds the older text is the maintainer's reading.
+  Microsoft could settle it: §15.6 names `GDK@Microsoft.com` for notices.
+
+*What others do.* None of them runs a GDK title in CI: every one builds and stops there.
+- **SDL**, an open-source library outside Microsoft, builds its GDK solution on GitHub-hosted `windows-2022` runners,
+  in public logs. `build-scripts/setup-gdk-desktop.py` downloads the pinned GitHub release zip
+  (`April-2026-Update-3-v2604.3.7874`), extracts it with the GDK's own `SetupScripts/ExtractXboxOneDKs.ps1` rather than
+  an installer, and points MSBuild at it with a `Directory.Build.props`. `actions/cache` keeps the extracted GDK, keyed
+  on the release and the edition. The job builds `VisualC-GDK/SDL.sln` for `Gaming.Desktop.x64` and runs nothing.
+- **Microsoft's DirectX Tool Kit** (DirectXTK12) restores `Microsoft.GDK.Core` and `Microsoft.GDK.Windows` from NuGet
+  in its Azure DevOps pipelines (`build/RestoreGDK.ps1` and `RestoreGDK.proj`; `Microsoft.GDK.PC` before edition
+  251000), and `build/SetupBWOI.cmd` sets `INCLUDE`, `LIB` and `PATH` from them. None of its GitHub Actions workflows
+  uses the GDK.
+- **vcpkg's `ms-gdk` port** downloads both NuGet packages at 2610.0.9661, checked by SHA-512, and prints "BY USING THE
+  SOFTWARE, YOU ACCEPT THESE TERMS" with the package's licence URL. vcpkg's CI baseline marks only `ms-gdkx`, the
+  console port, as failing, since the Xbox extensions are "not installed on the CI pipeline machines". So the PC port
+  is built there.
+- **Microsoft's guidance** calls building without installing "critical for CI and locked-down build environments"
+  (docs.xbox.com). It lists NuGet as one of three ways to get an extracted GDK, and Xbox-GDK-Samples' `BWOIExample`
+  builds in a Windows Server Core container. Testing a packaged PC title needs Windows 10 1903 or later "with Gaming
+  Services Runtime", and Windows Server appears only as a build server.
+- **Language toolchains** fetch a platform's SDK into CI the same way. Rust's CI fetches the Android NDK from Google's
+  download site into its image, and the Windows SDK's NuGet packages are offered "for CI/CD integration".
 
 *The decisions:*
 1. **Where the proof runs.**
-   - (a) A GitHub-hosted leg, the packages fetched each run: it proves the build and the pack, with the run unmeasured.
-     It waits on the maintainer's reading of the licence, which as written does not reach a hosted runner or public
-     logs.
+   - (a) A GitHub-hosted leg, the GDK fetched on a cache miss and cached by version, as SDL does. It proves the build
+     against Microsoft's headers and import library, and the `makepkg` pack. It cannot prove the run: a hosted runner
+     is Windows Server, with no Gaming Services, and no project above runs a title.
    - (b) The Windows box as a self-hosted runner: everything, the run included. But a self-hosted runner on a public
      repository runs whatever a workflow on it is handed, which GitHub advises against, and this box's memory is the
      limit on every gate already.
    - (c) A guard that runs where the GDK is installed and skips elsewhere, check-win32-games' shape (`# check-legs:
-     native`): `tools/check-gdk-windows.sh`, run by every `./dev check` on this box. That is the licensee's own device,
-     in the licence's own words.
-   **Recommended: (c)**, with (a) as a later row only if the maintainer's reading allows it. The proof then lands on
-   every session of the box that owns Windows, as the macOS legs are the Mac's.
-2. **Where the guard finds the package.** It lives in its own repository. The recommendation is a checkout named by
+     native`): `tools/check-gdk-windows.sh`, run by every `./dev check` on this box. It proves the run too, but only
+     when this box runs its gate.
+   **Recommended: (a) and (c) as one guard.** `tools/check-gdk-windows.sh` builds and packs wherever it finds a GDK.
+   It runs the title only where Gaming Services is installed (`Get-AppxPackage Microsoft.GamingServices`), and says
+   why when it skips. The windows-x64 leg, where the guards' MSVC cases already run, fetches the GDK and checks out the
+   package before its guards, as SDL's job does. Every push then proves the build and the pack, and this box proves the
+   run. This replaces the first recommendation, (c) alone, which rested on the 2021 text only.
+2. **Where the hosted leg gets the GDK.** This decision is new, from the licence finding.
+   - (a) The GitHub release zip: under the 2026 text, and SDL's source. It is 1.36 GB per cache miss, pinned by its tag
+     and the sha256 GitHub publishes for it.
+   - (b) The NuGet packages: Microsoft's own projects' source, 305 MB, under the 2021 text they still embed.
+   **Recommended: (a)**, since its licence is the one that names a language projection and allows public disclosure.
+   What `ExtractXboxOneDKs.ps1` lays out for 2610 is unmeasured, since SDL pins 2604.3. The package's target reads the
+   GDK through `GameDKCoreLatest`, so the leg sets that to wherever it extracted the GDK.
+3. **Where the guard finds the package.** It lives in its own repository. The recommendation is a checkout named by
    `KAMA_GDK_WINDOWS`, else `../kama-gdk-windows`, with the guard saying "skipped" and why when neither holds one. It
-   adopts the package by a path dependency, so no network and no registry are involved; the registry publish stays the
-   Mac's. Cloning a pinned tag would put the network in a guard, which no guard has.
-3. **What it holds.** On the package's `examples/hello`:
+   adopts the package by a path dependency, so no registry is involved; the registry publish stays the Mac's. The
+   hosted leg checks out `cosmic-canopy/kama-gdk-windows` at a pinned tag beside kama, so the guard itself still makes
+   no network call, which no guard does.
+4. **What it holds.** On the package's `examples/hello`:
    - `kama check` passes;
    - `kama build` writes the `.msixvc`, the symbol bundle and a passing validator log;
-   - `kama run` exits 0 with the title's line.
+   - `kama run` exits 0 with the title's line, where Gaming Services is installed.
    A kama change that breaks the target, the hook or the packager contract for the real package goes red here, where
    today only a hand run would see it.
-4. **E4 then closes.** The row keeps the registry publish (the Mac's) and the console leg (the maintainer's Series X,
+5. **E4 then closes.** The row keeps the registry publish (the Mac's) and the console leg (the maintainer's Series X,
    once in ID@Xbox).
 
 <a id="s5-stack-bound"></a>
