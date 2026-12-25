@@ -4912,7 +4912,28 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   265,197 refused, 776 minimal findings, each explained by `holes.txt`, none needing a deeper run; `kama check` CPU over
   every fixture 978, 987 and 991 s against the rename's head's 1,002, 992 and 978 s, the two taken in turn (another
   project's suite loading the box), so the probe's two copied maps cost nothing measured; the twelve packages respelled,
-  the same (above). The whole gate runs under `systemd-run` (`kama-gate-s23`).
+  the same (above). **The whole gate on that head, green:** native 4,530, the sanitizers 4,531, wasm 4,382 and 139
+  guards, none failing, in 2 h 19 min (`check-compiler-asan` 86 min of it). `check-treesitter` parsed 5,034 files, and
+  the guards that skip on this box skipped (the platform ones, `check-syntax`, and origin's new `check-gdk-windows`). Its
+  worktree and the safety refs before this session's replays are removed. Step 3 is done.
+- **Step 4, a first map** (probes on `0.9.1451`, box-local `q01` to `q03b` beside step 3's):
+  - *What it renames,* counted whole words: `IteratorConst` 8 in `lib/`, 3 in the prelude, 5 in `src/`, 2 in tests,
+    6 in docs; `IteratorMut` 11, 4, 8, 9, 13; `IterableConst` and `IterableMut` stay (point e: the `const fn` half of a
+    method pair); `BTreeConstFrame` 11 in `lib/` and 3 in docs; sixteen `…IterConst`/`…IterMut` types over eight
+    collections (`Map`'s values the most named, 19).
+  - *The eleven launders* are one shape: a by-value iterator holds `UnsafePtr<const T>` and copies an element out as
+    `T`, which R3 types as the element's read-only form, so each casts to `UnsafePtr<T>` first (`View`, `DynamicArray`,
+    `FixedArray`, `InlineDynamicArray`, `Deque`, `Map`'s three, `SlotMap`'s values, `SortedMap`'s two). Without the
+    cast the copy is refused at a handle (`q02`), and a `const ref` list's `foreach` yields read-only handles through
+    the list's form while a writable list's yields writable ones (`q03`, `q03b`: 2).
+  - *Why `p41`'s question is not "yes" as asked.* Letting a copy out of `UnsafePtr<const T>` yield `T` as bound
+    would delete the casts, and would also hand back a writable handle from `fn T leak<T>(const ref T x) {
+    UnsafePtr<const T> p = addr(of: x); return copy p[0]; }`, which is refused today (`q01`) and must stay so. The
+    rule has to tell a read-only pointer a writable source made (the iterator a plain list mints) from one made out
+    of a `const` place. Two directions to prototype, neither yet run: the by-value iterators hold `UnsafePtr<T>` and
+    are marked, so a `const` list's iterator is its form's by typing; or point h reaches a handle's own template, so a
+    plain instance's `const fn` mints its writable caller a writable iterator. `p68e`'s exclusion of a borrow type
+    from point h is the second direction's ground.
 
 **Done in a twenty-second session (2026-12-24).**
 - **The whole gate on step 3's commit 3, green** (left running by session 21): native 4,501, the sanitizers 4,502, wasm
@@ -5442,9 +5463,8 @@ fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`), repla
 origin's `ec23abcf` the same day, renumbered by two (one hunk by hand), then onto `75af111f`, renumbered by six (one
 hunk by hand), with the fix that replay needed (`0.9.1449`), and step 3's commit 5, the rename (`0.9.1450`), replayed onto
 origin's `5f4d51e9` on 2026-12-25 (no hunk by hand), and commit 6, `View`'s one `operator[]` (`0.9.1451`). The last full gate ran on the head replayed onto
-`ec23abcf`, step 3's commit 4 in it, on 2026-12-24: native 4,511, the sanitizers 4,512, wasm 4,363 and 138 guards,
-none failing (2 h 10 min; `check-treesitter` parsed 5,015 files). The fix, the rename and commit 6 have had none: the
-step's gate is next.
+`5f4d51e9`, step 3 whole, on 2026-12-25: native 4,530, the sanitizers 4,531, wasm 4,382 and 139 guards, none failing
+(2 h 19 min; `check-treesitter` parsed 5,034 files).
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5478,9 +5498,13 @@ waiting programs, its whole gate green.
    **Prepared** (*Step 3, prepared*, below), and its commits 1 to 4 are built (`0.9.1443`, `0.9.1444`, `0.9.1447`,
    `0.9.1448`): the two defects of the held arc its map found, with S1, decision 7's second part, and `View` marked.
    Commit 5, the rename, is built (`0.9.1450`, *Done in a twenty-second session*), with S3 ruled on the way, and so is
-   commit 6 (`0.9.1451`, *Done in a twenty-third session*). Next: the step's gate.
+   commit 6 (`0.9.1451`, *Done in a twenty-third session*), and its whole gate ran green: step 3 is done.
    Origin's evening batch reached the fold's ground (*What origin's batch changed for the fold*, below): read it before
    commit 4.
+3. Step 4, the iterators: `IteratorConst<T>` and `IteratorMut<T>` into `RefIterator<T>` (point e), each collection's
+   `…IterConst` and `…IterMut` into its `…RefIter`, `BTreeConstFrame` into `BTreeFrame`, and the eleven launder casts in
+   std's by-value iterators deleted. **Next.** A first map is in *Done in a twenty-third session*; it wants a
+   prototype before anything is put.
 
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
@@ -5857,7 +5881,9 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   to five more: step 3 one (the rename with S2, the deletions and the step's gate), step 4 one, steps 5 and 6 one to
   two, the push one. **Again, at its end:** the rename built as well, after a second replay, renumbered by six, that
   needed a fix of its own, and with S3 ruled on the way. Three to four more: step 3 one (commit 6 and the step's gate),
-  step 4 one, steps 5 and 6 one, the push one.
+  step 4 one, steps 5 and 6 one, the push one. **Again on 2026-12-25, session 23:** step 3 done, its gate green, and a
+  first map of step 4. Three to four more: step 4 one to two (its launders want a prototype first), steps 5 and 6 one,
+  the push one.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
