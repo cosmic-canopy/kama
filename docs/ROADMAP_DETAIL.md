@@ -4561,7 +4561,7 @@ shares what its handles hold, and its handle is writable. That is KR-545's shape
 writable handles), which closes by typing with KR-532's step 2: a handle read through a `const` place is a
 `Shared<const Pane>`.
 
-**Fix:** with KR-532 step 2, as KR-545; today's copy rule is not patched first. **Size:** S?.
+**Fix:** not by typing alone. Measured 2026-12-25 on the Linux box's own build of KR-532's arc: with a handle read through the `const` source typed read-only, `Shared<Pane> p = copy source.h;` is refused, and so is `this.h = copy source.h;`, the store every copy constructor makes (std's `Shared` and `Weak` first), so that arc carries the exception above as it is and this program still answers 99 there. It closes with KR-532's arc by checking the constructor as each caller sees it, the source and `this` read-only together; a brief first. Today's copy rule is not patched first. **Size:** M?.
 
 <a id="s2-increment-value"></a>
 
