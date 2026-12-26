@@ -1,0 +1,70 @@
+// KR-532's point h, what the read-only caller's walk of a generic `const fn` types the body's own names as. That walk reads
+// each `T` as its read-only form, and what a parameter takes in is plain: so a plain value narrows to a local, a result, a
+// payload or an inferred call spelled `T`, an `out T` hands out the form as the result does, and a `friend` grant names the
+// member whichever walk it is. Through 0.9.1458 each of these was refused at a `T` that holds a handle, and a `Channel` of a
+// program's own marked handle did not build. Returns 57.
+import { std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver };
+
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+fn void drop1<T>(T v) { }
+fn T same<T>(T v) { return v; }
+type resource Key { int32 k; friend Bag::peek[k]; public ctor make(int32 k) { this.k = k; } }
+type resource Bag<T: Copyable<T>> {
+    T item;
+    public ctor make(T item) { this.item = give item; }
+    public const fn void first(out T o) { o = copy this.item; }
+    public const fn void pass(out T o) { this.first(o: out o); }
+    public const fn Optional<T> some(T x) { return Optional::Some(value: give x); }
+    public const fn T keep(T x, T w) { drop1(v: give w); T y = give x; return y; }
+    public const fn T through(T x) { return same(v: give x); }
+    public const fn int32 peek(const ref Key k) { return k.k; }
+}
+fn Shared<Pane> pane(int32 order) { Shared<Pane> p = new Pane.make(order: order); return p; }
+fn int32 read(const ref Bag<Shared<Pane>> b) {
+    slot Shared<const Pane> a;
+    b.first(o: out a);
+    slot Shared<const Pane> c;
+    b.pass(o: out c);
+    const int32 s = match (b.some(x: pane(order: 3))) { case Some(value: v): v.rank(); case None: 0; };
+    return a.rank() + c.rank() + s + b.keep(x: pane(order: 5), w: pane(order: 6)).rank() + b.through(x: pane(order: 7)).rank();
+}
+fn int32 write(ref Bag<Shared<Pane>> b) {
+    slot Shared<Pane> a;
+    b.first(o: out a);
+    a.raise();
+    Shared<Pane> k = b.keep(x: pane(order: 8), w: pane(order: 0));
+    k.raise();
+    return a.rank() + k.rank();
+}
+
+// a program's own marked handle, sent and received
+static int32 cell = 0;
+@handleFor(T) type value Hv<T> implements Sendable {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
+    public unsafe const fn T get() when [T: Copyable<T>] { return copy this.d[0]; }
+}
+type enum Msg<T> implements Sendable when [T: Sendable] { Data(T v), Stop }
+unsafe fn Hv<int32> cellHandle() { cell = 9; return Hv::<int32>.over(at: addr(of: cell)); }
+fn int32 channel() {
+    Channel<Msg<Hv<int32>>> c = Channel.bounded(capacity: 1);
+    Sender<Msg<Hv<int32>>> tx = c.sender();
+    Receiver<Msg<Hv<int32>>> rx = c.receiver();
+    match (tx.trySend(item: Msg::Data(v: cellHandle()))) { case Ok(value: u): { } case Err(error: e): { return 100; } };
+    match (rx.tryRecv()) {
+        case Ok(value: m): { match (m) { case Data(v: h): { return h.get(); } case Stop: { return 101; } }; }
+        case Err(error: e): { return 102; }
+    };
+}
+fn uint8 main() {
+    Bag<Shared<Pane>> b = Bag::<Shared<Pane>>.make(item: pane(order: 2));
+    const int32 r = read(b: b);              // 2 + 2 + 3 + 5 + 7
+    const int32 w = write(b: ref b);         // 3 + 9
+    Key k = Key.make(k: 17);
+    return cast<uint8>(r + w + b.peek(k: k) + channel());
+}

@@ -28,6 +28,8 @@ adapter_dup	adapter_dup.kama:5:0 adapter_dup.kama:5:43
 adapter_elem_direct_call	adapter_elem_direct_call.kama:6:15
 adapter_extends	adapter_extends.kama:4:0
 adapter_field	adapter_field.kama:4:4
+adapter_form_result	adapter_form_result.kama:7:42
+adapter_form_two	adapter_form_two.kama:7:0
 adapter_friend	adapter_friend.kama:4:41
 adapter_helper	adapter_helper.kama:3:41
 adapter_incomplete	adapter_incomplete.kama:3:0

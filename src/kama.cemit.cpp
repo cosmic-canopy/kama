@@ -3403,9 +3403,11 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
         // ...and so, through what it holds by value (point b): a `const ref DynamicArray<Shared<Pane>>` reads its handles
         // read-only, so it takes the list read through a `const` place, and a list of read-only handles.
         if (_constSink && src != dstCType && allConst(src) == allConst(dstCType)) return;
-        // ...and a `const fn` checked as its read-only caller sees it (point h) returns its result's read-only form, which
-        // a body written in the plain one hands back as is: the C is one struct, and the writable caller's view judges it.
-        if (_readView && std::string(what) == "a return value" && src != dstCType && allConst(src) == allConst(dstCType)) return;
+        // ...and in the read-only caller's walk of a `const fn` (point h) one `T` is two types: what goes in is plain, and every
+        // other place the body writes `T` is its read-only form. So a value given from one to the other narrows, whatever its
+        // type, and never back: the C is one struct, and the writable caller's walk judges the plain one. Through 0.9.1458
+        // only a `return` was let through, so `T y = give x;` was refused for a `T x` that holds a handle.
+        if (_readView && src != dstCType && allConst(src) == dstCType) return;
         if (rejectConstWiden(dstCType, src, what, line)) return;  // ...and never back
     }
     // A HEAP OWNER given the very value it would own (`Shared<Pt> p = Pt.make(x: 1)`, `Owned<Geo> g =
@@ -10265,6 +10267,16 @@ std::set<std::string> CEmitter::disarmedBodies()
                       + ", and the panic may have come between them";
     }
     return on;
+}
+
+// The member a body is written for, whichever walk or twin of it is being emitted: a `friend` grant names the member. The
+// writable caller's walk of a `const fn` (point h) matched none through 0.9.1458, so `friend Receiver::wakeOnSend[state]`
+// was refused for a `Receiver` of a type that holds a handle.
+static std::string ownBodyName(std::string n)
+{
+    for (const std::string t : { "__kama_mutview", "__kama_checked", "__kama_local" })
+        if (n.size() > t.size() && n.compare(n.size() - t.size(), t.size(), t) == 0) n.resize(n.size() - t.size());
+    return n;
 }
 
 // The body whose emission noted what the C body `n` does: a frame-local twin is written under its method's name, so its
@@ -23750,6 +23762,11 @@ void CEmitter::walkAdapterShare(const ImplEmit& e)
                 scanStmtForCollections(body);
                 scanStmtForGenerics(body, lt);
             });
+    if (e.members && !e.targetNode) {
+        std::set<const ASTNode*> own;
+        for (auto& m : *e.members) own.insert(m.get());
+        scanReadViews(*e.target, &own);
+    }
     _scanLocalTys = savedLocals;
     _constLocalVals = savedConsts;
     _comptimeLocalVals = savedCtLocals;
@@ -27186,6 +27203,7 @@ std::string CEmitter::substSig()
 {
     std::string s;
     for (auto& kv : _typeSubst) { s += kv.first; s += '='; s += mangleElem(kv.second); s += ';'; }
+    if (_readView) s += "@read;";   // the read-only caller's walk binds what the form's own body does, and types `x` otherwise
     return s;
 }
 
@@ -27260,6 +27278,32 @@ void CEmitter::scanTypeInst(const std::string& mangled)
         std::map<std::string, SharedIdentifier> lt; seedParamTypes(params, lt);
         scanStmtForGenerics(body, lt);
     });
+    scanReadViews(_classes.at(mangled));
+}
+
+// The generic calls each `const fn` of `ci` makes in its read-only caller's walk (point h), which binds each `T` to its
+// read-only form and types what goes in plain. No other scan is that walk: the form's own body binds the same and types `x`
+// a form. Through 0.9.1458 that one stood for it, and `drop1(v: give x)` was refused for a `T x` that holds a handle.
+// `of`: only these members, an adapter's.
+void CEmitter::scanReadViews(const ClassInfo& ci, const std::set<const ASTNode*>* of)
+{
+    if (!pointHApplies(ci, true, false)) return;
+    std::vector<ASTNode*> bodies;   // listed first, as forEachBody does
+    for (auto& kv : ci.methods) {
+        ASTNode* m = kv.second.node ? static_cast<ASTNode*>(kv.second.node) : kv.second.opDecl;
+        if (m && kv.second.isConst && !kv.second.isStatic && (!of || of->count(m))) bodies.push_back(m);
+    }
+    for (ASTNode* m : bodies)
+        visitBody(m, [&](SharedParameterList params, SharedIdentifier, SharedStatement body) {
+            if (!body) return;
+            std::map<std::string, SharedIdentifier> lt;
+            if (params) for (auto& p : *params)
+                if (p && p->type && p->identifier && p->identifier->value)
+                    lt[*p->identifier->value] = paramIsOut(p.get()) ? p->type : deepSubstType(p->type);
+            ScopedSubst _vs(_typeSubst, _typeSubst);
+            ScopedBool _rv(_readView, bindReadView());
+            scanStmtForGenerics(body, lt);
+        });
 }
 
 void CEmitter::registerInstGenerics()
@@ -36950,24 +36994,32 @@ void CEmitter::overlayBound(ClassInfo* holder, const SharedIdentifier& bound)
     const std::string base = resolveWhenBound(bound);
     if (base == "default" || base == "value" || base == "nonconst") return;   // structural: no contract names a member
     const std::string exact = exactBoundName(base, bound, {});
-    std::vector<std::string> named;
-    for (const std::string& c : holder->interfaces) {
-        bool match = c == exact || c == base;
-        if (!match && exact == base) {
-            GenericTypeInst fc;
-            match = contractInstOf(c, fc) && fc.templateKey == base;
+    // ...and over the argument's read-only form (KR-532): a `const ref T x` reads as one, and the bound names its member
+    // there too, under the form's own conformance (`Source<const X>` for `Source<X>`).
+    ClassInfo* form = nullptr;
+    const std::string formName = allConst(holder->name);
+    if (formName != holder->name) { auto fi = _classes.find(formName); if (fi != _classes.end()) form = &fi->second; }
+    std::vector<std::string> named;   // the form's list starts from its plain type's: it may hold a member of a contract
+    for (ClassInfo* h : { holder, form }) {   // it does not wholly implement (applyTemplateAdapter)
+        if (!h) continue;
+        for (const std::string& c : h->interfaces) {
+            bool match = c == exact || c == base || (h == form && eraseConstMark(c) == exact);
+            if (!match && exact == base) {
+                GenericTypeInst fc;
+                match = contractInstOf(c, fc) && fc.templateKey == base;
+            }
+            if (match) named.push_back(c);
         }
-        if (match) named.push_back(c);
-    }
-    std::map<std::string, std::string>& ov = _boundOverlay[holder];
-    for (const std::string& c : named) {
-        const std::string prefix = c + "::";
-        for (auto& kv : holder->methods) {
-            if (kv.first.compare(0, prefix.size(), prefix) != 0) continue;
-            const std::string member = kv.first.substr(prefix.size());
-            auto at = ov.find(member);
-            if (at == ov.end()) ov[member] = kv.first;
-            else if (!at->second.empty() && holder->methods[at->second].cName != kv.second.cName) at->second.clear();
+        std::map<std::string, std::string>& ov = _boundOverlay[h];
+        for (const std::string& c : named) {
+            const std::string prefix = c + "::";
+            for (auto& kv : h->methods) {
+                if (kv.first.compare(0, prefix.size(), prefix) != 0) continue;
+                const std::string member = kv.first.substr(prefix.size());
+                auto at = ov.find(member);
+                if (at == ov.end()) ov[member] = kv.first;
+                else if (!at->second.empty() && h->methods[at->second].cName != kv.second.cName) at->second.clear();
+            }
         }
     }
 }
@@ -37698,7 +37750,14 @@ void CEmitter::injectAdapterMethods(ClassInfo& tci, AdapterNode* n, SharedIdenti
 // they resolve under the adapter's module with the instance's arguments bound to the template's parameters.
 void CEmitter::applyTemplateAdapter(const TemplateAdapter& ta, const std::string& inst, bool instanceWalked)
 {
-    if (!ta.exactInstance.empty() && ta.exactInstance != inst) return;
+    // An adapter over one instance reaches that instance's read-only form (KR-532): what a `const` place reads it as. Its
+    // members name the instance's own types, so nothing is checked for the form: a `const fn` was, as its read-only caller
+    // sees it (point h), and a member that writes is not the form's.
+    const bool ofPlain = !ta.exactInstance.empty() && ta.exactInstance != inst;
+    if (ofPlain) {
+        auto plain = _constInstOf.find(inst);
+        if (plain == _constInstOf.end() || plain->second != ta.exactInstance) return;
+    }
     auto gi = _genericTypeInsts.find(inst);
     auto ci = _classes.find(inst);
     if (gi == _genericTypeInsts.end() || ci == _classes.end()) return;
@@ -37731,10 +37790,32 @@ void CEmitter::applyTemplateAdapter(const TemplateAdapter& ta, const std::string
         resolveInterfaceNames(names, ta.node->baseTypes->interfaces);
         scanTypeForGenericContracts(cnode);   // mint `Weighable<Optional<int32>>`, as linkBases does for a declared implements
         const std::string shown = demangleForDisplay(inst);
+        if (ofPlain) {
+            auto reads = std::make_shared<ClassMemberDeclarationList>();
+            const SharedClassMemberDeclarationList every = intrinsicMembersFor(ta.node, ta.target);
+            for (auto& m : *every) {
+                auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m.get());
+                auto* od = dynamic_cast<ClassOperatorDeclarationNode*>(m.get());
+                if (md ? md->isConst || md->isCtor || modHas(md->modifiers, "static")
+                       : od && od->operatorDeclarator && od->operatorDeclarator->constRefReturn) reads->push_back(m);
+            }
+            // It implements the contract only if it holds every member: one that writes is reached through a contract value.
+            std::vector<std::string>& ifs = ci->second.interfaces;
+            const std::vector<std::string> before = ifs;
+            if (std::find(ifs.begin(), ifs.end(), names[0]) != ifs.end())
+                unsupported(("`" + shown + "` already implements `" + demangleForDisplay(names[0]) + "`, and an adapter over `"
+                             + demangleForDisplay(ta.exactInstance) + "` is its too: the one is the other's read-only form").c_str(), ta.node);
+            else injectImplMethods(ci->second, reads, names[0], ci->second.name, /*isPrimitive=*/false, /*adapted=*/true);
+            if (!contractAllConst(names[0])) ifs = before;
+            _typeSubst = savedSubst;
+            _nsCtx = savedCtx;
+            return;
+        }
         injectAdapterMethods(ci->second, ta.node, ta.target, names[0], shown);
         ImplEmit e{&ci->second, intrinsicMembersFor(ta.node, ta.target), _typeSubst};
         e.subst.erase("This");
         e.contractNode = cnode;
+        e.checkOnly = ta.exactInstance.empty() && hasConstMark(inst);
         _adapterInstEmits[ta.unitPath].push_back(e);
         if (instanceWalked) walkAdapterShare(e);   // else the instance's own walks, still to come, read these members
     }
@@ -48699,6 +48780,18 @@ bool CEmitter::pointHApplies(const ClassInfo& owner, bool isConstMethod, bool is
     for (auto& kv : _typeSubst) if (kv.second && constFormType(kv.second) != kv.second) return true;
     return false;
 }
+// ...and binds that view: each parameter to its read-only form. Whether one had a form.
+bool CEmitter::bindReadView()
+{
+    bool any = false;
+    for (auto& kv : _typeSubst) {
+        SharedIdentifier f = kv.second ? constFormType(kv.second) : kv.second;
+        if (f == kv.second) continue;
+        (void)cType(f);
+        kv.second = f; any = true;
+    }
+    return any;
+}
 // Does the type `t` name one of the parameters `ps` (`T`, `Optional<T>`, `DynamicArray<T>`)?
 static bool namesTypeParamIn(const SharedIdentifier& t, const std::vector<std::string>& ps)
 {
@@ -49013,6 +49106,9 @@ void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int li
     constSources(v, viaThis, viaOther);
     if (!viaThis && !viaOther) return;
     if (d.accepted) return;
+    // A `const fn` that returns the read-only form its result type names hides nothing: its caller judges that form at its
+    // own hand-off, as it would one it copied itself.
+    if (form && d.constFnReturn && !viaOther && vcls == _currentReturnCType) return;
     std::set<std::string> seen;
     const std::string reason = form
         ? "a copy of " + aOrAn(demangleForDisplay(vcls)) + " out of a `const` place is held only `const`: only a handle's "
@@ -51202,7 +51298,7 @@ bool CEmitter::accessAllowed(ClassInfo* owner, Visibility vis, const std::string
             }
             if (g.accessorIsClass)          { if (cur && cur->name == acc) return true; }
             else if (g.accessorIsFnTemplate) { if (fnTemplateCorresponds(g.accessor, ownerArgs)) return noteCellFriend(); }
-            else                            { if (!_currentFunc.empty() && _currentFunc == acc) return noteCellFriend(); }
+            else                            { if (!_currentFunc.empty() && ownBodyName(_currentFunc) == acc) return noteCellFriend(); }
         }
     }
     return false;
@@ -61500,24 +61596,37 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
         }
     } _view{ *this, _typeSubst, _currentReturnCType, _placeElemCType, false, _readView };
     if (!_emittingMutView && pointHApplies(owner, isConstMethod, isStatic)) {
-        for (auto& kv : _typeSubst) {
-            if (!kv.second) continue;
-            SharedIdentifier f = constFormType(kv.second);
-            if (f == kv.second) continue;
-            (void)cType(f);
-            kv.second = f; _view.on = true;
-        }
+        _view.on = bindReadView();
         if (_view.on) {
             // An operator is emitted with no member name, and is found under its key (`kama_op_index__const`): a `const ref
             // T operator[]` reads `this` as `const`, and its result is its declared `T` under this binding, as a method's is.
             const std::string key = memberName ? std::string(memberName)
                                   : opAt != std::string::npos ? cName.substr(opAt) : std::string();
             auto mit = !key.empty() ? owner.methods.find(key) : owner.methods.end();
-            const SharedIdentifier& rt = mit != owner.methods.end() ? mit->second.returnType : SharedIdentifier();
-            const std::string viewRet = rt ? cType(rt) : allConst(_currentReturnCType);
+            SharedIdentifier rt = mit != owner.methods.end() ? mit->second.returnType : SharedIdentifier();
+            // An adapter's member is under its contract's key, beside an own one of its name, and its MethodInfo's result is
+            // already the plain instance's: the declaration says what it is here.
+            for (auto& kv : owner.methods)
+                if (kv.second.fromAdapter && kv.second.cName == ownBodyName(cName))
+                    rt = kv.second.node ? kv.second.node->returnType
+                       : kv.second.opDecl && kv.second.opDecl->operatorDeclarator ? kv.second.opDecl->operatorDeclarator->returnType : rt;
+            // Unfound, it is held to the plain type, which nothing read through `this` meets: the strict answer.
+            const std::string viewRet = rt ? cType(rt) : _currentReturnCType;
             if (_returnIsPlace) _placeElemCType = viewRet;
             else if (!viewRet.empty() && std::string(retType) != "void") _currentReturnCType = viewRet;
             _readView = true;
+            // An `out` parameter hands a value out, so it is typed as the result is. Through 0.9.1458 it kept the plain type
+            // of what goes in, and `const fn void first(out T o) { o = copy this.item; }` was refused at a handle `T`.
+            // What goes in keeps the plain type, and says so to an inference too, which reads the parameter's type node: through
+            // 0.9.1458 `drop1(v: give x)` took `x`, plain, for the read-only form its `T` names in this view.
+            if (params) for (auto& p : *params) {
+                if (!p || !p->type || !p->identifier || !p->identifier->value) continue;
+                const std::string& pn = *p->identifier->value;
+                const std::string pty = cType(p->type);
+                if (!paramIsOut(p.get())) { if (isClass(pty) && pty != _localCTypes[pn]) _localTypeNodes[pn] = synthId(_localCTypes[pn]); continue; }
+                _localCTypes[pn] = pty;
+                if (isClass(pty)) _localTypes[pn] = pty;
+            }
         }
     }
 
@@ -68366,6 +68475,25 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
 
     // KR-395: a `shared fn` receives the `Shared` that holds its object, so the call must be on one. Judged before any
     // form of the call is emitted, the virtual slot included.
+    // Point h: in the read-only caller's walk, what the type's own `const fn` hands out through `out` is its read-only form,
+    // as its result is (constFnTypeParamResult).
+    std::vector<ParamSig> viewParams;
+    if (_readView && mi->isConst && !mi->isStatic && mi->node && mi->node->params && dynamic_cast<ThisAccessNode*>(recvExpr.get())) {
+        auto io = owner ? _genericTypeInstOf.find(owner->name) : _genericTypeInstOf.end();
+        auto tps = io != _genericTypeInstOf.end() ? _genericTypeParams.find(io->second) : _genericTypeParams.end();
+        if (tps != _genericTypeParams.end()) {
+            viewParams = mi->params;
+            size_t i = 0;
+            for (auto& np : *mi->node->params) {
+                if (i < viewParams.size() && viewParams[i].isOut && np && namesTypeParamIn(np->type, tps->second)) {
+                    viewParams[i].className = allConst(viewParams[i].className);
+                    viewParams[i].kindCType = allConst(viewParams[i].kindCType);
+                }
+                ++i;
+            }
+        }
+    }
+    const std::vector<ParamSig>& params = viewParams.empty() ? mi->params : viewParams;
     const bool sharedFn = isSharedMethod(mi);
     if (sharedFn && !sharedReceiverOk(mi, method, owner ? owner->name : clsName, derefFrom, recvExpr, srcLine)) return "0";
 #if KAMA_INHERITANCE
@@ -68396,7 +68524,7 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
             slot = mi->noHeap ? "KAMA_NOHEAP_SLOT(" + slot + ")" : "KAMA_SLOT(" + kamaMember(root, "vtbl") + ", " + slot + ")";
             armReceiverAccess(recvExpr, mi, derefInside ? &derefCaps : nullptr);
             _calleeKey = kamaMember(root, "vtbl") + "\x01" + kName(method);
-            return emitReorderedCall(clsName + "." + method, slot, self, mi->params, args, srcLine);
+            return emitReorderedCall(clsName + "." + method, slot, self, params, args, srcLine);
         }
     }
 #endif
@@ -68410,7 +68538,7 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
         auto pc = _classes.find(clsName);
         if (pc != _classes.end() && graphTwinNeeded(pc->second, /*write=*/true))
             return emitReorderedCall(clsName + ".serialize", kamaMember(clsName, "serializeInto"), "(" + clsName + "*)" + recvPtr,
-                                     mi->params, args, srcLine, _serGraphArg);
+                                     params, args, srcLine, _serGraphArg);
     }
     // A marked DELEGATE — a helper the element write is handed to, so the table has to go with it. This is
     // the call that used to end the graph: `SortedMap.serialize` hands its writer to `BTreeNode`, whose
@@ -68422,7 +68550,7 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
         const bool write = inWriteCopy;
         if (graphDelegateNeeded(*owner, *mi, write) && graphSinkIsOurs(*mi, args, write)) {
             armReceiverAccess(recvExpr, mi, derefInside ? &derefCaps : nullptr);
-            return emitReorderedCall(clsName + "." + method, graphDelegateTwinName(*mi), self, mi->params, args, srcLine,
+            return emitReorderedCall(clsName + "." + method, graphDelegateTwinName(*mi), self, params, args, srcLine,
                                      write ? _serGraphArg : _deGraphArg);
         }
         // Rule 3: handed our own sink, but nothing carries the table onward. Left alone this is the silent
@@ -68453,7 +68581,7 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
     // ...and a one-body method, which knows only at run time whether `this` was clean, selects it then.
     if (twinnedCallee && !local && viaThis) _localAlt = mi->cName + "__kama_local";
     _sharedCallOk = sharedFn;   // the rule above accepted it: emitReorderedCall says so in the C (KR-395)
-    return emitReorderedCall(clsName + "." + method, local ? mi->cName + "__kama_local" : mi->cName, self, mi->params,
+    return emitReorderedCall(clsName + "." + method, local ? mi->cName + "__kama_local" : mi->cName, self, params,
                              args, srcLine, mi->takesLoc ? trapLoc(srcLine) : std::string());
 }
 
@@ -73615,6 +73743,7 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
             if (!u || !u->codeDeclarationList) continue;
             _nsCtx = _unitCtx[u.get()];
             for (auto& e : implEmitsOf(u)) {
+                if (e.checkOnly) continue;
                 ScopedStr _ts(_thisType, e.target->name);
                 ScopedSubst _es(_typeSubst, e.subst);
                 ScopedThis _et(_typeSubst, e.targetNode ? e.targetNode
@@ -73901,6 +74030,7 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
         ScopedStr _cu(_collectingUnitPath, _preludeUnit->name ? *_preludeUnit->name : std::string());
         _emitStaticClass = true;
         for (auto& e : implEmitsOf(_preludeUnit)) {
+            DiscardC _noC(*this, e.checkOnly);
             ScopedStr _ts(_thisType, e.target->name);
                 ScopedSubst _es(_typeSubst, e.subst);
                 ScopedThis _et(_typeSubst, e.targetNode ? e.targetNode
@@ -74340,6 +74470,7 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
     // normal class machinery early-outs for a collection, so the body lands here, non-static (its prototype
     // is in the shared header). A user-type target already emitted through emitClassDefinitions above.
     for (auto& e : implEmitsOf(unit)) written([this, e] {
+        DiscardC _noC(*this, e.checkOnly);
         ScopedStr _ts(_thisType, e.target->name);
                 ScopedSubst _es(_typeSubst, e.subst);
                 ScopedThis _et(_typeSubst, e.targetNode ? e.targetNode

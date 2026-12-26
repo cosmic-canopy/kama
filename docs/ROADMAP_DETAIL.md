@@ -4897,6 +4897,38 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   faults, and would store the next recovered with the pair torn (43 on origin's `0.9.1344`, 134 wanted). One line. The
   answer moves on none of the 3,990 fixtures; five `ptr.*.give` cells, `xfail/const_ptr_store_give` and
   `trap/onpanic_give_store` hold it. Every other arm calls the check. It applies to origin as it stands.
+- **The whole gate on `0.9.1457` stopped in its native leg, 1 failure of 4,603, and that one was the arc's.**
+  `xfail/generic_enum_sendable_unmet` printed a second line. Origin made `Channel`'s operations `const fn`s, so a
+  `Channel<X>` over an `X` that holds a handle is walked as a read-only caller sees it (point h), and std's own bodies
+  failed that walk. A legal program failed with it: a channel of a program's own marked `Sendable` handle, and, with no
+  channel at all, plain shapes origin accepts. The replay had been checked by origin's 152 new and changed fixtures; this
+  was an old one, broken by origin's std. **After a replay, run the whole native suite.**
+- **What that walk typed wrongly, fixed in `0.9.1459`.** It binds each `T` to its read-only form and types what goes in
+  plain, and five questions did not know that:
+  - *A plain value given to a place spelled `T`* was let through in a `return` alone. One rule now, plain to its own form
+    at every hand-off and never back, so `T y = give x;`, `Optional::Some(value: give x)` and `f::<T>(v: give x)` build.
+  - *An `out T`* was typed as what goes in; it is what comes out, as the result is.
+  - *An inferred call* took its instance from the form's own scan, where `x` is the form. The walk has its own scan and
+    its own key (`scanReadViews`, `substSig`).
+  - *A `friend` grant* did not name the writable caller's walk (`__kama_mutview`).
+  - *A form the body returns as its result* was refused by the copy rule, which is its caller's to ask.
+  One line of std moved: `Receiver.answer` is a `static`, since it was handed what the caller received.
+- **Found beside it: a `type adapter` did not serve a read-only form.** Nothing held it: no fixture and no cell adapts a
+  generic type of handles. A bound's member was not found through a `const ref C`, an adapter over one instance did not
+  reach the form, and an every-instance one was written to the C twice; origin runs all of these. An every-instance
+  adapter's share for a form is now checked and writes nothing, as the type's own is. One instance's adapter gives the
+  form its `const fn`s, which the plain instance's walk already checks, and the conformance only where every member is
+  one. **The first version of that opened a hole a probe caught:** the walk looked up an adapter's member by its bare
+  name, missed it, and took "the form of whatever was declared" for its result, so `const fn Shared<Leaf> th() { return
+  this[0]; }` handed a writable handle out of a `const` list (41 where 40 is right). The lookup finds it now, and an
+  unfound one is held to the plain type.
+- **Held by** 35 matrix cells (`pointh.*` and a new group `adapter`; 1,692 in all), `const_read_walk_ok`,
+  `adapter_read_only_form`, `xfail/adapter_form_result` and `adapter_form_two`. The answer moves on none of the other
+  3,990 fixtures but the one above, the twelve packages answer as before, and the generator's 19,075 chains too.
+- **Left stricter than it must be:** a caller that holds the object writable cannot pass a `slot Shared<const X>` to an
+  `out T`, though the result would narrow. (One instance's adapter to a contract with a member that writes does not give
+  the form the conformance, which refuses nothing origin runs: a list lent `const`, and an element of one, still meet the
+  bound. Only a list declared over read-only handles does not, and the adapter does not name that type.)
 - **Origin's two new `const` rows, run here:** of KR-733's four accepted writes one is refused (through a `Shared` of an
   immutable type) and three still build; KR-739 answers as filed. Neither is claimed.
 

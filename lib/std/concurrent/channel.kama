@@ -256,7 +256,7 @@ type resource Receiver<T: Sendable> implements Sendable {
     public const fn Result<T, RecvError> tryRecv() {
         slot T dst;
         int32 r = this.tryRecvInto(dst: out dst);
-        return this.answer(r: r, dst: give dst);
+        return Receiver::<T>::answer(r: r, dst: give dst);
     }
 
     // Wait at most `timeout` for a value: the receive a pool's `acquire` needs, which must give up at a
@@ -266,12 +266,13 @@ type resource Receiver<T: Sendable> implements Sendable {
     public const fn Result<T, RecvError> recvTimeout(Duration timeout) {
         slot T dst;
         int32 r = this.recvTimeoutInto(dst: out dst, nanos: timeout.asNanos());
-        return this.answer(r: r, dst: give dst);
+        return Receiver::<T>::answer(r: r, dst: give dst);
     }
 
     // The C calls' three answers as a `Result`: `dst` is handed to `Ok`, or forgotten when the call had no element and
-    // wrote zero bytes — given on every path, so nothing drops a slot that holds nothing of its own.
-    unsafe const fn Result<T, RecvError> answer(int32 r, T dst) {
+    // wrote zero bytes — given on every path, so nothing drops a slot that holds nothing of its own. A `static`, since a
+    // `const fn` takes its `T` plain, and what the two above receive is the read-only form to a read-only caller.
+    unsafe static fn Result<T, RecvError> answer(int32 r, T dst) {
         if (r == 0) { return Result::Ok(value: give dst); }
         forget(value: give dst);
         if (r > 0) { return Result::Err(error: RecvError::Empty); }

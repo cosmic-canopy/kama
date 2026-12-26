@@ -1,0 +1,15 @@
+// An adapter over one instance is checked as its read-only caller sees it, as the type's own `const fn` is (KR-532): what
+// `th` reads through `this` is a read-only handle there, and its result says it hands out a writable one.
+import { std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } }
+type contract Head<T> for value, resource { const fn T head(); }
+type adapter <DynamicArray<Shared<Leaf>>> implements Head<Shared<Leaf>> {
+    public const fn Shared<Leaf> head() { return this[0]; }
+}
+fn int32 leak<C: Head<Shared<Leaf>>>(const ref C c) { Shared<Leaf> s = c.head(); return s.bump(); }
+fn uint8 main() {
+    DynamicArray<Shared<Leaf>> d = DynamicArray.empty();
+    Shared<Leaf> l = new Leaf.make();
+    d.add(item: l);
+    return cast<uint8>(leak(c: d));
+}

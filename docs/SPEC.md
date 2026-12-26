@@ -7649,6 +7649,11 @@ hands back through a `const` place, when its declared type names a parameter of 
 the instance has a read-only form: one whose bound the form's arguments would not meet has none. So is what it hands <!-- xfail: const_generic_noform_result -->
 back down a `Deref` chain past a read-only step, a read-only handle or a type with no `derefMut()`, however far. <!-- xfail: const_generic_deref_chain -->
 
+As the first of the two sees it, what a parameter takes in is plain and every other `T` the body writes is the read-only
+form: a local, the result, a payload of one, an argument spelled `f::<T>(…)`. So `T y = give x;` narrows, and nothing
+widens back. An `out T` hands a value out, so it hands out what the result would: `b.first(o: out s)` through a `const ref <!-- test: const_read_walk_ok -->
+Bag<Shared<Leaf>> b` fills a `slot Shared<const Leaf> s`.
+
 ```kama fragment
 type resource Holder {
     Shared<Leaf> leaf;
@@ -8430,6 +8435,9 @@ list means every instance (the one place a bare generic is not its all-defaulted
 narrows that to the instances whose arguments meet it, and names the generic type's OWN parameters. It is
 refused beside a concrete target, which has no parameter for it to condition. A name that is not one of the <!-- xfail: when_on_adapter -->
 type's parameters is refused rather than read as a fresh one, and so is a target that names no type. <!-- xfail: adapter_when_unknown_param, adapter_unknown_target -->
+An adapter over one instance serves the instance's read-only form too, which is what a `const` place reads it as: a
+`const ref C c` bound by the contract calls its `const fn`s, each checked as its read-only caller sees it, and a member that <!-- test: adapter_read_only_form --> <!-- xfail: adapter_form_result -->
+writes is not the form's. So the two are one target, and a second adapter of the contract over the form is refused. <!-- xfail: adapter_form_two -->
 The contract's `for` list judges each target by the target's own kind, a generic one's every instance or one of <!-- xfail: contract_kind_gate_intrinsic, adapter_kind_gate_declared, adapter_kind_gate_generic_contract -->
 them by the generic type's. <!-- xfail: adapter_kind_gate_template, adapter_kind_gate_instance -->
 

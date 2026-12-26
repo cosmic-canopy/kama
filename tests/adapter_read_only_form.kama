@@ -1,0 +1,51 @@
+// A `type adapter` over a generic type, or over one instance of it, serves the instance's read-only form (KR-532): what a
+// `const` place reads a `DynamicArray<Shared<Pane>>` as. Through 0.9.1458 a bound's member was not found through a `const
+// ref C`, one instance's adapter did not reach the form at all, and an every-instance one was written to the C twice.
+// Returns 42.
+import { std::collections::DynamicArray };
+
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn int32 raise() { this.order = this.order + 1; return this.order; }
+}
+type contract One for value, resource { const fn int32 one(); fn int32 bumpAll(); }
+type contract Every for value, resource { const fn int32 every(); fn int32 grow(); }
+type contract Gated for value, resource { const fn int32 gated(); }
+type contract Head<T> for value, resource { const fn T head(); }
+
+type adapter <DynamicArray<Shared<Pane>>> implements One {
+    public const fn int32 one() { return this[0].rank(); }
+    public fn int32 bumpAll() { int32 s = 0; foreach (Shared<Pane> p in this) { s = s + p.raise(); } return s; }
+}
+type adapter <DynamicArray> implements Every {
+    public const fn int32 every() { return cast<int32>(this.length()); }
+    public fn int32 grow() { this.reserve(n: 8); return cast<int32>(this.length()); }
+}
+type adapter <DynamicArray> implements Gated when [T: Copyable<T>] { public const fn int32 gated() { return cast<int32>(this.length()) * 2; } }
+type adapter <DynamicArray> implements Head<T> when [T: Copyable<T>] { public const fn T head() { return copy this[0]; } }
+
+fn int32 one<C: One>(const ref C c) { return c.one(); }
+fn int32 bumped<C: One>(ref C c) { return c.bumpAll() + c.one(); }
+fn int32 every<C: Every + Gated>(const ref C c) { return c.every() + c.gated(); }
+fn int32 grown<C: Every>(ref C c) { return c.grow() + c.every(); }
+fn int32 lent(const ref DynamicArray<Shared<Pane>> d) { return every(c: d); }      // the form itself, at a bound
+fn int32 head<C: Head<Shared<Pane>>>(const ref C c) { Shared<const Pane> p = c.head(); return p.rank(); }
+fn int32 headMut<C: Head<Shared<Pane>>>(ref C c) { Shared<Pane> p = c.head(); return p.raise(); }
+
+fn uint8 main() {
+    DynamicArray<Shared<Pane>> d = DynamicArray.empty();
+    Shared<Pane> a = new Pane.make(order: 3);
+    Shared<Pane> b = new Pane.make(order: 4);
+    d.add(item: a);
+    d.add(item: b);
+    int32 s = one(c: d);                     // 3
+    s = s + bumped(c: ref d);                // 4 + 5, then 4
+    s = s + every(c: d) + lent(d: d);        // 6 + 6
+    s = s + grown(c: ref d);                 // 4
+    s = s + head(c: d);                      // 4
+    s = s + headMut(c: ref d);               // 5
+    One o = d;                               // the plain type as a contract value
+    return cast<uint8>(s + o.one() - 4);     // 41 + 5 - 4
+}

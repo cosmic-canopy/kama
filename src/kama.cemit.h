@@ -3557,6 +3557,7 @@ private:
         SharedIdentifier targetNode;
         // A template adapter's contract as written, whose `when [T: C]` names C in its bodies (KR-370).
         SharedIdentifier contractNode;
+        bool checkOnly = false;   // for a read-only form: its plain instance's share is its C (KR-532)
     };
     // A `type adapter` over a generic type, applied to each instance as it is registered: `exactArgs` set for
     // one instance (`DynamicArray<uint8>`), empty for every instance (`Optional`, narrowed by `when`).
@@ -4917,6 +4918,8 @@ private:
     bool _readView = false;          // point h: a generic `const fn` checked as its read-only caller sees it (emitted)
     bool _emittingMutView = false;   // point h: ...and as its writable caller sees it, its C dropped
     bool pointHApplies(const ClassInfo& owner, bool isConstMethod, bool isStatic);
+    bool bindReadView();
+    void scanReadViews(const ClassInfo& ci, const std::set<const ASTNode*>* of = nullptr);
     bool constFnTypeParamResult(InvocationNode* inv);
     bool readOnlyStepTo(const std::string& from, const std::string& to);
     std::string holderThroughConst(const std::string& from, const std::string& holder, SharedExpression recv);   // R3 for an auto-deref's receiver

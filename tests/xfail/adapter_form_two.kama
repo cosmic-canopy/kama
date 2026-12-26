@@ -1,0 +1,8 @@
+// `DynamicArray<Shared<const Leaf>>` is the read-only form of `DynamicArray<Shared<Leaf>>`, which an adapter over the
+// writable one reaches: a second adapter of the same contract over the form is a second answer for one type.
+import { std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public const fn int32 get() { return this.n; } }
+type contract Head for value, resource { const fn int32 head(); }
+type adapter <DynamicArray<Shared<const Leaf>>> implements Head { public const fn int32 head() { return this[0].get(); } }
+type adapter <DynamicArray<Shared<Leaf>>> implements Head { public const fn int32 head() { return this[0].get(); } }
+fn uint8 main() { DynamicArray<Shared<const Leaf>> d = DynamicArray.empty(); return 0; }
