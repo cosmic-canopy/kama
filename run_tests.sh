@@ -96,16 +96,31 @@ if [ "${KAMA_SAN:-0}" != "0" ]; then
 fi
 
 # Opt-in data-race pass: KAMA_TSAN=1 builds every positive (and multi-file) fixture with ThreadSanitizer
-# and runs it, so a data race across `isolate`s fails the suite — the shared-nothing PROOF for the M2
+# and runs it, so a data race across `isolate`s fails the suite — the shared-nothing check for the M2
 # concurrency seam (a multi-isolate fixture must stay TSan-clean). Native only; mutually exclusive with
 # KAMA_SAN (one -fsanitize set at a time) and KAMA_WASM (wasm has no pthreads). xfail fixtures never link.
+#
+# ⚠️ What it cannot see (KR-722): TSan reports a race only while the EARLIER access is still in its thread's trace,
+# a ring of a few million events. A loop that never synchronizes traces a repeated access once, and every call it
+# makes is traced each pass, so a race behind a call-heavy loop is dropped once the loop has run long enough, without
+# a word. At -O0 every checked `+` and every `xs[i]` is a call, and through 0.9.1338 this leg built there: a race 2 ms
+# into such a loop was reported 0 times in 10. Hence `--debug-optimize '*'`, every unit at the release level with
+# kama's checks kept (they are emitted C, not -O), and history_size=7, TSan's longest trace, as Chromium's defaults
+# set. A loop calling what the optimizer does not inline is still exposed; kama's own rules are the guarantee, this
+# is the backstop. The leg proves itself armed before any fixture runs: tests/tsan/armed_race.kama is that race, and
+# the leg fails unless TSan reports it.
 if [ "${KAMA_TSAN:-0}" != "0" ]; then
     if [ "${KAMA_SAN:-0}" != "0" ] || [ "${KAMA_MSAN:-0}" != "0" ] || [ "${KAMA_WASM:-0}" != "0" ]; then
         echo "error: KAMA_TSAN is mutually exclusive with KAMA_SAN, KAMA_MSAN and KAMA_WASM" >&2; exit 2
     fi
-    SAN_FLAGS=(--cc "clang -fsanitize=thread -fno-omit-frame-pointer -g")
-    export TSAN_OPTIONS="halt_on_error=1"
-    echo "(thread-sanitizer mode: TSan on native positive fixtures)"
+    SAN_FLAGS=(--cc "clang -fsanitize=thread -fno-omit-frame-pointer -g" --debug-optimize '*')
+    export TSAN_OPTIONS="halt_on_error=1 history_size=7"
+    "$KAMA" build "$TESTS_DIR/tsan/armed_race.kama" "${SAN_FLAGS[@]}" -o "$TMP/tsan_armed" > "$TMP/tsan_armed.log" 2>&1 \
+        || { echo "FAIL tsan: the arming probe did not build"; sed 's/^/  /' "$TMP/tsan_armed.log" | head -5; exit 1; }
+    "$TMP/tsan_armed" > /dev/null 2> "$TMP/tsan_armed.err" || true
+    grep -q 'WARNING: ThreadSanitizer: data race' "$TMP/tsan_armed.err" \
+        || { echo "FAIL tsan: the leg is not armed — ThreadSanitizer reported no race in $TESTS_DIR/tsan/armed_race.kama"; exit 1; }
+    echo "(thread-sanitizer mode: TSan on native positive fixtures, every unit optimized, armed: the probe's race was reported)"
 fi
 
 # Opt-in uninitialized-read pass: KAMA_MSAN=1 builds every positive (and multi-file) fixture with

@@ -1,0 +1,2 @@
+// `*` in a release list is every unit, which in a release build is the build's own level: `release.optimize` says it.
+fn uint8 main() { return 0; }

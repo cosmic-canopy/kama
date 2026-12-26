@@ -1980,6 +1980,13 @@ language-completeness residual is **closed**; what remains here is genuinely lat
   found violations at every level, `-O0` included. Cargo refused a ceiling outright (RFC 3924), and its floor is a
   hint any root setting overrides. The answer is barriers in the C, and the root's `release.speed` and
   `release.size` (docs/targets.md, `0.9.965`) for a package's level, which a package's README can name.
+- **A numeric level of the build's own choosing (`-O1`, `-O2`, `-Og`) is a NON-GOAL** (ruled 2026-12-25). A unit
+  compiles at `-O0` or at the release level, `speed` (`-O3`) or `size` (`-Oz`), and `debug.optimize` (or
+  `--debug-optimize`, `*` for every unit) lifts a debug build's units to it with every check kept: four modes,
+  which are Zig's (`Debug`, `ReleaseSafe`, `ReleaseFast`, `ReleaseSmall`), where Cargo and Meson take a number.
+  The one consumer that asked, a ThreadSanitizer build wanting `-O1`, needed a race-finding level, not that number:
+  clang asks for `-O1` *or higher*, and Chromium's TSan builders run at their release level. A level written in a
+  flag key or a compiler command is refused, so none can ride in beside the keys (docs/targets.md *release*).
 - **A workspace member's path dependency on a directory the workspace does not list is refused, BY DESIGN.** A
   member is extractable only when what it path-depends on is declared beside it (docs/packages.md), and the remedy
   is one line in `kama_workspace.json`. A consumer does not restate a dependency's own path dependencies. Measured
@@ -4515,8 +4522,10 @@ two `scope` children borrow one `Atomic` by `ref` (`isAtomicClass`, "its ops are
 operations, but `ref` also lets a child replace the cell. The same through a `parallel_for` body replacing a captured
 `Atomic`, through the `scope` body replacing one that `parallel_spawn` workers use, and through a `@globalAllocator`
 pool's safe method doing `this.live = Atomic.make(value: 0)` while another isolate allocates (the review's `a2`, `a3`,
-`g1`); a `--release` build shows the children overlapping. ThreadSanitizer was silent on the `scope` case while a C
-reproduction of the same race is flagged; whether that is KR-722's blind spot is not yet known.
+`g1`); a `--release` build shows the children overlapping. ThreadSanitizer was silent on the `scope` case in the
+review's run while a C reproduction of the same race is flagged. On Linux (clang 21.1.8, 2026-12-25) the program above
+is reported in 10 runs of 10, built as the test suite's TSan leg built it through `0.9.1338` and as it builds it since,
+so that silence was not the leg's trace-history blind spot (docs/targets.md, *A build variant*).
 
 **Fix:** with KR-726's answer 1, the exemptions go: the children take `const ref`, and a replacement needs `ref`, which
 the readers' rule refuses beside them. Under any other answer, each of the four rules refuses a whole-cell write
@@ -12497,98 +12506,32 @@ a one-nanosecond `sleep`, a trip through the timer heap where a `yield` would be
 a no-op. Go preempts; tokio budgets 128 operations per task inside its resources, so no loop has to think about it, and that
 is the larger question to rule: a `yield` alone, or a budget in std's socket calls as well.
 
-<a id="s6-tsan-history"></a>
+<a id="s6-tsan-ci"></a>
 
-### ThreadSanitizer misses a race once the earlier access has left its thread's trace, which a debug loop's calls make quick (KR-722)
+### The ThreadSanitizer leg in a gate (KR-731)
 
-**Filed 2026-12-25 by the Windows box as "a fiber's write is not reported", found measuring how a fiber reaches a module
-`static` a `scope` child holds** (refused since `0.9.1332`). The program below races: the child reads `g` through its `const
-ref` while the fiber, on the parent's thread, writes it. The child records seeing the value change, and the exit code says
-so: 1 on every run, natively (`0.9.1331`) and in a TSan build (`0.9.1323`, WSL's Ubuntu 26.04, clang 21.1.8, `--cc "clang
--fsanitize=thread -fno-omit-frame-pointer -g"`, the leg's own flags). TSan reports nothing. **Measured the same day: the
-fiber is not the cause, and neither is `_Thread_local`.**
+**Filed 2026-12-25, at the maintainer's ask.** `./dev test tsan` (`KAMA_TSAN=1`) builds every native positive fixture
+with ThreadSanitizer, every unit optimized (`--debug-optimize '*'`), proves itself armed on
+`tests/tsan/armed_race.kama`, and fails on any report. SPEC's concurrency paragraph names it as the check of the
+shared-nothing model. It runs in no gate: `./dev`'s help keeps `tsan`, `msan` and `linux` out of `all` and `matrix`,
+since each was a container round-trip on macOS, and says that is how the leg "came to be fully implemented in
+run_tests.sh and reachable from nothing for months". CI's jobs run neither. A race the leg would report is found only
+when someone thinks to run it.
 
-```kama
-import { std::concurrent::Isolate, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
-static int32 g = 0;
-fn void reader(const ref int32 c, ref int32 seen) { int32 first = c; for (int32 i = 0; i < 20000000; i = i + 1) { if (c != first) { seen = 1; } } }
-fn void bumpLoop() { sleep(d: Duration.fromMillis(ms: 2)); for (int32 i = 0; i < 100000; i = i + 1) { g = g + 1; } }
-fn uint8 main() {
-    int32 seen = 0;
-    scope {
-        spawn reader(c: ref g, seen: ref seen);
-        spawn fiber bumpLoop();   // the scope's fiber wait runs it while `reader` runs
-    }
-    return cast<uint8>(seen);     // 1: `reader` saw `g` change; TSan: no report
-}
-```
-
-**What was measured** (each row 3 to 10 runs; a TSan report exits 66):
-
-| program | reported |
-|---|---|
-| the program above (a fiber, after `sleep(2 ms)`) | 0 of 10 |
-| the same write by a plain call, after the same `sleep` (no fiber in the program) | 0 of 10 |
-| the fiber without the `sleep` | 1 of 3 |
-| the plain call without the `sleep` (the filing's "reported" case) | 3 of 3 |
-| the program above, its C built by hand at `-O1` or `-O2` | 5 of 5 |
-| kama's C at `-O0`, with only the reader's checked `+` written as plain C `+` | 5 of 5 |
-| plain C, no kama: a pthread reads a heap `int` in a loop, `main` writes it 2 ms late | 5 of 5 |
-| that C with `kama_add_i32`'s body as the loop's step, at `-O0` (heap or `_Thread_local`) | 0 of 5 |
-
-So it reproduces in C with no kama runtime, on a heap object, with no fiber. What hides it is a call each pass of the
-reader's loop: kama's debug tier writes every checked operation as a call (`KAMA_ADD_T` is `kama_add_i32` unless `NDEBUG`),
-and every call to a function that itself calls (here its cold path, `kama_wide_arith_fail`) is logged by TSan as a function
-entry and exit. A plain call with no call inside it is not instrumented, and loses nothing.
-
-**Why TSan loses it.** TSan does not trace an access identical to one its shadow already holds (the same thread, epoch,
-address and kind), so a loop that never synchronizes traces its read of `g` once, on the first pass. The function events
-are traced on every pass, so the thread's trace, a ring a few parts long, moves on. When the parent's write meets that
-read in the shadow, TSan rebuilds the read's stack from the trace to report it; once the read has left the ring, it
-cannot, and drops the race without a word. The delay at which a report is lost, measured in the C (`history_size` is TSan's trace length, 0 to 7, each step doubling it):
-
-| writer starts after | 10 µs | 50 µs | 100 µs | 250 µs | 500 µs | 1 ms | 2 ms |
-|---|---|---|---|---|---|---|---|
-| `history_size=0` (the leg's) | 3/5 | 5/5 | 2/5 | 3/5 | 1/5 | 0/5 | 0/5 |
-| `history_size=7` | 5/5 | 5/5 | 5/5 | 5/5 | 5/5 | 2/5 | 1/5 |
-
-Everything else measured agrees: a reader that releases an `Atomic` of its own every 1,000 passes is reported (each new
-epoch traces the read afresh), and an optimized build is reported (the helper is inlined, so the pass logs no call).
-
-**What it means for kama.** Every loop of a debug build calls something each pass: a checked `+` is a call, and so is
-`xs[i]` (`…__kama_op_index__const`, measured). So the TSan leg, which builds every fixture at `-g -O0`, reports a race in a
-loop only while the race is young, about half a millisecond of the loop. The leg is the stated proof that a multi-isolate
-fixture is race-free (run_tests.sh's KAMA_TSAN block; SPEC's "proven ThreadSanitizer-clean"), and for a race behind a
-loop it proves little. Since `0.9.1332` the program above is a compile error; a race through `unsafe` is not, and it is
-what the leg misses today.
-
-**What others do.** Chromium's TSan defaults set `history_size=7`, the maximum, to keep more stacks restorable
-(build/sanitizers/sanitizer_options.cc), and GDB's testsuite sets the same by default. Chromium's TSan builders are
-`is_debug = false`, optimized; clang's TSan docs ask for `-O1` or higher, for speed. Rust's debug overflow check is inline
-code with a cold call, not a call each operation.
-
-**Measured with both, through `kama build`** (`0.9.1323`, 10 runs each): an `unsafe` heap race in this shape, the
-program above, and the plain-call variant are each reported in 0 of 10 by today's leg, and in 10 of 10 at `-O1` with
-`history_size=7`.
-
-**Recommended, for the maintainer to rule:**
-
-1. **The TSan leg runs with `history_size=7`**, beside `halt_on_error=1`: Chromium's and GDB's setting. It costs trace
-   memory per thread, and it is not enough alone: at 2 ms it still lost 4 races in 5.
-2. **The TSan leg builds at `-O1`, kama's debug checks kept**, through a compiler command of the leg's own
-   (`tools/tsan-cc.sh`, which writes `-O1` after kama's `-g -O0`, as `--cc` words come first). Nothing in the language or
-   the driver changes. Considered and not recommended: a `kama build` flag for an optimized debug build (a second spelling
-   of the root manifest's `debug.optimize`, docs/targets.md, which a single-file fixture has no manifest to carry); `-O1` for every
-   debug build (stepping is what the debug tier is for, and Rust's debug profile stays unoptimized); `always_inline` on the
-   runtime's check helpers alone (the stdlib's `operator[]` is still a call each pass, so an indexing loop stays exposed).
-   The leg's full run at `-O1` is the measurement before it lands: a fixture whose exit depends on `-O0`, a stack depth
-   say, shows there.
-3. **The leg proves itself armed.** Before the fixtures, it builds and runs a race in this shape (an `unsafe` write 2 ms
-   into a child's checked loop) and fails if TSan stays silent. That is the regression guard for 1 and 2: today's leg
-   fails it 10 times in 10. It is a file the TSan block alone builds, since its exit code depends on timing.
-4. **The docs that call the leg a proof say what it cannot see**: a race whose earlier access has left its thread's trace,
-   about 4M accesses at `history_size=7`, fewer in code that calls more. A program's own TSan run is in the same place,
-   and `debug.optimize` naming its packages and `std` is how it gets an optimized debug build.
+- **What others do:** Go runs its race-detector builder (`gotip-linux-amd64-race`) on a change before it lands, a
+  pre-submit job it holds to about 15 to 20 minutes (golang.org/issue/65828); Chromium runs TSan builders
+  continuously, built at its release level (`is_debug = false`). Neither leaves the detector to a hand run.
+- **Cost:** measured once, on the Windows box's WSL (4 processors, 4 GB, `KAMA_JOBS=4`, 2026-12-25, `0.9.1339`):
+  59 minutes, 44 of them the fixtures (4,563 passed) and 14 the guards. CI's longest job, the compiler under ASan, took
+  112 minutes on its first run (CI #635) and runs alone on its runner; how long a push waits is already its time.
+  That run's one failure was `fiber_sched`, on WSL's map limit alone (docs/platforms/windows.md), which a runner's
+  Ubuntu does not keep.
+- **Options:** (1) a job of its own on every push, beside `compiler-asan`; (2) a slice on every push (the fixtures
+  that `spawn`, open a `scope`, run `parallel_*` or use a channel) and the whole leg on a schedule; (3) a schedule only.
+- **Recommended: (1)**, if one run on a runner (a `workflow_dispatch` of the job) fits inside the ASan job's time,
+  since then it costs a push no wait; otherwise (2). A scheduled run alone reports a race a day late, to whoever
+  reads it, which is the leg's failure today in another form.
+- MSan's leg (`./dev test msan`) is in the same place, and the same decision answers it.
 
 ## 7. 2.0 — dual-mode: compiled + scripting/REPL (flagship)
 

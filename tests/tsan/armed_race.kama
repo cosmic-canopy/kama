@@ -1,0 +1,34 @@
+// The TSan leg's arming probe (KR-722): run_tests.sh's KAMA_TSAN block builds this with the leg's own flags before any
+// fixture and fails unless ThreadSanitizer REPORTS the race below. Nothing else builds it, since what it returns
+// depends on timing; tools/check-fixture-reach.sh keeps it analyzing clean.
+//
+// The race is the one shape the leg once missed every time: a child reads a cell in a loop that never synchronizes,
+// and the parent writes the cell 2 ms later. At -O0 the loop's checked `+` is a call each pass, which moves TSan's
+// trace on until the child's one traced read has left it, and TSan then drops the race without a word: reported 0
+// times in 10 through 0.9.1338. With every unit optimized (`--debug-optimize '*'`) and history_size=7, 10 in 10. The
+// child stores what it read each pass: that store may alias the cell, so the optimizer reads the cell again on every
+// pass, where a loop that only compared it was folded to one read at -O3 and raced with nothing. The cell is reached
+// through `unsafe`, since every safe route to this race is a compile error.
+import { std::concurrent::Isolate, std::time::sleep, std::time::Duration };
+
+unsafe fn void reader(UnsafePtr<int32> c, ref int32 seen) {
+    for (int32 i = 0; i < 20000000; i = i + 1) { seen = c[0]; }
+}
+
+unsafe fn void bump(UnsafePtr<int32> p) {
+    sleep(d: Duration.fromMillis(ms: 2));
+    for (int32 i = 0; i < 100000; i = i + 1) { p[0] = p[0] + 1; }
+}
+
+unsafe fn int32 race() {
+    int32 seen = 0;
+    int32 cell = 0;
+    UnsafePtr<int32> p = addr(of: cell);
+    scope {
+        spawn reader(c: p, seen: ref seen);
+        bump(p: p);
+    }
+    return seen & 0;
+}
+
+fn uint8 main() { return cast<uint8>(race()); }

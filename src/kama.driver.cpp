@@ -2669,6 +2669,20 @@ static std::vector<FlagArg> flagsForDriver(const std::vector<FlagArg>& fs, const
     for (const FlagArg& f : fs) if (flagHoldsFor(f, driver)) out.push_back(f);
     return out;
 }
+// An optimization level is the build's, said once (KR-332), so no flag and no word of a compiler command sets one:
+// `-O`, `-O<digits>`, `-Os`, `-Oz`, `-Og`, `-Ofast`. A level written there was always overridden by kama's own, which
+// comes after it, so the build ran at another level without a word.
+static bool isOptLevelFlag(const std::string& f)
+{
+    if (f.size() < 2 || f.compare(0, 2, "-O") != 0) return false;
+    const std::string lv = f.substr(2);
+    return lv.empty() || lv == "s" || lv == "z" || lv == "g" || lv == "fast"
+        || std::all_of(lv.begin(), lv.end(), [](unsigned char c) { return isdigit(c) != 0; });
+}
+static const char* const kOptLevelSaidBy =
+    "sets the optimization level, which no flag sets: a release build's is the root manifest's `release.optimize` "
+    "(\"speed\" or \"size\"), a package's or module's its `release.speed` or `release.size`, and in a debug build "
+    "`debug.optimize` or `--debug-optimize` lifts a package, a module, or `*` every unit, to the release level";
 // A family gate on a driver kama cannot classify (`tcc`, a wrapper with no `-v`) refuses the build, negated too: `!CC_GCC`
 // on an unknown driver is as much a guess as `CC_CLANG`, and a guess here turns a guard off without a word, the failure
 // KR-483 exists to end. Only a build with such an entry pays (the Linux kernel refuses every unknown compiler). "" if none.
@@ -3330,6 +3344,10 @@ static bool g_manifestWebgpu = false, g_manifestNoHeap = false, g_manifestReproF
 // optimization level. Only the root's: how a program is debugged is the program's choice, as Cargo's profiles are,
 // so a dependency's own `debug` applies only when that package is built as the root.
 static std::vector<std::string> g_debugOptimize;
+// `--debug-optimize voice,std`: the same list given on the command line, beside the manifest's, so a build with no
+// manifest (a loose file) can lift units too. Its own, because the manifest read clears the key's, and a refusal names
+// where an entry was written.
+static std::vector<std::string> g_cliDebugOptimize;
 // KR-332: the ROOT manifest's `release` (ReleaseOpt, by the manifest reader): the level a release build compiles and
 // links at, and the packages or modules built at the other one. The root's alone, as `debug.optimize` is.
 static ReleaseOpt g_releaseOpt;
@@ -4779,15 +4797,8 @@ struct ManifestReader {
             // An optimization level is the build's, said once (KR-332). In `cflags` it sat before kama's own and never
             // applied; in a wasm build's `ldflags` it rode the one emcc call and set the whole program's level and libc,
             // from any package in the graph. The keys say it instead, and only the root's apply.
-            if (f.size() >= 2 && f.compare(0, 2, "-O") == 0) {
-                const std::string lv = f.substr(2);
-                if (lv.empty() || lv == "s" || lv == "z" || lv == "g" || lv == "fast"
-                    || std::all_of(lv.begin(), lv.end(), [](unsigned char c) { return isdigit(c) != 0; }))
-                    return fail(std::string("`") + key + "` entry `" + f + "` sets the optimization level, which no flag "
-                                "sets: a release build's is the root manifest's `release.optimize` (\"speed\" or \"size\"), "
-                                "a package's or module's its `release.speed` or `release.size`, and `debug.optimize` "
-                                "lifts one in a debug build");
-            }
+            if (isOptLevelFlag(f))
+                return fail(std::string("`") + key + "` entry `" + f + "` " + kOptLevelSaidBy);
             // Closure is the build's too (KR-289): it runs over the whole program's JS, so a package's flag would decide
             // it for every consumer. `--closure-args` stays: it is how a JS library hands Closure its externs.
             if (f == "--closure" || f.compare(0, 10, "--closure=") == 0)
@@ -5712,7 +5723,7 @@ struct ManifestReader {
     // optional. Level names are validated against the same vocabulary the runtime `KAMA_LOG` grammar accepts.
     // Unknown keys are tolerated (forward-compat, e.g. a future compile-strip floor).
     // `"debug": { "optimize": ["voice", "voice::dsp"] }` — what a DEBUG build compiles at the release optimization
-    // level (KR-128). Closed: an unknown key is a swallowed decision about how the program is built.
+    // level (KR-128), `"*"` every unit. Closed: an unknown key is a swallowed decision about how the program is built.
     bool debugObject(std::vector<std::string>& optimize) {
         ws(); if (i >= s.size() || s[i] != '{') return fail("`debug` must be a JSON object");
         ++i; ws();
@@ -5776,6 +5787,12 @@ struct ManifestReader {
         for (const std::string& e : out.speed)
             if (std::find(out.size.begin(), out.size.end(), e) != out.size.end())
                 return fail("`release` names `" + e + "` under both `speed` and `size`");
+        // `*` is every unit, which in a release build is the build's own level: `release.optimize` says it.
+        for (const std::vector<std::string>* l : { &out.speed, &out.size })
+            if (std::find(l->begin(), l->end(), "*") != l->end())
+                return fail(std::string("`release.") + (l == &out.speed ? "speed" : "size") + "` names `*`, every unit, "
+                            "which is the release build's own level: write `\"optimize\": \""
+                            + (l == &out.speed ? "speed" : "size") + "\"` in `release`");
         return true;
     }
 
@@ -13255,6 +13272,9 @@ void usage(FILE* out = stderr)
         "                              (`no-heap`, `link` and `webgpu` are also kama.json keys, per-target overridable)\n"
         "                             [--cxx <compiler>]  the C++ driver for C++/Objective-C++ `csources`, when\n"
         "                              it cannot be derived from --cc (clang→clang++, gcc→g++, zig cc→zig c++)\n"
+        "                             [--debug-optimize <list>]  a debug build compiles these packages or modules,\n"
+        "                              or `*` every unit, at the release level, keeping `-g` and every check:\n"
+        "                              kama.json's `debug.optimize`, given here too. See docs/targets.md.\n"
         "                             [-j|--jobs <n>]   concurrent C compiles (default: core count)\n"
         "                             [--no-cache]  do not reuse or keep `.kama-cache/` beside the output.\n"
         "                              The per-unit object cache is on by default: a rebuild recompiles only\n"
@@ -17598,6 +17618,22 @@ static int kamaMain(int argc, char** argv)
         }
         else if (a == "--cc" && i + 1 < argc)     cc = argv[++i];
         else if (a == "--cxx" && i + 1 < argc)    cxx = argv[++i];
+        // `debug.optimize`'s list on the command line: packages, modules or `*`, separated by commas.
+        else if (a == "--debug-optimize" && i + 1 < argc) {
+            const std::string v = argv[++i];
+            for (size_t at = 0;;) {
+                const size_t comma = v.find(',', at);
+                const std::string e = v.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+                if (e.empty()) {
+                    fprintf(stderr, "kama: --debug-optimize takes packages or modules separated by commas, or `*` for "
+                                    "every unit, such as `--debug-optimize voice,std::math` (got '%s')\n", v.c_str());
+                    return 2;
+                }
+                g_cliDebugOptimize.push_back(e);
+                if (comma == std::string::npos) break;
+                at = comma + 1;
+            }
+        }
         else if (a == "--link" && i + 1 < argc)   links.push_back(argv[++i]);
         else if (a == "--target" && i + 1 < argc) {
             if (targetExplicit) moreTargets.push_back(argv[++i]);
@@ -19417,6 +19453,24 @@ static int kamaMain(int argc, char** argv)
         // with no toolchain at all, so a machine without Xcode still reports why an iOS program is wrong.
         std::string toolchainRefusal;
         if (compiler.empty() && !g_target.cc.empty()) { compiler = g_target.cc; ccIsExplicit = true; }
+        // A level in a compiler command (`--cc "clang -O1"`) is refused as a flag key's is: through 0.9.1338 kama's own
+        // `-g -O0` or `-O3` came after it and won, so a build asked for at `-O1` ran at `-O0` without a word (KR-722).
+        {
+            const char* envEmcc = wasm && compiler.empty() ? getenv("EMCC") : nullptr;
+            const std::pair<std::string, std::string> commands[] = {
+                { !cc.empty() ? cc : g_target.cc, !cc.empty() ? "`--cc`" : "the target's `cc`" },
+                { !cxx.empty() ? cxx : g_target.cxx, !cxx.empty() ? "`--cxx`" : "the target's `cxx`" },
+                { envEmcc ? envEmcc : "", "`$EMCC`" },
+            };
+            for (const auto& c : commands) {
+                std::istringstream words(c.first);
+                for (std::string w; words >> w;)
+                    if (isOptLevelFlag(w)) {
+                        fprintf(stderr, "kama: %s word `%s` %s\n", c.second.c_str(), w.c_str(), kOptLevelSaidBy);
+                        return 2;
+                    }
+            }
+        }
         if (compiler.empty()) {
             if (wasm) {
                 const char* env = getenv("EMCC");
@@ -19756,7 +19810,12 @@ static int kamaMain(int argc, char** argv)
         bool needsPthread = false;// set if the program uses a std::concurrent seam (`kama_isolate.h` / `kama_channel.h`) -> native -lpthread
         g_pruneUnreached = true;  // a build compiles what its program reaches (KR-130); `transpile` never gets here
         const std::string relLevel = g_target.optimize == "size" ? "-Oz" : "-O3";
-        std::set<std::string> optMatched, relMatched;
+        if (release && !g_cliDebugOptimize.empty()) {
+            fprintf(stderr, "kama: --debug-optimize lifts units in a debug build, and a release build already compiles "
+                            "every unit at its release level\n");
+            return 2;
+        }
+        std::set<std::string> optMatched, cliOptMatched, relMatched;
         const std::string rootDir = g_buildConfigRequest.manifest.empty() ? std::string()
                                   : dirName(g_buildConfigRequest.manifest);
         const std::string rootProject = rootDir.empty() ? std::string()
@@ -19775,6 +19834,7 @@ static int kamaMain(int argc, char** argv)
                             const std::string& pkg, const std::string& mod) -> size_t {
             size_t best = 0;
             for (const std::string& e : list) {
+                if (e == "*") { used.insert(e); best = std::max<size_t>(best, 1); continue; }   // every unit, least specific
                 const std::string n = named(e);
                 size_t len = 0;
                 if (!pkg.empty() && n == pkg) len = n.size();
@@ -19791,7 +19851,9 @@ static int kamaMain(int argc, char** argv)
             const size_t sz = matchLen(g_releaseOpt.size, relMatched, pkg, mod);
             const std::string lvl = sp > sz ? "-O3" : sz > sp ? "-Oz" : relLevel;
             if (release) return lvl == relLevel ? std::string() : lvl;
-            return matchLen(g_debugOptimize, optMatched, pkg, mod) ? lvl : std::string();
+            const size_t byKey = matchLen(g_debugOptimize, optMatched, pkg, mod);
+            const size_t byFlag = matchLen(g_cliDebugOptimize, cliOptMatched, pkg, mod);   // both, so each marks its use
+            return byKey || byFlag ? lvl : std::string();
         };
         std::map<std::string, std::string> cFileUnit;   // a generated `.c` -> the unit it came from (KR-128)
         std::map<std::string, std::string> unityLevel;  // a release's one `.c` -> its level when its units' levels mix (KR-332)
@@ -20322,6 +20384,8 @@ static int kamaMain(int argc, char** argv)
             if (u != cFileUnit.end() && !u->second.empty() && u->second[0] != '<') {
                 const ModuleId id = moduleIdForFile(u->second);
                 level = levelFor(id.project, id.full());
+            } else {
+                level = levelFor(std::string(), std::string());   // a unit no package owns (the prelude's): `*` alone names it
             }
             auto ul = unityLevel.find(cf);
             if (ul != unityLevel.end()) level = ul->second;
@@ -20948,19 +21012,23 @@ static int kamaMain(int argc, char** argv)
             if (level.empty() || !canSwap) return base;
             return base.substr(0, optAt) + (release ? "" : "-g ") + level + " " + base.substr(optAt + held.size());
         };
-        auto namesNothing = [&](const std::vector<std::string>& list, const std::set<std::string>& used, const char* key) {
+        // `where` is the manifest's key (`m/kama.json: `debug.optimize``) or the flag (`--debug-optimize`).
+        auto namesNothing = [&](const std::vector<std::string>& list, const std::set<std::string>& used,
+                                const std::string& where) {
             for (const std::string& e : list)
                 if (!used.count(e)) {
-                    fprintf(stderr, "kama: %s: `%s` names `%s`, which is no package or module of this build "
+                    fprintf(stderr, "kama: %s names `%s`, which is no package or module of this build "
                                     "— name a package (`voice`, `std`) or a module (`voice::dsp`) the program imports\n",
-                            g_buildConfigRequest.manifest.c_str(), key, e.c_str());
+                            where.c_str(), e.c_str());
                     return true;
                 }
             return false;
         };
-        if (!release && namesNothing(g_debugOptimize, optMatched, "debug.optimize")) return 2;
-        if (release && (namesNothing(g_releaseOpt.speed, relMatched, "release.speed")
-                        || namesNothing(g_releaseOpt.size, relMatched, "release.size"))) return 2;
+        auto listKey = [&](const char* k) { return g_buildConfigRequest.manifest + ": `" + k + "`"; };
+        if (!release && (namesNothing(g_debugOptimize, optMatched, listKey("debug.optimize"))
+                         || namesNothing(g_cliDebugOptimize, cliOptMatched, "`--debug-optimize`"))) return 2;
+        if (release && (namesNothing(g_releaseOpt.speed, relMatched, listKey("release.speed"))
+                        || namesNothing(g_releaseOpt.size, relMatched, listKey("release.size")))) return 2;
         // The object cache lives beside the output, in the directory that already takes every generated
         // file — so it is scoped to this binary, needs no eviction policy, and goes when the user deletes
         // their build directory. `--no-cache`, OUTPUT=OBJECT (the object IS the output) and a compiler kama

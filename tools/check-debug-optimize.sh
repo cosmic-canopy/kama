@@ -7,7 +7,9 @@
 # dependency `voice`, through a --cc shim that records every invocation and then runs the real compiler. It checks
 # that `voice`'s unit compiles at -O3 while the program's own stays at -O0; that no unit gets -DNDEBUG; that an
 # overflow inside the optimized package still TRAPS, since kama's checks are emitted C, not -O; and that an entry
-# naming nothing is refused.
+# naming nothing is refused. Then that `*` lifts every unit, std's included, and still traps; that `--debug-optimize`
+# gives the same list on the command line, a loose file's build included; and that it is refused in a release build,
+# as a level written in `--cc` or `--cxx` is.
 #
 # check-legs: native
 set -eu
@@ -65,7 +67,56 @@ rc=0; sh -c '"$1" >/dev/null 2>"$2"; echo $? > "$3"' _ "$tmp/out/app" "$tmp/run.
 [ "$rc" != 0 ] && grep -q 'overflow' "$tmp/run.err" \
     || fail "an overflow inside the optimized package did not trap (rc $rc) — kama's own checks must stay"
 
-sed 's/"optimize": \["voice"\]/"optimize": ["voic"]/' "$tmp/app/kama.json" > "$tmp/app/k2" && mv "$tmp/app/k2" "$tmp/app/kama.json"
-if "$KAMA" build "$tmp/app/kama.json" -o "$tmp/out/app2" >"$tmp/e.log" 2>&1; then fail "an entry naming nothing was accepted"; fi
-grep -q "names \`voic\`, which is no package or module" "$tmp/e.log" || { sed 's/^/  /' "$tmp/e.log" >&2; fail "the refusal does not name the entry"; }
-echo "check-debug-optimize: PASS (a named package compiles at -O3 with -g in a debug build, the rest at -O0, no -DNDEBUG, an overflow still traps, an unknown entry is refused)"
+# setkey LIST: the manifest's `debug.optimize` becomes LIST (a JSON array's insides).
+setkey() { sed "s/\"optimize\": \[[^]]*\]/\"optimize\": [$1]/" "$tmp/app/kama.json" > "$tmp/app/k2" && mv "$tmp/app/k2" "$tmp/app/kama.json"; }
+# allAt LEVEL NAME: every recorded compile of a `.c` kama emitted ran at LEVEL, with -g.
+allAt() {
+    grep -E '\.c"? ' "$tmp/spy.log" | grep -- ' -c ' > "$tmp/c.log" || fail "$2: no compile was recorded"
+    grep -v -- " $1 " "$tmp/c.log" | grep -q . && { sed 's/^/  /' "$tmp/c.log" >&2; fail "$2: a unit was not compiled at $1"; }
+    grep -v -- ' -g ' "$tmp/c.log" | grep -q . && fail "$2: a unit lost -g"
+    return 0
+}
+
+# `*` is every unit, the program's own and std's included: the whole program at the release level, its checks kept.
+setkey '"*"'; : > "$tmp/spy.log"
+"$KAMA" build "$tmp/app/kama.json" -o "$tmp/out3/app" --cc "$SPY" >"$tmp/b.log" 2>&1 \
+    || { sed 's/^/  /' "$tmp/b.log" >&2; fail "the debug build at \`*\` failed"; }
+allAt -O3 "debug.optimize [\"*\"]"
+rc=0; sh -c '"$1" >/dev/null 2>"$2"; echo $? > "$3"' _ "$tmp/out3/app" "$tmp/run.err" "$tmp/rc" 2>/dev/null; rc=$(cat "$tmp/rc")
+[ "$rc" != 0 ] && grep -q 'overflow' "$tmp/run.err" || fail "an overflow in a build at \`*\` did not trap (rc $rc)"
+
+# `--debug-optimize` is the key's list on the command line, for a build with no manifest as well.
+setkey ''; : > "$tmp/spy.log"
+"$KAMA" build "$tmp/app/kama.json" -o "$tmp/out4/app" --cc "$SPY" --debug-optimize voice >"$tmp/b.log" 2>&1 \
+    || { sed 's/^/  /' "$tmp/b.log" >&2; fail "the debug build at --debug-optimize voice failed"; }
+grep 'voice__voice\.c' "$tmp/spy.log" | grep -q -- ' -O3 ' || fail "\`voice\`, named by --debug-optimize, was not compiled at -O3"
+grep 'app__main\.c' "$tmp/spy.log" | grep -q -- ' -O0 ' || fail "--debug-optimize voice lifted the program's own unit too"
+setkey '"voice"'; : > "$tmp/spy.log"   # the flag's entries join the key's
+"$KAMA" build "$tmp/app/kama.json" -o "$tmp/out4b/app" --cc "$SPY" --debug-optimize app >"$tmp/b.log" 2>&1 \
+    || { sed 's/^/  /' "$tmp/b.log" >&2; fail "the debug build at the key's voice and --debug-optimize app failed"; }
+grep 'voice__voice\.c' "$tmp/spy.log" | grep -q -- ' -O3 ' || fail "the key's \`voice\` was dropped beside --debug-optimize"
+grep 'app__main\.c' "$tmp/spy.log" | grep -q -- ' -O3 ' || fail "--debug-optimize app did not lift the program's own unit"
+setkey ''
+printf 'fn int32 bump(int32 x) { return x + 1; }\nfn uint8 main() { return cast<uint8>(bump(x: -1)); }\n' > "$tmp/m.kama"
+: > "$tmp/spy.log"
+"$KAMA" build "$tmp/m.kama" -o "$tmp/out5/m" --cc "$SPY" --debug-optimize '*' >"$tmp/b.log" 2>&1 \
+    || { sed 's/^/  /' "$tmp/b.log" >&2; fail "a loose file at --debug-optimize '*' failed"; }
+allAt -O3 "a loose file at --debug-optimize '*'"
+
+# refused NAME TEXT ARGS...: the build is refused, and says TEXT.
+refused() {
+    name=$1; text=$2; shift 2
+    if "$KAMA" build "$@" >"$tmp/e.log" 2>&1; then fail "$name was accepted"; fi
+    grep -qF -- "$text" "$tmp/e.log" || { sed 's/^/  /' "$tmp/e.log" >&2; fail "$name: the refusal does not say \"$text\""; }
+}
+refused "--debug-optimize naming nothing" "\`--debug-optimize\` names \`voic\`, which is no package or module" \
+    "$tmp/app/kama.json" -o "$tmp/out6/app" --debug-optimize voic
+refused "--debug-optimize in a release build" "a release build already compiles every unit" \
+    "$tmp/m.kama" -o "$tmp/out6/m" --release --debug-optimize '*'
+# A level in a compiler command was overridden by kama's own, which comes after it, until 0.9.1339 (KR-722).
+refused "a level in --cc" "\`--cc\` word \`-O1\` sets the optimization level" "$tmp/m.kama" -o "$tmp/out6/m" --cc "$SPY -O1"
+refused "a level in --cxx" "\`--cxx\` word \`-O2\` sets the optimization level" "$tmp/m.kama" -o "$tmp/out6/m" --cxx "c++ -O2"
+
+setkey '"voic"'
+refused "an entry naming nothing" "names \`voic\`, which is no package or module" "$tmp/app/kama.json" -o "$tmp/out/app2"
+echo "check-debug-optimize: PASS (a named package compiles at -O3 with -g in a debug build, the rest at -O0, no -DNDEBUG, an overflow still traps; \`*\` lifts every unit; --debug-optimize says the same on the command line; an unknown entry, the flag in a release build, and a level in --cc or --cxx are refused)"

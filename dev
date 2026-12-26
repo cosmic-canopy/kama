@@ -50,7 +50,7 @@ every experiment is where a session's wall-clock goes. Match the rung to the que
   when relevant     `./dev check`           grammar, LSP, docs, packaging
   the whole gate    `./dev matrix`
   closing a campaign `./dev test linux`     the one leg nothing else here reproduces
-                    `./dev test tsan`      data races across isolates — the shared-nothing proof
+                    `./dev test tsan`      data races across isolates — the shared-nothing check, armed first
                     `./dev test msan`      uninitialized reads — the `slot` regression floor
                     `./dev test frames`    every body's frame checked against its own drops — the list an
                                            `@onPanic` recovery walks (KR-502), proven on every fixture's normal path

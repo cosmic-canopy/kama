@@ -909,6 +909,26 @@ kama build kama.json --select BUILD_TYPE=ASAN --target LINUX
 receiver, which that one check reports on every call (SPEC *Building & debugging* gives the reason; the test suite
 passes the same flag).
 
+**A ThreadSanitizer build is optimized**, with `--debug-optimize '*'`, and is run with `TSAN_OPTIONS=history_size=7`:
+
+```json
+"TSAN": { "inherits": "DEBUG",
+          "cflags":  ["-fsanitize=thread", "-fno-omit-frame-pointer"],
+          "ldflags": ["-fsanitize=thread"] }
+```
+
+```sh
+kama build kama.json --select BUILD_TYPE=TSAN --debug-optimize '*'
+```
+
+TSan reports a race only while the earlier of its two accesses is still in its thread's trace. A loop that never
+synchronizes is traced once for a repeated access, and every call it makes is traced each pass, so a race behind a
+call-heavy loop is dropped once the loop has run long enough, without a word. At `-O0` every checked `+` and every
+`xs[i]` is a call: a race 2 ms into such a loop was reported 0 times in 10, and optimized, with `history_size=7`,
+TSan's longest trace (Chromium's TSan defaults set it too), 10 in 10. `--debug-optimize` keeps kama's checks
+([below](#debugoptimize--a-package-at-the-release-level-in-a-debug-build)). A loop calling what the optimizer does
+not inline is still exposed: a clean TSan run is evidence, not proof.
+
 Any `select` value takes `cflags`, `ldflags`, `cxxflags` and `objcflags`, meaning what they mean on a target
 entry. The chosen value's flags come after the project's and the target's, base first along `inherits` (an
 `ASAN2` inheriting `ASAN` gets `ASAN`'s, then its own), and they reach **every** translation unit, a
@@ -948,6 +968,7 @@ and name packages or modules built at the other level:
 - **`speed`** and **`size`** name packages or modules compiled at that level whatever the build's own is: a codec's
   loops at speed in a size-first page. Entries are spelled as `debug.optimize`'s are. One that names nothing in the
   build is refused by name, so is an entry under both, and between a package and a module inside it the module wins.
+  `*` is refused here: every unit at one level is what `optimize` says. <!-- xfail: release_list_star -->
 - **A release build is still one translation unit**, so std inlines into the code that calls it. When levels mix, that
   unit compiles at `-O3`, and every function of the code at size is marked `minsize`. That is what `-Oz` is to clang:
   the `-O2` pipeline with `minsize` on every function. A `csources` file is its own unit and simply takes its level on
@@ -966,6 +987,8 @@ and name packages or modules built at the other level:
 - **An optimization level in a flag key is refused**: `-O2` in `cflags`, `cxxflags`, `objcflags` or `ldflags`,
   anywhere, names these keys instead. In `cflags` it used to sit before kama's own level and do nothing. In a wasm
   build's `ldflags` it set the whole program's level from any package in the graph. <!-- xfail: flag_optimize_level -->
+  So is one in a compiler command (`--cc "clang -O1"`, `--cxx`, a target's `cc` or `cxx`, `$EMCC`): until `0.9.1339`
+  kama's own level came after it there and won without a word (`tools/check-debug-optimize.sh`).
 - **`closure`** is `true` unless said: a wasm release runs Closure (`--closure=1`) over its JS. On `examples/webgpu`
   (emscripten 6.0.13) it took the JS from 15,461 to 8,707 bytes of brotli and the whole download from 27.4 KB to 20.7,
   for about 2 s of link. `false` turns it off, and a target entry takes it too. A debug build never runs it, and a
@@ -999,16 +1022,24 @@ build gives them (`release`, above), as Cargo's `[profile.dev.package.<name>] op
 { "debug": { "optimize": ["voice", "std::math"] } }
 ```
 
-An entry is a package (`voice`, `std`), a module (`voice::dsp`), or a module with everything inside it. Only the
-optimization level changes. `-g` stays, so the code can still be stepped through, and `-DNDEBUG` is not added.
-kama's overflow traps, bounds checks and asserts are in the C it emits, not in `-O`, so they stay as well. A
-package's `csources` follow its package. An entry that names nothing in the build is refused by name
-(`tools/check-debug-optimize.sh`).
+An entry is a package (`voice`, `std`), a module (`voice::dsp`), or a module with everything inside it, and `*` is
+every unit, std's and the prelude's included: the whole program optimized with its checks kept, which is what Zig's
+`ReleaseSafe` and Meson's `debugoptimized` are. Only the optimization level changes. `-g` stays, so the code can
+still be stepped through, and `-DNDEBUG` is not added. kama's overflow traps, bounds checks and asserts are in the C
+it emits, not in `-O`, so they stay as well. A package's `csources` follow its package. An entry that names nothing
+in the build is refused by name (`tools/check-debug-optimize.sh`).
+
+**`--debug-optimize` gives the same list on the command line**, separated by commas, for one build: `kama build
+kama.json --debug-optimize voice,std::math`, or `kama build race.kama --debug-optimize '*'` for a file with no
+manifest. Its entries join the manifest's. It is refused in a release build, which already compiles every unit at
+its release level.
 
 **Only the root manifest's applies.** How a program is debugged is the program's choice, so a dependency cannot
 choose it for its consumers. A library's own `debug` applies when the library is the root, for its own tests.
 `--release` already optimizes everything, and the key changes nothing there. It is a level for whole packages:
-a level per function is a non-goal (ROADMAP_DETAIL §2, *Verdicts*).
+a level per function is a non-goal (ROADMAP_DETAIL §2, *Verdicts*). So is a level of your own choosing (`-O1`,
+`-Og`): a unit is at `-O0` or at the release level, `speed` or `size`, as Zig's four modes are, and a level in a flag
+or a compiler command is refused (*`release`*, above).
 
 ### `csources` — your own C, C++, Objective-C and Swift, compiled by `kama build`
 

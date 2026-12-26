@@ -1952,6 +1952,7 @@ reffn_local	reffn_local.kama:3:67
 reffn_match_alias_local	reffn_match_alias_local.kama:14:35
 reffn_static_local	reffn_static_local.kama:9:24 reffn_static_local.kama:9:37
 refreturn_local	refreturn_local.kama:5:78
+release_list_star	-
 reserved_binding_name	reserved_binding_name.kama:2:18
 reserved_kama_comptime	reserved_kama_comptime.kama:3:15
 reserved_kama_ctor	reserved_kama_ctor.kama:3:43

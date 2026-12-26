@@ -8043,7 +8043,8 @@ fn void on_timer() { tick = tick + 1; } // shared with `main` in the same isolat
   pthreads share one linear memory — and a plain zero-cost `static` on a single-core `--target embedded`). So
   a `static` **cannot be seen by another isolate → cannot race**; cross-isolate mutable sharing stays on the
   greppable `Atomic<T>` / shared-region seam (see [Concurrency](#concurrency-)). This unifies the MCU need with the threading
-  model: the same declaration is race-free the day it runs multicore (proven ThreadSanitizer-clean).
+  model: the same declaration is race-free the day it runs multicore (by construction, and checked by the test
+  suite's ThreadSanitizer leg, whose clean run is evidence rather than proof: docs/targets.md, *A build variant*).
   The one place the copy is a trap rather than a guarantee is a thread **kama did not create** — a C
   callback — which sees every static at its declared initialiser; that is what `@foreignEntry` regions
   check at compile time (see *Foreign entry points* under *No-heap subset*). <!-- xfail: foreign_entry_static_read -->
