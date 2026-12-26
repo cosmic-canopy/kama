@@ -12528,6 +12528,8 @@ when someone thinks to run it.
   Ubuntu does not keep.
 - **Options:** (1) a job of its own on every push, beside `compiler-asan`; (2) a slice on every push (the fixtures
   that `spawn`, open a `scope`, run `parallel_*` or use a channel) and the whole leg on a schedule; (3) a schedule only.
+- **The measurement is `.github/workflows/tsan.yml`** (2026-12-25): the leg on `ubuntu-26.04`, started by hand, and
+  once by the push that changes the file, since GitHub dispatches only a workflow on the default branch.
 - **Recommended: (1)**, if one run on a runner (a `workflow_dispatch` of the job) fits inside the ASan job's time,
   since then it costs a push no wait; otherwise (2). A scheduled run alone reports a race a day late, to whoever
   reads it, which is the leg's failure today in another form.
