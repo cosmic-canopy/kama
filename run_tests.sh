@@ -137,15 +137,21 @@ fi
 # slot/spawn/channel/isolate/parallel slice most likely to trip on uninstrumented pthread internals.
 #
 # So EXPECT THIS LEG GREEN. That is the point and also the hazard: a green run here proves the floor
-# is in place, not that a bug was found. If it ever needs to be believed, arm it first — a probe that
-# reads an uninitialized `slot` must be REPORTED before a clean corpus means anything.
+# is in place, not that a bug was found, and only once the leg is shown to see such a read. It proves itself
+# armed before any fixture runs: tests/msan/armed_slot.kama reads a `slot` nothing wrote, and the leg fails
+# unless MSan reports it (KR-732). Through 0.9.1344 no probe existed, so a green run was evidence of nothing.
 if [ "${KAMA_MSAN:-0}" != "0" ]; then
     if [ "${KAMA_SAN:-0}" != "0" ] || [ "${KAMA_TSAN:-0}" != "0" ] || [ "${KAMA_WASM:-0}" != "0" ]; then
         echo "error: KAMA_MSAN is mutually exclusive with KAMA_SAN, KAMA_TSAN and KAMA_WASM" >&2; exit 2
     fi
     SAN_FLAGS=(--cc "clang -fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer -g")
     export MSAN_OPTIONS="halt_on_error=1"
-    echo "(memory-sanitizer mode: MSan + origins on native positive fixtures)"
+    "$KAMA" build "$TESTS_DIR/msan/armed_slot.kama" "${SAN_FLAGS[@]}" -o "$TMP/msan_armed" > "$TMP/msan_armed.log" 2>&1 \
+        || { echo "FAIL msan: the arming probe did not build"; sed 's/^/  /' "$TMP/msan_armed.log" | head -5; exit 1; }
+    "$TMP/msan_armed" > /dev/null 2> "$TMP/msan_armed.err" || true
+    grep -q 'WARNING: MemorySanitizer: use-of-uninitialized-value' "$TMP/msan_armed.err" \
+        || { echo "FAIL msan: the leg is not armed — MemorySanitizer reported no read in $TESTS_DIR/msan/armed_slot.kama"; exit 1; }
+    echo "(memory-sanitizer mode: MSan + origins on native positive fixtures, armed: the probe's read was reported)"
 fi
 
 # Opt-in wasm pass: KAMA_WASM=1 builds every positive (and multi-file) fixture to wasm via emcc and runs

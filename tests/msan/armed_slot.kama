@@ -1,0 +1,22 @@
+// The MSan leg's arming probe (KR-732): run_tests.sh's KAMA_MSAN block builds this with the leg's own flags before any
+// fixture and fails unless MemorySanitizer REPORTS the read below. Nothing else builds it, since what it returns
+// depends on whatever the stack held; tools/check-fixture-reach.sh keeps it analyzing clean.
+//
+// The read is the one the leg is the floor for: a `slot` read before anything wrote it. A primitive slot is emitted as
+// a C local with no initializer, so a read the compiler's rules let through reads stack garbage, which neither the ASan
+// leg nor the wasm leg can see. Every safe route to that read is a compile error, so the fill is an `unsafe fn` that
+// fills its `out` parameter from the parameter's own storage, through `addr(of:)`: the C copies the caller's slot into
+// itself, and the branch after it reads a value nothing wrote. MSan names the origin `k_v`, the slot.
+unsafe fn void fillFromItself(out int32 v) {
+    UnsafePtr<int32> p = addr(of: v);
+    v = p[0];
+}
+
+unsafe fn int32 readSlot() {
+    slot int32 v;
+    fillFromItself(v: out v);
+    if (v == 7) { return 1; }
+    return 0;
+}
+
+fn uint8 main() { return cast<uint8>(readSlot()); }
