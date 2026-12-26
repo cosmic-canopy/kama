@@ -43,9 +43,10 @@ unsafe fn Optional<T> intoInnerOf<T>(UnsafePtr cell, UnsafePtr<T> payload) {
 
 // The mints: `lock()` grants the writable window, `lockShared()` the read-only one. Both are `const fn`: taking a lock
 // writes nothing of the handle, and what the window writes is the payload, which the lock synchronizes (KR-726), so a
-// `const ref` holder locks as Rust's `Mutex::lock(&self)` does.
-@viewable type contract Lockable<G> for resource { fn G lock(); }
-@viewable type contract LockableShared<G> for resource { fn G lockShared(); }
+// `const ref` holder locks as Rust's `Mutex::lock(&self)` does. The contracts say so too, so generic code over a lock
+// locks through `const ref`, and a forwarder that implements one writes nothing of its own handle.
+@viewable type contract Lockable<G> for resource { const fn G lock(); }
+@viewable type contract LockableShared<G> for resource { const fn G lockShared(); }
 
 // The writable window over a lock's payload. It closes its window (KR-124), so it lives only as what a `borrow` holds,
 // and its destructor releases the lock on every path out of the window, once.

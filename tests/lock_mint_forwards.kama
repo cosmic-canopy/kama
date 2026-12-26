@@ -3,24 +3,24 @@
 // is `unsafe`), a reader's `lockShared()`, a wrapper forwarding a wrapper, one held in an `Owned` or a `Shared` (whose
 // `deref` is `unsafe` too), a generic wrapper, and in a `borrow` of several locks. An `unsafe` mint is trusted, as std's
 // own `lock()` is: its count runs while the group collects.
-import { std::concurrent::Locked, std::concurrent::ReadWriteLocked, std::concurrent::Lockable,
+import { std::concurrent::Atomic, std::concurrent::Locked, std::concurrent::ReadWriteLocked, std::concurrent::Lockable,
          std::concurrent::LockableShared, std::concurrent::LockGuard, std::concurrent::SharedLockGuard,
          std::collections::DynamicArray };
 type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
 type resource Field implements Lockable<LockGuard<Counter>> {
     Locked<Counter> inner;
     public ctor make(int32 n) { this.inner = Locked.make(value: Counter.of(n: n)); }
-    public fn LockGuard<Counter> lock() { return this.inner.lock(); }
+    public const fn LockGuard<Counter> lock() { return this.inner.lock(); }
 }
 type resource Shards implements Lockable<LockGuard<Counter>> {
     InlineArray<Locked<Counter>>#(4) shards; isize i; bool odd;
     public ctor make() { this.shards = [Locked.make(value: Counter.of(n: 6)); 4]; this.i = 1; this.odd = true; }
-    public fn LockGuard<Counter> lock() { return this.shards[this.odd ? (this.i * 2 + 1) % 4 : 0].lock(); }
+    public const fn LockGuard<Counter> lock() { return this.shards[this.odd ? (this.i * 2 + 1) % 4 : 0].lock(); }
 }
 type resource List implements Lockable<LockGuard<Counter>> {
     DynamicArray<Locked<Counter>> list; isize i;
     public ctor make() { this.list = DynamicArray.empty(); this.list.add(item: Locked.make(value: Counter.of(n: 7))); this.i = 0; }
-    public fn LockGuard<Counter> lock() { return this.list[this.i].lock(); }
+    public const fn LockGuard<Counter> lock() { return this.list[this.i].lock(); }
 }
 type resource Reader implements LockableShared<SharedLockGuard<Counter>> {
     ReadWriteLocked<Counter> inner;
@@ -30,28 +30,28 @@ type resource Reader implements LockableShared<SharedLockGuard<Counter>> {
 type resource Outer implements Lockable<LockGuard<Counter>> {
     Field f;
     public ctor make() { this.f = Field.make(n: 5); }
-    public fn LockGuard<Counter> lock() { return this.f.lock(); }
+    public const fn LockGuard<Counter> lock() { return this.f.lock(); }
 }
 type resource Boxed implements Lockable<LockGuard<Counter>> {
     Owned<Field> f;
     public ctor make() { Owned<Field> o = new Field.make(n: 9); this.f = give o; }
-    public fn LockGuard<Counter> lock() { return this.f.lock(); }
+    public const fn LockGuard<Counter> lock() { return this.f.lock(); }
 }
 type resource Held implements Lockable<LockGuard<Counter>> {
     Shared<Field> f;
     public ctor make() { Shared<Field> s = new Field.make(n: 9); this.f = give s; }
-    public fn LockGuard<Counter> lock() { return this.f.lock(); }
+    public const fn LockGuard<Counter> lock() { return this.f.lock(); }
 }
 type resource Generic<T: Sendable> implements Lockable<LockGuard<T>> {
     Locked<T> inner;
     public ctor make(T v) { this.inner = Locked.make(value: give v); }
-    public fn LockGuard<T> lock() { return this.inner.lock(); }
+    public const fn LockGuard<T> lock() { return this.inner.lock(); }
 }
 type resource Counted implements Lockable<LockGuard<Counter>> {
-    Locked<Counter> inner; int32 calls;
-    public ctor make() { this.inner = Locked.make(value: Counter.of(n: 3)); this.calls = 0; }
-    public unsafe fn LockGuard<Counter> lock() { this.calls = this.calls + 1; return this.inner.lock(); }
-    public fn int32 count() { return this.calls; }
+    Locked<Counter> inner; Atomic<int32> calls;   // a `const fn` mint counts through a cell (KR-726)
+    public ctor make() { this.inner = Locked.make(value: Counter.of(n: 3)); this.calls = Atomic.make(value: 0); }
+    public unsafe const fn LockGuard<Counter> lock() { _ = this.calls.fetchAdd(delta: 1); return this.inner.lock(); }
+    public const fn int32 count() { return this.calls.load(); }
 }
 fn uint8 main() {
     Field a = Field.make(n: 5); Shards b = Shards.make(); List c = List.make(); Reader d = Reader.make();

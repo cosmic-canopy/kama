@@ -11,6 +11,6 @@ type resource BoxL implements Deref<Locked<Counter>>, DerefMut<Locked<Counter>> 
 type resource Wrap implements Lockable<LockGuard<Counter>> {
     BoxL b;
     public ctor make() { this.b = BoxL.make(); }
-    public fn LockGuard<Counter> lock() { return this.b.lock(); }
+    public const fn LockGuard<Counter> lock() { return this.b.lock(); }
 }
 fn uint8 main() { Wrap w = Wrap.make(); int32 r = 0; borrow w.lock().value() as a { r = a.n; } return cast<uint8>(r); }

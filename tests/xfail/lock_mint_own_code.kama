@@ -7,7 +7,7 @@ type value Counter implements Sendable { public int32 n; public ctor of(int32 n)
 type resource Wrap implements Lockable<LockGuard<Counter>> {
     Locked<Counter> inner; Locked<Counter> side;
     public ctor make() { this.inner = Locked.make(value: Counter.of(n: 40)); this.side = Locked.make(value: Counter.of(n: 0)); }
-    public fn LockGuard<Counter> lock() {
+    public const fn LockGuard<Counter> lock() {
         borrow this.side.lock().value() as s { s.n = s.n + 1; }
         return this.inner.lock();
     }

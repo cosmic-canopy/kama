@@ -7,13 +7,13 @@
 import { std::concurrent::Locked };
 type value Counter implements Sendable { public int32 n; public ctor zero() { this.n = 0; } }
 @onPanic(recover: -1)
-fn int32 twice(ref Locked<Counter> a) {
+fn int32 twice(const ref Locked<Counter> a) {
     Locked<Counter> b = copy a;
     borrow a.lock().value() as x, b.lock().value() as y { x.n = y.n + 1; }
     return 0;
 }
 @onPanic(recover: -1)
-fn int32 underLock(ref Locked<Counter> a, int32 d) {
+fn int32 underLock(const ref Locked<Counter> a, int32 d) {
     int32 seen = 0;
     borrow a.lock().value() as x { x.n = 10 / d; seen = x.n; }
     return seen;

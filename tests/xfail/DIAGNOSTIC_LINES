@@ -1264,17 +1264,20 @@ local_scope_sibling_slot_cond_move	local_scope_sibling_slot_cond_move.kama:21:0
 lock_group_place_before_locks	lock_group_place_before_locks.kama:12:0
 lock_group_sibling_receiver	lock_group_sibling_receiver.kama:12:4
 lock_guard_from_operator	lock_guard_from_operator.kama:11:0
-lock_mint_call_in_place	lock_mint_call_in_place.kama:9:61
-lock_mint_generic_instance	lock_mint_generic_instance.kama:14:61
-lock_mint_index_operator	lock_mint_index_operator.kama:15:49 lock_mint_index_operator.kama:26:49
+lock_mint_call_in_place	lock_mint_call_in_place.kama:9:67
+lock_mint_generic_instance	lock_mint_generic_instance.kama:14:67
+lock_mint_index_operator	lock_mint_index_operator.kama:15:55
 lock_mint_own_code	lock_mint_own_code.kama:11:8
-lock_mint_same_line	lock_mint_same_line.kama:10:126
-lock_mint_through_deref	lock_mint_through_deref.kama:14:49
-lock_mint_type_operator	lock_mint_type_operator.kama:13:61
+lock_mint_plain_fn_beside_reader	lock_mint_plain_fn_beside_reader.kama:11:0 lock_mint_plain_fn_beside_reader.kama:19:8
+lock_mint_same_line	lock_mint_same_line.kama:10:132
+lock_mint_through_deref	lock_mint_through_deref.kama:14:55
+lock_mint_type_operator	lock_mint_type_operator.kama:13:67
+lock_window_argument_beside_reader	lock_window_argument_beside_reader.kama:18:8
 lock_window_contract_call	lock_window_contract_call.kama:15:0
 lock_window_fiber_scope	lock_window_fiber_scope.kama:8:0
 lock_window_fnptr	lock_window_fnptr.kama:9:0
 lock_window_isolate_drop	lock_window_isolate_drop.kama:8:0
+lock_window_links_judged	lock_window_links_judged.kama:22:92 lock_window_links_judged.kama:25:43 lock_window_links_judged.kama:26:45 lock_window_links_judged.kama:27:37 lock_window_links_judged.kama:28:11 lock_window_links_judged.kama:28:59
 lock_window_log	lock_window_log.kama:6:0
 lock_window_nested_lock	lock_window_nested_lock.kama:8:0
 lock_window_parallel_for	lock_window_parallel_for.kama:10:0
@@ -1575,6 +1578,7 @@ onpanic_recover_case_payload	onpanic_recover_case_payload.kama:4:0
 onpanic_recover_place	onpanic_recover_place.kama:4:0
 onpanic_recover_range	onpanic_recover_range.kama:4:0
 onpanic_ref_atomic	onpanic_ref_atomic.kama:7:0
+onpanic_ref_locked	onpanic_ref_locked.kama:8:0
 onpanic_ref_param	onpanic_ref_param.kama:7:0
 onpanic_scope_join	onpanic_scope_join.kama:7:0
 onpanic_shared_input	onpanic_shared_input.kama:18:0 onpanic_shared_input.kama:18:44
@@ -2263,7 +2267,7 @@ ternary_handoff_mixed_types	ternary_handoff_mixed_types.kama:8:29
 ternary_match_subject_ref_arg	ternary_match_subject_ref_arg.kama:9:65
 ternary_match_subject_retag	ternary_match_subject_retag.kama:11:109
 ternary_match_subject_write	ternary_match_subject_write.kama:8:98
-ternary_mint_condition_lock	ternary_mint_condition_lock.kama:8:56
+ternary_mint_condition_lock	ternary_mint_condition_lock.kama:8:62
 ternary_move_in_arm	ternary_move_in_arm.kama:8:4
 ternary_place_const_arm	ternary_place_const_arm.kama:4:80
 ternary_place_mixed_types	ternary_place_mixed_types.kama:11:48 ternary_place_mixed_types.kama:11:49

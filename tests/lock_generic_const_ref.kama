@@ -1,0 +1,24 @@
+// Generic code over a lock locks through `const ref` (KR-726): `Lockable.lock` and `LockableShared.lockShared` are
+// `const fn`s, as every std lock's are, so `bump` and `peek` take their lock read-only and still write and read its
+// payload, over std's `Locked`, `ReadWriteLocked` and a program's forwarder alike. Through 0.9.1342 the contracts'
+// members were plain `fn`s, and `l.lock()` on a `const ref L` was refused.
+import { std::concurrent::Locked, std::concurrent::ReadWriteLocked, std::concurrent::Lockable,
+         std::concurrent::LockableShared, std::concurrent::LockGuard, std::concurrent::SharedLockGuard };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource Shelf implements Lockable<LockGuard<Counter>> {
+    Locked<Counter> inner;
+    public ctor make() { this.inner = Locked.make(value: Counter.of(n: 0)); }
+    public const fn LockGuard<Counter> lock() { return this.inner.lock(); }
+}
+fn void bump<L: Lockable<LockGuard<Counter>>>(const ref L l, int32 by) { borrow l.lock().value() as c { c.n = c.n + by; } }
+fn int32 peek<L: LockableShared<SharedLockGuard<Counter>>>(const ref L l) { int32 n = 0; borrow l.lockShared().value() as c { n = c.n; } return n; }
+fn uint8 main() {
+    Locked<Counter> a = Locked.make(value: Counter.of(n: 0));
+    ReadWriteLocked<Counter> b = ReadWriteLocked.make(value: Counter.of(n: 0));
+    Shelf s = Shelf.make();
+    bump(l: ref a, by: 10); bump(l: ref b, by: 20); bump(l: ref s, by: 12);
+    int32 n = 0;
+    borrow a.lock().value() as c { n = c.n; }
+    borrow s.lock().value() as c { n = n + c.n; }
+    return cast<uint8>(n + peek(l: ref b));   // 10 + 12 + 20
+}

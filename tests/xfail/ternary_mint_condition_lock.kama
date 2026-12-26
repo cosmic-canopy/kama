@@ -5,7 +5,7 @@ type value Counter implements Sendable { public int32 n; public ctor of(int32 n)
 type resource Pair implements Lockable<LockGuard<Counter>> {
     Locked<Counter> a; Locked<Counter> b;
     public ctor make() { this.a = Locked.make(value: Counter.of(n: 1)); this.b = Locked.make(value: Counter.of(n: 42)); }
-    public unsafe fn LockGuard<Counter> lock() { return this.a.lock().value().n > 0 ? this.b.lock() : this.a.lock(); }
+    public unsafe const fn LockGuard<Counter> lock() { return this.a.lock().value().n > 0 ? this.b.lock() : this.a.lock(); }
 }
 fn uint8 main() {
     Pair p = Pair.make(); int32 r = 0;

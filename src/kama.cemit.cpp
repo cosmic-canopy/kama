@@ -8804,12 +8804,13 @@ void CEmitter::checkRegionInputs(const std::string& display, SharedParameterList
         const std::string nm = *p->identifier->value;
         const std::string ct = cType(p->type);
         const bool byRef = p->modifier && p->modifier->value && *p->modifier->value == "ref";
-        // A synchronized handle's every write is made under its lock, which a fault never recovers from (D6): a `ref` to
-        // one writes nothing half-way. An `Atomic` is reached `const ref` (KR-726: its every operation is a `const fn`,
-        // whole at every instant, D11a), so a region's `ref` to one is refused as any other: it could replace the cell.
-        if (byRef && !p->isConst && !isSyncHandle(ct)) {
+        // A synchronized cell is reached `const ref` (KR-726: its every operation is a `const fn`, whole at every instant
+        // or made under a lock a fault never recovers from, D6, D11a), so a region's `ref` to one is refused as any other:
+        // it could replace the cell. Through 0.9.1341 a `Locked`, `ReadWriteLocked`, `ConcurrentMap` or `Waker` was exempt.
+        if (byRef && !p->isConst) {
             refuse("`" + display + "` is `@onPanic`, but it takes `ref " + nm + "` — a recovered panic could leave what "
-                   "it points at half-written for the caller. " + fix);
+                   "it points at half-written for the caller. " + fix + "; a synchronized cell (`Atomic`, `Locked`, "
+                   "`ConcurrentMap`) is taken `const ref`, since its operations are `const fn`s");
             continue;
         }
         std::set<std::string> seen;
@@ -10561,11 +10562,8 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
         const bool lockWin = isLockWindow(host);
         for (auto& r : roots) {
             const Scope::FrozenPlace* outer = frozenConflict(r);
-            if (outer && outer->fromChild && outer->reads) {
-                auto* hm = closingMintIn(host, nullptr);
-                auto* hma = hm ? dynamic_cast<MemberAccessNode*>(hm->expression.get()) : nullptr;
-                if (hma && isSyncHandle(exprClass(hma->expression))) continue;   // taking the lock writes nothing of the handle
-            }
+            // A place in a lock's cell: taking the lock writes nothing of the handle a child reads.
+            if (outer && outer->fromChild && outer->reads && inSyncCell(host)) continue;
             if (outer && outer->fromChild) {
                 unsupported(("`" + placeText(r) + "` is borrowed by " + outer->who + " at line " + std::to_string(outer->line)
                              + " until its `scope` joins it — naming a place in it here would race with the child; open "
@@ -10797,7 +10795,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 // An ENCLOSING window already froze this storage. Two windows over one buffer are the
                 // same two mutable views the sibling rule below rejects, merely spelled across statements.
                 const Scope::FrozenPlace* outer = frozenConflict(hp);
-                if (outer && outer->fromChild && outer->reads && isSyncHandle(exprClass(recvExpr))) continue;
+                if (outer && outer->fromChild && outer->reads && isLockMint(exprClass(recvExpr), mint)) continue;
                 if (outer && outer->fromChild) {
                     unsupported(("`" + placeText(hp) + "` is borrowed by " + outer->who + " at line "
                                  + std::to_string(outer->line) + " until its `scope` joins it — a mutable "
@@ -10909,6 +10907,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             _localTypeNodes[alias] = vmi->returnType;
             _scopes.back().declaredNames.push_back(alias);
             _viewAliasRecv[alias] = recvExpr;
+            if (isLockMint(exprClass(recvExpr), mint)) _lockWindows.insert(alias); else _lockWindows.erase(alias);
             for (size_t hi = 0; hi < hostRoots.size(); ++hi) {
                 const std::vector<std::string>& hp = hostRoots[hi];
                 frozenNow.push_back({ hp, alias, bn->line });
@@ -10990,7 +10989,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
     if (bn->bindings)   // C8: the group pass's temporaries and pre-made aliases end with the window
         for (auto& b : *bn->bindings) {
             if (!b || !b->host) continue;
-            if (b->alias && b->alias->value) { _preMintedAliases.erase(*b->alias->value); _viewAliasRecv.erase(*b->alias->value); }
+            if (b->alias && b->alias->value) { _preMintedAliases.erase(*b->alias->value); _viewAliasRecv.erase(*b->alias->value); _lockWindows.erase(*b->alias->value); }
             if (InvocationNode* cmx = closingMintIn(b->host, nullptr)) _closingMintTemps.erase(cmx);
         }
     if (bn->bindings)
@@ -11576,6 +11575,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         auto savedViewRefParams       = _viewRefParams;
         auto savedViewOperand         = _viewBindingOperand;
         auto savedViewAliasRecv       = _viewAliasRecv;   // a worker's window of one name would stand for the caller's
+        auto savedLockWindows         = _lockWindows;
         auto savedParamNames          = _paramNames;
         auto savedLocalTypes          = _localTypes;
         auto savedLocalCTypes         = _localCTypes;
@@ -11606,6 +11606,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
 
         _out = &body;
         _viewAliasRecv.clear();
+        _lockWindows.clear();
         _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _viewParams.clear(); _viewRefParams.clear(); _viewBindingOperand.clear(); _paramNames.clear();
         _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
         _constLocals.clear(); _parCaptures.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear(); _scopes.clear(); _hoisted.clear();
@@ -11632,8 +11633,9 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
             // reads a write off the body's syntax and knows eight shapes of one; through 0.9.1169 any other shape
             // built and raced: a `ref` argument written without its optional marker, a member that is not `const`
             // called on a captured contract value or through a captured `Owned`. As a `const` place, the capture is
-            // refused by every write path there is.
-            if (!capWrites[c.name] && !isSyncHandle(c.className)) {
+            // refused by every write path there is. A synchronized cell is no exception: its operations are `const fn`s
+            // (KR-726), and through 0.9.1341 a captured `Locked`, `ReadWriteLocked`, `ConcurrentMap` or `Waker` was one.
+            if (!capWrites[c.name]) {
                 _constLocals.insert(c.name);
                 _parCaptures[c.name] = KW + " body writes to captured `" + c.name + "` — a non-atomic capture is shared "
                     "across all workers and would race; make it an `Atomic<T>`, `copy` a `Locked<T>` handle in "
@@ -11664,6 +11666,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         _out = savedOut;
         _refParams       = savedRefParams;   _paramNames      = savedParamNames;   _outParams = savedOutParams;
         _viewAliasRecv = savedViewAliasRecv;
+        _lockWindows = savedLockWindows;
         _refBindingOperand = savedRefOperand; _viewParams     = savedViewParams;  _viewRefParams = savedViewRefParams; _viewBindingOperand = savedViewOperand;
         _localTypes      = savedLocalTypes;  _localCTypes     = savedLocalCTypes;
         _localTypeNodes  = savedLocalTypeNodes; _constLocals  = savedConstLocals;
@@ -31695,16 +31698,24 @@ void CEmitter::checkLockMint(BlockNode* body, const std::string& cName, int line
     if (at) unsupported(msg.c_str(), at); else unsupported(msg.c_str(), line);
 }
 
-// Is `e` a place a synchronized handle's method hands out (isSyncHandle), through any chain of calls, fields and elements
-// after it (`accounts[i].lock().value().balance`)? The handle itself (`accounts[i]`) is not: replacing it is a write of
-// where it is.
+// Is `e` a place in the cell a lock's mint hands out (isLockMint), through fields, elements and calls after it
+// (`accounts[i].lock().value().balance`)? The handle itself (`accounts[i]`) is not: replacing it is a write of where it is.
+// A call on the way keeps the place in the cell only when nothing it is handed could be what it returns: a writable
+// place may stand on a writable `ref`/`out` argument, and a `const ref` place on any argument taken by reference. Through
+// 0.9.1342 any chain with a mint in it answered yes, and `l.lock().value().pick(src: xs).n` wrote `xs` beside a child
+// reading it.
 bool CEmitter::inSyncCell(SharedExpression e)
 {
     for (SharedExpression x = e; x; ) {
         if (auto* inv = dynamic_cast<InvocationNode*>(x.get())) {
             auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
-            if (!ma || !ma->expression) return false;
-            if (isSyncHandle(exprClass(ma->expression))) return true;
+            if (!ma || !ma->expression || !ma->identifier || !ma->identifier->value) return false;
+            if (isLockMintCall(inv)) return true;
+            const std::string cls = exprClass(ma->expression);
+            MethodInfo* mi = _classes.count(cls) ? findMethod(&_classes[cls], *ma->identifier->value, nullptr) : nullptr;
+            if (!mi) return false;
+            for (const ParamSig& p : mi->params)
+                if ((p.byRef || p.isOut) && (mi->isConstPlace || !p.isConst)) return false;
             x = ma->expression;
         } else if (auto* ma = dynamic_cast<MemberAccessNode*>(x.get())) x = ma->expression;
         else if (auto* ea = dynamic_cast<ElementAccessNode*>(x.get()))
@@ -31714,14 +31725,26 @@ bool CEmitter::inSyncCell(SharedExpression e)
     return false;
 }
 
-// A handle whose methods lock or count atomically, so using it while another thread copies it races with nothing: only
-// replacing the handle itself is a write of it.
-bool CEmitter::isSyncHandle(const std::string& cls) const
+// A lock's mint (KR-726 D3): `method` is a `const fn` of `cls` that returns a lock guard. What it hands out is a window
+// over a cell that nothing reaches but through the lock, so a `const` holder writes through it, and a body may open it
+// beside a child that reads the handle. A method that returns a lock guard is a mint already (KR-572), and outside
+// `unsafe` code it only forwards one, so the window is a lock's; a `const fn` takes it writing nothing of the handle, and
+// a plain `fn` may (a forwarder that counts its calls). Through 0.9.1341 this was a list of four std names (`Locked`,
+// `ReadWriteLocked`, `ConcurrentMap`, `Waker`): a program's forwarder was not one, and the last two hand out no window,
+// so once their operations became `const fn`s nothing else needed telling apart.
+bool CEmitter::isLockMintCall(InvocationNode* inv)
 {
-    auto g = _genericTypeInstOf.find(cls);
-    const std::string& t = g != _genericTypeInstOf.end() ? g->second : cls;
-    return t == "std__concurrent__Locked" || t == "std__concurrent__ReadWriteLocked" || t == "std__concurrent__ConcurrentMap"
-        || t == "std__concurrent__Waker";
+    auto* ma = inv ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr;
+    return ma && ma->expression && ma->identifier && ma->identifier->value
+        && isLockMint(exprClass(ma->expression), *ma->identifier->value);
+}
+
+bool CEmitter::isLockMint(const std::string& cls, const std::string& method)
+{
+    auto c = _classes.find(cls);
+    if (c == _classes.end()) return false;
+    MethodInfo* mi = findMethod(&c->second, method, nullptr);
+    return mi && mi->isConst && mi->returnType && isLockGuard(cTypeInInstance(cls, mi->returnType));
 }
 
 // An `Atomic<T>` instance (std::concurrent, M6) — the one sanctioned cross-isolate shared-mutable cell.
@@ -41536,7 +41559,7 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
             SharedExpression from;
             bool guarded = false;   // a guard's window (its mint a method of a synchronized handle), or a place in its cell
             auto ra = _viewAliasRecv.find(root);
-            if (ra != _viewAliasRecv.end()) { from = ra->second; guarded = from && isSyncHandle(exprClass(from)); }
+            if (ra != _viewAliasRecv.end()) { from = ra->second; guarded = from && _lockWindows.count(root); }
             else from = borrowPlaceHost(root);
             if (from && !guarded && !inSyncCell(from)) {
                 const bool fromExact = exactPlace(from.get());
@@ -41609,18 +41632,17 @@ void CEmitter::holdAliasSubjects(std::vector<std::vector<std::string>>& places, 
         }
 }
 
-// `handle`: a method of a synchronized handle (isSyncHandle), which writes nothing a reading child reads.
-bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader, bool handle)
+bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader)
 {
     std::vector<std::vector<std::string>> ws;
     elemPlaces(target, ws);
     // The binding a write that frees and moves nothing is made through, for a split's own parts.
     const std::string via = writesPlainOnly(target) ? rootBinding(target) : std::string();
-    return rejectFrozenPlaces(std::move(ws), target, line, reader, handle, via);
+    return rejectFrozenPlaces(std::move(ws), target, line, reader, via);
 }
 
 bool CEmitter::rejectFrozenPlaces(std::vector<std::vector<std::string>> ws, SharedExpression target, int line, bool reader,
-                                  bool handle, const std::string& via, bool inside, const std::string& shown)
+                                  const std::string& via, bool inside, const std::string& shown)
 {
     // A write through a payload binding writes its subject's payload, which a window over another binding of the same
     // subject may view (KR-645): `match (o1) { case Some(value: u): u = mk(); }` inside `borrow v.view() as w`. And one
@@ -41632,7 +41654,7 @@ bool CEmitter::rejectFrozenPlaces(std::vector<std::vector<std::string>> ws, Shar
     const Scope::FrozenPlace* f = nullptr;
     size_t at = 0;
     for (; at < ws.size(); ++at)
-        if ((f = frozenWriteConflict(ws[at], reader || handle, at < own ? nullptr : &subjects[at - own].loops,
+        if ((f = frozenWriteConflict(ws[at], reader, at < own ? nullptr : &subjects[at - own].loops,
                                      inside || (at >= own && subjects[at - own].inside), via))) {
             p = ws[at];
             break;
@@ -41726,8 +41748,8 @@ void CEmitter::judgeViewArgWrites(SharedExpression arg, const std::string& param
                               "in place through its writable view `" + param + "`,";
     // The callee writes when it runs, after every argument: what the write ends is noted once they are all written, so a
     // later argument still reads a view the write would end (`run(rows: rv, first: rw[0].viewMut())`).
-    if (rejectFrozenPlaces(at, arg, line, false, false, std::string(), false, shown)
-        || rejectFrozenPlaces(in, arg, line, false, false, std::string(), true, shown))
+    if (rejectFrozenPlaces(at, arg, line, false, std::string(), false, shown)
+        || rejectFrozenPlaces(in, arg, line, false, std::string(), true, shown))
         return;
     for (auto& w : at) _viewArgWrites.push_back({ w, line });
     for (auto& w : in) _viewArgWrites.push_back({ w, line });
@@ -42465,14 +42487,14 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
     if (!e) return false;
     ASTNode* n = e.get();
     if (chainLinkIsFreshValue(n)) return false;
-    // What a synchronized handle's method hands out lies in the cell, under its synchronization, not in the handle's
-    // storage, so a `const` handle reached through a `const` element locks and writes its payload as one reached through
-    // a `const ref` does (KR-726). Through 0.9.1338 `a[0].lock().value()` over a `const` array answered `const`, and a
-    // `const fn` of `ConcurrentMap` could not write a shard.
-    if (inSyncCell(e)) return false;
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return ternaryIsPlace(t);
     if (auto* h = dynamic_cast<HandoffNode*>(n)) return chainThroughConstPlace(h->value);
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+        // A lock's window lies in the cell, under the lock, not in the handle's storage, so the walk stops at the mint: a
+        // `const` handle, a `const` element's included, locks and writes its payload as a `const ref` one does (KR-726).
+        // Every link above it is still judged, a `lockShared()` window's `const ref` value and a `const` field of the
+        // payload among them; through 0.9.1342 the whole chain was let off once a mint was in it.
+        if (isLockMintCall(inv)) return false;
         if (invocationIsConstPlace(inv)) return true;
         if (callIsFreshValue(e)) return false;
         // A non-const place call on a read-only receiver is refused by isConstReceiver at the call; here the
@@ -43576,9 +43598,6 @@ bool CEmitter::isConstReceiver(SharedExpression receiver)
 void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
 {
     if (!e) return;
-    // What a synchronized handle's `const fn` hands out (a lock's guard, a value copied under a shard's lock, a channel's
-    // end) lies in its cell, not in the place it was called on, as chainThroughConstPlace answers too (KR-726).
-    if (inSyncCell(e)) return;
     ASTNode* n = e.get();
     if (auto* h = dynamic_cast<HandoffNode*>(n)) { constSources(h->value, viaThis, viaOther); return; }
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) {
@@ -43625,6 +43644,9 @@ void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
             return;
         }
         if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
+            // A lock's window is read through the lock, not through the handle it was minted on (KR-726), as
+            // chainThroughConstPlace answers: what is above the mint is judged by its own links.
+            if (isLockMintCall(inv)) return;
             const std::string rcls = exprClass(ma->expression);
             const std::string m = (ma->identifier && ma->identifier->value) ? *ma->identifier->value : "";
             bool isConst = false, isConstPlace = false;
@@ -54103,7 +54125,21 @@ void CEmitter::emitClassInterfaceVtables(ClassInfo& ci)
             continue;
         }
         InterfaceInfo& ii = it->second;
-        if (ii.isViewable) continue;   // a mint protocol emits no type, so there is nothing to bind to
+        if (ii.isViewable) {   // a mint protocol emits no type, so there is nothing to bind to
+            // ...but a member's `const fn` is still the contract's promise to generic code, which calls it on a `const`
+            // receiver (`L: Lockable<G>` locks through `const ref`, KR-726). Through 0.9.1342 it went unchecked here.
+            ScopedStr _cu(_collectingUnitPath, ci.declFile);
+            for (auto& m : ii.methods) {
+                if (m.isCtor || !m.isConst) continue;
+                ClassInfo* owner = nullptr;
+                MethodInfo* mi = conformanceMember(&ci, ii.name, m.name, &owner);
+                if (mi && !mi->isConst)
+                    unsupported(("method '" + m.name + "' implements contract '" + ii.name
+                                 + "', which declares it `const fn` — declare it `const fn` here too").c_str(),
+                                mi->node ? mi->node->line : ci.declLine());
+            }
+            continue;
+        }
         // the slot casts must MATCH the vtbl struct's slot types EXACTLY, so render the contract's method
         // sigs under the CONTRACT's own name-resolution scope (its imports) — not the implementing unit's.
         // A non-generic contract carries that scope in `ii`; a generic-contract instance gets it (with T
@@ -64324,7 +64360,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         // stdlib marks 247 of them, so a read inside a window stays free.
         // An element receiver (`arr[0].add(…)`) has no place of its own, and is judged by its container's (elemPlaces).
         if (rmi && !rmi->isConst) {
-            const bool frozen = rejectFrozenWrite(receiver, call->line, /*reader=*/false, isSyncHandle(mcls));
+            const bool frozen = rejectFrozenWrite(receiver, call->line);
             // std's mint (`viewMut()`, `iterMut()`) hands out a view of its receiver and frees nothing of it, so it ends
             // no view a call made (KR-704); a program's own may write its fields first.
             const bool mint = (!call->args || call->args->empty()) && rmi->cName.compare(0, 5, "std__") == 0

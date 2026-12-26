@@ -11,7 +11,7 @@ type resource K implements Equatable<This> {
 type resource Wrap<T: Equatable<T>> implements Lockable<LockGuard<Counter>> {
     InlineArray<Locked<Counter>>#(2) shards; T a; T b;
     public ctor make(T a, T b) { this.shards = [Locked.make(value: Counter.of(n: 40)); 2]; this.a = give a; this.b = give b; }
-    public fn LockGuard<Counter> lock() { return this.shards[this.a == this.b ? 0 : 1].lock(); }
+    public const fn LockGuard<Counter> lock() { return this.shards[this.a == this.b ? 0 : 1].lock(); }
 }
 fn uint8 main() {
     Wrap<int32> wi = Wrap.make(a: 1, b: 1);

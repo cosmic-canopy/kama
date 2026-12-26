@@ -4369,168 +4369,6 @@ KR-719 (`downgrade()` over a contract is not typed) and KR-680 (a contract value
 
 **Fix:** the class's refusal for the contract too, until KR-680 decides what indexing a contract means. **Size:** S.
 
-<a id="s2-std-readers-not-const"></a>
-
-### std readers a `const` holder cannot call (KR-726)
-
-Found 2026-12-25 on the Mac by the adversarial review of `0.9.1336` (a copy constructor's source reads as `const`);
-reproduced on `0.9.1337`.
-
-```kama fragment
-import { std::collections::SortedMap, std::concurrent::Atomic, std::concurrent::ConcurrentMap };
-fn bool look(const ref SortedMap<int32, int32> m) { return m.get(key: 1).isSome(); }
-fn int32 at(const ref Atomic<int32> a) { return a.load(); }
-fn bool cm(const ref ConcurrentMap<int32, int32> c) { return c.contains(key: 1); }
-```
-
-Each call is refused, "cannot call non-const method … on a const receiver". So a `const ref` parameter, a `const`
-field's holder and, since `0.9.1336`, a copy constructor's source can read none of them. Three causes:
-
-- `SortedMap.get` (`lib/std/collections/sorted_map.kama`) descends through `kids()` where `kidsConst()` exists;
-  `contains` beside it is `const fn` already. A plain fix.
-- `Atomic.load` / `loadExplicit` (`lib/std/concurrent/atomic.kama`) reach the C load through an `out` parameter over
-  `addr(of: this.value)`; the load writes nothing, so the path wants a `const` spelling.
-- `ConcurrentMap.get` / `contains` / `keys` take a shard's lock, which writes the lock: a read through a `const` place
-  that locks is interior mutability, and wants a decision of its own (a `Locked` read through a `const` place).
-
-**Fix:** the first two now, the third with its decision. **Size:** S (first two), S? (third).
-
-#### The third cause: a synchronized cell through a `const` place (brief, 2026-12-25, peer-reviewed)
-
-**The problem.** SPEC rules that `const` is deep and that "the only safe interior mutability is `Atomic<T>` and
-`Locked<T>`, both safe to share" (*Readers share*), and the `const` audit's table (§2, 2026-12-15) answers C++'s
-`mutable` and `const_cast` with "neither: `Locked<T>` and `Atomic<T>` are the shared cells that write". std does not
-follow it: the cells' members are plain `fn`s (`ReadWriteLocked.lockShared()` and `ConcurrentMap.shardCount()` are the
-only `const fn`s), so a `const` place can use almost none of them. Programs route around it, and kama's own rule for
-`parallel_for` prescribes the route ("`copy` a `Locked<T>` handle in the body"): a handle copied out of a `const` place
-is writable. Measured on `0.9.1338`:
-
-```kama fragment
-fn void poke(const ref Locked<int32> l) { Locked<int32> c = copy l; borrow c.lock().value() as v { v = 41; } }
-fn void put(const ref ConcurrentMap<int32, int32> m) { ConcurrentMap<int32, int32> c = copy m; c.put(key: 1, value: 1); }
-```
-
-Both build, and `main` reads the payload 41 and the entry present; a `ReadWriteLocked` is written the same way (the
-review's `r1`, 41), against its own comment that "a `const ref ReadWriteLocked` can read but not write". So for the
-four copyable handles (`Locked`, `ReadWriteLocked`, `ConcurrentMap`, `Waker`) `const` protects nothing of the
-contents; it costs a detour. For a `ConcurrentMap` the detour copies the handle (an array of shard handles and an atomic
-increment per shard): `contains` through a writable holder against through a `const` one measured 5 against 110 ns in
-one interleaved run and 7–43 against 277–491 ns in the review's run under load, an order of magnitude either way
-(release, one isolate, 64 shards on a 10-core Mac). The cost is every reader's that holds the map `const`: a `const
-ref` parameter, a `const` field's `const fn`, a copy constructor's source. `Atomic`, `Sender` and `Receiver` are
-move-only, so through `const` they cannot be used at all.
-
-The compiler makes up the difference by name, and one of those exemptions is unsound. `isAtomicClass` exempts `Atomic`
-in four rules (two `scope` children borrowing one place, a `parallel_for` body writing a capture, `parallel_spawn`'s
-freeze, an `@onPanic` region's `ref` parameter); each lets a child or a worker *replace* the whole cell
-(`c = Atomic.make(value: 0)`, a plain C struct store) while another runs atomic operations on it: a data race in safe
-code, filed as KR-730. `isSyncHandle` lists `Locked`, `ReadWriteLocked`, `ConcurrentMap` and `Waker` by name, and
-answers something constness does not: that the payload is outside the handle's own storage, so a body may lock it
-beside a child reading the handle (the review's `lk2`, refused for a look-alike type not on the list, against `lk3`,
-which builds with std's `Locked` and answers 12).
-
-**What other languages do** (read 2026-12-25):
-
-| language | lock / atomic through a read-only place | mechanism | stated reason | source |
-|---|---|---|---|---|
-| Rust | yes: `pub fn lock(&self)`; atomics "are safe to share between threads (they implement `Sync`)" | `UnsafeCell` under safe std cells | "Values of the cell types types may be mutated through shared references (i.e. the common `&T` type)"; `UnsafeCell` "opts-out of the immutability guarantee for `&T`"; "interior mutability is something of a last resort" | doc.rust-lang.org/std/cell/index.html, …/std/cell/struct.UnsafeCell.html, …/std/sync/struct.Mutex.html#method.lock, …/std/sync/atomic/index.html |
-| Swift | yes: `public borrowing func withLock`, and `let counter = Atomic<Int>(0)` then `counter.wrappingAdd(1, ordering: .relaxed)` | `~Copyable` cells that may not be `var`: "you will not be able to declare a variable of type `Mutex` as `var`" | the cells need "a stable address 'for the duration of a borrow access'"; "We do not want to introduce dynamic exclusivity checking" | swift-evolution 0433-mutex.md, 0410-atomics.md |
-| C++ | a mutex only if the member is `mutable`; `atomic::load` is `const`, `store` is not | `mutable` on any member | "`mutable` is used to specify that the member does not affect the externally visible state of the class (as often used for mutexes, memo caches, lazy evaluation, and access instrumentation)"; "The "M&M rule": mutable and mutex go together" | en.cppreference.com/w/cpp/language/cv, …/atomic/atomic/load, …/atomic/atomic/store |
-| D | no | transitive `const`, no `mutable`; shared mutable data is `shared`, cast for the extent of a lock | "The problem with logical const is that const is no longer transitive. Not being transitive means there is the potential for threading race conditions"; "It must be mathematically sound. That means there are no legal escapes from it." | dlang.org/articles/const-faq.html, dlang.org/spec/const3.html |
-
-(Rust's atomic method signatures could not be read: the page answered 404 twice. `Mutex::lock(&self)` was read.)
-
-**Why D refuses, and why that is not kama's question.** D's reason is against *logical* const: an escape any type may
-use (C++'s `mutable` on any member, for a cache as well as a lock) lets a type hide writes under `const`, and threads
-then race. kama's audit refused `mutable` and `const_cast` for the same reason, and that stays. Rust's and Swift's
-answer is a different shape: no field qualifier, but a short list of std cells built on one unsafe primitive, each
-write of which is synchronized. That is what kama's SPEC sentence already says kama has. So the question is not
-whether to add logical const, but whether the sanctioned cells' operations work through `const`, as SPEC implies.
-
-**Four answers:**
-
-1. **Every synchronized operation is a `const fn`** (Rust, Swift). Each member whose every effect on shared state is
-   made under the cell's own synchronization (an atomic instruction or the cell's lock) is an `unsafe const fn` in std.
-   The handle types keep their state behind an `UnsafePtr` field, so their bodies need no cast (`lockShared` is built
-   so already; the review's `lk1`, std's `Locked` with `lock()` an `unsafe const fn`, builds and is written through a
-   `const ref`); only `Atomic`'s inline cell casts. `const` then means "nothing is written here but through a
-   synchronized cell". *Sacrifice:* a `const fn` of a program's type may write a cell it holds, and a `const ref
-   ConcurrentMap` may `put`, `drain` or `clear` (as it may today through `copy`); for `Atomic`, `Sender` and `Receiver`,
-   which cannot be copied, this is a real widening (sound: each operation is atomic, or takes the channel's mutex in
-   `kama_channel.h`; Rust's `send` and `recv` take `&self`). A program's own type can write through `const` only in an
-   `unsafe` body, by casting a pointer (the review's `c2`, a `Sendable` type bumped by two `const ref` readers, loses
-   increments): the trusted boundary, whose obligation SPEC must state, that an `unsafe const fn` that writes
-   synchronizes. *Deletes:* the copy detour and its cost, and the four `Atomic` exemptions: a child takes `const ref
-   Atomic` and shares as a reader, a body's call on a read-only capture is a `const fn` call, and a write of the cell
-   itself (`c = Atomic.make(…)`) needs `ref`, which the readers' rule then refuses beside a reader. That is KR-730's
-   fix; it is the one answer under which the exemptions go rather than each being narrowed.
-2. **Readers only** (C++'s atomics). `Atomic.load`, `ConcurrentMap.get` / `contains` / `keys` and a new read-only
-   window on `Locked` are `const fn`; every write keeps wanting a writable place. *Sacrifice:* `Locked` gains a second
-   mint (a read-only window, exclusive, beside `lock()`), a second way to lock; the copy route stays open, so `const`
-   still does not mean "no writes" for these types, which is the claim this answer would be paying for; and the four
-   `Atomic` exemptions stay, so KR-730 is fixed by narrowing each of the four rules.
-3. **As today** (D for `Atomic`), the readers' plain fixes above made. *Sacrifice:* the copy detour's order of
-   magnitude, an `Atomic` written only through `ref` with the exemptions (KR-730 narrowed rule by rule), and `const`
-   still not meaning "no writes" for the copyable handles.
-4. **Transitive `const` with read-only handle copies** (D; KR-532 step 2's direction extended to `Locked`): a handle
-   copied out of a `const` place is a read-only handle. *Refused:* it breaks `parallel_for`'s prescribed route (a
-   capture is read-only, and its copied `Locked` must lock) and SPEC's ruling that a `Locked<T>` copies freely to each
-   isolate.
-
-**Ruled 2026-12-25 by the maintainer: answer 1, with D2–D4 as below.** **Recommendation: 1** (agreed by the peer review). It is the answer of both languages with safe shared-memory
-concurrency, it is what kama's SPEC and audit already state (the cells are the one sanctioned interior mutability;
-`parallel_for` already lets a read-only capture write an `Atomic`; `lockShared` is already a `const fn`; a `const`
-holder already writes a copyable handle's cell), and it deletes the special cases that hold KR-730 rather than
-narrowing them. Consistent with kama's practice; answers 2 and 3 are the ones that need new rules. **Decisions:**
-
-- **D1.** Answer 1, 2, 3 or 4. Recommended 1.
-- **D2.** The set, by the criterion (every effect synchronized by the cell): `Atomic`'s operations; `Locked.lock`;
-  `ReadWriteLocked.lock` and `lockShared`; `Waker.wake`; `Sender.send` / `trySend` / `sendTimeout`; `Receiver.recv` /
-  `tryRecv` / `recvTimeout` / `wakeOnSend`; `Channel.sender` / `receiver` (they take the channel's mutex); and every
-  `ConcurrentMap` member that works under one shard's lock, `drain`, `clear` and `reserve` included. Not `intoInner`,
-  a constructor, a drop or replacing the handle. In the same change: `ReadWriteLocked`'s comment, SPEC's *Readers
-  share* argument ("Rust needs a second trait for this (`Sync`), because its safe code can mutate through `&`; kama's
-  cannot"), and the obligation on an `unsafe const fn` that writes. Follows from D1.
-- **D3.** The `Atomic` exemptions are deleted, and the 89 `ref Atomic<…>` parameters in 62 corpus files (std's own
-  doc example among them) become `const ref`; this is KR-730's fix. `isSyncHandle` stays, but keyed on a property the
-  types declare rather than on their names (`Locked` and `ReadWriteLocked` already implement the `@viewable`
-  `Lockable` / `LockableShared` contracts; `ConcurrentMap` and `Waker` need theirs), designed when built. Follows from D1.
-- **D4.** No `mutable` for a program's own types (the audit's "neither" stands). Not a fork.
-
-**Size:** M (std signatures and bodies; the exemptions deleted, the `ref Atomic` sites migrated; the name list keyed).
-
-<a id="s2-atomic-replaced-while-shared"></a>
-
-### A write replaces an `Atomic` other isolates are using (KR-730)
-
-Found 2026-12-25 on the Mac by the peer review of KR-726's brief; reproduced on `0.9.1338` and `0.9.1331`.
-
-```kama fragment
-import { std::concurrent::Atomic };
-fn void bump(ref Atomic<int32> c) { int32 i = 0; while (i < 20000000) { c.fetchAdd(delta: 1); i = i + 1; } }
-fn void reset(ref Atomic<int32> c) { int32 i = 0; while (i < 20000000) { c = Atomic.make(value: 0); i = i + 1; } }
-fn uint8 main() {
-    Atomic<int32> counter = Atomic.make(value: 0);
-    scope { spawn bump(c: ref counter); spawn reset(c: ref counter); }
-    return cast<uint8>(counter.load() & 1);
-}
-```
-
-`kama check` answers OK, and `reset` lowers to `(*k_c) = …Atomic…make(0)`, a plain struct store, while `bump`'s
-`__atomic_fetch_add` runs on the same bytes in another thread: a data race (C11), in safe code. The exemption that lets
-two `scope` children borrow one `Atomic` by `ref` (`isAtomicClass`, "its ops are race-free") covers the cell's
-operations, but `ref` also lets a child replace the cell. The same through a `parallel_for` body replacing a captured
-`Atomic`, through the `scope` body replacing one that `parallel_spawn` workers use, and through a `@globalAllocator`
-pool's safe method doing `this.live = Atomic.make(value: 0)` while another isolate allocates (the review's `a2`, `a3`,
-`g1`); a `--release` build shows the children overlapping. ThreadSanitizer was silent on the `scope` case in the
-review's run while a C reproduction of the same race is flagged. On Linux (clang 21.1.8, 2026-12-25) the program above
-is reported in 10 runs of 10, built as the test suite's TSan leg built it through `0.9.1338` and as it builds it since,
-so that silence was not the leg's trace-history blind spot (docs/targets.md, *A build variant*).
-
-**Fix:** with KR-726's answer 1, the exemptions go: the children take `const ref`, and a replacement needs `ref`, which
-the readers' rule refuses beside them. Under any other answer, each of the four rules refuses a whole-cell write
-beside a sharer. **Size:** S (with KR-726), M (alone).
-
 <a id="s2-copy-ctor-handle-writable"></a>
 
 ### A copy constructor hands out writable handles of its `const` source (KR-727)
@@ -12530,6 +12368,12 @@ from being that floor:
 - **Recommended:** the probe first, a `slot` read before it is written, reported on every run before the suite counts.
   Then one run of the leg on a runner, then a job beside `tsan` with the guards skipped, if it fits inside the ASan
   job's time, as TSan's did.
+
+A second miss, with no fiber (found 2026-12-25 on the Mac by the peer review of the brief that made the synchronized
+cells' operations `const fn`s, `0.9.1338`): two `scope` children, one replacing an `Atomic` with a plain struct store
+(`c = Atomic.make(value: 0)`) while the other ran `fetchAdd` on the same bytes, drew no TSan report, where a C
+reproduction of the same race is flagged. Since `0.9.1340` that program is a compile error. Not yet told apart: whether
+TSan misses a plain store racing an `__atomic` builtin, or something of the children's threads.
 
 ## 7. 2.0 — dual-mode: compiled + scripting/REPL (flagship)
 

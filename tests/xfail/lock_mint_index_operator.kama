@@ -1,7 +1,7 @@
 // A lock's mint outside `unsafe` code indexes only where no code of a type runs (KR-572): this `operator[]` is not
 // `unsafe`, so it is a body of its own that would run inside the window. std's `operator[]`s are `unsafe`, and only
-// find the element. A type's two `operator[]`s count as one (KR-579): a read one that is `unsafe` does not let the mint
-// through while the writable one beside it runs code.
+// find the element. (A type's two `operator[]`s counted as one here too, KR-579, while a mint could be a plain `fn`; since
+// `Lockable.lock` is a `const fn`, KR-726, a mint reaches only the read one.)
 import { std::concurrent::Locked, std::concurrent::Lockable, std::concurrent::LockGuard, core::println };
 type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
 type resource Pair {
@@ -12,17 +12,6 @@ type resource Pair {
 type resource Wrap implements Lockable<LockGuard<Counter>> {
     Pair p;
     public ctor make() { this.p = Pair.make(); }
-    public fn LockGuard<Counter> lock() { return this.p[0].lock(); }
-}
-type resource HalfPair {
-    Locked<Counter> a;
-    public ctor make() { this.a = Locked.make(value: Counter.of(n: 42)); }
-    public ref Locked<Counter> operator[](isize i) { println(s: "writable index"); return this.a; }
-    public unsafe const ref Locked<Counter> operator[](isize i) { return this.a; }
-}
-type resource HalfWrap implements Lockable<LockGuard<Counter>> {
-    HalfPair p;
-    public ctor make() { this.p = HalfPair.make(); }
-    public fn LockGuard<Counter> lock() { return this.p[0].lock(); }
+    public const fn LockGuard<Counter> lock() { return this.p[0].lock(); }
 }
 fn uint8 main() { Wrap w = Wrap.make(); int32 r = 0; borrow w.lock().value() as a { r = a.n; } return cast<uint8>(r); }

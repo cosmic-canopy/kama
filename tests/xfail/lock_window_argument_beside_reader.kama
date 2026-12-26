@@ -1,0 +1,21 @@
+// A place reached through a lock's window is in the lock's cell only while nothing a call on the way is handed could be
+// what it returns (KR-726). `pick` hands back a place in `src`, here `xs`, which the child reads: through 0.9.1342 a
+// chain with a mint in it stood at its own name, and the body wrote `xs` under the child (TSan: a data race).
+import { std::concurrent::Locked, std::collections::DynamicArray };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+type value P implements Sendable {
+    public int32 x;
+    public ctor make() { this.x = 0; }
+    public const fn const ref Cell pick(const ref DynamicArray<Cell> src) { return src[0]; }
+}
+fn void look(const ref DynamicArray<Cell> xs) { int64 sum = 0; int32 i = 0; while (i < 1000) { sum = sum + cast<int64>(xs[0].n); i = i + 1; } }
+fn uint8 main() {
+    Locked<P> l = Locked.make(value: P.make());
+    DynamicArray<Cell> xs = DynamicArray.empty();
+    xs.add(item: Cell.make(n: 1));
+    scope {
+        spawn look(xs: ref xs);
+        borrow l.lock().value().pick(src: xs).n as e { e = 2; }   // ERROR: `xs` is read by the child
+    }
+    return 0;
+}

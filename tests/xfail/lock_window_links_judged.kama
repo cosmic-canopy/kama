@@ -1,0 +1,30 @@
+// A lock's window does not take its handle's constness (KR-726), but every link above the mint is still judged: through
+// 0.9.1342 a chain with a mint in it was let off whole. Each line below built then: two readers wrote through
+// `lockShared()` and lost updates (TSan: a race under one read lock); a `const ref` link wrote a `comptime` constant
+// (a bus error); a `const` field of the payload was written; a non-const method ran on a reader window (a double free
+// under ASan); a `const ref` link handed out a writable handle that replaced the one whose window was open (a
+// use-after-free); and a `const fn` wrote its own plain field through a `const ref` link, beside readers.
+import { std::concurrent::Locked, std::concurrent::ReadWriteLocked, std::collections::Map };
+type value Cfg implements Sendable { public int32 max; public ctor make(int32 max) { this.max = max; } }
+comptime Cfg LIMITS = Cfg.make(max: 3);
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type value P implements Sendable {
+    public int32 x;
+    public const int32 k;
+    public ctor make() { this.x = 0; this.k = 1; }
+    public const fn const ref Cfg cfg() { return LIMITS; }
+    public const fn const ref Counter echo(const ref Counter c) { return c; }
+}
+type resource H implements Sendable {
+    Locked<P> key;
+    Counter hits;
+    public ctor make() { this.key = Locked.make(value: P.make()); this.hits = Counter.of(n: 0); }
+    public const fn void inc() { borrow this.key.lock().value().echo(c: this.hits).n as f { f = f + 1; } }   // ERROR
+}
+fn void each(const ref ReadWriteLocked<Counter> r, const ref Locked<P> l, const ref ReadWriteLocked<Map<int32, string>> m) {
+    borrow r.lockShared().value().n as f { f = f + 1; }                         // ERROR: a reader window is read-only
+    borrow l.lock().value().cfg().max as f { f = 9; }                           // ERROR: `cfg()` is a `const ref`
+    borrow l.lock().value().k as f { f = 9; }                                   // ERROR: a `const` field
+    borrow m.lockShared().value().getRefMut(key: 1) as s { s = "x"; }           // ERROR: a non-const method on it
+}
+fn uint8 main() { return 0; }

@@ -10,6 +10,6 @@ type value K implements Equatable<This> {
 type resource Wrap implements Lockable<LockGuard<Counter>> {
     InlineArray<Locked<Counter>>#(2) shards; K a; K b;
     public ctor make() { this.shards = [Locked.make(value: Counter.of(n: 42)); 2]; this.a = K.of(v: 1); this.b = K.of(v: 1); }
-    public fn LockGuard<Counter> lock() { return this.shards[this.a == this.b ? 0 : 1].lock(); }
+    public const fn LockGuard<Counter> lock() { return this.shards[this.a == this.b ? 0 : 1].lock(); }
 }
 fn uint8 main() { Wrap w = Wrap.make(); int32 r = 0; borrow w.lock().value() as a { r = a.n; } return cast<uint8>(r); }

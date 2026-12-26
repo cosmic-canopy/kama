@@ -4178,7 +4178,8 @@ private:
     bool fieldTypeDeeplyImmutable(const SharedIdentifier& type) const;  // is a field/payload type immutable?
     bool isSharedOrWeakClass(const std::string& cls) const;   // an intrinsic/triad Shared or Weak (not Owned)
     bool isAtomicClass(const std::string& cls) const;         // an `Atomic<T>` instance (std::concurrent, M6)
-    bool isSyncHandle(const std::string& cls) const;          // a `Locked<T>`, its kin, or a `Waker`: its methods synchronize
+    bool isLockMint(const std::string& cls, const std::string& method);   // a `const fn` returning a lock guard (KR-726 D3)
+    bool isLockMintCall(InvocationNode* inv);                              // `h.lock()` where that `lock` is one
     bool isLockGuard(const std::string& cls) const;           // a `LockGuard<T>` or `SharedLockGuard<T>`: a window holding a lock
     // KR-572: a method outside `unsafe` code that returns a lock guard only forwards one; called as it is emitted.
     void checkLockMint(BlockNode* body, const std::string& cName, int line);
@@ -5618,7 +5619,7 @@ private:
     SharedExpression programIndexWhole(SharedExpression e);
     // A `borrow <place> as a` alias's place, or null: `a` is that place, written through as a `ref` parameter is.
     SharedExpression borrowPlaceHost(const std::string& name) const;
-    bool inSyncCell(SharedExpression e);   // a place a synchronized handle's method hands out (a lock's value)
+    bool inSyncCell(SharedExpression e);   // a place a lock's mint hands out (a lock's value)
     bool hasViewStorage(const std::string& name) const;
     bool typeOwnsBufferOf(const std::string& t, const std::string& elem, std::set<std::string>& seen);
     // The container whose buffer a `@disjoint` view payload views, and the places from the root down to it (KR-705).
@@ -5754,6 +5755,7 @@ private:
     bool foreachElementBinding(const std::string& name) const;   // a live `foreach (ref …)` loop's binding
     bool elementStore(SharedExpression op, std::vector<std::vector<std::string>>& out);   // where `op[…]` is all of it
     std::map<std::string, SharedExpression> _viewAliasRecv;   // a view `borrow`'s alias -> the receiver its mint was called on
+    std::set<std::string> _lockWindows;   // the view `borrow` aliases a lock's mint opened (isLockMint)
     // `places`, then every place each stands at through its bindings, each once; `info` gets one entry per place added.
     void holdAliasSubjects(std::vector<std::vector<std::string>>& places, std::vector<AliasSubject>* info = nullptr,
                            bool hold = false);
@@ -5822,11 +5824,11 @@ private:
                              const std::string& callee, int line);   // what a `ref` contract argument may be pointed at
     SharedIdentifier mintReturnTypeNode(SharedExpression host, std::map<std::string, SharedIdentifier>& localTys);
     SharedIdentifier forwardedReturnNode(std::string cls, const std::string& method);   // through a box, Deref<T>, a contract
-    bool rejectFrozenWrite(SharedExpression target, int line, bool reader = false, bool handle = false);
+    bool rejectFrozenWrite(SharedExpression target, int line, bool reader = false);
     // rejectFrozenWrite's judgement of the places `ws` a write reaches: `target` is what is said written, and `shown`,
     // when set, how (a view argument's elements, KR-710); `inside`: each of `ws` stands for somewhere strictly in it.
     bool rejectFrozenPlaces(std::vector<std::vector<std::string>> ws, SharedExpression target, int line, bool reader,
-                            bool handle, const std::string& via, bool inside = false, const std::string& shown = "");
+                            const std::string& via, bool inside = false, const std::string& shown = "");
     // A writable view argument of elements that own storage lets the callee replace one in place (KR-710).
     bool mutViewWritesOwners(const std::string& ct, int depth = 0);
     void judgeViewArgWrites(SharedExpression arg, const std::string& paramCType, const std::string& callee,

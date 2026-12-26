@@ -1,0 +1,22 @@
+// A lock's mint that writes its handle (this one counts its calls in a plain field) is refused: `Lockable.lock` is a
+// `const fn` (KR-726 D3), since a body may open a lock's window beside a child that reads the handle, and this one
+// would write `calls` under the child. A mint counts through a cell instead (tests/lock_mint_forwards.kama), and a
+// `const fn` forwarder is shared (tests/lock_mint_const_forwarder.kama). Through 0.9.1342 the contract's member was a
+// plain `fn`, so this implemented it, and only the window beside the reader was refused.
+import { std::concurrent::Locked, std::concurrent::Lockable, std::concurrent::LockGuard };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource Shelf implements Sendable, Lockable<LockGuard<Counter>> {
+    Locked<Counter> inner; int32 calls;
+    public ctor make() { this.inner = Locked.make(value: Counter.of(n: 0)); this.calls = 0; }
+    public unsafe fn LockGuard<Counter> lock() { this.calls = this.calls + 1; return this.inner.lock(); }   // ERROR
+    public const fn int32 count() { return this.calls; }
+}
+fn void look(const ref Shelf s) { int32 i = 0; while (i < 1000) { _ = s.count(); i = i + 1; } }
+fn uint8 main() {
+    Shelf s = Shelf.make();
+    scope {
+        spawn look(s: ref s);
+        borrow s.lock().value() as c { c.n = 1; }   // ERROR: `lock` writes `s`, which the child reads
+    }
+    return 0;
+}

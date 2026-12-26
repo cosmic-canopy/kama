@@ -1514,10 +1514,10 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
 - **A region writes only what it owns**, so a recovery leaves nothing half-written that outlives it. State comes in
   by value and goes back through the return value, which `recover:` fills on a fault (`recover: Optional::None`), or
   behind an `UnsafePtr`, where `unsafe` vouches for it. Refused, each with the reason and the way out:
-  - a writable `ref` parameter, as `out` is. A synchronized handle is the exception (`Locked`, `ReadWriteLocked`, <!-- xfail: onpanic_ref_param -->
-    `ConcurrentMap`, `Waker`), whose writes are made under a lock a fault is never recovered from (below). An `Atomic`
-    is taken `const ref`, whole at every instant, since its every operation is a `const fn`; a `ref` one is refused as <!-- xfail: onpanic_ref_atomic -->
-    any other, since it could replace the cell (through `0.9.1338` it was exempt);
+  - a writable `ref` parameter, as `out` is. A synchronized cell (an `Atomic`, a `Locked`, a `ConcurrentMap`) is <!-- xfail: onpanic_ref_param -->
+    taken `const ref`, since its every operation is a `const fn`, whole at every instant or made under a lock a fault <!-- test: trap/onpanic_lock_group_twice -->
+    is never recovered from (below). A `ref` one is refused as any other, since it could replace the cell (through <!-- xfail: onpanic_ref_atomic, onpanic_ref_locked -->
+    `0.9.1338` an `Atomic` was exempt, and through `0.9.1341` the other synchronized handles);
   - a writable view, at any depth of an input (inside an `Optional`, a field of a `type view`, a receiver's), and an <!-- xfail: onpanic_writable_view, onpanic_view_in_optional -->
     iterator that writes (`DynamicArrayIterMut`, `MapValueIterMut`, any view that implements `IteratorMut` or hands <!-- xfail: onpanic_iter_mut_input -->
     out a writable place);
@@ -7142,7 +7142,12 @@ operation of theirs whose each effect the cell synchronizes, by an atomic instru
 `const fn`, as Rust's take `&self`: a `const` holder loads and updates an `Atomic`, locks a `Locked` and writes its
 payload, puts into a `ConcurrentMap`, sends and receives, and readers that share one cell may all use it. <!-- test: const_ref_sync_cells -->
 What a lock's mint hands out is the payload inside the cell, under the lock, not a place of the handle, so its window
-is as writable through a `const` handle as through a writable one, an element of a `const` collection included. What
+is as writable through a `const` handle as through a writable one, an element of a `const` collection included. A
+lock's mint is a `const fn` that returns a lock guard: std's `lock()` and `lockShared()`, and a program's own forwarder, <!-- test: lock_mint_const_forwarder -->
+which outside `unsafe` code only forwards one (*`Locked`* below). `Lockable.lock` and `LockableShared.lockShared` are
+`const fn`s too, so generic code over a lock locks through `const ref`, and a mint that writes its handle is refused. <!-- test: lock_generic_const_ref --> <!-- xfail: lock_mint_plain_fn_beside_reader -->
+Every link above a mint is judged as any other: a `lockShared()` window's value is `const ref`, and so is a `const`
+field of the payload or what a `const ref` method of it hands back. <!-- xfail: lock_window_links_judged, lock_window_argument_beside_reader --> What
 `const` still refuses is every write no cell synchronizes: replacing the cell or the handle itself (`c =
 Atomic.make(value: 0)`), and `intoInner`, which consumes it. A program's own type writes through `const` only in an
 `unsafe const fn`, by casting a pointer; that is the trusted boundary, and its obligation is the cells': each write such
@@ -9814,8 +9819,9 @@ and the value a later `spawn` hands over, bare or held, which is read at the `sp
 A `parallel_spawn`'s workers hold the collection they split, and read what their body captures, for as long: a later child <!-- xfail: parallel_spawn_then_spawn, parallel_spawn_then_nested_spawn, parallel_spawn_then_spawn_value -->
 may not take the one, and neither a child nor the scope's body may write the other. <!-- xfail: parallel_spawn_capture_write, parallel_spawn_capture_spawn -->
 Through `0.9.1044` a child was judged against its own scope's `ref` children alone. What only reads is shared, as below, and
-a `Locked<T>`, a `ReadWriteLocked<T>`, a `ConcurrentMap` or a `Waker` that a child reads to `copy` its handle may be used by <!-- test: scope_nested_children -->
-the body beside it, since their methods synchronize; replacing the handle is a write. <!-- xfail: parallel_spawn_capture_handle -->
+a synchronized cell that a child reads (to `copy` its handle, or to use it) may be used by the body beside it, through <!-- test: scope_nested_children -->
+its operations, which are `const fn`s, and a lock's window is opened beside it, since what it writes is in the cell; <!-- test: lock_mint_const_forwarder -->
+replacing the handle is a write. <!-- xfail: parallel_spawn_capture_handle -->
 An `Atomic<T>` the workers capture is frozen the same way: the body uses its `const fn`s beside them, and replacing it is a <!-- xfail: parallel_spawn_atomic_replaced -->
 write.
 

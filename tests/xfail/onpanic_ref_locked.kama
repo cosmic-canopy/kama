@@ -1,0 +1,9 @@
+// An `@onPanic` region may not take a `Locked` by `ref` (KR-726). Through 0.9.1341 a synchronized handle was exempt from
+// the region's writable-`ref` rule, as "every write under a lock a fault is never recovered from", but `ref` also lets the
+// region replace the caller's handle, which is not a write under the lock. Its `lock` is a `const fn` now, so `const ref`
+// is the spelling that locks it (tests/trap/onpanic_lock_group_twice.kama), and a `ref` is refused as any other is.
+import { std::concurrent::Locked };
+type value Counter implements Sendable { public int32 n; public ctor zero() { this.n = 0; } }
+@onPanic(recover: -1)
+fn int32 swap(ref Locked<Counter> a, int32 d) { a = Locked.make(value: Counter.zero()); return 10 / d; }
+fn uint8 main() { Locked<Counter> a = Locked.make(value: Counter.zero()); return cast<uint8>(swap(a: ref a, d: 2)); }

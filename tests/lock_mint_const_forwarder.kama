@@ -1,0 +1,26 @@
+// A lock's mint is a `const fn` that returns a lock guard (KR-726 D3), and a program's own forwarder is one: `Shelf.lock`
+// only forwards its field's (KR-572 holds it to `return <place>.lock();`), so its window is the lock's. Two children
+// that read the shelf `const ref` write through it, and the scope's body opens it beside them. Through 0.9.1341 the
+// sharing rules knew four std handles by name, so a program's forwarder was refused beside a reader.
+import { std::concurrent::Locked, std::concurrent::Lockable, std::concurrent::LockGuard };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource Shelf implements Sendable, Lockable<LockGuard<Counter>> {
+    Locked<Counter> inner;
+    public ctor make() { this.inner = Locked.make(value: Counter.of(n: 0)); }
+    public const fn LockGuard<Counter> lock() { return this.inner.lock(); }
+}
+fn void add(const ref Shelf s, int32 k) {
+    int32 i = 0;
+    while (i < 1000) { borrow s.lock().value() as c { c.n = c.n + k; } i = i + 1; }
+}
+fn uint8 main() {
+    Shelf s = Shelf.make();
+    scope {
+        spawn add(s: ref s, k: 1);
+        spawn add(s: ref s, k: 2);
+        borrow s.lock().value() as c { c.n = c.n + 4; }   // beside the children that read `s`
+    }
+    int32 n = 0;
+    borrow s.lock().value() as c { n = c.n; }
+    return n == 3004 ? 42 : 1;
+}

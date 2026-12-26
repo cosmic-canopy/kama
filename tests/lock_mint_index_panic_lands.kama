@@ -7,7 +7,7 @@ type value Counter implements Sendable { public int32 n; public ctor of(int32 n)
 type resource Wrap implements Lockable<LockGuard<Counter>> {
     InlineArray<Locked<Counter>>#(2) shards; isize i;
     public ctor make(isize i) { this.shards = [Locked.make(value: Counter.of(n: 40)); 2]; this.i = i; }
-    public fn LockGuard<Counter> lock() { return this.shards[this.i].lock(); }
+    public const fn LockGuard<Counter> lock() { return this.shards[this.i].lock(); }
 }
 @onPanic(recover: -1)
 fn int32 both(isize i) {
