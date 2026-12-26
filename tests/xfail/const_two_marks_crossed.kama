@@ -1,0 +1,26 @@
+// Two marked parameters, and a pair of forms that narrows at one and widens at the other: `Mi<int32, const int32>` given
+// where a `Mi<const int32, int32>` is wanted would hand its read-only values out writable, so it is refused at every
+// sink. Through 0.9.1459 it converted, in safe code (the two are one struct and the pair was judged neither a narrowing
+// nor a widening), and this program wrote the element.
+import { std::collections::DynamicArray };
+@handleFor(K, V) type value Mi<K, V> {
+    UnsafePtr<K> ks;
+    UnsafePtr<V> vs;
+    public unsafe ctor over(UnsafePtr<K> ks, UnsafePtr<V> vs) { this.ks = ks; this.vs = vs; }
+    public unsafe fn void setVal(V v) when [V: nonconst] { this.vs[0] = give v; }
+}
+fn void values(Mi<const int32, int32> m) { m.setVal(v: 9); }
+fn Mi<const int32, int32> back(Mi<int32, const int32> m) { return m; }   // -> REJECT
+fn void lent(Mi<int32, const int32> m) {
+    values(m: m);   // -> REJECT
+    Mi<const int32, int32> k = m;   // -> REJECT
+    Optional<Mi<const int32, int32>> o = Optional::Some(value: m);   // -> REJECT
+    DynamicArray<Mi<const int32, int32>> l = DynamicArray.empty();
+    l.add(item: m);   // -> REJECT
+}
+unsafe fn uint8 go() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 1);
+    lent(m: Mi::<int32, int32>.over(ks: a.dataPtrMut(), vs: a.dataPtrMut()));
+    return cast<uint8>(a[0]);
+}
+fn uint8 main() { return go(); }

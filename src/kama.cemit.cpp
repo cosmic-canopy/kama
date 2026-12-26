@@ -3374,7 +3374,11 @@ bool CEmitter::rejectConstWiden(const std::string& dst, const std::string& src, 
             return true;
         }
     }
-    const bool handle = constNarrows(src, dst);
+    // Two instances of one marked type are one C struct, and only a pair that narrows converts. With two marked parameters
+    // a pair may narrow at one and widen at the other (`Mi<int32, const int32>` to `Mi<const int32, int32>`), which is
+    // neither way round and which C cannot tell apart: through 0.9.1459 it converted, and wrote through the read-only one.
+    const bool handle = constNarrows(src, dst)
+        || (src != dst && handleInstance(dst) && eraseConstMark(src) == eraseConstMark(dst) && !constNarrows(dst, src));
     if (!handle && !(src != dst && hasConstMark(src) && allConst(dst) == src)) return false;
     unsupported((std::string(what) + " expects " + aOrAn(demangleForDisplay(dst)) + ", and " + aOrAn(demangleForDisplay(src))
                  + (handle ? " is read-only: what it points at is read through it and never written, and nothing widens it. "

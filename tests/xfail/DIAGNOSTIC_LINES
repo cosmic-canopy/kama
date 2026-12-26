@@ -550,6 +550,7 @@ const_ref_param_as_mut_return	const_ref_param_as_mut_return.kama:6:57
 const_ref_refarg	const_ref_refarg.kama:11:4
 const_ref_write	const_ref_write.kama:11:4
 const_this_write	const_this_write.kama:12:23 const_this_write.kama:7:33
+const_two_marks_crossed	const_two_marks_crossed.kama:13:59 const_two_marks_crossed.kama:15:4 const_two_marks_crossed.kama:16:4 const_two_marks_crossed.kama:17:41 const_two_marks_crossed.kama:19:4
 const_view_form_write	const_view_form_write.kama:10:46 const_view_form_write.kama:11:38 const_view_form_write.kama:7:39 const_view_form_write.kama:8:104 const_view_form_write.kama:9:109
 const_view_form_writers	const_view_form_writers.kama:10:47 const_view_form_writers.kama:11:38 const_view_form_writers.kama:6:39 const_view_form_writers.kama:7:61 const_view_form_writers.kama:8:44 const_view_form_writers.kama:9:40
 const_view_to_mut	const_view_to_mut.kama:9:8

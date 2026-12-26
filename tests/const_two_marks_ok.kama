@@ -1,0 +1,28 @@
+// A marked type of two marked parameters: each is read-only on its own (KR-532). `Mi<const int32, int32>` reads its keys
+// and writes its values; a writable one narrows to it, or to the other, and either narrows to the one read-only at both.
+// Held through `const`, it is read-only at both. 30 + 9 + 1 + 1 + 1 = 42.
+import { std::collections::DynamicArray };
+@handleFor(K, V) type value Mi<K, V> {
+    UnsafePtr<K> ks;
+    UnsafePtr<V> vs;
+    public unsafe ctor over(UnsafePtr<K> ks, UnsafePtr<V> vs) { this.ks = ks; this.vs = vs; }
+    public unsafe const fn K key() when [K: Copyable<K>] { return copy this.ks[0]; }
+    public unsafe const fn V val() when [V: Copyable<V>] { return copy this.vs[0]; }
+    public unsafe fn void setKey(K k) when [K: nonconst] { this.ks[0] = give k; }
+    public unsafe fn void setVal(V v) when [V: nonconst] { this.vs[0] = give v; }
+}
+fn void values(Mi<const int32, int32> m) { m.setVal(v: 9); }
+fn void keys(Mi<int32, const int32> m) { m.setKey(k: 30); }
+fn int32 both(Mi<const int32, const int32> m) { return m.key() + m.val(); }
+fn int32 held(const ref Mi<const int32, int32> m) { Mi<const int32, const int32> r = m; return r.val() - m.key(); }
+unsafe fn uint8 go() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 1);
+    DynamicArray<int32> b = DynamicArray.empty(); b.add(item: 2);
+    Mi<int32, int32> m = Mi::<int32, int32>.over(ks: a.dataPtrMut(), vs: b.dataPtrMut());
+    Mi<const int32, int32> k = m;
+    int32 r = held(m: k);            // 2 - 1
+    r = r + both(m: k) - 1;          // 1 + 3 - 1 = 3
+    values(m: k); keys(m: m);        // b[0] = 9, a[0] = 30
+    return cast<uint8>(a[0] + b[0] + r);
+}
+fn uint8 main() { return go(); }
