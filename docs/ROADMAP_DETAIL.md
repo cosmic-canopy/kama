@@ -5055,7 +5055,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   compiler command is refused), which the sanitizer and wasm legs build through. Only the native suite had run
   with both. On `5119ed73`: native 4,557, the sanitizers 4,558, wasm 4,408 and 139 guards, none failing (2 h 05 min,
   `check-compiler-asan` 77 min of it; `check-treesitter` parsed 5,062 files). Log `.scratch/kr532/runs/gate-s26.log`.
-  Not run: macOS, Windows. **Nothing is left running.**
+  Not run: macOS, Windows. **Nothing is left running.** Origin moved 9 commits while it ran; that replay is not
+  made, and is the next session's first step (*How the session opens*, its item 1).
 - **The prototype is `dev`'s head with the bite test's switches now** (`../kama-proto`, `proto/kr532-s4`:
   `KAMA_PROTO_E2_NOFORM`, `_E2_NOGATE`, `_S45_OFF`, `_S3_OFF`), each checked again on its cells after the replay.
   Step 3 adds its own switch beside them for each rule it instruments.
@@ -5749,6 +5750,21 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
    (`editor/zed/extension.toml`, `editor/helix/languages.toml`, `docs/editors.md`) to `git log -1 --format=%H --
    tree-sitter-kama`, committed on top; `check-editors` fails until then.
+   **Owed first, measured 2026-12-26 after the gate:** origin moved to `44a4739d`, 9 commits, and it is the largest
+   replay of the arc since `2fab453c`. It issued `0.9.1340` to `0.9.1344` (renumber the held range by five, to
+   `0.9.1421`..`0.9.1456`), and its emitter change is 815 lines on `const fn` itself: the synchronized
+   cells' operations are `const fn`s that write the cell (`Atomic`'s through `cast<UnsafePtr>(addr(of:
+   this.value))`), `global::<T>()` is a read-only place, a lock's mint is a `const fn`, and a type's own body that
+   writes through cells in two steps runs with recovery off. A trial merge (`git merge-tree`) conflicts in `VERSION`,
+   `ROADMAP.md` and four hunks of `src/kama.cemit.cpp`: the mint's receiver address (this arc's `receiverAddr`
+   already casts a read-only receiver; origin casts for the same reason), two `scope` messages (origin's new words,
+   with `View<const T>` for `ConstView`), and E2's `_bodyInForm` beside origin's copy-constructor block (keep both).
+   What merges without conflict and still wants a look: origin spells `ConstView` in `prelude/global.kama` and three
+   new fixtures, a name this arc renamed away; and the cells' writing `const fn`s meet this arc's deep reading of
+   `this`, which no build of the two together has run. Run origin's new and changed fixtures first, then the
+   matrix, the generator, the native suite and, since emitter hunks are resolved by hand, a whole gate. Probe the two
+   `const` rows origin filed since (a `type immutable` type's field written after its constructor; a `const fn`
+   bound to a `fnptr` whose receiver is `const ref`) on the replayed head, since this arc may answer either.
 2. `./dev build`, and `kama --version` names the new head. A gate worktree gets `tree-sitter-kama/node_modules` copied
    from the main tree (a copy, not a link: the ignore rule matches a directory), or `check-treesitter` passes unrun.
 3. `sh tools/check-const-matrix.sh` (50 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (100 s;
