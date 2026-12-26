@@ -4146,7 +4146,7 @@ form narrowing to the deep one and never back (*Done in a twenty-second session*
 | the immutable-replacement rule (its decision 3), derived from a handle's `Sendable` clause | step 2 | built in `0.9.1428`, derived from the clause as ruled (*Done in a twelfth session*) |
 | S1, F does not reach a handle's own template: its form's members take R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); probed and built in `0.9.1444`, since R5 requires it; put to the maintainer as built |
 | point h leaves a borrow type out: a generic view's `const fn T` hands a writable caller only a read-only handle (`p68e`, `genview.field.handle`) | step 4 | found 2026-12-25 (*Done in a twenty-third session*); to probe with `p41`'s question before either is put |
-| S4-1 again: E2 as ruled is unsound where an instance has no read-only form; its corrected shape, and the `Deref` step it leaves open (S4-5) | step 4 | **put 2026-12-25** (*E2, corrected*): measured on the prototype, nothing built on `dev` |
+| S4-1 again: E2 as ruled is unsound where an instance has no read-only form; its corrected shape, and the `Deref` step it leaves open (S4-5) | step 4 | **ruled 2026-12-25** on the condition that it is production grade, and built in `0.9.1455` with S4-5 (*Done in a twenty-fifth session*) |
 | S4-3, the typed rule for a by-value iterator as built (romaybe at the pointer; a shallow form made only by narrowing), and S4-4, the mark's name | step 4 | to put with the prototype and its measurements (*Step 4, ruled*); S4-1 (E2) and S4-2 (the typed route, the casts as its fallback) ruled 2026-12-25 |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
@@ -4937,7 +4937,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     - 25 of the 35 hold. 6 have no control, by construction: a marked type cannot implement an unmarked contract's
       member that hands out `UnsafePtr<T>`, since its form must conform too and cannot ("`Hv<const int32>` implements
       `Rw`, but its `raw` returns `UnsafePtr<T>`"). 2 have a control that lacks an import (the `scope` cells: mine).
-    - **2 are open: a `Deref` step.** Through a type that hands out only `deref()`, a writable owner's `o.raw()` calls
+    - **2 were open, and are closed below: a `Deref` step.** Through a type that hands out only `deref()`, a writable owner's `o.raw()` calls
       the plain instance's member and gets the writable pointer (`deref.int`, `deref.sh`). `readOnlyStepTo` types a
       class result that names `T` past such a step, not the member's holder. Not closed.
     - *Bite.* With the form condition off, `noform.resource` and `noform.clause` are holes; with the exclusion off,
@@ -4946,7 +4946,75 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
       (`Shared` over an immutable type first) the deep reading refuses the plain pointer, and the matrix's own
       prologue fails there without them (`shared.kama:120`). The ruling's "delete `Shared`'s and `Weak`'s two casts"
       does not survive.
-  - **Nothing of E2 is on `dev`.** It comes back as *E2, corrected* (below, under *Step 4, ruled*).
+  - It came back as *E2, corrected* (below, under *Step 4, ruled*), which was ruled the same day and is built.
+- **E2 as corrected, ruled on a condition and built (`0.9.1455`).** The maintainer's word on *E2, corrected*: "If your
+  corrected rec is the production solution we should go with that." Taken as a yes to S4-1 again and S4-5 provided
+  each is production grade, so S4-5 was prototyped and measured before anything reached `dev`.
+  - *S4-5 was wider than it was put.* 14 path cells through a `Deref` step (`.scratch/kr532/probes/s25b/derefcells.txt`):
+    on the prototype 8 were holes, std's `Owned` among them. `const ref Owned<Hv<int32>> o; o.raw()` handed back the
+    writable pointer, and so did a type with both halves held `const ref` or as a `const` local, `this.o.raw()` in
+    another type's `const fn`, an element of a `const ref` list of `Owned`, a two-step chain, and the type with only
+    `deref()` that was put. `Shared` (which has a form), a field past the step, an explicit `deref()`, a copy out and
+    a bound held already.
+  - *One cause, and what closes it is R3, not a new rule.* The receiver an auto-deref makes is read through a `const`
+    place where a step to it is read-only, and no expression names it, so nothing typed it: the member was looked up
+    on the plain instance. A marked holder reached so is its read-only form now, as it is where the step is written
+    out (`o.deref().raw()`): `holderThroughConst`, at the four places a call's member is resolved (its signature, its
+    result type, its dispatch, its receiver checks). Only a marked holder. A type that holds handles by value keeps
+    F's rule for what goes in (the plain type's parameters), which its form would widen, and its results were typed
+    past such a step already (`constFnTypeParamResult`). All 14 hold.
+  - *E2's second condition, by construction.* "Not gated `when [T: nonconst]`" is built as "the form has the
+    member": the form's walk is what checks the body for the read-only caller, and the condition asks for exactly
+    that. Every bound but `nonconst` is met by a `const` argument as by what it qualifies (since `0.9.1449`), so the
+    two say the same today, and the second cannot drift from the reason.
+  - *What a body does with the pointer* (`probes/s25b/bodycells.txt`, 23 cells): handed back; minted over (a marked
+    `Cursor<T>`); in an `Optional`; out through a `ref` parameter; written in place, through a local, or by a
+    function it is handed to (each refused where the type is declared, by the form's walk; gated `nonconst` to say
+    so, it is refused by the deep reading); read by another member; an element copied out. 22 hold, and a `const fn
+    ref T` is refused outright, by its own rule. A second pointer field that is not the marked parameter's, and a
+    nested pointer, keep the deep reading.
+  - *The paths, as ruled, and one the language does not have.* kama has no closures (SPEC: "a capturing closure,
+    since kama has none"); what stands in is a functor's field and a bound function value, both cells. The isolate
+    path has no cell: the probe's marked value declares no `Sendable`, so the `spawn` is refused before `const` is
+    asked, and the matrix's `parfor` position takes only `Sendable` leaves. Owed with the typed route's instruments
+    (order step 4 lists a marked `type value` sent to an isolate).
+  - *Limits, each on the safe side.* An operator keyed by its operand's type is not found on the form by name, so
+    its body keeps the deep reading. Discovery's inference types a call through a `Deref` step by the plain member
+    (it types no receiver by R3 either), and emission then checks the argument as typed. A container reached through
+    a read-only step (`const ref Owned<DynamicArray<…>>`) is no marked holder: what its `iterator()` mints for that
+    caller is the typed route's question, and order step 3 gets its cell.
+  - *What it does not do.* `Shared.downgrade()` and `Weak.tryUpgrade()` keep their casts (one body serves the
+    instances with no form). Nothing in the corpus uses the rule yet: the corpus C is identical.
+  - *Instruments, in the rule's commit.* The matrix's marked value mints another over its pointer from a `const fn`
+    (`again()`), written through and read at every position (`hv.mint`, `hv.mintread`: 32 cells, all at the
+    default), and 54 cells no position spells (`ptrown.deref.*` 14, `ptrown.body.*` 13, `ptrown.path.*` 10,
+    `ptrown.raw.*` 17). `ptrown.view.raw` left the list of cells with no control. 1,533 cells became 1,619.
+    **Bite test, on the prototype branch with each part switched off** (`KAMA_PROTO_E2_NOFORM`, `_NOGATE`,
+    `KAMA_PROTO_S45_OFF`; the unbroken prototype answers as `dev` does, 1,617 cells at the time): without the form
+    condition `noform.resource` and `noform.clause` are writes accepted (and `noform.bound`, run alone); without the
+    member condition `gated` (and `gated.mint`, run alone); without the `Deref` rule the eight `deref.*` cells.
+  - *Measured against `0.9.1454`.* `kama check` over every fixture (3,970) the same but the three new ones; the
+    corpus C (1,651 files) identical but the new fixture's; the twelve packages the same, error for error; the
+    generator identical (19,075 chains, 354 minimal); the native suite 4,554, none failing;
+    `const_marked_const_fn_pointer` clean under ASan, UBSan and the leak checker.
+- **Two more held defects, found by E2's cells, each its own commit.**
+  - *A pointer lent `ref` or `out` (`0.9.1454`).* A writable pointer lent as `ref UnsafePtr<const T>` passed `kama
+    check`, and only the C compiler refused the build (`T**` as `const T**`): the call could leave a read-only pointer
+    in the caller's writable variable. Refused in kama's words now, for `ref` and `out`. Its other half was a legal
+    pass the C compiler refused: a writable pointer read through a `const ref UnsafePtr<const T>` (C does not convert
+    `T**` to `const T* const*`), cast now as a read-only place lent `const ref` is. Three cells (`ptrown.lend.*`).
+  - *A marked type whose form fails its bound (`0.9.1456`).* `@handleFor(T) type value Sink<T: DerefMut<Leaf>>` at a
+    `Shared<Leaf>` was refused at no line, "type argument `Shared<const Leaf>` … does not satisfy bound": the form's
+    bounds were asked, silently, of the shallow argument (`const Shared<Leaf>`, which meets it) and the instance is
+    made with the deep one (decision 7), which does not, and reported it. A marked `Copyable` resource had this since
+    the forms were built, a marked value since `0.9.1453` (on `0.9.1452` the program checked clean): mine. Asked of
+    the arguments the instance is made with now. Such an instance has no form, a copy of a `const` one is refused by
+    the copy rule as before, and it is the third kind E2 leaves the deep reading to (`ptrown.raw.noform.bound`).
+- **Gates.** The one owed on `0.9.1453` (`c4e42212`) ran green: native 4,549, the sanitizers 4,550, wasm 4,400 and
+  139 guards, none failing (2 h 22 min). One was started on `0.9.1456` (`c6d46db0`) and left running: unit
+  `kama-gate-s25b`, worktree `../kama-gate`, log `.scratch/kr532/runs/gate-s25b.log` (its last line `GATE-EXIT <n>`).
+  On `0.9.1456` itself the native suite did not run (it ran on `0.9.1455`); the matrix (1,619 cells), `kama check`
+  over every fixture and the corpus C did. Not run: the generator at 3 moves, macOS, Windows.
 
 **Done in a twenty-fourth session (2026-12-25).**
 - **Replayed onto origin's `9de9525c`, renumbered by one.** Origin moved 3 commits (a module `static` lent to a `scope`
@@ -5618,10 +5686,12 @@ hunk by hand), with the fix that replay needed (`0.9.1449`), and step 3's commit
 origin's `5f4d51e9` on 2026-12-25 (no hunk by hand), and commit 6, `View`'s one `operator[]` (`0.9.1451`), the whole
 held range then replayed onto origin's `9de9525c` the same day, renumbered by one (no hunk by hand), and onto
 `2fab453c`, renumbered by six (five hunks by hand), with the fix that replay needed (`0.9.1452`) and a held defect's
-(`0.9.1453`, a marked value's read-only form). The last full gate ran on the head replayed onto
+(`0.9.1453`, a marked value's read-only form), then E2 as corrected (`0.9.1455`) between two more held defects'
+fixes (`0.9.1454`, a pointer lent `ref`; `0.9.1456`, a form that fails its bound). The last full gate before these ran on the head replayed onto
 `5f4d51e9`, step 3 whole, on 2026-12-25: native 4,530, the sanitizers 4,531, wasm 4,382 and 139 guards, none failing
-(2 h 19 min; `check-treesitter` parsed 5,034 files). On `0.9.1453` the native suite, the matrix and the generator ran,
-and no whole gate: one is owed before more is built on it.
+(2 h 19 min; `check-treesitter` parsed 5,034 files). The whole gate on `0.9.1453` ran green on 2026-12-25 (native 4,549, the sanitizers 4,550, wasm 4,400, 139 guards;
+2 h 22 min). One was left running on `0.9.1456`, the head (*Done in a twenty-fifth session*, *Gates*): read its
+result first, and build nothing more on a red one.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5663,8 +5733,8 @@ waiting programs, its whole gate green.
    std's by-value iterators deleted. **Next.** Prototyped in a twenty-fourth session (*Done in a twenty-fourth
    session*) and ruled the same day (*Step 4, ruled*, below): the typed route, E2 first, the casts deleted by typing
    and kept only as the fallback. Its step 1's probe found E2 unsound as prototyped (*Done in a twenty-fifth
-   session*): **the next session opens on *E2, corrected*, whose decisions are put**, and builds nothing of E2 before
-   they are ruled.
+   session*); *E2, corrected* was ruled the same day and is built (`0.9.1455`). **The next session opens on the
+   order's step 2**, the typed route's argument before its code.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -5731,7 +5801,10 @@ sessions; `kama check` walks more `const fn` bodies twice (to measure: CPU over 
   program writes over its own storage would carry it. A name that says the rule (`@pointsTo(T)`, `@refersTo(T)`) costs
   six marks in std and the prelude, with their fixtures and SPEC's sentences. And the refusal a missing mark gets (`q02`'s) must name the mark.
 
-**E2, corrected (2026-12-25): put, not ruled.** S4-1 said to build E2 once the paths were probed. They were
+**E2, corrected (2026-12-25): ruled the same day on a condition, and built (`0.9.1455`).** The ruling: "If your
+corrected rec is the production solution we should go with that." What follows is the brief as it was put; what
+building it found (S4-5 wider than put, the second condition restated) is in *Done in a twenty-fifth session*.
+S4-1 said to build E2 once the paths were probed. They were
 (*Done in a twenty-fifth session*), and E2 as ruled does not hold. Each claim here was run on the prototype over
 `0.9.1453`.
 
@@ -5780,17 +5853,19 @@ read-only caller to hold. kama's forms are partial (finding 9), which is where E
 rule is `romaybe` restricted to the types that have both sides.
 
 **Decisions.**
-- **S4-1 again, recommended: E2 with the two conditions,** built on `dev` only after S4-5 is closed on the prototype
+- **S4-1 again, ruled 2026-12-25 and built: E2 with the two conditions,** built on `dev` only after S4-5 is closed on the prototype
   and the path cells are in the matrix beside `hv` (the two form-less cells and the gated one among them). The two
   casts in `Shared` and `Weak` stay.
-- **S4-5, recommended: past a read-only `Deref` step the holder is its read-only form,** prototyped and measured
+- **S4-5, ruled 2026-12-25 and built, for a marked holder: past a read-only `Deref` step the holder is its read-only form,** prototyped and measured
   before it is built (the corpus, the matrix, the generator at 3 moves, the packages), since it types more calls than
   E2 does.
 - *Not recommended:* giving every marked type a form so that E2 holds everywhere. Finding 9's other way was measured
   for `Owned` and cost four corpus programs and a second form of every `Result<T, Owned<Error>>`.
 
-**The order, amended.** Step 1 becomes: S4-5 on the prototype; the path cells into the matrix; the bite test again;
-then E2 corrected on `dev` with the native suite and the sanitizers. Steps 2 to 6 stand.
+**The order, amended.** Step 1 became: S4-5 on the prototype; the path cells into the matrix; the bite test again;
+then E2 corrected on `dev` with the native suite and the sanitizers. **Done (`0.9.1455`),** but for the sanitizer leg,
+which the gate left running on `0.9.1456` carries. Steps 2 to 6 stand, and **the next session opens on step 2**, the
+typed route's argument before its code. Step 3 gains one cell: a container reached through a read-only `Deref` step.
 
 **The order, soundness first.** A green corpus is not evidence here; each step names its instrument.
 1. *E2 to production.* Probe that a read-only caller never holds a marked type's plain instance, path by path: a
@@ -6210,7 +6285,10 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   **Again the same day, session 25:** the replay onto `2fab453c` and its fix, a held defect found and fixed, and E2
   found unsound as prototyped and put again. Step 4's step 1 is not done. Five to six more: E2 corrected with S4-5 one,
   then as before (the typed route two, steps 5 and 6 one, the push one), and KR-727's copy constructor, which typing
-  alone does not close, a brief of its own within step 5.
+  alone does not close, a brief of its own within step 5. **Again at its end:** the ruling came the same day and E2
+  as corrected is built, with S4-5. Four to five more: the typed route two (its argument and instruments; its
+  prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, the push one, and one for what the next
+  probe finds, as every session of this arc has found something.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
