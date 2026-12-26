@@ -1,0 +1,96 @@
+// E2 (KR-532's step 4): in a marked type's own `const fn`, its `UnsafePtr<T>` field is read as writable as `T` is, so
+// one member serves both callers with no cast. The caller that holds the type writable gets the writable pointer, or
+// the writable cursor minted over it; the caller that holds it through `const` holds the read-only form, whose member
+// hands back the read-only one. Through 0.9.1454 `return this.d;` in a `const fn UnsafePtr<T>` was refused for every
+// caller (`this.d` read through `const`), and the type's author wrote `cast<UnsafePtr<T>>(this.d)`.
+import { std::collections::DynamicArray };
+
+type resource Leaf {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn int32 bump() { this.n = this.n + 1; return this.n; }
+    public const fn int32 get() { return this.n; }
+}
+
+// A cursor over one element: what an iterator is, one step long.
+@handleFor(T) type value Cursor<T> {
+    UnsafePtr<T> at;
+    public unsafe ctor over(UnsafePtr<T> at) { this.at = at; }
+    public unsafe fn void put(T v) when [T: nonconst] { this.at[0] = v; }
+    public unsafe const fn T read() when [T: Copyable<T>] { return copy this.at[0]; }
+}
+
+@handleFor(T) type value Win<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
+    public unsafe const fn UnsafePtr<T> raw() { return this.d; }                                // the pointer, as `T` says
+    public unsafe const fn Cursor<T> cursor() { return Cursor::<T>.over(at: this.d); }          // a mint over it
+}
+
+// A type that hands out only `deref()`: what lies past it is read-only.
+type resource Lens implements Deref<Win<int32>> {
+    Win<int32> w;
+    public ctor of(Win<int32> w) { this.w = w; }
+    public const fn const ref Win<int32> deref() { return this.w; }
+}
+
+// The writable caller: the pointer and the cursor write.
+unsafe fn int32 writeBoth(ref Win<int32> w) {
+    UnsafePtr<int32> p = w.raw();
+    p[0] = 20;
+    w.cursor().put(v: w.cursor().read() + 1);          // 21
+    return p[0];
+}
+// The read-only caller: the same two members, read-only.
+unsafe fn int32 readBoth(const ref Win<int32> w) {
+    UnsafePtr<const int32> p = w.raw();
+    Cursor<const int32> c = w.cursor();
+    return p[0] + c.read();                            // 21 + 21
+}
+// ...and through a handle: the holder an auto-deref reaches through `const` is the form too.
+unsafe fn int32 readOwned(const ref Owned<Win<int32>> o) {
+    UnsafePtr<const int32> p = o.raw();
+    return p[0];
+}
+unsafe fn int32 writeOwned(ref Owned<Win<int32>> o) {
+    UnsafePtr<int32> p = o.raw();
+    p[0] = p[0] - 1;                                   // 20
+    return p[0];
+}
+unsafe fn int32 readLens(ref Lens l) {
+    UnsafePtr<const int32> p = l.raw();
+    return p[0] + l.cursor().read();                   // 20 + 20
+}
+// A handle element: the writable caller copies a writable handle out, the read-only caller a read-only one.
+unsafe fn int32 bumpFirst(ref Win<Shared<Leaf>> w) {
+    UnsafePtr<Shared<Leaf>> p = w.raw();
+    Shared<Leaf> s = copy p[0];
+    return s.bump();                                   // 2
+}
+unsafe fn int32 readFirst(const ref Win<Shared<Leaf>> w) {
+    Shared<const Leaf> s = w.cursor().read();
+    return s.get();                                    // 2
+}
+
+unsafe fn int32 run() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 1);
+    Win<int32> w = Win::<int32>.over(at: addr(of: a[0]));
+    int32 r = 0;
+    if (writeBoth(w: ref w) != 21) { return 1; }
+    if (readBoth(w: w) != 42) { return 2; }
+    Owned<Win<int32>> o = new Win::<int32>.over(at: addr(of: a[0]));
+    if (readOwned(o: o) != 21) { return 3; }
+    if (writeOwned(o: ref o) != 20) { return 4; }
+    Lens l = Lens.of(w: w);
+    if (readLens(l: ref l) != 40) { return 5; }
+    DynamicArray<Shared<Leaf>> ls = DynamicArray.empty();
+    Shared<Leaf> leaf = new Leaf.make(n: 1);
+    ls.add(item: leaf);
+    Win<Shared<Leaf>> lw = Win::<Shared<Leaf>>.over(at: addr(of: ls[0]));
+    if (bumpFirst(w: ref lw) != 2) { return 6; }
+    if (readFirst(w: lw) != 2) { return 7; }
+    return a[0] + 20 + leaf.get();                     // 20 + 20 + 2
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

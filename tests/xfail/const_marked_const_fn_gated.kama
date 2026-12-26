@@ -1,0 +1,29 @@
+// E2's two conditions (KR-532's step 4). A marked type's `const fn` reads its `T` pointer as `T` says only where the
+// read-only form checks the member for the read-only caller: the instance has a form, and the form has the member.
+// A member gated `when [T: nonconst]` is not the form's, and a marked resource that is not `Copyable` has no form: a
+// `const` one is held as the plain type, so its `const fn` would hand a read-only caller the writable pointer. Both
+// read the pointer through `const`, as any other type's `const fn` does.
+import { std::collections::DynamicArray };
+
+@handleFor(T) type value Win<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
+    public unsafe const fn UnsafePtr<T> raw() when [T: nonconst] { return this.d; }                // -> REJECT
+}
+@handleFor(T) type resource Res<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
+    public unsafe const fn UnsafePtr<T> raw() { return this.d; }                                   // -> REJECT
+}
+
+unsafe fn int32 run() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 1);
+    Win<int32> w = Win::<int32>.over(at: addr(of: a[0]));
+    Res<int32> r = Res::<int32>.over(at: addr(of: a[0]));
+    UnsafePtr<int32> p = w.raw();
+    UnsafePtr<int32> q = r.raw();
+    p[0] = 2; q[0] = 3;
+    return a[0];
+}
+fn uint8 main() { return cast<uint8>(run()); }

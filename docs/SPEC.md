@@ -7198,6 +7198,19 @@ beside it, in a generic body too (`const Win<T> c`). Through the form that opera
 refused in its own body. A marked `type value` is copied by its kind, so it is its form through `const` whether or not
 it declares `Copyable`: `Hv<int32> k = c;` from a `const Hv<int32> c` is refused as a widening, and `Hv<const int32> n = c;` narrows. <!-- xfail: const_marked_value_copy --> <!-- test: const_marked_value_ok -->
 
+**A marked type's own `const fn` reads its `T` pointer as `T` says.** In a `const fn` of a marked type, a field
+spelled `UnsafePtr<T>` over its marked parameter is read as writable as `T` is, though `this` is `const`: the
+receiver's `const` holds the handle's own fields, and what they point at is the type argument's to say. So one member
+serves both callers with no cast: `const fn UnsafePtr<T> raw() { return this.d; }`, or a mint such as `const fn
+Cursor<T> cursor()` over a marked `Cursor<T>`, hands the caller that holds the type writable the writable pointer or
+cursor, and the caller that holds it through `const` holds its read-only form, whose member hands back the read-only <!-- test: const_marked_const_fn_pointer -->
+one. That caller is refused the writable one however it asks: written out, kept in a local of the plain type, or <!-- xfail: const_marked_const_fn_write -->
+reached through a handle (a `const ref Owned<Win<int32>>`, a type that hands out only `deref()`), where the holder an
+auto-deref reaches is read as its form too. The form is what checks the member for that caller, so the reading
+holds only where a form has the member. An instance with no read-only form (a marked `resource` that is not
+`Copyable`, one read-only by its type's own clause) and a member gated `when [T: nonconst]` read the pointer through
+`const`, as any other type's `const fn` does. <!-- xfail: const_marked_const_fn_gated -->
+
 **A kind word names no type.** `value`, `resource`, `view`, `contract`, `adapter` and `intrinsic` say what a type
 is, so none of them names a type or a type parameter: `type value value { … }` and `type contract resource for
 value { }` built through `0.9.687`, and would make `[T: value]` mean two things. As a field, binding or parameter

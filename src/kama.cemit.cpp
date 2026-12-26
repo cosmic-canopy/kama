@@ -44900,7 +44900,8 @@ bool CEmitter::callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, boo
         std::string rcls = receiverClass(ma->expression);
         MethodInfo* mi = !rcls.empty() && _classes.count(rcls) && !methodPastWrapper(rcls, m) ? findMethod(&_classes[rcls], m, nullptr) : nullptr;
         if (!mi && !rcls.empty() && _classes.count(rcls)) {   // the pointee's, reached by auto-deref (`Owned`, `Shared`)
-            const std::string h = memberHolder(rcls, m, /*field=*/false);   // as far down the chain as it goes (KR-664)
+            // ...as far down the chain as it goes (KR-664), and as its read-only form where a step is read-only
+            const std::string h = holderThroughConst(rcls, memberHolder(rcls, m, /*field=*/false), ma->expression);
             if (!h.empty() && h != rcls) { rcls = h; mi = findMethod(&_classes[rcls], m, nullptr); }
             else { const std::string pc = derefStep(rcls); if (!pc.empty()) rcls = pc; }   // a contract the box holds
         }
@@ -48632,8 +48633,51 @@ bool CEmitter::readThroughConst(SharedExpression e)
     // KR-585's rule and not `const`: `UnsafePtr<int32> t = c ? w1 : w2;` copies a writable pointer.
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get()))
         return readThroughConst(t->LHS) || readThroughConst(t->RHS);
-    return e && (rootIsConst(rootBinding(e)) || chainThroughConstRawPtr(e)
+    return e && ((rootIsConst(rootBinding(e)) && !shallowAtHandleParam(e)) || chainThroughConstRawPtr(e)
                  || chainThroughConstPlace(e) || rootsInComptimeConst(e));
+}
+
+// E2 (KR-532's step 4): in a marked type's own `const fn`, what is read from `this` through a field spelled
+// `UnsafePtr<T>`, `T` a parameter the type marks `@handleFor`, is as writable as `T` is. The receiver's `const` holds
+// the handle's own fields still (a write to one is refused as before); what `T` points at is the type argument's to
+// say, as it is in the type's signatures (R5). So one body serves both callers: `const fn Iter<T> iterator()` mints the
+// writable iterator for the caller that holds the type writable, with no cast.
+//
+// Sound where the read-only caller is checked by other means, which is the read-only form: read through a `const`
+// place, a marked type IS its form (R3; holderThroughConst for the receiver an auto-deref makes), so that caller's call
+// resolves on the form's member, whose own walk has the pointer read-only by its type. Hence the condition `_bodyInForm`
+// states: the instance has a form and the form has this member. An instance with none (a resource that is not
+// `Copyable`, one read-only by its type's own clause, one whose form's bounds fail) and a member the form lacks
+// (`when [T: nonconst]`) would have nothing checking them, and keep the deep reading.
+bool CEmitter::shallowAtHandleParam(SharedExpression e)
+{
+    if (!_bodyInForm || !_currentClass) return false;
+    auto g = _genericTypeInstOf.find(_currentClass->name);
+    if (g == _genericTypeInstOf.end()) return false;
+    auto hp = _handleParams.find(g->second);
+    auto tt = _genericTypes.find(g->second);
+    auto ps = _genericTypeParams.find(g->second);
+    if (hp == _handleParams.end() || tt == _genericTypes.end() || ps == _genericTypeParams.end()) return false;
+    for (SharedExpression x = e; x; ) {
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(x.get())) {
+            x = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+            continue;
+        }
+        auto* ma = dynamic_cast<MemberAccessNode*>(x.get());
+        if (!ma || !ma->identifier || !ma->identifier->value) return false;
+        if (!dynamic_cast<ThisAccessNode*>(ma->expression.get())) { x = ma->expression; continue; }
+        for (auto& f : tt->second.fields) {
+            if (f.name != *ma->identifier->value) continue;
+            const SharedIdentifier& ft = f.type;   // `UnsafePtr<T>` exactly: not `UnsafePtr<UnsafePtr<T>>`, not `UnsafePtr<Box<T>>`
+            if (!isRawPtrName(ft) || !ft->genericArg || !ft->genericArg->value || ft->genericArg->genericArg
+                || (ft->genericArg->genericArgs && !ft->genericArg->genericArgs->empty())) return false;
+            for (size_t k : hp->second)
+                if (k < ps->second.size() && ps->second[k] == *ft->genericArg->value) return true;
+            return false;
+        }
+        return false;
+    }
+    return false;
 }
 
 // Point h (KR-532's decision 1, Javari's `romaybe`): a `const` member of a generic instance made over something with a
@@ -48671,6 +48715,17 @@ bool CEmitter::readOnlyStepTo(const std::string& from, const std::string& to)
         if (!isSmartPtrClass(c) && !derefTarget(c).empty() && !findMethod(&it->second, "derefMut", &o)) return true;
     }
     return false;
+}
+
+// R3 for the receiver an auto-deref makes (KR-532's step 4): `o.m()` reaches `m` on what `o` holds, and where a step to
+// it is read-only (`o` is read through `const`, or a handle on the way is read-only or hands out only `deref()`), that
+// holder is read through a `const` place, which no expression names for exprClass to type. A marked type read so is its
+// read-only form, as it is where the program writes the step out (`o.deref().m()`), so the member reached is the
+// form's. Through 0.9.1454 it was the plain instance's, which E2 would have let hand a read-only caller its pointer.
+std::string CEmitter::holderThroughConst(const std::string& from, const std::string& holder, SharedExpression recv)
+{
+    if (_r3Off || holder.empty() || holder == from || !handleInstance(holder)) return holder;
+    return (recv && isConstReceiver(recv)) || readOnlyStepTo(from, holder) ? allConst(holder) : holder;
 }
 
 // R3 for what a `const fn` hands back through a `const` place when its declared result names a parameter of its type:
@@ -61387,6 +61442,12 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     // stays the member's name, which a `friend` grant and a generic instance are matched against.
     ScopedStr _factScope(_factBody, into ? cName + "__into" : std::string());
     _paramOrder.clear();
+    // E2: is this member one its instance's read-only form has too? Then the form's own walk checks this body for the
+    // read-only caller, and shallowAtHandleParam may read the type's `T` pointer as the writable caller sees it.
+    auto formOf = _constFormOf.find(owner.name);
+    auto formCls = formOf == _constFormOf.end() ? _classes.end() : _classes.find(formOf->second);
+    ScopedBool _bif(_bodyInForm, isConstMethod && memberName && formCls != _classes.end()
+                                 && findMethod(&formCls->second, memberName, nullptr));
     if (params) {
         for (auto& p : *params) {
             if (!p->identifier || !p->identifier->value) continue;
@@ -66827,7 +66888,8 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
             ClassInfo* owner = nullptr;
             MethodInfo* mi = methodPastWrapper(cls, method) ? nullptr : findMethod(&_classes[cls], method, &owner);
             // auto-deref via a user Deref<T> contract: the method may live on the pointee T, or further down (KR-664).
-            if (!mi) { const std::string h = memberHolder(cls, method, /*field=*/false);
+            // Through a read-only step a marked holder is its read-only form, whose member types the result (holderThroughConst).
+            if (!mi) { const std::string h = holderThroughConst(cls, memberHolder(cls, method, /*field=*/false), ma->expression);
                        if (!h.empty() && h != cls) mi = findMethod(&_classes[h], method, &owner); }
             // A FIELD of `fnptr` type, called: `reg.handler(x: 1)` — its signature's type. After the method
             // lookup, in the emitter's order, so a field can never shadow a method here either.
@@ -68163,7 +68225,10 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
                 _derefCaps = derefCaps;
                 _derefFrom = clsName;
                 _derefReadOnly = roDeref;
-                return emitDispatch(tgt, derefed, method, args, srcLine, site, recvExpr);   // the receiver, for its access
+                // Through `deref()` a marked target is its read-only form, and the member called is the form's
+                // (holderThroughConst). A member that is not `const` was refused above, and is not looked for twice.
+                const std::string through = roDeref && tmi->isConst && handleInstance(tgt) ? allConst(tgt) : tgt;
+                return emitDispatch(through, derefed, method, args, srcLine, site, recvExpr);   // the receiver, for its access
             }
         }
         if (rejectUnprovenBound(clsName, method, srcLine)) return "0";   // the BOUND, not the type
@@ -70920,7 +70985,8 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         MethodInfo* rmi = _classes.count(mcls) && !methodPastWrapper(mcls, method) ? findMethod(&_classes[mcls], method, &rowner) : nullptr;
         bool viaDeref = false;
         if (!rmi && _classes.count(mcls)) {   // std's `Owned`/`Shared`: the pointee's method, reached by auto-deref
-            const std::string dt = memberHolder(mcls, method, /*field=*/false);   // as far down the chain as it goes (KR-664)
+            // ...as far down the chain as it goes (KR-664), and as its read-only form where a step is read-only
+            const std::string dt = holderThroughConst(mcls, memberHolder(mcls, method, /*field=*/false), receiver);
             if (!dt.empty() && dt != mcls) { viaDeref = isReadOnlyHandle(mcls); mcls = dt; rmi = findMethod(&_classes[mcls], method, &rowner); }
         }
         if (rmi && (viaDeref || (mcls == cls && isConstReceiver(receiver)))) rejectFormParams(mcls, rmi, call, method, receiver, viaDeref);   // F

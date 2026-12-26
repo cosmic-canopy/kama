@@ -1,0 +1,44 @@
+// E2's other side (KR-532's step 4): a marked type's `const fn` hands the caller that holds the type writable its
+// writable pointer, and the caller that holds it through `const` holds the read-only form, whose member hands back the
+// read-only one. Each line here takes the writable one through `const`, by a different path.
+import { std::collections::DynamicArray };
+
+@handleFor(T) type value Cursor<T> {
+    UnsafePtr<T> at;
+    public unsafe ctor over(UnsafePtr<T> at) { this.at = at; }
+    public unsafe fn void put(T v) when [T: nonconst] { this.at[0] = v; }
+}
+@handleFor(T) type value Win<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
+    public unsafe const fn UnsafePtr<T> raw() { return this.d; }
+    public unsafe const fn Cursor<T> cursor() { return Cursor::<T>.over(at: this.d); }
+}
+type resource Lens implements Deref<Win<int32>> {
+    Win<int32> w;
+    public ctor of(Win<int32> w) { this.w = w; }
+    public const fn const ref Win<int32> deref() { return this.w; }
+}
+type resource Keeper {
+    Owned<Win<int32>> o;
+    public ctor of(Owned<Win<int32>> o) { this.o = give o; }
+    public unsafe const fn int32 poke() { UnsafePtr<int32> p = this.o.raw(); p[0] = 9; return 0; }   // -> REJECT
+}
+
+unsafe fn int32 byConstRef(const ref Win<int32> w) { UnsafePtr<int32> p = w.raw(); p[0] = 9; return 0; }          // -> REJECT
+unsafe fn int32 byConst(const Win<int32> w) { Cursor<int32> c = w.cursor(); c.put(v: 9); return 0; }             // -> REJECT
+unsafe fn int32 inPlace(const ref Win<int32> w) { w.cursor().put(v: 9); return 0; }                              // -> REJECT
+unsafe fn int32 owned(const ref Owned<Win<int32>> o) { UnsafePtr<int32> p = o.raw(); p[0] = 9; return 0; }      // -> REJECT
+unsafe fn int32 lens(ref Lens l) { UnsafePtr<int32> p = l.raw(); p[0] = 9; return 0; }                           // -> REJECT
+unsafe fn int32 lensMint(ref Lens l) { l.cursor().put(v: 9); return 0; }                                         // -> REJECT
+
+unsafe fn int32 run() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 1);
+    Win<int32> w = Win::<int32>.over(at: addr(of: a[0]));
+    Owned<Win<int32>> o = new Win::<int32>.over(at: addr(of: a[0]));
+    Lens l = Lens.of(w: w);
+    byConstRef(w: w); byConst(w: w); inPlace(w: w); owned(o: o); lens(l: ref l); lensMint(l: ref l);
+    return a[0];
+}
+fn uint8 main() { return cast<uint8>(run()); }

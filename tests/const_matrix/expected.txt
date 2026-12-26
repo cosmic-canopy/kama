@@ -61,7 +61,6 @@ genbody.visitor.borrowed refused right: decision 7's second part, through a type
 #   read-only caller sees it, and a writable caller's handle copied out of its `View<T>` field is refused; step 4
 #   probes lifting it, beside `p41`'s question
 genview.field.handle refused KR-532 point h leaves a borrow type out, so a generic view's `const fn T` hands a writable caller nothing but a read-only handle
-ptrown.view.raw none a marked type's own `const fn` reads its `T` pointer through `const`, so `return this.data;` as an `UnsafePtr<T>` is refused for a writable caller too (KR-532 step 4, *Step 4, ruled*: S4-1 lifts it)
 
 # ==== no control
 # R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the
@@ -149,3 +148,12 @@ match.opt.copylocal none a `give` of a borrowed `match` payload is refused with 
 # a store through a `?:` place is refused with or without `const`: the place is read and never written (SPEC), so a
 # `?:` over two writable raw pointers is stored through after a copy to a local
 ptr.arg.cond.store none a store through a `?:` place is refused with or without `const`
+
+# E2 (KR-532 step 4): the paths closed with or without the `const` under test
+ptrown.raw.bound.int none a marked type's read-only form implements the contract its type names, and the form's `raw()` hands back the read-only pointer, not the contract's `UnsafePtr<E>`: a contract's member cannot hand out a marked type's `T` pointer, so no dispatch reaches the plain instance's member (KR-532 step 4, *E2, corrected*)
+ptrown.raw.contract.int none a marked type's read-only form implements the contract its type names, and the form's `raw()` hands back the read-only pointer, not the contract's `UnsafePtr<E>`: a contract's member cannot hand out a marked type's `T` pointer, so no dispatch reaches the plain instance's member (KR-532 step 4, *E2, corrected*)
+ptrown.raw.contract.ref.int none a marked type's read-only form implements the contract its type names, and the form's `raw()` hands back the read-only pointer, not the contract's `UnsafePtr<E>`: a contract's member cannot hand out a marked type's `T` pointer, so no dispatch reaches the plain instance's member (KR-532 step 4, *E2, corrected*)
+ptrown.raw.contract.sh none a marked type's read-only form implements the contract its type names, and the form's `raw()` hands back the read-only pointer, not the contract's `UnsafePtr<E>`: a contract's member cannot hand out a marked type's `T` pointer, so no dispatch reaches the plain instance's member (KR-532 step 4, *E2, corrected*)
+ptrown.raw.noform.resource none E2's first condition (KR-532 step 4, *E2, corrected*): a marked resource that is not `Copyable` has no read-only form to check the member for its read-only caller, so its `const fn` reads the pointer through `const`, and `return this.d;` as an `UnsafePtr<T>` is refused for a writable caller too
+ptrown.raw.noform.clause none E2's first condition (KR-532 step 4, *E2, corrected*): an instance read-only by its type's own clause (`T: Immutable`) has no read-only form to check the member for its read-only caller, so its `const fn` reads the pointer through `const`, and `return this.d;` as an `UnsafePtr<T>` is refused for a writable caller too
+ptrown.body.refret none a `const fn` hands out no writable place, whatever it reads: `const fn ref T` is refused where it is declared

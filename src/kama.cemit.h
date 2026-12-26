@@ -4919,6 +4919,7 @@ private:
     bool pointHApplies(const ClassInfo& owner, bool isConstMethod, bool isStatic);
     bool constFnTypeParamResult(InvocationNode* inv);
     bool readOnlyStepTo(const std::string& from, const std::string& to);
+    std::string holderThroughConst(const std::string& from, const std::string& holder, SharedExpression recv);   // R3 for an auto-deref's receiver
     // A handle's instance (`Shared<…>`, `Weak<…>`, `Owned<…>`, `HeapOwner<…>`, read-only forms too): its template marks a
     // parameter `@handleFor`.
     bool handleInstance(const std::string& cls) const {
@@ -6533,6 +6534,8 @@ private:
     void        checkBinderShadow(const std::string& nm, const char* kind, int srcLine);
     bool        isConstReceiver(SharedExpression receiver);             // const-call restriction (a const root, or a const raw pointer step)
     bool        readThroughConst(SharedExpression e);                   // R3 (KR-532): `e` is read through a `const` place
+    bool        shallowAtHandleParam(SharedExpression e);               // E2 (KR-532): a marked type's own `T` pointer, read in its `const fn`
+    bool        _bodyInForm = false;                                    // E2: the member being checked is one its instance's read-only form has too
     // KR-531: `const` is deep through a copied handle. A value read through a const place, or handed back by a `const
     // fn` called on one, that reaches a writable `Shared`/`Weak` (regionInputReason's test) goes only into a `const`
     // local or a `const` parameter, or back out of the `const fn` whose `this` it came through. One destination, as
