@@ -4542,6 +4542,32 @@ receiver is `const ref`, so it matches a `const ref` signature and, as any `cons
 method that is not `const` still matches only `ref`. An xfail for the non-`const` method over a `const ref` signature, and
 a test fixture for both forms. **Size:** S
 
+<a id="s2-foreach-gated-iterator"></a>
+
+### A `foreach` by value over move-only elements names no reason (KR-740)
+
+Found 2026-12-26 on the Windows box. The refusal is right and its message is wrong: the container has an `iterator()`,
+which its element type did not earn.
+
+```kama fragment
+type resource Box { string s = ""; }
+DynamicArray<Box> d = DynamicArray.empty();
+foreach (Box b in d) { n = n + 1; }       // refused: "needs a nullary `iterator()`, or a nullary `next()` returning `Optional<T>`"
+foreach (ref Box b in d) { n = n + 1; }   // builds
+```
+
+Reproduced on `0.9.1345` over a `DynamicArray`, a `Deque` and a `Map` with a move-only key; `0.9.1232` refuses it in the
+same words. Twelve containers in `lib/std/collections/` declare `iterator() when [T: Copyable<T>]` (or `K`), so each
+reads this way. An enum is the confusing case: one payload that is a `type resource` makes the whole enum move-only, so
+the loop breaks when a payload changes, far from the loop. **Cause:** the by-value arm of the `foreach` emission finds no
+`iterator`, takes the container for the iterator itself, and reports the `next()` it lacks. It never asks
+`whenGateReason`, which a call does. **Fix:** ask it there, and name the borrowed walk only where the container has one,
+by the contract it implements: `foreach (const ref …)` for `IterableConst<T>`, `foreach (ref …)` for `IterableMut<T>`
+(both build over a `DynamicArray<Box>`). A `Map` implements neither: over a move-only key, `foreach (const ref K k in m)`
+is refused for want of an `iterConst()`, and what it has is its values, `m.valuesConst()` and `m.valuesMut()`. So a fixed
+"use `ref`" would send that reader to a second refusal. An xfail for an array, and one for a map with a move-only key.
+**Size:** S
+
 <a id="s2-increment-value"></a>
 
 ### Whether `++` and `--` are values (KR-728)
