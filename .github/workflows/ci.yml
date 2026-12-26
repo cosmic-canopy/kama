@@ -161,6 +161,31 @@ jobs:
         if: failure()
         run: sh tools/ci-leftovers.sh
 
+  # The MemorySanitizer leg (`./dev test msan`): every native positive fixture built with MSan and origin tracking, after
+  # a probe whose read of a `slot` nothing wrote it must report, and any report fails it. It is the floor for `slot`, the
+  # one construct whose purpose is memory nothing has written yet, which neither the ASan job nor the wasm leg can see;
+  # until 2026-12-26 it ran in no gate, and its first run over the whole corpus failed 101 fixtures (0.9.1345 fixed
+  # them). In WSL on the same Ubuntu, 4 jobs and no guards, the green leg took 32 minutes; WSL and a runner agreed on the
+  # TSan leg (59 and 58 minutes with guards), so beside the ASan job a push waits no longer. KAMA_SKIP_CHECKS=1 as
+  # `tsan`'s. fiber_sched passed at the kernel's own map limit here, so this job raises none.
+  msan:
+    name: MemorySanitizer fixture suite (linux-x64)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install flex + bison
+        run: |   # as the ASan job
+          for t in flex bison make clang clang++; do command -v "$t" >/dev/null || miss=1; done
+          [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y flex bison make clang; }
+      - name: Build
+        run: make -j4
+      - name: The MemorySanitizer leg
+        run: KAMA_MSAN=1 KAMA_SKIP_CHECKS=1 ./run_tests.sh
+        timeout-minutes: 90
+      - name: What the job left running
+        if: failure()
+        run: sh tools/ci-leftovers.sh
+
   windows-test:
     name: build + test (windows-x64)
     runs-on: windows-2025

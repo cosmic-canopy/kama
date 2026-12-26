@@ -12485,37 +12485,6 @@ a one-nanosecond `sleep`, a trip through the timer heap where a `yield` would be
 a no-op. Go preempts; tokio budgets 128 operations per task inside its resources, so no loop has to think about it, and that
 is the larger question to rule: a `yield` alone, or a budget in std's socket calls as well.
 
-<a id="s6-msan-ci"></a>
-
-### The MemorySanitizer leg, unarmed and in no gate (KR-732)
-
-**Filed 2026-12-26**, as the rest of a row that put the ThreadSanitizer leg on every push (CI's `tsan` job; why is in
-the git log). `./dev test msan` (`KAMA_MSAN=1`) builds every native positive fixture with MemorySanitizer and origin
-tracking and fails on any report. Its header in run_tests.sh names it the floor for `slot`, the one construct whose
-purpose is memory the compiler has not initialized, which neither ASan nor the wasm leg can see. Two things keep it
-from being that floor:
-
-- **It is not armed.** The header says a clean corpus means something only after a probe that reads an uninitialized
-  `slot` is reported, and no such probe exists. The TSan leg's went unarmed the same way, and when one was written
-  (`tests/tsan/armed_race.kama`) it showed the leg blind to a race behind a debug loop's calls. A green MSan run is
-  evidence of nothing until its probe is reported on each run, as TSan's is.
-- **It runs in no gate.** `./dev`'s help keeps it out of `all` and `matrix`, and CI has no job for it, so it asserts
-  only when someone runs it. Go runs MSan on a builder of its own, beside its race builder
-  (`gotip-linux-amd64-msan-clang15`, golang.org/issue/70054), and Chromium runs MSan builders continuously beside
-  its TSan ones.
-- **Cost:** not measured. The TSan job's numbers are the guide: 58 minutes on a runner with the guards, about 40
-  without, against the ASan job's 109 (tsan #1 and CI #688, `f261c9d2`). MSan with origins is slower than TSan per
-  access, so it wants one run on a runner before a job is added.
-- **Recommended:** the probe first, a `slot` read before it is written, reported on every run before the suite counts.
-  Then one run of the leg on a runner, then a job beside `tsan` with the guards skipped, if it fits inside the ASan
-  job's time, as TSan's did.
-
-A second miss, with no fiber (found 2026-12-25 on the Mac by the peer review of the brief that made the synchronized
-cells' operations `const fn`s, `0.9.1338`): two `scope` children, one replacing an `Atomic` with a plain struct store
-(`c = Atomic.make(value: 0)`) while the other ran `fetchAdd` on the same bytes, drew no TSan report, where a C
-reproduction of the same race is flagged. Since `0.9.1340` that program is a compile error. Not yet told apart: whether
-TSan misses a plain store racing an `__atomic` builtin, or something of the children's threads.
-
 ## 7. 2.0 — dual-mode: compiled + scripting/REPL (flagship)
 
 **Sequenced AFTER the LSP** (§1 post-1.0 order; user, 2026-07-26). **Strictly additive — it never touches the
