@@ -45,6 +45,8 @@ unsafe fn Optional<T> intoInnerOf<T>(UnsafePtr cell, UnsafePtr<T> payload) {
 // writes nothing of the handle, and what the window writes is the payload, which the lock synchronizes (KR-726), so a
 // `const ref` holder locks as Rust's `Mutex::lock(&self)` does. The contracts say so too, so generic code over a lock
 // locks through `const ref`, and a forwarder that implements one writes nothing of its own handle.
+// The payload lies in the cell, not in the handle, so `lock()` hands its window a writable pointer whatever the handle
+// is held as: the `cast` in it is what `unsafe` vouches for, that nothing reaches the payload but through the lock.
 @viewable type contract Lockable<G> for resource { const fn G lock(); }
 @viewable type contract LockableShared<G> for resource { const fn G lockShared(); }
 
@@ -86,7 +88,7 @@ type resource Locked<T: Sendable> implements Sendable, Copyable<This>(bare: give
     // Acquires; the window that holds the guard releases.
     public unsafe const fn LockGuard<T> lock() {
         kama_locked_acquire(cell: this.cell);
-        return LockGuard.over(cell: this.cell, payload: this.payload);
+        return LockGuard.over(cell: this.cell, payload: cast<UnsafePtr<T>>(this.payload));
     }
     // The value back out, consuming this handle (KR-262): the handle whose release is the LAST gets `Some`, any other
     // `None`, and the value lives on in the handles that remain. So when every holder calls it, exactly one gets the
@@ -125,7 +127,7 @@ type resource ReadWriteLocked<T: Sendable> implements Sendable, Copyable<This>(b
     }
     public unsafe const fn LockGuard<T> lock() {
         kama_locked_acquire(cell: this.cell);
-        return LockGuard.over(cell: this.cell, payload: this.payload);
+        return LockGuard.over(cell: this.cell, payload: cast<UnsafePtr<T>>(this.payload));
     }
     public unsafe const fn SharedLockGuard<T> lockShared() {
         kama_locked_acquire_shared(cell: this.cell);

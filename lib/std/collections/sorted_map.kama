@@ -340,6 +340,7 @@ type resource BTreeEdges<K: Comparable<K>, V, A: Allocator = GlobalAllocator> im
     // roots in, and `this.kids[at]` roots in this box, where a call's result (`slots()[at]`) roots nowhere.
     @trackCaller
     public const fn const ref V getRefIn(isize at, const ref K key) { return this.kids[at].getRef(key: key); }
+    public const fn Optional<V> getIn(isize at, const ref K key) when [V: Copyable<V>] { return this.kids[at].get(key: key); }
     public fn ref V getRefMutIn(isize at, const ref K key) { return this.kids[at].getRefMut(key: key); }
 }
 
@@ -533,11 +534,10 @@ type resource BTreeNode<K: Comparable<K>, V, A: Allocator = GlobalAllocator> imp
             Ordering o = this.cmpKeys(a: this.keys[i], b: key);
             int32 d = match (o) { case Equal: 0; case Greater: 1; case Less: 2; };
             if (d == 0) { return Optional::Some(value: copy this.vals[i]); }
-            if (d == 1) { if (this.isLeaf()) { return Optional::None; } return this.kidsConst()[i].get(key: key); }
+            if (d == 1) { break; }                      // it can only be in child i
             i = i + 1;
         }
-        if (this.isLeaf()) { return Optional::None; }
-        return this.kidsConst()[i].get(key: key);
+        return match (this.edges) { case Some(value: e): e.getIn(at: i, key: key); case None: Optional::None; };
     }
 
     // Borrow the stored value for `key` IN PLACE (any V — no Copyable bound), the read/mutate accessor that

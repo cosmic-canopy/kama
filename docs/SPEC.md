@@ -1566,7 +1566,8 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
     each judged as an input;
   - an input that carries a writable `Shared` or `Weak` in any field, element or payload, by value or by `const ref`: <!-- xfail: onpanic_shared_input -->
     a copy of the handle is a second name for the caller's object. A `Shared<immutable T>` passes, as does a `Shared` <!-- test: onpanic_inputs -->
-    the region makes itself. Where a type hides what it holds the rule is `Sendable`'s, so the verdict stays local: a <!-- xfail: onpanic_contract_input -->
+    the region makes itself, and a `Shared<const T>` or `Weak<const T>`, which writes nothing it shares. <!-- test: onpanic_const_handles -->
+    Where a type hides what it holds the rule is `Sendable`'s, so the verdict stays local: a <!-- xfail: onpanic_contract_input -->
     contract value passes only when its contract requires `Sendable` of every implementor, a class others may extend <!-- xfail: onpanic_bindable_input -->
     only when it declares `Sendable` (which each class extending it is then held to), and a `BindableFunctionPtr` <!-- xfail: onpanic_extensible_input -->
     never does;
@@ -1647,7 +1648,8 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   constructor that may panic and an object nothing names too. <!-- test: trap/onpanic_kept_ctor_gap, trap/onpanic_kept_temporary -->
   A copy is a call of the copy constructor and a drop a call of the destructor, spelled or not, so each is as many steps <!-- test: trap/onpanic_cell_copy, trap/onpanic_cell_copy_bare, trap/onpanic_cell_copy_elements -->
   as that body takes, and what a fiber or isolate a body spawns and joins writes is that body's writing. What std's own <!-- test: trap/onpanic_cell_drop, trap/onpanic_cell_spawn_fiber, trap/onpanic_cell_spawn_isolate -->
-  drops give back is the exception: a handle's copy (its count), a channel's `sender()` (its count of senders) and a
+  drops give back is the exception: a handle's copy, `downgrade()` or `tryUpgrade()` (its count), a channel's <!-- test: onpanic_const_handles -->
+  `sender()` (its count of senders) and a
   shared window (its count of readers) are no step, since the drop that ends each undoes its write. A body `@generate`
   writes is its type's own, and a method written twice for a `Shared` holder takes its guard in both. The rule is <!-- test: trap/onpanic_cell_generate, trap/onpanic_cell_twin_local -->
   coarse where tracking every place would miss one through an alias, a copy or an indirect call, so the unit is the

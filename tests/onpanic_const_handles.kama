@@ -1,0 +1,53 @@
+// What a region may take and what counts as a step, where a handle is read-only (KR-532 beside KR-502 and KR-734):
+//   - a `Shared<const T>` or `Weak<const T>` writes nothing it shares, so a region takes one as it takes a
+//     `View<const T>`: by value, in a field, in a payload. A writable `Shared` is refused (`xfail/onpanic_shared_input`);
+//   - `tryUpgrade` is a `const fn` whose one write is the count its `Shared` gives back when it drops, so it is no step:
+//     a type's own body that upgrades twice recovers from a fault after, as one that copies a handle twice does.
+// Exit 42.
+import { std::memory::Shared, std::memory::Weak };
+type resource Core {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 get() { return this.n; }
+}
+type resource Reader {
+    Shared<const Core> c;
+    public ctor make(Shared<const Core> c) { this.c = give c; }
+    public const fn int32 get() { return this.c.get(); }
+}
+type resource Links {
+    Weak<Core> l; Weak<Core> r;
+    public ctor make(Weak<Core> l, Weak<Core> r) { this.l = give l; this.r = give r; }
+    public const fn int32 sum(int32 z) {
+        int32 s = 0;
+        match (this.l.tryUpgrade()) { case Some(value: h): { s = s + h.get(); } case None: { } };
+        match (this.r.tryUpgrade()) { case Some(value: h): { s = s + h.get(); } case None: { } };
+        return s / z;
+    }
+}
+@onPanic(recover: -1) fn int32 byValue(Shared<const Core> c, int32 z) { return c.get() / z; }
+@onPanic(recover: -1) fn int32 inField(const ref Reader r, int32 z) { return r.get() / z; }
+@onPanic(recover: -1) fn int32 inPayload(Optional<Weak<const Core>> w, int32 z) {
+    return match (w) {
+        case Some(value: k): match (k.tryUpgrade()) { case Some(value: h): h.get() / z; case None: 0; };
+        case None: 0;
+    };
+}
+// The two upgrades are in the type's own body, called on a value the region owns.
+@onPanic(recover: -1) fn int32 upgraded(int32 z) {
+    Shared<Core> a = new Core.make(n: 20);
+    Shared<Core> b = new Core.make(n: 22);
+    Links k = Links.make(l: a.downgrade(), r: b.downgrade());
+    return k.sum(z: z);
+}
+fn uint8 main() {
+    Shared<Core> c = new Core.make(n: 7);
+    Shared<const Core> ro = c;
+    Reader r = Reader.make(c: ro);
+    if (byValue(c: ro, z: 1) != 7 || byValue(c: ro, z: 0) != -1) { return 1; }
+    if (inField(r: r, z: 1) != 7 || inField(r: r, z: 0) != -1) { return 2; }
+    if (inPayload(w: Optional::Some(value: ro.downgrade()), z: 1) != 7) { return 3; }
+    if (inPayload(w: Optional::Some(value: ro.downgrade()), z: 0) != -1) { return 4; }
+    if (upgraded(z: 0) != -1) { return 5; }
+    return cast<uint8>(upgraded(z: 1));
+}

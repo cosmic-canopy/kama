@@ -9452,7 +9452,8 @@ std::string CEmitter::recoverValue(const std::string& retCType, bool returnsPlac
 // generic instance's type arguments too, since a container keeps its elements behind an `UnsafePtr` field. Where a type
 // hides what it holds, the rule is `Sendable`'s, so the verdict stays local to the region: a contract value passes only
 // when its contract requires `Sendable` of every implementor, and a `BindableFunctionPtr` never does. An `UnsafePtr` is
-// the vouched way in, and a `Shared` over a deeply `immutable` object has nothing to write.
+// the vouched way in, and a `Shared` over a deeply `immutable` object has nothing to write, nor has a `Shared<const T>`,
+// whose object no region writes through it (KR-532), as a `View<const T>`.
 std::string CEmitter::regionInputReason(const std::string& ct, const std::string& path, std::set<std::string>& seen,
                                         bool definite)
 {
@@ -9499,6 +9500,7 @@ std::string CEmitter::regionInputReason(const std::string& ct, const std::string
             if (gi != _genericTypeInsts.end() && !gi->second.typeArgs.empty()) elem = cType(gi->second.typeArgs[0]);
         }
         if (!elem.empty() && deeplyImmutable(elem)) return "";
+        if (!definite && isReadOnlyHandle(ct)) return "";   // the copy rule (`definite`) asks whether it shares, not whether it writes
         return "`" + path + "` is a writable `" + shown(ct) + "`, whose object the caller's handles share";
     }
     if (ci.isIntrinsicColl) {
@@ -10684,7 +10686,7 @@ void CEmitter::noteCellSite(const void* node, CellSite site)
 // a `const fn`), it is a step as often as the callee writes through it, once for C: an `extern fn`'s `UnsafePtr` is how a
 // channel's operation writes the channel, and `LockGuard.over`, which only keeps it, writes nothing. A copy of this
 // body's own pointer parameter hands that on. A module `static` is the isolate's own, which KR-502 judges, so it is none
-// here. A `readOnly` parameter, an `UnsafeConstPtr`, is written through only where the callee casts it writable, so C, which
+// here. A `readOnly` parameter, an `UnsafePtr<const T>`, is written through only where the callee casts it writable, so C, which
 // says it only reads, writes nothing through one. An object that may keep a pointer (KR-763) is lent, by `ref`, as a
 // pointer is; handed over by value it is followed only where the callee's own value keeps it.
 void CEmitter::noteCellArgs(const std::vector<ParamSig>& params, const std::map<std::string, ArgumentNode*>& byName,
@@ -61234,9 +61236,14 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
         // takes a lock or a count that drop gives back, which a recovery runs: what it writes so is no step, as a std
         // copy's is (noteCellBase). An exclusive guard's window is still its mint's step (above). A program's body that
         // returns one has its own steps counted, and a std one that also wrote anything else would have to be split.
+        // A `Shared`'s or a `Weak`'s own `const fn` writes its counts and nothing else, whatever it wraps the handle in:
+        // `tryUpgrade` (a `const fn` since KR-532's decision C) hands its `Shared` out in an `Optional`. The owner decides
+        // that, never an `Optional` of a handle: `Receiver.receive` returns one, and what it writes is the channel.
         auto r = retType && !_inNamedCtorBody ? _classes.find(retType) : _classes.end();
-        if (_usesOnPanic && !_probingTemplate && owner.name.compare(0, 5, "std__") == 0 && r != _classes.end()
-            && r->first.compare(0, 5, "std__") == 0 && (r->second.destructible || r->second.closesWindow))
+        const bool handsOut = r != _classes.end() && r->first.compare(0, 5, "std__") == 0
+                           && (r->second.destructible || r->second.closesWindow);
+        if (_usesOnPanic && !_probingTemplate && owner.name.compare(0, 5, "std__") == 0
+            && (handsOut || isSharedOrWeakClass(owner.name)))
             _cellGivenBack.insert(cellBodyKey(cName));
     }
     // An operator is emitted with no member name; it is held to the rule under the name its author wrote (`operator~`),
