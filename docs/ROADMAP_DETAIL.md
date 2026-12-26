@@ -4894,8 +4894,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     answers 99 on origin's `0.9.1338` and on this head, and its second form (`this.h.set(v: 98)` after the copy) 98 on
     both; a caller's copy of a `const ref H` is held `const` on both. Closing it wants the constructor checked as each
     caller sees it, source and `this` read-only together (D's `inout` constructor, Javari's `romaybe`): a brief, when
-    step 5's pointer-level walk is next. **Owed on origin:** the row's claim for this box and that correction, pushed
-    alone; not done this session.
+    step 5's pointer-level walk is next. **On origin since 2026-12-26:** the row's claim for this box and that
+    correction, pushed alone (origin's `4359d16e`).
   - *Instrument.* The matrix has a copy constructor's source as a position (`copysrc`, 55 cells: every operation on
     every copyable type of value, its control the same body in a constructor that is no copy constructor). 17 writes
     are accepted and listed under KR-727. Origin's compiler, built beside this one, answers the same on 49 of the 52
@@ -5041,7 +5041,20 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   TSan leg and two lines of its section), issuing no version and no row id. No conflict, no renumbering; the
   symmetric check differs in nothing, and the head differs from the one the suite and the generator ran on by
   origin's commit alone: no file under `src`, `include`, `lib`, `prelude` or `tests`. Then the grammar pin.
-  **Nothing is left running.**
+- **KR-727's claim pushed on 2026-12-26, and the held range replayed over it.** Origin had moved 2 more commits (the
+  TSan leg as a job in CI, its row shipped and the MemorySanitizer leg's filed as KR-732; no version issued). The
+  claim was made again on that head (`check-roadmap` green) and pushed alone, a fast-forward: origin's
+  `4359d16e`. The replay over it: no conflict, no renumbering; the symmetric check differs in nothing, and the head
+  differs from the one the suite and the generator ran on by origin's commits alone (CI's workflow files, the help
+  text of `./dev`, roadmap rows): no file under `src`, `include`, `lib`, `prelude` or `tests`. Then the grammar pin.
+  On it: `check-roadmap`, `check-editors`, `check-version` and the doc guards pass, this session's ten fixtures and
+  origin's new one pass, and the matrix (1,635 cells) and the generator at 2 moves (19,075 chains, 354 minimal)
+  answer as before.
+- **A whole gate on the replayed head, started 2026-12-26.** The gate above ran before the replays, and origin's
+  commits since changed the driver (`0.9.1339`: a build's optimization level is said once, and a level in a
+  compiler command is refused), which the sanitizer and wasm legs build through. Only the native suite had run
+  with both. Unit `kama-gate-s26`, worktree `../kama-gate`, log `.scratch/kr532/runs/gate-s26.log` (its last line
+  `GATE-EXIT <n>`). **Read that line before anything else; nothing else is left running.**
 - **The prototype is `dev`'s head with the bite test's switches now** (`../kama-proto`, `proto/kr532-s4`:
   `KAMA_PROTO_E2_NOFORM`, `_E2_NOGATE`, `_S45_OFF`, `_S3_OFF`), each checked again on its cells after the replay.
   Step 3 adds its own switch beside them for each rule it instruments.
@@ -5718,15 +5731,17 @@ held range then replayed onto origin's `9de9525c` the same day, renumbered by on
 `2fab453c`, renumbered by six (five hunks by hand), with the fix that replay needed (`0.9.1452`) and a held defect's
 (`0.9.1453`, a marked value's read-only form), then E2 as corrected (`0.9.1455`) between two more held defects'
 fixes (`0.9.1454`, a pointer lent `ref`; `0.9.1456`, a form that fails its bound), the whole then replayed onto
-`4f159f99` at that session's end, renumbered by one (no hunk by hand), and onto `f261c9d2` (no conflict, no
-renumbering). The last full gate before these ran on the head replayed onto
+`4f159f99` at that session's end, renumbered by one (no hunk by hand), onto `f261c9d2` (no conflict, no
+renumbering), and on 2026-12-26 onto `4359d16e`, origin's head with KR-727's claim (the same). The last full gate before these ran on the head replayed onto
 `5f4d51e9`, step 3 whole, on 2026-12-25: native 4,530, the sanitizers 4,531, wasm 4,382 and 139 guards, none failing
 (2 h 19 min; `check-treesitter` parsed 5,034 files). The whole gate on `0.9.1453` ran green on 2026-12-25 (native 4,549, the sanitizers 4,550, wasm 4,400, 139 guards;
 2 h 22 min). The whole gate on `0.9.1456`, the last compiler change, as it stood before the replay onto `4f159f99`,
 ran green on 2026-12-26 (native 4,556, the sanitizers 4,557, wasm 4,407, 139 guards; 2 h 04 min). On the head
 replayed onto `4f159f99` the matrix (1,635 cells), the native suite (4,557) and the generator at 2 moves (19,075
-chains, 354 minimal) and at 3 (270,367 chains, 776 minimal) ran, none failing; no whole gate. The replay onto
-`f261c9d2` after them changed no compiler, std or test file. Nothing was left running.
+chains, 354 minimal) and at 3 (270,367 chains, 776 minimal) ran, none failing; no whole gate. The replays onto
+`f261c9d2` and `4359d16e` after them changed no compiler, std or test file; on the last the matrix and the generator
+at 2 moves ran again, and a whole gate was started (unit `kama-gate-s26`, log `.scratch/kr532/runs/gate-s26.log`,
+its last line `GATE-EXIT <n>`): read it first.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
