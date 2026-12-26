@@ -467,6 +467,7 @@ static inline int kama__affinityCpus(void) {
     unsigned long mask[128];   // 8,192 CPUs, the kernel's largest
     long bytes = syscall(__NR_sched_getaffinity, 0, sizeof mask, mask);
     if (bytes <= 0) return 0;
+    KAMA__KERNEL_WROTE(mask, bytes);   // the raw call answers how many bytes the kernel wrote
     int n = 0;
     for (long i = 0; i < bytes / (long)sizeof(unsigned long); ++i) n += __builtin_popcountl(mask[i]);
     return n;

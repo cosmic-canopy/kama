@@ -499,16 +499,6 @@ static inline int kama__sched_ring(const kama_sched* s) {
 // record: 0, a cancel's own completion, and the waker's poll.
 typedef struct kama__ring_op { kama_fiber* f; int32_t res; int32_t done; } kama__ring_op;
 #define KAMA__RING_WAKER 1u
-// What a completion's kernel wrote into a caller's buffer, which MemorySanitizer cannot see, as it sees a recv's.
-#if defined(__has_feature)
-  #if __has_feature(memory_sanitizer)
-    #include <sanitizer/msan_interface.h>
-    #define KAMA__RING_WROTE(p, n) __msan_unpoison((p), (size_t)(n))
-  #endif
-#endif
-#if !defined(KAMA__RING_WROTE)
-  #define KAMA__RING_WROTE(p, n) ((void)(p), (void)(n))
-#endif
 
 // Make ready every fiber whose submission completed, and keep the waker's poll armed.
 static inline void kama__sched_ringReap(kama_sched* s) {
@@ -821,7 +811,7 @@ static inline ptrdiff_t kama__sched_ringRecv(kama_sched_io* io, uint8_t* buf, si
         kama__sched_ringPark(s, &op, deadline);
         kama__sched_ringEnd(io, 1);
         if (op.res >= 0) {
-            KAMA__RING_WROTE(buf, op.res);
+            KAMA__KERNEL_WROTE(buf, op.res);   // a RECV's bytes, which MSan sees for a recv() and not here
             if (op.res > 0 && (unsigned)op.res < len) kama_sched_io_short(io, 1);
             return op.res;
         }

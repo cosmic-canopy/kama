@@ -102,6 +102,20 @@ _Static_assert(sizeof(double) == 8, "kama: float64 maps to C double and must be 
 #  endif
 #endif
 
+// What the kernel wrote into a caller's memory where MemorySanitizer cannot see it: through a raw `syscall()`, since its
+// interceptors model libc's wrappers and not the call beneath them, or in a completion an io_uring ring delivered. Left
+// unmarked, those bytes read as never written, and MSan reports every reader: through 0.9.1344 each CPU count read its
+// affinity mask that way, so every pool, `parallel_for` and job failed the MSan leg. Nothing outside an MSan build.
+#if defined(__has_feature)
+#  if __has_feature(memory_sanitizer)
+#    include <sanitizer/msan_interface.h>
+#    define KAMA__KERNEL_WROTE(p, n) __msan_unpoison((p), (size_t)(n))
+#  endif
+#endif
+#ifndef KAMA__KERNEL_WROTE
+#  define KAMA__KERNEL_WROTE(p, n) ((void)(p), (void)(n))
+#endif
+
 // `.as<T>()`'s identity fallback: does a boxed error's vtbl name the type `T`? A byte compare rather than
 // `strcmp` because this header calls no libc (see the includes above). The pointer compare that precedes
 // it is not enough on its own — a prelude enum's vtbl is `static` in the shared header, one copy per unit

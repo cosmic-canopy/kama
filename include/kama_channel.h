@@ -550,6 +550,12 @@ static inline int kama_channel_send_timeout(void* h, const void* elem, int64_t n
     return open ? 1 : -1;
 }
 
+// A receive that answers with no element still writes `out`, every byte of it, with zero, as Go's chanrecv clears its
+// destination on a closed channel. Its kama caller hands `out` over as an `out` parameter, which every path must fill,
+// and forgets it on these answers: through 0.9.1344 nothing wrote it, so each one passed whatever the caller's stack
+// held by value, and the MSan leg reported it. Called before the answer, since a receive the landing ends never returns.
+static inline void kama__channel_noItem(kama_channel_t* ch, void* out) { memset(out, 0, ch->elemSize); }
+
 // Take the element at the head into `out`, then unlock. Precondition: the mutex is held and `count > 0`. The one
 // place an element leaves the ring for a receiver — shared by the blocking, the non-blocking and the timed receive.
 static inline int kama__channel_take(kama_channel_t* ch, void* out) {
@@ -593,10 +599,12 @@ static inline int kama_channel_recv(void* h, void* out) {
     while (ch->count == 0 && kama_channel_send_open(ch))
         if (kama__channel_wait(ch, &ch->notEmpty, &ch->recvq) < 0) {
             ch->recvWaiting--;
-            return kama__channel_strands(ch) ? kama__channel_take(ch, out) : kama__channel_leave(ch);
+            if (kama__channel_strands(ch)) return kama__channel_take(ch, out);
+            kama__channel_noItem(ch, out);
+            return kama__channel_leave(ch);
         }
     ch->recvWaiting--;
-    if (ch->count == 0) { kama__chan_unlock(&ch->mu); return -1; }   /* drained + senders gone */
+    if (ch->count == 0) { kama__channel_noItem(ch, out); kama__chan_unlock(&ch->mu); return -1; }   /* drained + senders gone */
     return kama__channel_take(ch, out);
 }
 
@@ -605,7 +613,12 @@ static inline int kama_channel_recv(void* h, void* out) {
 static inline int kama_channel_try_recv(void* h, void* out) {
     kama_channel_t* ch = (kama_channel_t*)h;
     kama__chan_lock(&ch->mu);
-    if (ch->count == 0) { int open = kama_channel_send_open(ch); kama__chan_unlock(&ch->mu); return open ? 1 : -1; }
+    if (ch->count == 0) {
+        int open = kama_channel_send_open(ch);
+        kama__channel_noItem(ch, out);
+        kama__chan_unlock(&ch->mu);
+        return open ? 1 : -1;
+    }
     return kama__channel_take(ch, out);
 }
 
@@ -620,13 +633,15 @@ static inline int kama_channel_recv_timeout(void* h, void* out, int64_t nanos) {
         const int w = kama__channel_wait_by(ch, &ch->notEmpty, &ch->recvq, &d);
         if (w <= 0) {                                                    /* still empty, still open: not yet */
             ch->recvWaiting--;
-            if (w < 0) return kama__channel_strands(ch) ? kama__channel_take(ch, out) : kama__channel_leave(ch);
+            if (w < 0 && kama__channel_strands(ch)) return kama__channel_take(ch, out);
+            kama__channel_noItem(ch, out);
+            if (w < 0) return kama__channel_leave(ch);
             kama__chan_unlock(&ch->mu);
             return 1;
         }
     }
     ch->recvWaiting--;
-    if (ch->count == 0) { kama__chan_unlock(&ch->mu); return -1; }
+    if (ch->count == 0) { kama__channel_noItem(ch, out); kama__chan_unlock(&ch->mu); return -1; }
     return kama__channel_take(ch, out);
 }
 
@@ -637,7 +652,7 @@ static inline int kama_channel_recv_timeout(void* h, void* out, int64_t nanos) {
 static inline int kama_channel_try_pop(void* h, void* out) {
     kama_channel_t* ch = (kama_channel_t*)h;
     kama__chan_lock(&ch->mu);
-    if (ch->count == 0) { kama__chan_unlock(&ch->mu); return 0; }
+    if (ch->count == 0) { kama__channel_noItem(ch, out); kama__chan_unlock(&ch->mu); return 0; }
     memcpy(out, ch->buf + ch->head * ch->elemSize, ch->elemSize);
     if (ch->kama_cap != 0) ch->head = (ch->head + 1) % ch->kama_cap;
     ch->count--;

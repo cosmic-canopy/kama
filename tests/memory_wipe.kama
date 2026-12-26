@@ -1,6 +1,8 @@
 // `std::memory::wipe` and `Wiping` (KR-271). An allocator under test, `Recorder`, reads every block it is handed back
 // before it frees it, and counts the bytes that are not zero: reading a block before freeing it is defined, so this
-// observes what `Wiping` left there without reading freed memory. The cases:
+// observes what `Wiping` left there without reading freed memory. It fills every block it hands out with a byte that is
+// not zero, so a block's every byte has been written before it is read back, and a byte `Wiping` missed past a buffer's
+// length is counted: through 0.9.1344 that tail was whatever the heap held, which the MSan leg reported. The cases:
 //   1  `wipe` zeroes every byte of a view, and only that view;
 //   2  a buffer over `Wiping<Recorder>` that grows many times hands back each old block zeroed, and its whole last block
 //      when it drops; every block it took is given back;
@@ -18,7 +20,16 @@ type value Recorder implements Allocator {
     public default ctor make() { }
     public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
         taken = taken + 1;
-        return GlobalAllocator.make().allocate(bytes: bytes, align: align);
+        Optional<UnsafePtr> fresh = GlobalAllocator.make().allocate(bytes: bytes, align: align);
+        match (fresh) {
+            case Some(value: q): {
+                UnsafePtr<uint8> b = cast<UnsafePtr<uint8>>(q);
+                isize i = 0;
+                while (i < cast<isize>(bytes)) { b[i] = 0xA5ui8; i = i + 1; }
+            }
+            case None: { }
+        };
+        return fresh;
     }
     // Allocate, copy, give back: so every block this allocator lets go of passes through `deallocate`.
     public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {

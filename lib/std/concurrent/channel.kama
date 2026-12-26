@@ -23,13 +23,12 @@ export { Channel, Sender, Receiver, Undelivered, SendError, RecvError, Waker };
 // All thread-safety lives in C (kama_channel.h): one mutex serializes send/recv/endpoint-drop, so no
 // atomics are needed. The kama side is a thin `UnsafePtr`-handle library, exactly like the `Isolate` handle.
 // Consume `value` without running its destructor. A send has relocated its bytes into the queue, and a receive that
-// found nothing never filled it — either way the slot owns nothing, and dropping it would destroy a value that
-// lives elsewhere, or one that was never made. This used to be a `memset` to zero on the claim that "a zero value is
-// drop-safe", which is not the language's rule: `File`, `TcpStream`, `TcpListener` and `UdpSocket` spell empty as
-// `fd = -1` so that descriptor 0 is ownable, and a zeroed one closed stdin once per send (found when
-// a worker isolate's sockets died under it). An unfilled `slot T` is not zero — it holds T's field defaults — which
-// is why only the send was wrong; `recv` forgets its unfilled slot anyway, so no path relies on it. Storing the
-// value onto its own address with `give` is the language's own "move into a raw slot": the bytes stay, the drop goes.
+// found nothing was filled with zero bytes by the C, which are no value — either way the slot owns nothing, and
+// dropping it would destroy a value that lives elsewhere, or one that was never made. Zero is not drop-safe, which is
+// why this is a forget and not a drop: `File`, `TcpStream`, `TcpListener` and `UdpSocket` spell empty as `fd = -1` so
+// that descriptor 0 is ownable, and a send that zeroed its item instead closed stdin once per send (found when a
+// worker isolate's sockets died under it). Storing the value onto its own address with `give` is the language's own
+// "move into a raw slot": the bytes stay, the drop goes.
 unsafe fn void forget<T>(T value) {
     UnsafePtr<T> at = addr(of: value);
     at[0] = give value;
@@ -47,7 +46,7 @@ unsafe fn void release<T>(UnsafePtr handle) {
 }
 
 // One buffered element, or `None` once the ring is empty. `dst` is given on BOTH paths — into `Some`, or forgotten
-// when the queue left it unfilled — so no path drops a slot that holds nothing of its own.
+// when the queue had none and wrote zero bytes — so no path drops a slot that holds nothing of its own.
 unsafe fn Optional<T> popBuffered<T>(UnsafePtr handle) {
     slot T dst;
     if (popBufferedInto::<T>(handle: handle, item: out dst) != 0) { return Optional::Some(value: give dst); }
@@ -55,9 +54,9 @@ unsafe fn Optional<T> popBuffered<T>(UnsafePtr handle) {
     return Optional::None;
 }
 
-// The `out` boundary over the type-erased C call: `item` IS an out-parameter, spelled `void*` across the FFI. It is
-// written only on success, reported in the return, so the caller branches on that; `addr(of: item)` here satisfies
-// the fill obligation unconditionally.
+// The `out` boundary over the type-erased C call: `item` IS an out-parameter, spelled `void*` across the FFI. The C
+// writes it on every answer, an element or zero bytes, and the return says which, so the caller branches on that;
+// `addr(of: item)` here satisfies the fill obligation, and the C keeps it.
 unsafe fn int32 popBufferedInto<T>(UnsafePtr handle, out T item) {
     return kama_channel_try_pop(ch: handle, dst: cast<UnsafePtr>(addr(of: item)));
 }
@@ -242,7 +241,7 @@ type resource Receiver<T: Sendable> implements Sendable {
         slot T dst;
         int32 r = this.recvInto(dst: out dst);
         if (r == 0) { return Optional::Some(value: give dst); }   // `give` suppresses dst's drop (moved into Some)
-        forget(value: give dst);                          // dst was never filled: it holds nothing to drop
+        forget(value: give dst);                          // dst holds zero bytes, no value: nothing to drop
         return Optional::None;
     }
 
@@ -270,8 +269,8 @@ type resource Receiver<T: Sendable> implements Sendable {
         return this.answer(r: r, dst: give dst);
     }
 
-    // The C calls' three answers as a `Result`: `dst` is handed to `Ok`, or forgotten when the call left it
-    // unfilled — given on every path, so nothing drops a slot that holds nothing of its own.
+    // The C calls' three answers as a `Result`: `dst` is handed to `Ok`, or forgotten when the call had no element and
+    // wrote zero bytes — given on every path, so nothing drops a slot that holds nothing of its own.
     unsafe const fn Result<T, RecvError> answer(int32 r, T dst) {
         if (r == 0) { return Result::Ok(value: give dst); }
         forget(value: give dst);
