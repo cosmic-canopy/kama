@@ -16,6 +16,26 @@
 ptr.arg.cast accepted KR-543
 userhandle.copy accepted KR-543
 userhandle.field accepted KR-543
+# KR-727: a copy constructor's source reads as `const` in its body, and a handle copied out of it is read as its source
+#   holds it, since the copy must hold what its source holds. So every copy out of the source is writable there, as on
+#   origin, where the copy rule lets it through; a write, a non-`const fn` call and a `ref` argument are refused
+copysrc.sh.copylocal accepted KR-727
+copysrc.sh.copyexpl accepted KR-727
+copysrc.sh.arg accepted KR-727
+copysrc.sh.argcopy accepted KR-727
+copysrc.sh.downgrade accepted KR-727
+copysrc.sh.storeelem accepted KR-727
+copysrc.sh.wrap accepted KR-727
+copysrc.sh.filled accepted KR-727
+copysrc.wk.copylocal accepted KR-727
+copysrc.opt.copyexpl accepted KR-727
+copysrc.shs.elemcopy accepted KR-727
+copysrc.shs.foreachval accepted KR-727
+copysrc.shs.iternext accepted KR-727
+copysrc.shs.copylist accepted KR-727
+copysrc.shs.viewforeach accepted KR-727
+copysrc.shs.viewaddall accepted KR-727
+copysrc.shs.viewcopyfrom accepted KR-727
 # right as it is
 match.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
@@ -61,6 +81,9 @@ constrefret.sh.derefMut none a call through a `Shared` that a call handed back i
 # a `give` out of a field or an element is refused with or without `const`
 constref.arr.give none a `give` out of a field or an element is refused with or without `const`
 constref.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+copysrc.arr.give none a `give` out of a field or an element is refused with or without `const`
+copysrc.sh.give none a `give` out of a field or an element is refused with or without `const`
+copysrc.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
 field.arr.give none a `give` out of a field or an element is refused with or without `const`
 field.sh.give none a `give` out of a field or an element is refused with or without `const`
 field.ow.give none a `give` out of a field or an element is refused with or without `const`

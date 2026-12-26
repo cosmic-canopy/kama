@@ -323,17 +323,19 @@ type resource DynamicArray<T, A: Allocator = GlobalAllocator> implements Copyabl
     // copied in by `copyElements`: one memcpy for a bitwise element). The copy draws from the SAME allocator as the
     // source (the handle is copied), so a bump-backed list's copy lands in the same arena. It is built in a local,
     // which owns the buffer from the moment it is drawn: an element's `copy` that panics inside an `@onPanic` region is
-    // recovered with that buffer dropped, and the copies already placed with it (KR-496).
-    public ctor copy(ref DynamicArray<T, A> source) {
+    // recovered with that buffer dropped, and the copies already placed with it (KR-496). The constructor reads the
+    // source's pointer itself: a copy constructor's source hands out its handles as it holds them, where a helper lent
+    // the source `const ref` would read read-only handles, which do not go into a writable list.
+    public unsafe ctor copy(ref DynamicArray<T, A> source) {
         DynamicArray<T, A> r = DynamicArray.withAllocator(allocator: source.alloc);
-        r.copyAllFrom(source: source);
+        r.copyAllFrom(from: source.data, count: source.len);
         return give r;
     }
-    unsafe fn void copyAllFrom(const ref DynamicArray<T, A> source) when [T: Copyable<T>] {
-        if (source.len == 0) { return; }
-        this.growTo(nc: source.len);
-        copyElements(ptr: this.data, from: source.data, count: source.len);
-        this.len = source.len;
+    unsafe fn void copyAllFrom(UnsafePtr<const T> from, isize count) when [T: Copyable<T>] {
+        if (count == 0) { return; }
+        this.growTo(nc: count);
+        copyElements(ptr: this.data, from: from, count: count);
+        this.len = count;
     }
 
     // Grow the buffer so at least `n` elements fit without a later reallocation (a no-op if already big

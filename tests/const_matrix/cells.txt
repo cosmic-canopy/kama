@@ -221,6 +221,14 @@ pos view-narrowed
   decl  fn int32 probe{N}(View<{{const }}{T}> v) { {OP} return 0; }
   drive DynamicArray<{T}> xs = DynamicArray.empty(); xs.add(item: {I}); probe{N}(v: xs.viewMut());
 
+# A copy constructor's source (origin's rule: `const` in the body, a copy out of it excepted). The control is the same
+# body in a constructor that is no copy constructor, whose `ref` source is writable.
+pos copysrc
+  only  int pt arr pts sh wk opt shs shi
+  place source.c
+  decl  type resource Outer{N} {{implements Copyable<This>(bare: copy) }}{ {T} c; public ctor make() { this.c = {I}; } public ctor {{copy|from}}(ref Outer{N} source) { this.c = copy source.c; {OP} } }
+  drive Outer{N} o = Outer{N}.make(); Outer{N} k = {{copy o|Outer{N}.from(source: ref o)}};
+
 # ---- written whole: what the matrix cannot say (views, raw pointers, `shared const fn`, a contract value, a generic body,
 #      a handle type a program writes itself, a call made directly on what a `const fn` handed back)
 group hand

@@ -48707,6 +48707,7 @@ std::string CEmitter::constFormIfReadOnly(const std::string& cls, SharedExpressi
     ASTNode* n = e.get();
     if (dynamic_cast<ThisAccessNode*>(n)) return cls;
     if (!_r3Busy.insert(n).second) return cls;
+    const CopySourceLift lift(*this);   // a handle copied out of a copy constructor's source keeps its type (KR-677)
     bool ro;
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) ro = invocationIsConstPlace(inv) || constFnTypeParamResult(inv);
     else ro = readThroughConst(e) || !constFieldStep(n).empty() || !constFieldInChain(e).empty();
@@ -49042,6 +49043,7 @@ bool CEmitter::exprIsConstRawPtr(SharedExpression e)
     if (auto* h = dynamic_cast<HandoffNode*>(e.get())) return exprIsConstRawPtr(h->value);
     if (dynamic_cast<MatchNode*>(e.get())) return false;   // its arms are each checked where it goes (emitOwnedValueInto)
     if (auto* c = dynamic_cast<CastNode*>(e.get())) return isConstRawPtrName(c->type);
+    const CopySourceLift lift(*this);   // a pointer copied out of a copy constructor's source keeps its type (KR-677)
     std::string t;
     bool place = true;
     if (auto* inv = dynamic_cast<InvocationNode*>(e.get())) { t = callReturnTypeRaw(inv); place = invocationReturnsPlace(inv); }

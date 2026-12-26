@@ -6555,6 +6555,14 @@ private:
     std::set<const ASTNode*>                 _constCopyJudged;      // a variant payload the hand-off around it judged
     std::map<const ASTNode*, ConstCopyDest>  _constCopyDeferred;    // a `match` arm value, judged at the arm (its bindings live there)
     std::string _copySource;   // a `Copyable` copy constructor's source: `const` in its body, a handle copy out of it excepted (KR-677)
+    // R3 types what is read through a `const` place, and the copy source is `const` for what the body may do to it (a
+    // write, a non-`const fn` call, a `ref` argument), not for the type of what is copied out of it: the copy holds what
+    // its source holds. So R3's two questions are asked with the source's own `const` lifted, as the copy rule's is.
+    struct CopySourceLift {
+        CEmitter& e; bool had;
+        explicit CopySourceLift(CEmitter& e) : e(e), had(!e._copySource.empty() && e._constLocals.erase(e._copySource) != 0) {}
+        ~CopySourceLift() { if (had) e._constLocals.insert(e._copySource); }
+    };
     std::map<std::string, SharedExpression>  _constBindingSource;   // a `match` binding made `const` by its subject: that subject
     // Never-null definite assignment for `Owned`/`Shared` fields (Stage 1): each must be set before the
     // ctor returns and never read before it is set. `Weak` is exempt (nullable). v1 = straight-line.

@@ -1945,7 +1945,10 @@ the body copies a handle out of it (`copy source.items`, the count the `ref` exi
 a non-`const fn` call or a `ref` argument is refused; a program's own handle writes its count through the raw pointer <!-- xfail: copy_ctor_source_const -->
 it holds, in an `unsafe ctor copy` (`rc[0].strong = rc[0].strong + 1`). Through 0.9.1335 the body could write any field
 of the source, and a caller's `const` object changed (`copy f` of a `const ref F`). A handle copied out shares its
-object, which the copy may write (KR-727). Copying never consumes
+object, which the copy may write (KR-727): the source's handles and pointers are read there as the source holds them,
+not as the read-only handles any other `const` place hands back (*A copy out of a `const` place stays read-only*),
+since the copy holds what its source holds. A helper that took the source `const ref` would read read-only handles, so
+a constructor that copies a buffer of them reads its source's pointer itself, as std's collections do. Copying never consumes <!-- test: copy_ctor_collections_of_handles -->
 it. Opting in **requires declaring the bare-hand-off default**: `Copyable<This>(bare: give)` (a bare hand-off moves)
 or `Copyable<This>(bare: copy)` (a bare hand-off deep-copies). A marker (**`give x`** / **`copy x`**) always
 overrides the default; there is no "ambiguous — must annotate" error. Because `copy`/`give` are markers only

@@ -242,16 +242,17 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
 
     // Present ONLY for a Copyable element — a deep copy (fresh buffer from the same arena, each element
     // copied into its empty slot). It asks nothing of `T: default`: no slot is ever filled twice.
-    public ctor copy(ref FixedArray<T, A> source) {
+    // The constructor reads the source's pointer itself, as `DynamicArray`'s does.
+    public unsafe ctor copy(ref FixedArray<T, A> source) {
         this.alloc = source.alloc;
         this.allocBuffer(size: source.size);
-        this.copyFrom(source: source);
+        this.copyFrom(from: source.data);
     }
-    unsafe fn void copyFrom(const ref FixedArray<T, A> source) when [T: Copyable<T>] {
+    unsafe fn void copyFrom(UnsafePtr<const T> from) when [T: Copyable<T>] {
         isize n = this.size;
         UnsafePtr<T> d = this.unpublish();
         FixedFill<T, A> g = FixedFill.make(data: d, size: n, alloc: this.alloc);   // the block (see fillDefault)
-        copyElements(ptr: d, from: source.data, count: n);   // one memcpy for a bitwise element; the copies a fault
+        copyElements(ptr: d, from: from, count: n);          // one memcpy for a bitwise element; the copies a fault
         g.taken();                                           // leaves are its own run's to drop
         this.data = d; this.size = n;
     }

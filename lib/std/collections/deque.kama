@@ -253,19 +253,20 @@ type resource Deque<T, A: Allocator = GlobalAllocator> implements Copyable<This>
     // Built in a local, which owns its buffer from the moment it is drawn, and counts each run once it is placed: an
     // element's `copy` that panics inside an `@onPanic` region is recovered with the copies made so far dropped and the
     // buffer handed back (KR-496).
-    public ctor copy(ref Deque<T, A> source) {
+    // The constructor reads the source's two runs itself, as `DynamicArray`'s reads its pointer.
+    public unsafe ctor copy(ref Deque<T, A> source) {
         Deque<T, A> r = Deque.withAllocator(allocator: source.alloc);   // the same allocator handle (a value) — same arena
-        r.copyAllFrom(source: source);
+        if (source.len > 0) {
+            r.copyAllFrom(run: addr(of: source.data[source.head]), first: source.firstRun(), wrapped: source.data, count: source.len);
+        }
         return give r;
     }
-    unsafe fn void copyAllFrom(const ref Deque<T, A> source) when [T: Copyable<T>] {
-        if (source.len == 0) { return; }
-        this.growTo(nc: source.len);
-        isize first = source.firstRun();
-        copyElements(ptr: this.data, from: addr(of: source.data[source.head]), count: first);
+    unsafe fn void copyAllFrom(UnsafePtr<const T> run, isize first, UnsafePtr<const T> wrapped, isize count) when [T: Copyable<T>] {
+        this.growTo(nc: count);
+        copyElements(ptr: this.data, from: run, count: first);
         this.len = first;                             // the first run is the deque's before the second can fault
-        copyElements(ptr: addr(of: this.data[first]), from: source.data, count: source.len - first);
-        this.len = source.len;
+        copyElements(ptr: addr(of: this.data[first]), from: wrapped, count: count - first);
+        this.len = count;
     }
 
     // Grow so at least `n` elements fit without a later reallocation (a no-op if already big enough).

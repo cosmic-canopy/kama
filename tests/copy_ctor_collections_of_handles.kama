@@ -1,0 +1,45 @@
+// Each std collection's copy constructor copies handles out of its source, and the copy holds what its source holds:
+// a list, a deque whose elements wrap round its buffer, a fixed block and an inline list of `Shared` handles each copy,
+// and a writable copy's handle writes the pane both share. A copy constructor's source reads as `const` in its body,
+// and a handle read through a `const` place is a read-only handle; the source's own handles are the one exception, read
+// as they are held. Each constructor reads its source's pointer itself and hands its helper that pointer: a helper
+// that took the source `const ref` would hold read-only handles, which do not go into a writable list.
+import { std::collections::DynamicArray, std::collections::Deque, std::collections::FixedArray, std::collections::InlineDynamicArray };
+type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } public fn void set(int32 v) { this.n = v; } }
+fn Shared<Pane> mk(int32 n) { Shared<Pane> p = new Pane.make(n: n); return p; }
+fn int32 lists() {
+    DynamicArray<Shared<Pane>> a = DynamicArray.empty(); a.add(item: mk(n: 1)); a.add(item: mk(n: 2));
+    DynamicArray<Shared<Pane>> b = copy a;
+    b[1].set(v: 20);                                   // the pane both lists hold
+    return a[0].get() + a[1].get() + cast<int32>(b.length());          // 1 + 20 + 2
+}
+fn int32 deques() {
+    Deque<Shared<Pane>> d = Deque.withCapacity(capacity: 4);
+    d.pushBack(item: mk(n: 1)); d.pushBack(item: mk(n: 2)); d.pushBack(item: mk(n: 3)); d.pushBack(item: mk(n: 4));
+    _ = d.popFront(); _ = d.popFront();
+    d.pushBack(item: mk(n: 5)); d.pushBack(item: mk(n: 6));     // 3 4 5 6, the last two wrapped to the buffer's start
+    Deque<Shared<Pane>> e = copy d;
+    int32 r = 0;
+    foreach (const ref Shared<Pane> p in e) { r = r * 10 + p.get(); }   // 3456: both runs, in order
+    Deque<Shared<Pane>> none = Deque.empty();
+    Deque<Shared<Pane>> still = copy none;                              // an empty one has no run to point at
+    return r + cast<int32>(e.length()) + cast<int32>(still.length());   // 3460
+}
+fn int32 blocks() {
+    FixedArray<Shared<Pane>> f = FixedArray.filled(size: 2, value: mk(n: 7));
+    FixedArray<Shared<Pane>> g = copy f;
+    g[0].set(v: 9);                                    // one pane behind all four handles
+    return f[1].get() + cast<int32>(g.length());       // 9 + 2
+}
+fn int32 inlines() {
+    InlineDynamicArray<Shared<Pane>>#(4) i = InlineDynamicArray.empty();
+    _ = i.add(item: mk(n: 3)); _ = i.add(item: mk(n: 4));
+    InlineDynamicArray<Shared<Pane>>#(4) j = copy i;
+    InlineDynamicArray<Shared<Pane>>#(4) none = InlineDynamicArray.empty();
+    InlineDynamicArray<Shared<Pane>>#(4) k = copy none;                // an empty one copies too
+    return j[0].get() + j[1].get() + cast<int32>(j.length()) + cast<int32>(k.length());   // 3 + 4 + 2 + 0
+}
+fn uint8 main() {
+    int32 r = lists() + deques() + blocks() + inlines();   // 23 + 3460 + 11 + 9 = 3503
+    return cast<uint8>(r - 3503 + 42);
+}

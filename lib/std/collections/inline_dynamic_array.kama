@@ -153,14 +153,15 @@ type resource InlineDynamicArray<T> comptime(int32 N) value when [T: value]
 
     // A deep copy, element by element — a resource instance's only; a value instance is copied as its bytes. The
     // source's dead places are zero, and so are this one's from construction.
-    public ctor copy(ref InlineDynamicArray<T>#(N) source) {
-        this.copyAllFrom(source: source);
+    // The constructor reads the source's pointer itself, as `DynamicArray`'s does.
+    public unsafe ctor copy(ref InlineDynamicArray<T>#(N) source) {
+        this.copyAllFrom(from: source.items.dataPtr(), count: source.len);
         return this;
     }
-    unsafe fn void copyAllFrom(const ref InlineDynamicArray<T>#(N) source) when [T: Copyable<T>] {
-        if (source.len == 0) { return; }
-        copyElements(ptr: this.items.dataPtrMut(), from: source.items.dataPtr(), count: source.length());
-        this.len = source.len;
+    unsafe fn void copyAllFrom(UnsafePtr<const T> from, int32 count) when [T: Copyable<T>] {
+        if (count == 0) { return; }
+        copyElements(ptr: this.items.dataPtrMut(), from: from, count: cast<isize>(count));
+        this.len = count;
     }
 
     // Remove the element at `index`, returning it moved out, and shift the tail down one place.
