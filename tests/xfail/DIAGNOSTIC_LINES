@@ -517,6 +517,7 @@ const_ptr_into_element	const_ptr_into_element.kama:4:42
 const_ptr_into_fill	const_ptr_into_fill.kama:4:4
 const_ptr_into_payload	const_ptr_into_payload.kama:4:35
 const_ptr_launder_cstr	const_ptr_launder_cstr.kama:6:4
+const_ptr_lend_ref	const_ptr_lend_ref.kama:12:4 const_ptr_lend_ref.kama:14:4
 const_ptr_match_arm	const_ptr_match_arm.kama:13:0
 const_ptr_match_const_optional	const_ptr_match_const_optional.kama:4:39
 const_ptr_ref_arg	const_ptr_ref_arg.kama:8:4

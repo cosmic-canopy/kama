@@ -42696,6 +42696,14 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // A `const UnsafePtr<T>` parameter lowers to `const T*` and so accepts the read-only pointer; a
         // plain `UnsafePtr<T>` one is a writable sink.
         if (!p.isConst) rejectConstPtrWiden(pKindCType, argExpr, argNoun(p.name).c_str(), srcLine);
+        // ...and a pointer lent `ref` or `out` comes back as the callee left it, so its type is the parameter's own: a
+        // writable pointer lent as `ref UnsafePtr<const T>` could return holding a read-only one, for its owner to
+        // write through. Through 0.9.1453 only the C compiler said so (`T**` as `const T**`), and `kama check` passed it.
+        if (p.byRef && !p.isConst && isConstRawCType(pKindCType) && isMutRawCType(exprRawPtrCType(argExpr)))
+            unsupported(("`" + unparseExpr(argExpr) + "` is an `UnsafePtr<T>`, and " + argNoun(p.name) + " lends it as `"
+                         + (p.isOut ? "out" : "ref") + " UnsafePtr<const T>`: the call could leave a read-only pointer "
+                         "in it, which its owner would then write through. Declare `" + unparseExpr(argExpr)
+                         + "` an `UnsafePtr<const T>`").c_str(), srcLine);
         if (!pKindCType.empty() && !isInterface(pKindCType)) {
             ScopedBool sink(_constSink, p.isConst);
             const int was = _kindDestParam;
@@ -43265,12 +43273,15 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 // legal (a `const ref` borrow may take a read-only place), so the cast states the ABI, the
                 // same way every receiver and `__at` site does. A class param was always cast (the upcast).
                 const bool constPlaceToConstRef = p.isConst && !p.className.empty() && isConstReceiver(argExpr);
+                // ...and so does a writable pointer read as a read-only one through a `const ref`, which stores nothing back:
+                // C++ converts `T**` to `const T* const*` and C does not, so the pass kama ruled legal met the C compiler.
+                const bool ptrToConstRef = p.isConst && isConstRawCType(p.className) && isMutRawCType(exprRawPtrCType(argExpr));
                 if (!constantTempCType(argExpr).empty())   // `Color::Red`, an `extern const`: no address, borrow a temporary
                     s += "(" + constantTempCType(argExpr) + "[]){ " + val + " }";
                 else if (!rvalueBorrowCType.empty())       // `a + 1`, `f()`: the same, typed by the parameter
                     s += "(" + rvalueBorrowCType + "[]){ " + val + " }";
                 else
-                s += (isClass(p.className) || constPlaceToConstRef)
+                s += (isClass(p.className) || constPlaceToConstRef || ptrToConstRef)
                          ? ("(" + p.className + "*)&(" + val + ")")  // upcast for ref Base / the read-only place
                          : ("&(" + val + ")");
             }

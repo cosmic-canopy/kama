@@ -1,0 +1,24 @@
+// A writable pointer read as a read-only one through a `const ref` stores nothing back, so it is taken, as the
+// by-value conversion is. C does not convert `T**` to `const T* const*` (C++ does), and through 0.9.1453 the call
+// kama accepted was refused by the C compiler. A read-only pointer lent `ref` to a read-only parameter is the
+// parameter's own type, and comes back holding what the callee left.
+import { std::collections::DynamicArray };
+
+unsafe fn void show(const ref UnsafePtr<const int32> o, ref int32 n) { n = o[0]; }
+unsafe fn void into(ref UnsafePtr<const int32> o, UnsafePtr<const int32> s) { o = s; }
+
+unsafe fn int32 run(ref DynamicArray<int32> a) {
+    UnsafePtr<int32> p = a.dataPtrMut();
+    int32 n = 0;
+    show(o: p, n: ref n);                 // 7, read through the `const ref`
+    int32 k = 5;
+    UnsafePtr<const int32> q = addr(of: k);
+    into(o: ref q, s: a.dataPtr());       // `q` now points at the list's element
+    return n + q[0] * 5;                  // 7 + 7 * 5
+}
+
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 7);
+    return cast<uint8>(run(a: ref a));
+}

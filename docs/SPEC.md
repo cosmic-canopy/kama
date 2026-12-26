@@ -5460,7 +5460,9 @@ a **non-`const fn` call** on `q[i]` is rejected as a call on a const receiver; a
 **does not convert to `UnsafePtr<T>`** — at a local's initializer, an assignment, an argument, a `return`, a `match` arm, <!-- xfail: const_ptr_to_mut_local, const_ptr_to_mut_arg, const_addr, const_ptr_match_arm -->
 a payload, an array literal's element — <!-- xfail: const_ptr_into_payload, const_ptr_into_element, const_ptr_into_fill -->
 while `UnsafePtr<T>` → `UnsafePtr<const T>` is implicit, as in C, and `cast<UnsafePtr<T>>(q)` inside an
-`unsafe fn` is the explicit launder. Every typed pointer and the opaque one convert to `UnsafePtr<const void>`
+`unsafe fn` is the explicit launder. A pointer lent `ref` or `out` comes back as the call left it, so there it is the
+parameter's own type: a writable pointer is not lent as `ref UnsafePtr<const T>`, which could return holding a <!-- xfail: const_ptr_lend_ref -->
+read-only one; a `const ref UnsafePtr<const T>` stores nothing back and reads either. <!-- test: const_ptr_const_ref_read --> Every typed pointer and the opaque one convert to `UnsafePtr<const void>`
 implicitly, and it converts implicitly to a typed read-only pointer, as C's does, and to a writable one only by
 `cast`. A generic `fn f<T>(UnsafePtr<const T> p)` takes either pointer with `T` the plain element. <!-- test: unsafeptr_const_arg --> It is what a `const fn` may honestly hand out: `addr(of: …)` on a
 const root yields one, and so do `dataPtr()` on every contiguous container and `string.cstr()` (the <!-- test: const_dataptr -->

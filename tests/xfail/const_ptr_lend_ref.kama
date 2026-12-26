@@ -1,0 +1,24 @@
+// A pointer lent `ref` or `out` comes back as the callee left it, so its type is the parameter's own. A writable
+// pointer lent as `ref UnsafePtr<const T>` could return holding a read-only one, for its owner to write through.
+// Through 0.9.1453 `kama check` passed both calls, and only the C compiler refused the build (`T**` as `const T**`).
+import { std::collections::DynamicArray };
+
+unsafe fn void into(ref UnsafePtr<const int32> o, UnsafePtr<const int32> s) { o = s; }
+unsafe fn void fill(out UnsafePtr<const int32> o, UnsafePtr<const int32> s) { o = s; }
+
+unsafe fn int32 w(const ref DynamicArray<int32> a) {
+    int32 k = 0;
+    UnsafePtr<int32> p = addr(of: k);
+    into(o: ref p, s: a.dataPtr());                       // -> REJECT
+    slot UnsafePtr<int32> q;
+    fill(o: out q, s: a.dataPtr());                       // -> REJECT
+    p[0] = 9;
+    q[0] = 9;
+    return a[0];
+}
+
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 1);
+    return cast<uint8>(w(a: a));
+}
