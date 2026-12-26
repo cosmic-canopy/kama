@@ -5050,11 +5050,12 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   On it: `check-roadmap`, `check-editors`, `check-version` and the doc guards pass, this session's ten fixtures and
   origin's new one pass, and the matrix (1,635 cells) and the generator at 2 moves (19,075 chains, 354 minimal)
   answer as before.
-- **A whole gate on the replayed head, started 2026-12-26.** The gate above ran before the replays, and origin's
+- **A whole gate on the replayed head, green on 2026-12-26.** The gate above ran before the replays, and origin's
   commits since changed the driver (`0.9.1339`: a build's optimization level is said once, and a level in a
   compiler command is refused), which the sanitizer and wasm legs build through. Only the native suite had run
-  with both. Unit `kama-gate-s26`, worktree `../kama-gate`, log `.scratch/kr532/runs/gate-s26.log` (its last line
-  `GATE-EXIT <n>`). **Read that line before anything else; nothing else is left running.**
+  with both. On `5119ed73`: native 4,557, the sanitizers 4,558, wasm 4,408 and 139 guards, none failing (2 h 05 min,
+  `check-compiler-asan` 77 min of it; `check-treesitter` parsed 5,062 files). Log `.scratch/kr532/runs/gate-s26.log`.
+  Not run: macOS, Windows. **Nothing is left running.**
 - **The prototype is `dev`'s head with the bite test's switches now** (`../kama-proto`, `proto/kr532-s4`:
   `KAMA_PROTO_E2_NOFORM`, `_E2_NOGATE`, `_S45_OFF`, `_S3_OFF`), each checked again on its cells after the replay.
   Step 3 adds its own switch beside them for each rule it instruments.
@@ -5740,8 +5741,8 @@ ran green on 2026-12-26 (native 4,556, the sanitizers 4,557, wasm 4,407, 139 gua
 replayed onto `4f159f99` the matrix (1,635 cells), the native suite (4,557) and the generator at 2 moves (19,075
 chains, 354 minimal) and at 3 (270,367 chains, 776 minimal) ran, none failing; no whole gate. The replays onto
 `f261c9d2` and `4359d16e` after them changed no compiler, std or test file; on the last the matrix and the generator
-at 2 moves ran again, and a whole gate was started (unit `kama-gate-s26`, log `.scratch/kr532/runs/gate-s26.log`,
-its last line `GATE-EXIT <n>`): read it first.
+at 2 moves ran again, and the whole gate ran green on 2026-12-26 (native 4,557, the sanitizers 4,558, wasm 4,408,
+139 guards; 2 h 05 min). Nothing was left running.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
