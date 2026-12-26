@@ -23576,12 +23576,18 @@ bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mang
     // `T` (`T: DerefMut<Leaf>`, a sink of `T`) has none, and the copy rule judges its value read through `const` (R6).
     auto bounds = _genericTypeBounds.find(tmpl);
     if (bounds == _genericTypeBounds.end() || !bounds->second) return true;   // a contract's parameters have none
+    // Asked of the arguments the instance is made with, as registerGenericTypeInst asks: a handle's `const` argument is
+    // its deep form there (decision 7, concretizeGenericArgs). Through 0.9.1455 the shallow one was asked, and `T:
+    // DerefMut<Leaf>` is met by a `const Shared<Leaf>` as by the `Shared<Leaf>` it qualifies: the form was registered,
+    // failed the bound as `Shared<const Leaf>`, and said so against a program that named no such type.
+    std::vector<SharedIdentifier> made(form);
+    for (size_t i = 0; i < made.size(); ++i) if (handleParam(tmpl, i)) made[i] = deepConstArg(made[i]);
     std::map<std::string, SharedIdentifier> bind;
-    for (size_t i = 0; i < params->size() && i < form.size(); ++i) bind[(*params)[i]] = form[i];
+    for (size_t i = 0; i < params->size() && i < made.size(); ++i) bind[(*params)[i]] = made[i];
     bool met = true;
     ++_silentBounds;   // asked, not reported: the plain instance met its bounds, and its form is no use's mistake
-    for (size_t i = 0; met && i < params->size() && i < bounds->second->size() && i < form.size(); ++i)
-        met = checkBounds((*params)[i], form[i], (*bounds->second)[i], 0, tmpl, bind);
+    for (size_t i = 0; met && i < params->size() && i < bounds->second->size() && i < made.size(); ++i)
+        met = checkBounds((*params)[i], made[i], (*bounds->second)[i], 0, tmpl, bind);
     --_silentBounds;
     return met;
 }

@@ -1,0 +1,36 @@
+// A marked type whose bound its read-only form fails has no form, and is a type all the same. `T: DerefMut<Leaf>` is
+// met by a `Shared<Leaf>` and not by the `Shared<const Leaf>` the form is over, so `Sink<Shared<Leaf>>` has no
+// read-only form: a `const` one is held as the plain type, and the copy rule judges it (R6).
+// Through 0.9.1455 the form was registered and failed the bound there, against a program that named no such type:
+// "type argument `Shared<const Leaf>` for type parameter `T` does not satisfy bound `DerefMut<Leaf>`", at no line.
+// A marked `Copyable` resource had it since the forms were built, a marked value since 0.9.1453.
+import { std::collections::DynamicArray };
+
+type resource Leaf {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn int32 bump() { this.n = this.n + 1; return this.n; }
+    public const fn int32 get() { return this.n; }
+}
+
+@handleFor(T) type value Sink<T: DerefMut<Leaf>> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
+    public unsafe fn int32 poke() when [T: nonconst] { return this.d[0].bump(); }
+    public unsafe const fn int32 peek() { return this.d[0].get(); }
+}
+
+unsafe fn int32 viaParam(Sink<Shared<Leaf>> s) { return s.poke(); }
+unsafe fn int32 viaConst(const ref Sink<Shared<Leaf>> s) { return s.peek(); }
+
+unsafe fn int32 run() {
+    DynamicArray<Shared<Leaf>> a = DynamicArray.empty();
+    Shared<Leaf> l = new Leaf.make(n: 18);
+    a.add(item: l);
+    Sink<Shared<Leaf>> s = Sink::<Shared<Leaf>>.over(at: addr(of: a[0]));
+    int32 r = s.poke();                    // 19
+    r = viaParam(s: s);                    // 20
+    return r + viaConst(s: s) + 2;         // 20 + 20 + 2
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

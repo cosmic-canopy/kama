@@ -7197,6 +7197,9 @@ operator[]`: `const Win<int32> c` reads `c[0]` as a `const ref int32`, and a typ
 beside it, in a generic body too (`const Win<T> c`). Through the form that operator reads `this` as a `const fn` does, so one that changes the handle itself is <!-- xfail: const_form_index_writes_this -->
 refused in its own body. A marked `type value` is copied by its kind, so it is its form through `const` whether or not
 it declares `Copyable`: `Hv<int32> k = c;` from a `const Hv<int32> c` is refused as a widening, and `Hv<const int32> n = c;` narrows. <!-- xfail: const_marked_value_copy --> <!-- test: const_marked_value_ok -->
+A marked type has a read-only form only where the form is a type. Where the form's argument fails the type's own
+bound (`Sink<T: DerefMut<Leaf>>` at a `Shared<Leaf>`, whose form is over a `Shared<const Leaf>`), the instance has none <!-- test: const_marked_bound_no_form -->
+and a `const` one is held as the plain type, where a copy out of the `const` place is refused by the copy rule, as for any value that holds a writable handle. <!-- xfail: const_marked_bound_no_form_copy -->
 
 **A marked type's own `const fn` reads its `T` pointer as `T` says.** In a `const fn` of a marked type, a field
 spelled `UnsafePtr<T>` over its marked parameter is read as writable as `T` is, though `this` is `const`: the

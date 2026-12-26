@@ -1,0 +1,36 @@
+// A marked type whose bound its read-only form fails has no form (`const_marked_bound_no_form`), so a `const` one is
+// held as the plain type. It is no way round `const`: the copy rule judges a copy of it out of a `const` place, as it
+// does any value that holds a writable handle, and a member that is not `const` is refused on it.
+import { std::collections::DynamicArray };
+
+type resource Leaf {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn int32 bump() { this.n = this.n + 1; return this.n; }
+    public const fn int32 get() { return this.n; }
+}
+
+@handleFor(T) type value Sink<T: DerefMut<Leaf>> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
+    public unsafe fn int32 poke() when [T: nonconst] { return this.d[0].bump(); }
+    public unsafe const fn int32 peek() { return this.d[0].get(); }
+}
+
+unsafe fn int32 viaParam(Sink<Shared<Leaf>> s) { return s.poke(); }
+unsafe fn int32 byRef(const ref Sink<Shared<Leaf>> s) { Sink<Shared<Leaf>> k = s; return k.poke(); }     // -> REJECT
+unsafe fn int32 byValue(const Sink<Shared<Leaf>> s) { Sink<Shared<Leaf>> k = s; return k.poke(); }       // -> REJECT
+unsafe fn int32 inPlace(const Sink<Shared<Leaf>> s) { return s.poke(); }                                 // -> REJECT
+unsafe fn int32 handOn(const Sink<Shared<Leaf>> s) { return viaParam(s: s); }                            // -> REJECT
+
+unsafe fn int32 run() {
+    DynamicArray<Shared<Leaf>> a = DynamicArray.empty();
+    Shared<Leaf> l = new Leaf.make(n: 18);
+    a.add(item: l);
+    Sink<Shared<Leaf>> s = Sink::<Shared<Leaf>>.over(at: addr(of: a[0]));
+    int32 r = s.poke();                    // 19
+    r = viaParam(s: s);                    // 20
+    return r + byRef(s: s) + byValue(s: s) + inPlace(s: s) + handOn(s: s);
+}
+
+fn uint8 main() { return cast<uint8>(run()); }
