@@ -158,3 +158,5 @@ ptrown.raw.noform.resource none E2's first condition (KR-532 step 4, *E2, correc
 ptrown.raw.noform.clause none E2's first condition (KR-532 step 4, *E2, corrected*): an instance read-only by its type's own clause (`T: Immutable`) has no read-only form to check the member for its read-only caller, so its `const fn` reads the pointer through `const`, and `return this.d;` as an `UnsafePtr<T>` is refused for a writable caller too
 ptrown.raw.noform.bound none E2's first condition (KR-532 step 4, *E2, corrected*): an instance whose form fails the type's bound (`T: DerefMut<Leaf>` at a `Shared<Leaf>`) has no read-only form to check the member for its read-only caller, so its `const fn` reads the pointer through `const`, and `return this.d;` as an `UnsafePtr<T>` is refused for a writable caller too
 ptrown.body.refret none a `const fn` hands out no writable place, whatever it reads: `const fn ref T` is refused where it is declared
+# a view is not made by a `cast`
+shallow.cast none a view is not made by a `cast`: its result is a view of storage that nothing bounds, refused with or without `const`
