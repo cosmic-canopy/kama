@@ -4401,6 +4401,42 @@ writable handles), which closes by typing with KR-532's step 2: a handle read th
 
 **Fix:** not by typing alone. Measured 2026-12-25 on the Linux box's own build of KR-532's arc: with a handle read through the `const` source typed read-only, `Shared<Pane> p = copy source.h;` is refused, and so is `this.h = copy source.h;`, the store every copy constructor makes (std's `Shared` and `Weak` first), so that arc carries the exception above as it is and this program still answers 99 there. It closes with KR-532's arc by checking the constructor as each caller sees it, the source and `this` read-only together; a brief first. Today's copy rule is not patched first. **Size:** M?.
 
+<a id="s2-readonly-field-written"></a>
+
+### A field its type makes read-only is written after the constructor (KR-733)
+
+Found 2026-12-25 on the Mac by the adversarial review of the synchronized cells' `const fn` change; reproduced on
+`0.9.1338` and `0.9.1342`.
+
+```kama fragment
+type immutable value Node { public int32 v; public ctor make(int32 v) { this.v = v; } }
+type immutable resource Box { int32 v; public ctor make(int32 v) { this.v = v; } public fn void set(int32 v) { this.v = v; } }
+type value N { public const int32 k; public ctor make(int32 k) { this.k = k; } }
+fn uint8 main() {
+    Node n = Node.make(v: 3); n.v = 4;                    // builds: a field of an immutable type
+    Shared<Node> a = new Node.make(v: 1); a.v = 7;        // builds, through the handle
+    Box b = Box.make(v: 1); b.set(v: 5);                  // builds: a method writes `this.v`
+    Shared<N> c = new N.make(k: 1); c.k = 5;              // builds: a `const` field through the handle
+    N d = N.make(k: 1); d.k = 5;                          // refused: "cannot assign to a `const` field outside the constructor"
+    return 0;
+}
+```
+
+Two holes, one promise. SPEC's *Immutable sharing* says `type immutable` marks a type "**deeply** immutable, which the
+compiler verifies", but what it verifies is only the fields' TYPES: no write to a field of an immutable type is refused,
+in a method, on a local or through a `Shared`. And a `const` field ("built in a constructor, read-only after") is
+refused on a local and accepted through `Shared`'s auto-deref. The first is a data race in safe code: a
+`Shared<immutable T>` is `Sendable`, so one isolate's `a.set(v: i)` or `a.v = i` runs beside another's read of its copy
+(the review's `g06` and `p11`, TSan: "data race", `--release`). KR-544's table records `a.x = 4` on an immutable value
+as refused; it is not, and no xfail held it.
+
+**Neighbours:** KR-544 (the value behind such a `Shared` replaced whole, by `derefMut()`) and KR-662 (a derived
+constructor writes its base's `const` field), both with KR-532's arc.
+
+**Fix:** every field of an immutable type is a `const` field, and a `const` field's write is refused on every path a
+write takes (a member write through a handle's auto-deref included), with the constructor's own writes the one
+exception. An xfail per form. **Size:** S–M.
+
 <a id="s2-increment-value"></a>
 
 ### Whether `++` and `--` are values (KR-728)
