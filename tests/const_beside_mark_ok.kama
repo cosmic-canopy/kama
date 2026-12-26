@@ -1,0 +1,32 @@
+// What a marked type holds beside what it points at (KR-532): `K` is a parameter `Tag` does not mark, so its `const fn`s
+// hand one out as any generic type's do, writable to the caller that holds the tag writable and read-only through
+// `const`. Through 0.9.1460 a `Tag` was refused over a `K` that holds a handle, in its own body. A form that holds
+// nothing else is copied out of a `const` place as before. 11 + 11 + 10 + 10 = 42.
+import { std::collections::DynamicArray, std::memory::Shared };
+type resource Pane {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 rank() { return this.n; }
+    public fn void raise() { this.n = this.n + 1; }
+}
+@handleFor(T) type resource Tag<T, K: Copyable<K>> implements Copyable<This>(bare: copy) {
+    UnsafePtr<T> at;
+    K key;
+    public unsafe ctor over(UnsafePtr<T> at, K key) { this.at = at; this.key = give key; }
+    public unsafe ctor copy(ref This source) { this.at = source.at; this.key = copy source.key; }
+    public const fn K name() { return copy this.key; }
+    public const fn const ref K see() { return this.key; }
+    public unsafe const fn T value() when [T: Copyable<T>] { return copy this.at[0]; }
+}
+fn int32 reads(const ref Tag<int32, Shared<Pane>> t) { Shared<const Pane> p = t.name(); return p.rank(); }
+fn int32 seen(const ref Tag<int32, Shared<Pane>> t) { return t.see().rank(); }
+fn int32 kept(const ref Tag<int32, int32> t) { Tag<const int32, int32> k = t; return k.value() + k.name(); }
+unsafe fn uint8 go() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 4);
+    Shared<Pane> p = new Pane.make(n: 10);
+    Tag<int32, Shared<Pane>> t = Tag::<int32, Shared<Pane>>.over(at: a.dataPtrMut(), key: p);
+    t.name().raise();                                   // the writable caller's
+    Tag<int32, int32> u = Tag::<int32, int32>.over(at: a.dataPtrMut(), key: 6);
+    return cast<uint8>(reads(t: t) + seen(t: t) + kept(t: u) + t.see().rank() - 1);
+}
+fn uint8 main() { return go(); }

@@ -1,0 +1,42 @@
+// What a `const fn` hands back through a `const` place is read-only where nothing binds it too: through 0.9.1460 only a
+// binding of it was judged, so `s.get().raise()` raised the pane of a `const ref` slot, in safe code. And a contract's
+// `const fn` called through a handle was not judged at all, kept or not.
+import { std::collections::DynamicArray, std::memory::Shared };
+type resource Pane {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void raise() { this.n = this.n + 1; }
+    public fn ref int32 order() { return this.n; }
+}
+type resource Frame implements Copyable<This>(bare: copy) {
+    Shared<Pane> pane;
+    public ctor make(Shared<Pane> pane) { this.pane = give pane; }
+    public ctor copy(ref This source) { this.pane = copy source.pane; }
+    public fn void raise() { this.pane.raise(); }
+    public fn Shared<Pane> handleMut() { return this.pane; }
+    public ref int32 operator[](int32 i) { return this.pane.order(); }
+}
+type contract Source<T> for resource { const fn T get(); }
+type resource Slot<T: Copyable<T>> implements Source<T> {
+    T item;
+    public ctor make(T item) { this.item = give item; }
+    public const fn T get() { return copy this.item; }
+}
+fn void set(ref int32 v) { v = 9; }
+
+fn void direct(const ref Slot<Frame> s) {
+    s.get().raise();                // -> REJECT
+    s.get().handleMut().raise();    // -> REJECT
+    s.get()[0] = 9;                 // -> REJECT
+    set(v: ref s.get()[0]);         // -> REJECT
+}
+fn void listed(const ref Slot<DynamicArray<Frame>> s) { s.get()[0].raise(); }           // -> REJECT
+fn void through(const ref Shared<Source<Frame>> s) { s.get().raise(); }                 // -> REJECT
+fn void kept(Shared<const Source<Frame>> s) { Frame f = s.get(); f.raise(); }           // -> REJECT
+type resource Desk {
+    Shared<Source<Frame>> source;
+    public ctor make(Shared<Source<Frame>> source) { this.source = give source; }
+    public const fn void look() { this.source.get().raise(); }                          // -> REJECT
+    public const fn void keep() { Frame f = this.source.get(); f.raise(); }             // -> REJECT
+}
+fn uint8 main() { return 0; }

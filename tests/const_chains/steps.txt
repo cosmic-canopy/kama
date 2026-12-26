@@ -99,6 +99,17 @@ wrap ownptr Bp{N}<{X}> Bp{N}::<{X}>.of(p: {E})
 wrap mark Hp{N}<{X}> Hp{N}::<{X}>.over(at: {E})
   when UnsafePtr<{X}>
   decl @handleFor(T) type value Hp{N}<T> { UnsafePtr<T> d; public unsafe ctor over(UnsafePtr<T> at) { this.d = at; } public unsafe const fn UnsafePtr<T> raw() { return this.d; } public unsafe const fn Hp{N}<T> again() { return Hp{N}::<T>.over(at: this.d); } }
+# A program's own marked type holding a value beside what it points at, a `K` it does not mark: its read-only form is
+# read-only at `T` alone, so a copy of the form is as writable as its `K` (found 2026-12-26). A handle's `K` only: a raw
+# pointer's is `ptr.*`'s class
+wrap beside Tb{N}<int32, Shared<{X}>> tagOf{N}(k: {E})
+  when Shared<{X}>
+  decl @handleFor(T) type resource Tb{N}<T, K: Copyable<K>> implements Copyable<This>(bare: copy) { UnsafePtr<T> d; K k; public unsafe ctor over(UnsafePtr<T> d, K k) { this.d = d; this.k = give k; } public unsafe ctor copy(ref This source) { this.d = source.d; this.k = copy source.k; } public const fn K name() { return copy this.k; } public fn K take() { return copy this.k; } } unsafe fn Tb{N}<int32, K> tagOf{N}<K: Copyable<K>>(K k) { DynamicArray<int32> a = DynamicArray.empty(); return Tb{N}::<int32, K>.over(d: a.dataPtrMut(), k: give k); }
+# A plain type that holds a handle: it has no read-only form, so its type says nothing where a `const fn` hands one back,
+# and what is done with it there (`poke`, `take`) is judged by where it came from (found 2026-12-26)
+wrap frame Fr{N} Fr{N}.make(s: {E})
+  when Shared<Leaf>
+  decl type resource Fr{N} implements Copyable<This>(bare: copy) { Shared<Leaf> s; public ctor make(Shared<Leaf> s) { this.s = give s; } public ctor copy(ref This source) { this.s = copy source.s; } public fn void poke() { this.s.bump(); } public fn Shared<Leaf> take() { return copy this.s; } }
 # ---- where the one `const` is
 bound constref
   chain {UNSAFE}fn void chain{N}({{const ref|ref}} {C} lent) { {BODY} }
@@ -190,7 +201,10 @@ move ownfirst Bc{N}<{X}> {X} ownFirst{N}(b: {{|ref }}{E})
 move ownraw Bp{N}<{X}> UnsafePtr<{X}> {E}.raw()
 move markraw Hp{N}<{X}> UnsafePtr<{X}> {E}.raw()
 move markagain Hp{N}<{X}> Hp{N}<{X}> {E}.again()
+move besname Tb{N}<int32, {X}> {X} {E}.name()
+move beskeep Tb{N}<int32, {X}> {X} Tb{N}<{{const |}}int32, {X}> k{V} = {E}; {X} {V} = k{V}.take(); {REST}
 # ---- the moves: kept as it is
+move take Fr{N} Shared<Leaf> {E}.take()
 move local {X} {X} {T} {V} = {E}; {REST}
 move copy {X} {X} {T} {V} = copy {E}; {REST}
 move clocal {X} {X} {{const }}{T} {V} = {E}; {REST}
@@ -211,6 +225,7 @@ move rehold {X} Hold{N}<{X}> Hold{N}::<{T}>.make(item: copy {E})
 
 # ---- what may change the target
 sink bump Shared<Leaf> {E}.bump();
+sink poke Fr{N} {E}.poke();
 sink derefmut Shared<Leaf> {E}.derefMut().bump();
 sink ptrbump UnsafePtr<Pt> {E}[0].bump();
 sink ptrput UnsafePtr<Pt> {E}[0] = Pt.make(); {E}[0].x = 7;

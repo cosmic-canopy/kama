@@ -1,0 +1,48 @@
+// What a `const fn` hands back is used where it stands, with nothing to bind it: read through `const`, and written by the
+// caller that holds the object writable. A result that holds only read-only handles is used as it is, an iterator's
+// `next()` and a list's `pop()` included, and a contract whose `const fn` spells a handle out hands a new object to
+// every caller. 4 + 4 + 4 + 4 + 5 + 5 + 16 = 42.
+import { std::collections::DynamicArray, std::memory::Shared };
+type resource Pane {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 rank() { return this.n; }
+    public fn void raise() { this.n = this.n + 1; }
+}
+type resource Frame implements Copyable<This>(bare: copy) {
+    Shared<Pane> pane;
+    public ctor make(Shared<Pane> pane) { this.pane = give pane; }
+    public ctor copy(ref This source) { this.pane = copy source.pane; }
+    public const fn int32 rank() { return this.pane.rank(); }
+    public fn void raise() { this.pane.raise(); }
+}
+type contract Source<T> for resource { const fn T get(); }
+type resource Slot<T: Copyable<T>> implements Source<T> {
+    T item;
+    public ctor make(T item) { this.item = give item; }
+    public const fn T get() { return copy this.item; }
+}
+type contract Maker for resource { const fn Shared<Pane> fresh(); }
+type resource Mill implements Maker { public ctor make() { } public const fn Shared<Pane> fresh() { return new Pane.make(n: 15); } }
+type resource Stack {
+    DynamicArray<Shared<Pane>> panes;
+    public ctor make(Shared<Pane> p) { this.panes = DynamicArray.empty(); this.panes.add(item: give p); }
+    public const fn DynamicArray<Shared<const Pane>> all() { return copy this.panes; }
+    public const fn int32 first() { return match (this.panes.iterator().next()) { case Some(value: p): p.rank(); case None: 0; }; }
+    public const fn int32 last() { return match (this.all().pop()) { case Some(value: p): p.rank(); case None: 0; }; }
+}
+fn int32 look(const ref Slot<Frame> s) { return s.get().rank(); }
+fn int32 lookThrough(const ref Shared<Source<Frame>> s) { return s.get().rank(); }
+fn void raise(ref Slot<Frame> s) { s.get().raise(); }
+fn int32 mint(const ref Shared<Maker> m) { Shared<Pane> p = m.fresh(); p.raise(); return p.rank(); }
+
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(n: 4);
+    Slot<Frame> s = Slot::<Frame>.make(item: Frame.make(pane: p));
+    Shared<Source<Frame>> t = new Slot::<Frame>.make(item: Frame.make(pane: p));
+    Stack k = Stack.make(p: p);
+    Shared<Maker> m = new Mill.make();
+    int32 sum = look(s: s) + lookThrough(s: t) + k.first() + k.last();   // 16
+    raise(s: ref s);
+    return cast<uint8>(sum + look(s: s) + k.first() + mint(m: m));       // 5 + 5 + 16
+}

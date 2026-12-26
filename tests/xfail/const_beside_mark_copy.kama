@@ -1,0 +1,31 @@
+// A marked type's read-only form is read-only at what its marked parameters point at, and says nothing of what else the
+// type holds: a `K` it does not mark, a field that is a handle. So a copy of the form out of a `const` place is refused
+// where that rest reaches a writable handle. Through 0.9.1460 every copy of a form passed, and in safe code `Tag<const
+// int32, Shared<Pane>> k = t; k.name().raise();` raised the pane of a `const ref` tag.
+import { std::collections::DynamicArray, std::memory::Shared };
+type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public fn void raise() { this.n = this.n + 1; } }
+@handleFor(T) type resource Tag<T, K: Copyable<K>> implements Copyable<This>(bare: copy) {
+    UnsafePtr<T> at;
+    K key;
+    public unsafe ctor over(UnsafePtr<T> at, K key) { this.at = at; this.key = give key; }
+    public unsafe ctor copy(ref This source) { this.at = source.at; this.key = copy source.key; }
+    public fn K name() { return copy this.key; }
+}
+@handleFor(T) type resource Pin<T> implements Copyable<This>(bare: copy) {
+    UnsafePtr<T> at;
+    Shared<Pane> pane;
+    public unsafe ctor over(UnsafePtr<T> at, Shared<Pane> pane) { this.at = at; this.pane = give pane; }
+    public unsafe ctor copy(ref This source) { this.at = source.at; this.pane = copy source.pane; }
+    public fn void raise() { this.pane.raise(); }
+}
+fn void lift(Tag<const int32, Shared<Pane>> k) { k.name().raise(); }
+fn void lent(const ref Tag<int32, Shared<Pane>> t) {
+    Tag<const int32, Shared<Pane>> k = t;   // -> REJECT
+    lift(k: t);   // -> REJECT
+    Optional<Tag<const int32, Shared<Pane>>> o = Optional::Some(value: t);   // -> REJECT
+}
+fn void each(const ref DynamicArray<Tag<int32, Shared<Pane>>> l) {
+    foreach (Tag<const int32, Shared<Pane>> k in l) { k.name().raise(); }   // -> REJECT
+}
+fn void pinned(const ref Pin<int32> p) { Pin<const int32> k = p; k.raise(); }   // -> REJECT
+fn uint8 main() { return 0; }

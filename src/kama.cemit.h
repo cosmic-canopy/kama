@@ -4918,7 +4918,11 @@ private:
     bool _readView = false;          // point h: a generic `const fn` checked as its read-only caller sees it (emitted)
     bool _emittingMutView = false;   // point h: ...and as its writable caller sees it, its C dropped
     bool pointHApplies(const ClassInfo& owner, bool isConstMethod, bool isStatic);
-    bool bindReadView();
+    bool bindReadView(const ClassInfo& owner);
+    bool constFnResultHeldConst(SharedExpression e);
+    std::string handleFormReach(const std::string& cls, const std::string& path);
+    bool _handleFormReach = false;  // ...asking it: a read-only handle writes nothing
+    std::set<std::string> markedParams(const ClassInfo& owner);
     void scanReadViews(const ClassInfo& ci, const std::set<const ASTNode*>* of = nullptr);
     bool constFnTypeParamResult(InvocationNode* inv);
     bool readOnlyStepTo(const std::string& from, const std::string& to);
@@ -4933,6 +4937,7 @@ private:
     // R4 (KR-532's step 2): a `const fn` hands back what its return type says. Where that is a handle written out (not a
     // bare type parameter), the `return` is checked as types are and no caller judges the result.
     bool resultIsSpelledHandle(const MethodInfo* mi, const std::string& cls, const std::string& retC);
+    bool spelledHandle(const SharedIdentifier& d, const std::vector<std::string>& params, const std::string& retC);
     bool _resultSpelledHandle = false;   // ...of the method being emitted
     // A `const` binding (a `const` local or parameter, a `const ref` borrow) reads a handle as its read-only form (R3,
     // point c), so its declared `H<X>` takes an `H<const X>`: set while such a binding's value is checked.

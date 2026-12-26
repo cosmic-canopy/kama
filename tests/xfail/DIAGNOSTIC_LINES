@@ -425,6 +425,7 @@ const_arg_contract	const_arg_contract.kama:3:34
 const_arg_own_generic	const_arg_own_generic.kama:5:21
 const_arg_std_generic	const_arg_std_generic.kama:8:23
 const_arg_turbofish	const_arg_turbofish.kama:5:48
+const_beside_mark_copy	const_beside_mark_copy.kama:23:4 const_beside_mark_copy.kama:24:4 const_beside_mark_copy.kama:25:4 const_beside_mark_copy.kama:28:4 const_beside_mark_copy.kama:30:41
 const_contract_bound_mixed	const_contract_bound_mixed.kama:12:33
 const_contract_form_param	const_contract_form_param.kama:19:68 const_contract_form_param.kama:20:78 const_contract_form_param.kama:21:72 const_contract_form_param.kama:22:72
 const_contract_handle_widen	const_contract_handle_widen.kama:13:34 const_contract_handle_widen.kama:14:34 const_contract_handle_widen.kama:15:53 const_contract_handle_widen.kama:16:49 const_contract_handle_widen.kama:17:34 const_contract_handle_widen.kama:18:34 const_contract_handle_widen.kama:19:41
@@ -469,6 +470,7 @@ const_field_shared_call	const_field_shared_call.kama:29:36
 const_field_write_through	const_field_write_through.kama:29:29
 const_fn_handle_direct_call	const_fn_handle_direct_call.kama:17:29 const_fn_handle_direct_call.kama:18:37 const_fn_handle_direct_call.kama:19:23
 const_fn_result_spelled	const_fn_result_spelled.kama:19:44 const_fn_result_spelled.kama:20:42 const_fn_result_spelled.kama:21:35 const_fn_result_spelled.kama:22:48
+const_fn_result_write	const_fn_result_write.kama:28:4 const_fn_result_write.kama:29:4 const_fn_result_write.kama:30:4 const_fn_result_write.kama:31:15 const_fn_result_write.kama:33:56 const_fn_result_write.kama:34:53 const_fn_result_write.kama:35:46 const_fn_result_write.kama:39:34 const_fn_result_write.kama:40:34
 const_fnptr_bind_writing_method	const_fnptr_bind_writing_method.kama:13:4
 const_form_index_writes_this	const_form_index_writes_this.kama:11:46
 const_form_param_formref	const_form_param_formref.kama:23:78

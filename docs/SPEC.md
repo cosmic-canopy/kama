@@ -7202,6 +7202,9 @@ it declares `Copyable`: `Hv<int32> k = c;` from a `const Hv<int32> c` is refused
 A type may mark several parameters, and each is read-only on its own: `Mi<const K, V>` reads its keys and writes its
 values, and through `const` it is read-only at both. A form is given where another is wanted only if it narrows at every <!-- test: const_two_marks_ok -->
 parameter where they differ, so `Mi<K, const V>` is no `Mi<const K, V>`. <!-- xfail: const_two_marks_crossed -->
+What a marked type holds beside what it points at, a parameter it does not mark or a field that is a handle, its form
+says nothing of. Its `const fn` hands such a `K` out as any generic type's does (below), and a copy of the form out of a <!-- test: const_beside_mark_ok -->
+`const` place is refused where that rest reaches a writable handle. Mark every parameter the type points at. <!-- xfail: const_beside_mark_copy -->
 A marked type has a read-only form only where the form is a type. Where the form's argument fails the type's own
 bound (`Sink<T: DerefMut<Leaf>>` at a `Shared<Leaf>`, whose form is over a `Shared<const Leaf>`), the instance has none <!-- test: const_marked_bound_no_form -->
 and a `const` one is held as the plain type, where a copy out of the `const` place is refused by the copy rule, as for any value that holds a writable handle. <!-- xfail: const_marked_bound_no_form_copy -->
@@ -7629,6 +7632,10 @@ returns it. The writable accessor is its `Mut` twin, a `fn` that is not `const`:
 `deref()` and `derefMut()` are. A `const fn` that hands back a new object's handle declares `Shared<Leaf>`, and every <!-- test: const_handle_depth -->
 caller holds it writable, `const` or not. A call made directly on what a `const fn` handed back is checked by that
 type, as on any handle. <!-- xfail: const_fn_handle_direct_call -->
+What it hands back through a `const` place is read-only whether it is kept or used where it stands, by a contract's
+`const fn` called through a handle too: where `Frame` holds a `Shared<Pane>`, `s.get().raise()` is refused through a <!-- xfail: const_fn_result_write -->
+`const ref Slot<Frame> s`. A result that can write nothing is used as it is: `this.panes.iterator().next()` in a <!-- test: const_fn_result_read -->
+`const fn`.
 
 A result that holds handles is the same: read through `this`, an `Optional<Shared<Leaf>>` holds read-only handles, so <!-- xfail: const_copy_const_fn_result -->
 its `const fn` declares `Optional<Shared<const Leaf>>`, beside a `Mut` twin, and boxing it into an `Owned<Error>` whose
