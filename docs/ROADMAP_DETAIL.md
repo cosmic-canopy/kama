@@ -4146,6 +4146,7 @@ form narrowing to the deep one and never back (*Done in a twenty-second session*
 | the immutable-replacement rule (its decision 3), derived from a handle's `Sendable` clause | step 2 | built in `0.9.1428`, derived from the clause as ruled (*Done in a twelfth session*) |
 | S1, F does not reach a handle's own template: its form's members take R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); probed and built in `0.9.1444`, since R5 requires it; put to the maintainer as built |
 | point h leaves a borrow type out: a generic view's `const fn T` hands a writable caller only a read-only handle (`p68e`, `genview.field.handle`) | step 4 | found 2026-12-25 (*Done in a twenty-third session*); to probe with `p41`'s question before either is put |
+| S4-1 again: E2 as ruled is unsound where an instance has no read-only form; its corrected shape, and the `Deref` step it leaves open (S4-5) | step 4 | **put 2026-12-25** (*E2, corrected*): measured on the prototype, nothing built on `dev` |
 | S4-3, the typed rule for a by-value iterator as built (romaybe at the pointer; a shallow form made only by narrowing), and S4-4, the mark's name | step 4 | to put with the prototype and its measurements (*Step 4, ruled*); S4-1 (E2) and S4-2 (the typed route, the casts as its fallback) ruled 2026-12-25 |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
@@ -4864,6 +4865,89 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a twenty-fifth session (2026-12-25).**
+- **Replayed onto origin's `2fab453c`, renumbered by six.** Origin moved 9 commits, six of them emitter changes (an
+  index of any integer type, a `string`-keyed `operator[]`, an assignment as a statement, the `@disjoint` run-time tests,
+  and a copy constructor's source read as `const`), and issued `0.9.1333` to `0.9.1338`. The filter-branch renumbered the
+  held range to `0.9.1421`..`0.9.1451` in 28 files, each the old one through the sed and nothing else. The rebase stopped
+  five times beyond `VERSION` and the rows: three emitter hunks (origin's copy-source exception beside R6 in the copy
+  rule, and beside it in the `foreach` rule; origin's renamed note with the held `const` field message), origin's new
+  `@disjoint` sentence in SPEC and its comment respelled by the rename, and two sections each side had deleted. The
+  symmetric check differs in `VERSION`'s base line alone. Then the grammar pin.
+- **The replay was clean as text and wrong as a program: 20 of origin's 22 new or changed fixtures failed.** One cause.
+  Origin reads a copy constructor's source as `const` in its body and lets a copy out of it through its copy rule
+  (`constOnlyViaCopySource`); this arc types a handle read through a `const` place read-only (R3), and that exception
+  never reached R3. So std's own `Shared` and `Weak` copy constructors were refused (`source.p` a read-only pointer),
+  `this.h = copy source.h` was refused, and a list of handles the same through point b.
+  - *The fix (`0.9.1452`).* The source is `const` for what the body may do to it (a write, a call that is not `const`,
+    a `ref` argument), not for the type of what is copied out of it, since the copy holds what its source holds: R3's
+    two questions (a handle's form, a raw pointer's) are asked with the source's own `const` lifted, as origin's
+    predicate asks the copy rule's.
+  - *std's four copy helpers.* Origin turned them to `const ref` (`copyAllFrom(const ref DynamicArray<T, A> source)`),
+    and a `const ref` list of handles holds read-only handles, which do not go into a writable list (KR-545's shape,
+    refused rightly). Each constructor now reads its source's pointer itself and hands the helper that pointer, as an
+    `unsafe ctor copy` (calling an `unsafe` member is unrestricted). No cast. `Deque` hands over both runs, since an
+    element read through a read-only pointer is a read-only handle too.
+  - *What stays open is origin's own row,* "a copy constructor hands out writable handles of its `const` source"
+    (KR-727), which says it "closes with KR-532's step 2, by typing". **It does not, as typing stands:** R3 over the
+    source closes that row's program and refuses every copy constructor with it (the 20 failures above). Its program
+    answers 99 on origin's `0.9.1338` and on this head, and its second form (`this.h.set(v: 98)` after the copy) 98 on
+    both; a caller's copy of a `const ref H` is held `const` on both. Closing it wants the constructor checked as each
+    caller sees it, source and `this` read-only together (D's `inout` constructor, Javari's `romaybe`): a brief, when
+    step 5's pointer-level walk is next. **Owed on origin:** the row's claim for this box and that correction, pushed
+    alone; not done this session.
+  - *Instrument.* The matrix has a copy constructor's source as a position (`copysrc`, 55 cells: every operation on
+    every copyable type of value, its control the same body in a constructor that is no copy constructor). 17 writes
+    are accepted and listed under KR-727. Origin's compiler, built beside this one, answers the same on 49 of the 52
+    cells it can be asked; the three are this arc's own (`downgrade()` and `tryUpgrade()` as `const fn`s, and a spelling
+    origin has not).
+  - *Measured.* Origin's 22 fixtures pass; the matrix 1,386 cells; the generator 19,075 chains, 354 minimal, as before;
+    the native suite 4,547, none failing; `copy_ctor_collections_of_handles` (a list, a deque wrapped round its buffer,
+    a fixed block and an inline list of `Shared` handles, each copied) clean under ASan, UBSan and the leak checker.
+- **Step 4's step 1, E2: its owed probe found it unsound as prototyped.** E2 rests on "a read-only caller only ever
+  holds a marked type's read-only form". 35 path cells, written as matrix cells over a program's own marked handle
+  (`.scratch/kr532/probes/s25/e2cells.txt`; `tools/cellx.sh` runs them), each path at an `int32` and at a `Shared`:
+  a `const` local and parameter, a `const ref`, a field of a `const` object, an element through a read-only pointer and
+  of a `const ref` list, `this` in another type's `const fn`, a `match` binding, both `?:` forms, a generic body, a
+  bound, a contract value, a `Deref` step, a bound function value, a `scope` child, and a gated `const fn`.
+  - *On the prototype as ruled, 28 of the 35 were holes.* `const Hv<int32> c; UnsafePtr<int32> p = c.raw(); p[0] = 9;`
+    built and the program answered 9. The twenty-fourth session had probed a `type view` alone (`r02b`).
+  - *The cause was a defect of this arc, not E2's: a marked plain `type value` had no read-only form.* A marked type
+    has one where a copy of it can leave a `const` place, and that was read off the `Copyable` conformance: a view and a
+    `Copyable` resource had it, a plain value, copied by its kind, did not. With no E2 at all, on `0.9.1452`,
+    `fn void w(const Hv<int32> c) { Hv<int32> k = c; k.put(v: 9); }` built in safe code and wrote the element (`m01`: 9),
+    where the same handle as a `Copyable` resource was refused by typing (`m03`). **Fixed (`0.9.1453`):** a `type value`
+    has its form. What the fix met: a `match` arm reads a plain value payload in place when the arm never writes it,
+    and holds that by binding it `const`, so an arm over a writable `Optional<Hv<int32>>` could not hand its own binding
+    on; a handle payload is copied out of the arm, as a view payload is.
+    - *Instrument.* The marked value is a type of value in the matrix (`hv`, 144 cells: nine operations at sixteen
+      positions); on `0.9.1452` 65 of them are writes accepted through `const`. `tools/leafpos.py <kama> <leaf>` runs
+      one leaf at every position in 12 s, before the whole matrix, which reruns each disagreeing cell alone.
+    - *Measured against `0.9.1452`.* `kama check` over all 3,963 fixtures the same but the two new; the corpus C
+      identical but the new fixture; the generator identical; the twelve packages the same, error for error; the
+      matrix 1,530 cells; the native suite 4,549, none failing.
+  - *With that fixed, E2 as ruled is still unsound wherever an instance has no read-only form.* A marked resource
+    that is not `Copyable` (as `Owned`, finding 9), held `const ref`, hands back a writable pointer
+    (`noform.resource`); a marked handle whose clause makes an immutable argument read-only hands back one through
+    which the immutable value is replaced (`noform.clause`); and a `const fn` gated `when [T: nonconst]`, which the
+    form does not have, the same (`gated`).
+  - *E2 corrected, on the prototype (`proto/kr532-s4` `f2837ae8`; `KAMA_PROTO_E2_NOFORM`, `_NOGATE` and `_OFF` switch
+    each part off).* The shallow reading holds only where a read-only form stands for the read-only caller: the
+    instance has one, and the member is not gated away from it. Elsewhere the deep reading stays, as today.
+    - 25 of the 35 hold. 6 have no control, by construction: a marked type cannot implement an unmarked contract's
+      member that hands out `UnsafePtr<T>`, since its form must conform too and cannot ("`Hv<const int32>` implements
+      `Rw`, but its `raw` returns `UnsafePtr<T>`"). 2 have a control that lacks an import (the `scope` cells: mine).
+    - **2 are open: a `Deref` step.** Through a type that hands out only `deref()`, a writable owner's `o.raw()` calls
+      the plain instance's member and gets the writable pointer (`deref.int`, `deref.sh`). `readOnlyStepTo` types a
+      class result that names `T` past such a step, not the member's holder. Not closed.
+    - *Bite.* With the form condition off, `noform.resource` and `noform.clause` are holes; with the exclusion off,
+      `gated` is. With both on, the three have no control or are refused.
+    - *What it costs.* `Shared.downgrade()` and `Weak.tryUpgrade()` keep their two casts: at an instance with no form
+      (`Shared` over an immutable type first) the deep reading refuses the plain pointer, and the matrix's own
+      prologue fails there without them (`shared.kama:120`). The ruling's "delete `Shared`'s and `Weak`'s two casts"
+      does not survive.
+  - **Nothing of E2 is on `dev`.** It comes back as *E2, corrected* (below, under *Step 4, ruled*).
+
 **Done in a twenty-fourth session (2026-12-25).**
 - **Replayed onto origin's `9de9525c`, renumbered by one.** Origin moved 3 commits (a module `static` lent to a `scope`
   child judged over the call graph, its row shipped; KR-722 and KR-723 filed) and issued `0.9.1332`, the held range's
@@ -5532,9 +5616,12 @@ fixes the replay onto origin's `1157305f` needed (`0.9.1445`, `0.9.1446`), repla
 origin's `ec23abcf` the same day, renumbered by two (one hunk by hand), then onto `75af111f`, renumbered by six (one
 hunk by hand), with the fix that replay needed (`0.9.1449`), and step 3's commit 5, the rename (`0.9.1450`), replayed onto
 origin's `5f4d51e9` on 2026-12-25 (no hunk by hand), and commit 6, `View`'s one `operator[]` (`0.9.1451`), the whole
-held range then replayed onto origin's `9de9525c` the same day, renumbered by one (no hunk by hand). The last full gate ran on the head replayed onto
+held range then replayed onto origin's `9de9525c` the same day, renumbered by one (no hunk by hand), and onto
+`2fab453c`, renumbered by six (five hunks by hand), with the fix that replay needed (`0.9.1452`) and a held defect's
+(`0.9.1453`, a marked value's read-only form). The last full gate ran on the head replayed onto
 `5f4d51e9`, step 3 whole, on 2026-12-25: native 4,530, the sanitizers 4,531, wasm 4,382 and 139 guards, none failing
-(2 h 19 min; `check-treesitter` parsed 5,034 files).
+(2 h 19 min; `check-treesitter` parsed 5,034 files). On `0.9.1453` the native suite, the matrix and the generator ran,
+and no whole gate: one is owed before more is built on it.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5575,7 +5662,9 @@ waiting programs, its whole gate green.
    `…IterConst` and `…IterMut` into its `…RefIter`, `BTreeConstFrame` into `BTreeFrame`, and the eleven launder casts in
    std's by-value iterators deleted. **Next.** Prototyped in a twenty-fourth session (*Done in a twenty-fourth
    session*) and ruled the same day (*Step 4, ruled*, below): the typed route, E2 first, the casts deleted by typing
-   and kept only as the fallback. The next session opens on that section's order, at its step 1.
+   and kept only as the fallback. Its step 1's probe found E2 unsound as prototyped (*Done in a twenty-fifth
+   session*): **the next session opens on *E2, corrected*, whose decisions are put**, and builds nothing of E2 before
+   they are ruled.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -5629,7 +5718,7 @@ no new syntax. *Cons:* the most intricate addition to the `const` checker in the
 sessions; `kama check` walks more `const fn` bodies twice (to measure: CPU over the corpus, three rounds in turn).
 
 **Decisions.**
-- **S4-1, ruled: build E2,** once it is production grade. It passed the corpus, the matrix, the generator and the
+- **S4-1, ruled, and reopened by its own probe (*E2, corrected*, below): build E2,** once it is production grade. It passed the corpus, the matrix, the generator and the
   packages unchanged (finding 1). Still owed before it is built on `dev`: a `const fn` gated `when [T: nonconst]` keeps
   the deep reading (it has no form to check it; std has none); the paths through `const` listed below, probed; the bite
   test; the native suite and the sanitizers.
@@ -5641,6 +5730,67 @@ sessions; `kama check` walks more `const fn` bodies twice (to measure: CPU over 
 - **S4-4, to put with it: the mark's name.** `@handleFor` reads as a smart pointer, and every iterator or view a
   program writes over its own storage would carry it. A name that says the rule (`@pointsTo(T)`, `@refersTo(T)`) costs
   six marks in std and the prelude, with their fixtures and SPEC's sentences. And the refusal a missing mark gets (`q02`'s) must name the mark.
+
+**E2, corrected (2026-12-25): put, not ruled.** S4-1 said to build E2 once the paths were probed. They were
+(*Done in a twenty-fifth session*), and E2 as ruled does not hold. Each claim here was run on the prototype over
+`0.9.1453`.
+
+*The problem.* E2 lets a marked type's own `const fn` read its `T` pointer as writable as `T`, on the ground that a
+read-only caller holds the type's read-only form, whose pointer is read-only. Three kinds of instance have no form,
+and a read-only caller of one holds the plain instance:
+
+    @handleFor(T) type resource Hr<T> { UnsafePtr<T> d; … public unsafe const fn UnsafePtr<T> raw() { return this.d; } }
+    unsafe fn void w(const ref Hr<int32> c) { UnsafePtr<int32> p = c.raw(); p[0] = 9; }   // E2 as ruled: builds, writes
+
+- a marked resource that is not `Copyable`, which never leaves a `const` place and so was given no form (finding 9, as
+  `Owned`);
+- an instance read-only by its handle's own clause (a `Shared` over an immutable type), where there is nothing left
+  to make read-only;
+- an instance whose form's bounds are unmet.
+
+And one kind of member has no form to check it: a `const fn` gated `when [T: nonconst]`.
+
+*The corrected rule.* The shallow reading holds only where a read-only form stands for the read-only caller:
+
+    in a marked type's own `const fn`, a path from `this` through a field spelled `UnsafePtr<T>` is as writable as `T`
+    is, where the instance has a read-only form and the member is not gated `when [T: nonconst]`.
+
+Elsewhere the reading is the deep one, as it is today, so nothing is opened there. Two lines in the prototype.
+
+*Measured.* 25 of the 35 path cells hold. The contract paths are closed by construction: a marked type's form must
+conform to what the type implements, and a form's `raw()` does not return the contract's `UnsafePtr<E>`, so an
+unmarked contract cannot be implemented through a marked parameter at all. Each condition bites: switched off, its
+cells are holes.
+
+*What is still open: a `Deref` step (S4-5).* A type that hands out only `deref()` makes what lies past it read-only
+(ruled with point h's chains), and a class result naming `T` is typed so. The member's holder is not: `o.raw()` on a
+writable owner reaches the plain instance's `raw()`. To close: past a read-only step the holder is its read-only form,
+one rule for the result and the receiver. Not prototyped.
+
+*What the correction costs.*
+- `Shared`'s and `Weak`'s two casts stay. At an instance with no form the deep reading is right, and std's body is one
+  body for every instance. They are std's own acts, commented as such today.
+- A marked resource that is not `Copyable` cannot hand its pointer out of a `const fn`, as today.
+- The typed route keeps what it needs: a view has a form, and a marked value has one since `0.9.1453`, so
+  `View<T>.iterator()` can mint a `ViewIter<T>` over `UnsafePtr<T>` for a writable caller.
+
+*Prior art, as recalled, to read again before the ruling is built (no D or Java compiler on this box).* D's `inout`
+and Javari's `romaybe` resolve to a qualifier every type has: there is always a `const(T)` or a `readonly T` for the
+read-only caller to hold. kama's forms are partial (finding 9), which is where E2 as ruled fell through; the corrected
+rule is `romaybe` restricted to the types that have both sides.
+
+**Decisions.**
+- **S4-1 again, recommended: E2 with the two conditions,** built on `dev` only after S4-5 is closed on the prototype
+  and the path cells are in the matrix beside `hv` (the two form-less cells and the gated one among them). The two
+  casts in `Shared` and `Weak` stay.
+- **S4-5, recommended: past a read-only `Deref` step the holder is its read-only form,** prototyped and measured
+  before it is built (the corpus, the matrix, the generator at 3 moves, the packages), since it types more calls than
+  E2 does.
+- *Not recommended:* giving every marked type a form so that E2 holds everywhere. Finding 9's other way was measured
+  for `Owned` and cost four corpus programs and a second form of every `Result<T, Owned<Error>>`.
+
+**The order, amended.** Step 1 becomes: S4-5 on the prototype; the path cells into the matrix; the bite test again;
+then E2 corrected on `dev` with the native suite and the sanitizers. Steps 2 to 6 stand.
 
 **The order, soundness first.** A green corpus is not evidence here; each step names its instrument.
 1. *E2 to production.* Probe that a read-only caller never holds a marked type's plain instance, path by path: a
@@ -6057,6 +6207,10 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   than the casts' deletion was sized. Four to five more: step 4 two to three (E2 to production and the typed route's
   argument and instruments; its prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, since
   decision 9's ground is covered by the pointer-level walk, the push one. A guess, as each of these was.
+  **Again the same day, session 25:** the replay onto `2fab453c` and its fix, a held defect found and fixed, and E2
+  found unsound as prototyped and put again. Step 4's step 1 is not done. Five to six more: E2 corrected with S4-5 one,
+  then as before (the typed route two, steps 5 and 6 one, the push one), and KR-727's copy constructor, which typing
+  alone does not close, a brief of its own within step 5.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
@@ -7318,7 +7472,6 @@ Every other operator on a contract value calls the contract's member through the
 place-returning named members already work through one (`b.at(i: 1) = 7`, `b.at(i: 0) += 1`). `b[i]` wants the same
 call, with the writable or the read-only member picked as a type's index pair is (`pickIndexOp`), and every place rule
 that reads an index (the write scan, the argument rule, holds, a view's roots) reading it as that call. **Size:** M.
-
 
 <a id="s2-contract-narrow"></a>
 
