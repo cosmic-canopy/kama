@@ -4521,6 +4521,27 @@ The message reads "`this.o.lock()` closes a window, so only a granted mint may m
 body builds and answers 42. The mint gate reads `lock()` as `Owned`'s own member and does not reach the `Locked` behind the
 auto-deref. **Fix:** the gate judges the auto-deref's target, as a call does. A test fixture. **Size:** S?
 
+<a id="s2-const-fn-unbound-ref"></a>
+
+### A `const fn` cannot be bound to a `fnptr` whose receiver is `const ref` (KR-739)
+
+Found 2026-12-26 on the Mac by the seventh adversarial review of `0.9.1343` (a two-step body over cells runs with recovery off), as a false refusal. `0.9.1338` refuses it too.
+
+```kama fragment
+type resource Pair { int32 a; public ctor make() { this.a = 7; } public const fn int32 get() { return this.a; } }
+fnptr int32 Getter(const ref Pair p);
+fn uint8 main() { Pair p = Pair.make(); Getter g = Pair::get; return cast<uint8>(35 + g(p: ref p)); }   // refused
+```
+
+The message reads "method 'Pair::get' does not match the fnptr signature … (its first param must be `ref Pair`):
+parameter 1 (`self`) is `ref`, and the signature's is `const ref`". With `fnptr int32 Getter(ref Pair p)` the program
+builds and answers 42, but a function holding a `const ref Pair` cannot call it ("cannot write to `const p`"). So a
+`const fn` is reachable through a `fnptr` only from a writable holder. The cause is `resolveTypeMemberFn`, which offers
+every method's receiver as `ref` (`ParamSig{"self", true, cls}`), whatever the method's `const`. **Fix:** a `const fn`'s
+receiver is `const ref`, so it matches a `const ref` signature and, as any `const ref` parameter does, a `ref` one; a
+method that is not `const` still matches only `ref`. An xfail for the non-`const` method over a `const ref` signature, and
+a test fixture for both forms. **Size:** S
+
 <a id="s2-increment-value"></a>
 
 ### Whether `++` and `--` are values (KR-728)
