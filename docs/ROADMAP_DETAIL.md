@@ -5013,17 +5013,34 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **The order's step 2, the typed route's argument, written** (*The typed route's argument*, under *Step 4, ruled*),
   with what it rests on run: step 4's 35 probes again on `0.9.1456` (only `r02b` and `r02c` moved); every way a shallow
   form of std's `View` is made, each refused from a read-only source (sixteen matrix cells, `shallow.*`: 1,619 became
-  1,635; not bite-tested); the routes by which a program's own marked type's shallow form is built from a read-only
-  place, of which one is open, its constructor. D's specification and the Javari paper were read again for it.
-- **Gates.** The one owed on `0.9.1453` (`c4e42212`) ran green: native 4,549, the sanitizers 4,550, wasm 4,400 and
-  139 guards, none failing (2 h 22 min). One was started on `0.9.1456` (`c6d46db0`): unit `kama-gate-s25b`, worktree
-  `../kama-gate`, log `.scratch/kr532/runs/gate-s25b.log` (its last line `GATE-EXIT <n>`). **Its native leg passed
-  4,556 and its sanitizer leg 4,557, none failing,** the seven new fixtures among them on both; its wasm leg and its
-  guards were still running when the session ended. Not run: the generator at 3 moves, macOS, Windows.
+  1,635); the routes by which a program's own marked type's shallow form is built from a read-only place, of which
+  one is open, its constructor. D's specification and the Javari paper were read again for it.
+  - *The `shallow.*` cells, bite-tested, and what the first try showed.* With S3's sentence alone switched off, all
+    fifteen that have a control are still refused, as "two instances of one generic type": the invariant does not
+    rest on that rule. The two forms are two types, and the one conversion between them narrows the shallow to the
+    deep (`constNarrows`); S3's branch is what the refusal says. With that conversion broken so the deep form narrows
+    back (the prototype's `KAMA_PROTO_S3_OFF`), all fifteen are writes accepted.
+- **Gates.** The one owed on `0.9.1453` ran green: native 4,549, the sanitizers 4,550, wasm 4,400 and 139 guards,
+  none failing (2 h 22 min). One was started on `0.9.1456`, before the replay below (its binary reports the number
+  less one): unit `kama-gate-s25b`, worktree `../kama-gate`, log `.scratch/kr532/runs/gate-s25b.log` (its last line
+  `GATE-EXIT <n>`). **Its native leg passed 4,556, its sanitizer leg 4,557 and its wasm leg 4,407, none failing,**
+  the seven new fixtures among them; its guards were still running when the session ended. Not run: macOS, Windows.
+- **Replayed onto origin's `4f159f99`, renumbered by one, at the session's end.** Origin moved 2 commits (the TSan
+  leg builds every unit optimized and proves itself armed, its row shipped; no emitter change) and issued `0.9.1339`,
+  the held range's first number. The filter-branch renumbered the range to `0.9.1421`..`0.9.1456` in 33 files, each
+  the old one through the sed and nothing else; the rebase stopped on `VERSION` alone, and the symmetric check differs
+  in `VERSION`'s base line alone. One held line named the shipped row and is reworded; then the grammar pin. On the
+  replayed head: origin's new fixture and this session's eleven pass, and the matrix answers as before (1,635 cells).
+  **Left running for the next session,** in the gate's worktree once the gate ends (unit `kama-ready-s26`,
+  `.scratch/kr532/tools/after-gate.sh`): the native suite and the generator at 2 moves and at 3 on the replayed head,
+  a line each in `.scratch/kr532/runs/s26-ready.txt`, `READY-EXIT <n>` last.
+- **The prototype is `dev`'s head with the bite test's switches now** (`../kama-proto`, `proto/kr532-s4`:
+  `KAMA_PROTO_E2_NOFORM`, `_E2_NOGATE`, `_S45_OFF`, `_S3_OFF`), each checked again on its cells after the replay.
+  Step 3 adds its own switch beside them for each rule it instruments.
 
 **Done in a twenty-fourth session (2026-12-25).**
 - **Replayed onto origin's `9de9525c`, renumbered by one.** Origin moved 3 commits (a module `static` lent to a `scope`
-  child judged over the call graph, its row shipped; KR-722 and KR-723 filed) and issued `0.9.1332`, the held range's
+  child judged over the call graph, its row shipped; KR-723 and a TSan row, shipped since, filed) and issued `0.9.1332`, the held range's
   first number. The filter-branch renumbered the range to `0.9.1421`..`0.9.1451` in 28 files, each the old one through
   the sed and nothing else; the rebase stopped on `VERSION` and row hunks alone, and the symmetric check differed only in
   `VERSION`'s base line. One held line named the shipped row and is reworded; then the grammar pin. On that head the
@@ -5692,12 +5709,15 @@ origin's `5f4d51e9` on 2026-12-25 (no hunk by hand), and commit 6, `View`'s one 
 held range then replayed onto origin's `9de9525c` the same day, renumbered by one (no hunk by hand), and onto
 `2fab453c`, renumbered by six (five hunks by hand), with the fix that replay needed (`0.9.1452`) and a held defect's
 (`0.9.1453`, a marked value's read-only form), then E2 as corrected (`0.9.1455`) between two more held defects'
-fixes (`0.9.1454`, a pointer lent `ref`; `0.9.1456`, a form that fails its bound). The last full gate before these ran on the head replayed onto
+fixes (`0.9.1454`, a pointer lent `ref`; `0.9.1456`, a form that fails its bound), the whole then replayed onto
+`4f159f99` at that session's end, renumbered by one (no hunk by hand). The last full gate before these ran on the head replayed onto
 `5f4d51e9`, step 3 whole, on 2026-12-25: native 4,530, the sanitizers 4,531, wasm 4,382 and 139 guards, none failing
 (2 h 19 min; `check-treesitter` parsed 5,034 files). The whole gate on `0.9.1453` ran green on 2026-12-25 (native 4,549, the sanitizers 4,550, wasm 4,400, 139 guards;
-2 h 22 min). One was left running on `0.9.1456`, the last compiler change (*Done in a twenty-fifth session*,
-*Gates*): its native and sanitizer legs passed (4,556 and 4,557), its wasm leg and guards had not finished. Read its
-result first, and build nothing more on a red one.
+2 h 22 min). One was left running on `0.9.1456`, the last compiler change, as it stood before the replay onto
+`4f159f99` (*Done in a twenty-fifth session*, *Gates*): its native, sanitizer and wasm legs passed (4,556, 4,557 and
+4,407), its guards had not finished. On the replayed head the matrix ran, and the native suite and the generator at
+2 and 3 moves were left to run after that gate (`.scratch/kr532/runs/s26-ready.txt`). Read both results first, and
+build nothing more on a red one.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5897,7 +5917,8 @@ That is R3 with point b.
 *Invariant 1: a shallow form is made only by narrowing a writable one.* Its by-value reads hand out `T`, writable
 (decision 7's second part; Javari's "mutate"), so no read-only source may become one. Javari has the same refusal:
 `rld = roDateList.lst; // error: different type params`, with `rld` a `readonly List<mutable Date>`.
-- *std's `View`:* held at every sink tried, by S3's rule: a container's own window taken in the body, a `const` view
+- *std's `View`:* held at every sink tried, because the two forms are two types and the one conversion between them
+  narrows the shallow to the deep (S3's sentence is what the refusal says): a container's own window taken in the body, a `const` view
   parameter, a `const` local, a deep view handed to a `View<const T>` parameter with `T` written or inferred, an
   `Optional` payload, a `match` binding, a helper that hands its argument back, a `return`, an assignment, a `?:`, a
   slice, the explicit iterator, a generic view's field in its `const fn`, a generic type's constructor. Each is
@@ -5968,7 +5989,8 @@ a mutable, a `const` and an `immutable` object; a write through the `inout` poin
 refused (`ptrown.shallow.build` holds today for another reason); the mint at the type's own parameter, which must
 stay built (`l7`); an unmarked container's `const fn` handing out its pointer and minting, for a writable caller, a
 `const ref` one, and one through a read-only `Deref` step, at `int32` and at a handle; an instance with no read walk.
-The sixteen `shallow.*` cells are not yet bite-tested against a compiler without S3's rule.
+The `shallow.*` cells are bite-tested (*Done in a twenty-fifth session*): they catch a compiler that narrows the
+deep form back to the shallow one, and do not need S3's sentence to hold.
 
 **The order, soundness first.** A green corpus is not evidence here; each step names its instrument.
 1. *E2 to production.* Probe that a read-only caller never holds a marked type's plain instance, path by path: a
