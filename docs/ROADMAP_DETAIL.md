@@ -4865,6 +4865,33 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a twenty-sixth session (2026-12-26).**
+- **Replayed onto origin's `44a4739d`, renumbered by five** (`0.9.1421`..`0.9.1456`), the largest replay since `2fab453c`:
+  9 commits, 815 emitter lines, on `const fn` itself. The synchronized cells' operations became `const fn`s that write
+  the cell, `global::<T>()` a read-only place, a lock's mint a `const fn`, and a type's own body that writes through
+  cells in two steps runs with recovery off. Four emitter hunks by hand, each inside one held commit; 18 of origin's
+  files respelled by `tools/respell-const.sh`; the symmetric check differs in those alone.
+- **What the clean text hid, fixed in `0.9.1457`:** 30 of the 152 fixtures origin added or changed failed, from three
+  causes, and three matrix cells. A lock's mint hands its window the payload pointer by the launder the cells use;
+  `SortedMap.get` goes down its tree by the edge box's field, so each caller gets the handle it may have (no cast);
+  `Weak.tryUpgrade()`'s count is no step, since the handle it hands out gives it back. A fourth was the arc's own: a
+  region refused a `Shared<const T>` as "writable".
+- **Where the two models meet, probed** (`.scratch/kr532/probes/s27`): 21 paths through a lock's window, by a `const`
+  holder and beside one, answer the same on origin's compiler and this one. The matrix had no cell with a lock, an
+  `Atomic` or a global: 17 now (`sync.*`; 1,652 in all). The generator at 2 moves gives last session's dump, and the
+  twelve packages answer as before, error for error.
+- **Left by it, stricter than it must be:** a region still refuses a `const ref` input that holds a writable `Shared`,
+  though nothing writes through it under deep `const`. Relaxing that wants its own argument (steps 5 and 6).
+- **Two defects of origin's recovery rule, found by those probes and not this arc's** (both on origin's `0.9.1344`; not
+  filed, put to the maintainer): in a type's own `unsafe const fn`, (1) two writes through ONE pointer made by
+  `cast<UnsafePtr<T>>(addr(of: this.p))` count as one step, so `q[0].a = 5; fault(); q[0].b = 5;` recovers with the pair
+  half-written (exit 40, 134 wanted), where SPEC says a step is one operation that writes a cell; (2) `cellWritablePtr`
+  searches the C type for the letters `const`, so the same body over a pointer field recovers half-written for a type
+  named `Reconst` and not for one named `Pair` (`isConstRawCType` is the exact test). Programs: `w/cnt/onePair.kama`,
+  `twoReconst.kama`, and `b_*` in origin's spelling.
+- **Origin's two new `const` rows, run here:** of KR-733's four accepted writes one is refused (through a `Shared` of an
+  immutable type) and three still build; KR-739 answers as filed. Neither is claimed.
+
 **Done in a twenty-fifth session (2026-12-25).**
 - **Replayed onto origin's `2fab453c`, renumbered by six.** Origin moved 9 commits, six of them emitter changes (an
   index of any integer type, a `string`-keyed `operator[]`, an assignment as a statement, the `@disjoint` run-time tests,
@@ -5055,8 +5082,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   compiler command is refused), which the sanitizer and wasm legs build through. Only the native suite had run
   with both. On `5119ed73`: native 4,557, the sanitizers 4,558, wasm 4,408 and 139 guards, none failing (2 h 05 min,
   `check-compiler-asan` 77 min of it; `check-treesitter` parsed 5,062 files). Log `.scratch/kr532/runs/gate-s26.log`.
-  Not run: macOS, Windows. **Nothing is left running.** Origin moved 9 commits while it ran; that replay is not
-  made, and is the next session's first step (*How the session opens*, its item 1).
+  Not run: macOS, Windows. **Nothing is left running.** Origin moved 9 commits while it ran: session 26's
+  replay.
 - **The prototype is `dev`'s head with the bite test's switches now** (`../kama-proto`, `proto/kr532-s4`:
   `KAMA_PROTO_E2_NOFORM`, `_E2_NOGATE`, `_S45_OFF`, `_S3_OFF`), each checked again on its cells after the replay.
   Step 3 adds its own switch beside them for each rule it instruments.
@@ -5743,28 +5770,17 @@ replayed onto `4f159f99` the matrix (1,635 cells), the native suite (4,557) and 
 chains, 354 minimal) and at 3 (270,367 chains, 776 minimal) ran, none failing; no whole gate. The replays onto
 `f261c9d2` and `4359d16e` after them changed no compiler, std or test file; on the last the matrix and the generator
 at 2 moves ran again, and the whole gate ran green on 2026-12-26 (native 4,557, the sanitizers 4,558, wasm 4,408,
-139 guards; 2 h 05 min). Nothing was left running.
+139 guards; 2 h 05 min). Then, in session 26, onto
+`44a4739d`, renumbered by five (four emitter hunks by hand), with the fix that replay needed (`0.9.1457`).
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
    (`editor/zed/extension.toml`, `editor/helix/languages.toml`, `docs/editors.md`) to `git log -1 --format=%H --
    tree-sitter-kama`, committed on top; `check-editors` fails until then.
-   **Owed first, measured 2026-12-26 after the gate:** origin moved to `44a4739d`, 9 commits, and it is the largest
-   replay of the arc since `2fab453c`. It issued `0.9.1340` to `0.9.1344` (renumber the held range by five, to
-   `0.9.1421`..`0.9.1456`), and its emitter change is 815 lines on `const fn` itself: the synchronized
-   cells' operations are `const fn`s that write the cell (`Atomic`'s through `cast<UnsafePtr>(addr(of:
-   this.value))`), `global::<T>()` is a read-only place, a lock's mint is a `const fn`, and a type's own body that
-   writes through cells in two steps runs with recovery off. A trial merge (`git merge-tree`) conflicts in `VERSION`,
-   `ROADMAP.md` and four hunks of `src/kama.cemit.cpp`: the mint's receiver address (this arc's `receiverAddr`
-   already casts a read-only receiver; origin casts for the same reason), two `scope` messages (origin's new words,
-   with `View<const T>` for `ConstView`), and E2's `_bodyInForm` beside origin's copy-constructor block (keep both).
-   What merges without conflict and still wants a look: origin spells `ConstView` in `prelude/global.kama` and three
-   new fixtures, a name this arc renamed away; and the cells' writing `const fn`s meet this arc's deep reading of
-   `this`, which no build of the two together has run. Run origin's new and changed fixtures first, then the
-   matrix, the generator, the native suite and, since emitter hunks are resolved by hand, a whole gate. Probe the two
-   `const` rows origin filed since (a `type immutable` type's field written after its constructor; a `const fn`
-   bound to a `fnptr` whose receiver is `const ref`) on the replayed head, since this arc may answer either.
+   Then origin's new and changed fixtures before anything else (`git diff --name-only --diff-filter=AM <old base>
+   origin/dev -- tests`, through `./dev fixture`): a clean textual replay failed 20 of 22 of them in session 25 and 30
+   of 152 in session 26.
 2. `./dev build`, and `kama --version` names the new head. A gate worktree gets `tree-sitter-kama/node_modules` copied
    from the main tree (a copy, not a link: the ignore rule matches a directory), or `check-treesitter` passes unrun.
 3. `sh tools/check-const-matrix.sh` (50 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (100 s;
@@ -7295,11 +7311,12 @@ compiler verifies", but what it verifies is only the fields' TYPES: no write to 
 in a method, on a local or through a `Shared`. And a `const` field ("built in a constructor, read-only after") is
 refused on a local and accepted through `Shared`'s auto-deref. The first is a data race in safe code: a
 `Shared<immutable T>` is `Sendable`, so one isolate's `a.set(v: i)` or `a.v = i` runs beside another's read of its copy
-(the review's `g06` and `p11`, TSan: "data race", `--release`). KR-544's table records `a.x = 4` on an immutable value
+(the review's `g06` and `p11`, TSan: "data race", `--release`). The table of the row that stopped such a value being
+replaced whole recorded `a.x = 4` on an immutable value
 as refused; it is not, and no xfail held it.
 
-**Neighbours:** KR-544 (the value behind such a `Shared` replaced whole, by `derefMut()`) and KR-662 (a derived
-constructor writes its base's `const` field), both with KR-532's arc.
+**Neighbours, both fixed in KR-532's arc:** the value behind such a `Shared` replaced whole, by `derefMut()`, and a
+derived constructor's write of its base's `const` field.
 
 **Fix:** every field of an immutable type is a `const` field, and a `const` field's write is refused on every path a
 write takes (a member write through a handle's auto-deref included), with the constructor's own writes the one
