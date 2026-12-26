@@ -5010,11 +5010,16 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     the forms were built, a marked value since `0.9.1453` (on `0.9.1452` the program checked clean): mine. Asked of
     the arguments the instance is made with now. Such an instance has no form, a copy of a `const` one is refused by
     the copy rule as before, and it is the third kind E2 leaves the deep reading to (`ptrown.raw.noform.bound`).
+- **The order's step 2, the typed route's argument, written** (*The typed route's argument*, under *Step 4, ruled*),
+  with what it rests on run: step 4's 35 probes again on `0.9.1456` (only `r02b` and `r02c` moved); every way a shallow
+  form of std's `View` is made, each refused from a read-only source (sixteen matrix cells, `shallow.*`: 1,619 became
+  1,635; not bite-tested); the routes by which a program's own marked type's shallow form is built from a read-only
+  place, of which one is open, its constructor. D's specification and the Javari paper were read again for it.
 - **Gates.** The one owed on `0.9.1453` (`c4e42212`) ran green: native 4,549, the sanitizers 4,550, wasm 4,400 and
-  139 guards, none failing (2 h 22 min). One was started on `0.9.1456` (`c6d46db0`) and left running: unit
-  `kama-gate-s25b`, worktree `../kama-gate`, log `.scratch/kr532/runs/gate-s25b.log` (its last line `GATE-EXIT <n>`).
-  On `0.9.1456` itself the native suite did not run (it ran on `0.9.1455`); the matrix (1,619 cells), `kama check`
-  over every fixture and the corpus C did. Not run: the generator at 3 moves, macOS, Windows.
+  139 guards, none failing (2 h 22 min). One was started on `0.9.1456` (`c6d46db0`): unit `kama-gate-s25b`, worktree
+  `../kama-gate`, log `.scratch/kr532/runs/gate-s25b.log` (its last line `GATE-EXIT <n>`). **Its native leg passed
+  4,556 and its sanitizer leg 4,557, none failing,** the seven new fixtures among them on both; its wasm leg and its
+  guards were still running when the session ended. Not run: the generator at 3 moves, macOS, Windows.
 
 **Done in a twenty-fourth session (2026-12-25).**
 - **Replayed onto origin's `9de9525c`, renumbered by one.** Origin moved 3 commits (a module `static` lent to a `scope`
@@ -5690,7 +5695,8 @@ held range then replayed onto origin's `9de9525c` the same day, renumbered by on
 fixes (`0.9.1454`, a pointer lent `ref`; `0.9.1456`, a form that fails its bound). The last full gate before these ran on the head replayed onto
 `5f4d51e9`, step 3 whole, on 2026-12-25: native 4,530, the sanitizers 4,531, wasm 4,382 and 139 guards, none failing
 (2 h 19 min; `check-treesitter` parsed 5,034 files). The whole gate on `0.9.1453` ran green on 2026-12-25 (native 4,549, the sanitizers 4,550, wasm 4,400, 139 guards;
-2 h 22 min). One was left running on `0.9.1456`, the head (*Done in a twenty-fifth session*, *Gates*): read its
+2 h 22 min). One was left running on `0.9.1456`, the last compiler change (*Done in a twenty-fifth session*,
+*Gates*): its native and sanitizer legs passed (4,556 and 4,557), its wasm leg and guards had not finished. Read its
 result first, and build nothing more on a red one.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
@@ -5864,8 +5870,8 @@ rule is `romaybe` restricted to the types that have both sides.
   for `Owned` and cost four corpus programs and a second form of every `Result<T, Owned<Error>>`.
 
 **The order, amended.** Step 1 became: S4-5 on the prototype; the path cells into the matrix; the bite test again;
-then E2 corrected on `dev` with the native suite and the sanitizers. **Done (`0.9.1455`),** but for the sanitizer leg,
-which the gate left running on `0.9.1456` carries. Steps 2 to 6 stand. Step 2, the argument, is written (*The typed route's argument*, below): **the next session opens
+then E2 corrected on `dev` with the native suite and the sanitizers. **Done (`0.9.1455`):** the native suite on it,
+and both legs on `0.9.1456`, the head it sits under, in the gate started there. Steps 2 to 6 stand. Step 2, the argument, is written (*The typed route's argument*, below): **the next session opens
 on step 3**, its instruments, before any of its code.
 
 **The typed route's argument (2026-12-25), the order's step 2.** Written before any of its code. Each claim that names
