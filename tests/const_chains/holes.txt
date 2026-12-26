@@ -14,4 +14,10 @@
 #   copied whole out of a `const` place (`copy`, `pass`, `passval` of a list), its general half (decision 9, step 5);
 #   and a window's by-value `foreach` (`view.veach`), whose iterator copies each element out through the launder step
 #   4 deletes
-ptr.* hole KR-543
+#   The pointer's own carrier is what is copied whole, so a pattern names it: a list, a fixed array, an `Optional`. A
+#   bare `ptr.*` stood here until 2026-12-26 and explained every hole through a raw pointer, whatever let it go: the
+#   generator found 42 more on a compiler broken on purpose (a `const fn` handing out its own pointer writable), and
+#   passed
+ptr.list.* hole KR-543
+ptr.fixed.* hole KR-543
+ptr.opt.* hole KR-543

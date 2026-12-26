@@ -4929,7 +4929,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   `out T`, though the result would narrow. (One instance's adapter to a contract with a member that writes does not give
   the form the conformance, which refuses nothing origin runs: a list lent `const`, and an element of one, still meet the
   bound. Only a list declared over read-only handles does not, and the adapter does not name that type.)
-- **The typed route's instruments, the order's step 3, written before any of its code; its bite tests are owed.** The
+- **The typed route's instruments, the order's step 3, written and bite-tested before any of its code.** The
   matrix has a program's own marked by-value iterator as a type of value (`it`), a program's own container over an
   `UnsafePtr<T>` as two positions (`own-loop`, looped by value; `own-raw`, its pointer indexed), and a group `route` of
   66 cells: the raw pointer, a holder, a body that writes, a minted iterator, a form's constructor: 2,032 cells in all.
@@ -4938,8 +4938,29 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   pointer itself and a program's own marked handle as carriers, and seven moves (`ownloop`, `ownnext`, `ownfirst`,
   `ownraw`, `markraw`, `markagain`, `reform`, the last a form built over a read-only place's address): 23,711 chains at
   2 moves, the 4,636 new ones all refused, every step with a control that builds, 354 minimal as before.
-  - *Why the bite tests matter here more than usual:* every new chain is refused today because the route is not built,
-    so none has yet shown that it would catch it built wrong.
+  - *Bite-tested on the prototype branch, five compilers built wrong on purpose, each red in both instruments.* Every new
+    chain is refused today because the route is not built, so none had shown it would catch it built wrong. (1) A `const
+    fn` hands out its own pointer writable whoever calls: 26 writes accepted, at `int32` and a plain value. (2) That, and a
+    program's own container held through `const` as its plain instance: 57, the handles too; 49 new minimal chains, by
+    `ownloop`, `ownnext`, `ownfirst` and `ownraw`. (3) A program's own marked type held so: 91, and 30 chains by `markraw`
+    and `markagain`. (4) A shallow form's own read of a slot yields `T`: one, `ptrown.shallow.build`, and 20 chains by
+    `reform`. (5) The deep form widens to the shallow one: 64, none of them the route's, and 43 chains by `addall` and
+    `vaddall`.
+  - *What it found was in the instrument.* On the first wrong compiler the generator found 42 more holes and **passed**:
+    one line of `holes.txt`, `ptr.* hole KR-543`, explained every hole through a raw pointer, whatever let it go. It is
+    three lines now, each naming the carrier that is copied whole, and explains the same 354 on `dev`. **A pattern in a list
+    of known holes names the step that is the hole.** And `route.raw.contract.*` tested nothing of the route: its driver
+    lent the container where a contract parameter wants a binding, so the write was refused for that. It has one now.
+  - *Fifteen `route` writes stay refused on (1) to (3), and why.* Four are refused by the copy rule behind the types
+    (`carry.value.sh`, `it.optional`, `loop.constref`, `loop.generic`) and are accepted with that rule off too. In six
+    more at a handle (`raw.{elem,handle,nested,payload,contract}.sh`, `it.handle`) the container is reached through
+    another type, whose form names the container's: the type argument says read-only, and the `raw.*` positions at
+    `int32`, where it cannot, all moved. The other five: `body.write.*` and `carry.optional.*` are the deep rule's (a
+    write to `this`, and to a payload bound out of a `const` result), and `it.typed` declares the read-only iterator
+    itself. The three `route.shallow.ctor.*` are accepted today, and listed.
+    `own-loop`'s writes are held by the loop's own `const ref`; it is its reads that moved.
+  - *The replay's two exemptions for crash regions, bite-tested too:* without the one for a `Weak`'s own `const fn`,
+    `onpanic_const_handles` aborts (134); without the one for a read-only handle as an input it is refused at three lines.
   - *The generator is slower than when it was tuned:* about 50 ms of `kama check` a chain, 17 ms on 2026-12-17, the same
     on `0.9.1451` and here. Not looked into; its last phase now stops at a step's first control that builds.
 - **Origin's two new `const` rows, run here:** of KR-733's four accepted writes one is refused (through a `Shared` of an
@@ -5870,8 +5891,8 @@ waiting programs, its whole gate green.
    session*) and ruled the same day (*Step 4, ruled*, below): the typed route, E2 first, the casts deleted by typing
    and kept only as the fallback. Its step 1's probe found E2 unsound as prototyped (*Done in a twenty-fifth
    session*); *E2, corrected* was ruled the same day and is built (`0.9.1455`), and the order's step 2, the typed
-   route's argument, is written (*The typed route's argument*), and its step 3's instruments. **What comes next is their
-   bite tests**, before any of its code.
+   route's argument, is written (*The typed route's argument*), and its step 3's instruments are written and bite-tested
+   (*Done in a twenty-sixth session*). **What comes next is the order's step 4**, the directions no probe has tried.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -6002,7 +6023,7 @@ rule is `romaybe` restricted to the types that have both sides.
 **The order, amended.** Step 1 became: S4-5 on the prototype; the path cells into the matrix; the bite test again;
 then E2 corrected on `dev` with the native suite and the sanitizers. **Done (`0.9.1455`):** the native suite on it,
 and both legs on `0.9.1456`, the head it sits under, in the gate started there. Steps 2 to 6 stand. Step 2, the argument, is written (*The typed route's argument*, below), and step 3's
-instruments (*Done in a twenty-sixth session*): **what comes next is their bite tests**, on the prototype, then steps 4 and 5.
+instruments are written and bite-tested (*Done in a twenty-sixth session*): **what comes next is step 4**, then step 5.
 
 **The typed route's argument (2026-12-25), the order's step 2.** Written before any of its code. Each claim that names
 a probe was run on `0.9.1456` (`.scratch/kr532/probes/s25c/`, and step 4's 35 probes again, of which only `r02b` and
