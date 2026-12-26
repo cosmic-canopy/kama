@@ -4437,6 +4437,168 @@ constructor writes its base's `const` field), both with KR-532's arc.
 write takes (a member write through a handle's auto-deref included), with the constructor's own writes the one
 exception. An xfail per form. **Size:** S–M.
 
+<a id="s2-region-cell-write"></a>
+
+### A region half-writes what it does not own through its cells, and recovers (KR-734)
+
+Found 2026-12-25 on the Mac by the second adversarial review of the synchronized cells' `const fn` change. **A regression of
+`0.9.1340`–`0.9.1342`, which are not pushed**: `0.9.1338` refused every program below.
+
+```kama fragment
+type resource Pair {
+    Atomic<int32> a; Atomic<int32> b;
+    public ctor make() { this.a = Atomic.make(value: 0); this.b = Atomic.make(value: 0); }
+    public const fn void set(int32 d) { this.a.store(value: 1); int32 x = 10 / d; this.b.store(value: 1); }
+    public const fn int32 sum() { return this.a.load() * 10 + this.b.load(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { p.set(d: d); return 0; }
+fn uint8 main() { Pair p = Pair.make(); int32 r = region(p: ref p, d: 0); return cast<uint8>(p.sum()); }   // 10: a = 1, b = 0
+```
+
+The region rule promises that "a recovery leaves nothing half-written that outlives it". Through `0.9.1338` a `const fn`
+wrote nothing, so two nets caught every write a region could make to what it does not own: a non-`const` call on
+`global::<T>()` is a static write (KR-502 D11), and a writable `ref` input is refused. The one exception was a bare
+`Atomic` input, whole at every instant. Since `0.9.1340` a cell's operations are `const fn`s, so a `const fn` writes through
+its cells, as Rust's `&self` does, and neither net sees it. Each of these builds on `0.9.1342`:
+
+| the region (or isolate boundary) calls | what the recovery leaves |
+|---|---|
+| `global::<Pool>().setPair(d: 0)`, two `store`s with a fault between | the process-wide pool at `1 0` |
+| a pool `const fn` that takes the pool's spin lock (an `Atomic<int32>`) and faults | the lock held: the next allocation spins forever |
+| a pool `const fn` that steps the bump index back and forth, faulting between | the next allocation hands out a live block |
+| `p.set(d: 0)` on its `const ref` input (above), or is itself an `@onPanic const fn` method of `Pair` | the caller's `Pair` half-written |
+
+The third pool is unsound without any region: another isolate allocating between the two stores is handed the same block.
+The region makes that happen in a program with one isolate.
+
+**What others do (read 2026-12-25).** Rust's `catch_unwind` asks `UnwindSafe`, which "is not an unsafe trait, so there is
+not a succinct contract that this trait is providing … more of a 'speed bump' to alert users of `catch_unwind` that broken
+invariants may be witnessed" ([UnwindSafe](https://doc.rust-lang.org/std/panic/trait.UnwindSafe.html), 1.101). Atomics are
+`RefUnwindSafe`, so a `&Pair` of atomics passes, and every row above builds. The memory-safety burden sits on `unsafe`:
+"In unsafe code, we must be exception safe to the point of not violating memory safety"
+([Nomicon](https://doc.rust-lang.org/nomicon/exception-safety.html)). PostgreSQL ends the process instead: "A critical
+section … causes any ereport(ERROR) or ereport(FATAL) to become ereport(PANIC)" (`src/include/miscadmin.h`), and the WAL
+rules say why: "Any error during the next three steps must cause a PANIC because the shared buffers will contain unlogged
+changes" (`src/backend/access/transam/README`). kama has made PostgreSQL's choice twice. A panic while a `Locked` write
+window is held is not recovered (KR-502 D6: "the value is shared … a recovery would leave it half-written"), and the pool's
+three entries run with recovery off (SPEC, *Recovery crosses only frames the gate proved*).
+
+**The base case, whichever option is chosen:** which cell operations write. `Atomic`'s readers (`load`, `wait`, `waitUntil`,
+`notify`) reach the cell by the same laundered pointer as its writers (`cast<UnsafePtr>(addr(of: this.value))`). They change
+to the read-only one (`addr(of: this.value)`), with `UnsafeConstPtr` externs and `const void*` C prototypes. Then a `const fn`
+that launders a place in `this` writes `this`. That is `Atomic`'s `store`, `swap`, `compareExchange`, `fetchAdd` and
+`fetchSub`, and a pool's bookkeeping pointer. A fixpoint over the call graph carries the fact up through calls on `this`, its
+fields, and `const ref` arguments. `Locked` reaches its lock through a raw pointer field, and its write windows are already
+D6's.
+
+**Options.**
+
+- **A. Refuse at compile time.** A call, in a body a region reaches, that writes `global::<T>()` or a place reached from a
+  region's `const ref` input (other than a bare cell) is refused. This restores `0.9.1338`'s refusals exactly. It also keeps
+  that version's false refusal: a request handler's region cannot count a hit on its `const ref Stats` input (`stats.hit()`,
+  one `fetchAdd`). This option is the most code, because the input's chain has to be followed through every helper.
+- **B. Recovery off while a type's own body writes it through its cells (recommended).** A body runs with recovery off,
+  using the guard destructors already carry, when it writes a cell inside one of its inputs (a field or element of `this`
+  or of a `const ref` parameter) through a call. A method of a type that holds cells also runs with recovery off when it
+  writes `this` that way (`audit` calling `this.acquire()`). A fault there ends the process, as one in a `Locked` write
+  window does. `Atomic`'s own operations hold no cell and write by a launder, so they never pay. A region cannot run with
+  recovery off, so a region that would is refused at compile time (`@onPanic const fn set` above, and a friend writing its
+  input's cells). `stats.hit()` builds and recovers from a fault after it. Every row above builds and ends the process at
+  its fault. Cost: in a program that declares a region, each such body pays a thread-local load and two stores per call (not
+  measured). Every other program pays nothing.
+- **C. Accept, as Rust does,** and fix only the SPEC. This contradicts kama's stated bar (std's containers meet "a stricter
+  bar than Rust's") and leaves the spin-lock hang.
+
+**Uncertainty.** B turns a compile-time refusal of `0.9.1338`'s (a region calling a pool's writing method) into a run-time
+end, at a fault inside that method only. Two whole calls with a fault between (`p.setA(); …; p.setB();`) still recover
+under B, as two bare `Atomic` inputs do today. Each value is whole, and how they relate is the region's own logic.
+**Size:** M. The fix closes the row before the five commits are pushed.
+
+<a id="s2-static-ref-method-child"></a>
+
+### A method that hands out a module `static`'s place writes it beside a child that reads it (KR-735)
+
+Found 2026-12-25 on the Mac by the second adversarial review of the synchronized cells' `const fn` change. Reproduced on
+`0.9.1342` under TSan (`--release`, `--cc "clang -fsanitize=thread -fno-omit-frame-pointer -g"`: "data race … in
+`look`"). `0.9.1338` builds the same program with `ref Atomic<int64> out`.
+
+```kama fragment
+static int32 G = 0;
+type value P { public int32 x; public ctor make() { this.x = 0; } public fn ref int32 grab() { return G; } }
+fn void look(const ref int32 g, const ref Atomic<int64> out) { /* reads g in a loop */ }
+fn uint8 main() {
+    P p = P.make(); Atomic<int64> o = Atomic.make(value: 0i64);
+    scope {
+        spawn look(g: ref G, out: ref o);
+        for (int32 i = 0; i < 100000; i = i + 1) { borrow p.grab() as e { e = e + 1; } }   // builds: writes G
+    }
+    return 0;
+}
+```
+
+`G = G + 1` in that loop is refused (the child holds `G`). The region rule follows a method that hands out a static's
+place (`xfail/onpanic_static_ref_method`). The child-borrow rule does not: the `borrow` is judged as a place in `p`. Cause not
+yet read. **Fix:** the child rule asks the same question the region rule does of a `fn ref` result's root. An xfail.
+**Size:** S?
+
+<a id="s2-guard-alias-child"></a>
+
+### A lock guard named by a `borrow` is refused beside a child holding the lock (KR-736)
+
+Found 2026-12-25 on the Mac by the second adversarial review of the synchronized cells' `const fn` change, as a false
+refusal. `0.9.1338` refuses it too.
+
+```kama fragment
+fn void look(const ref Locked<C> l) { Locked<C> m = copy l; borrow m.lock().value() as v { v.n = v.n + 1; } }
+fn uint8 main() {
+    Locked<C> l = Locked.make(value: C.of(n: 0));
+    scope {
+        spawn look(l: ref l);
+        borrow l.lock() as g { borrow g.value() as v { v.n = v.n + 1; } }   // refused: "`g` is borrowed by the child"
+    }
+    return 0;
+}
+```
+
+With `borrow l.lock().value() as v { v.n = v.n + 1; }` in the parent, the program builds and answers 42. Both spellings
+write under the lock. The guard's name `g` is judged as a place in `l`, which the child holds, where the chained spelling's
+window is judged as the lock's. **Fix:** a guard a mint made is judged as the chained window is. A test fixture. **Size:** S?
+
+<a id="s2-window-payload-accessor"></a>
+
+### A payload matched from a `fn ref` accessor inside a lock window is refused (KR-737)
+
+Found 2026-12-25 on the Mac by the second adversarial review of the synchronized cells' `const fn` change, as a false
+refusal. `0.9.1338` refuses it too.
+
+```kama fragment
+type resource P implements Sendable { Optional<DynamicArray<int32>> o; …
+    public fn ref Optional<DynamicArray<int32>> opt() { return this.o; }
+    public fn void poke() { match (this.o) { case Some(value: xs): { xs.add(item: 1); } case None: { } }; } }
+borrow l.lock().value() as v { match (v.opt()) { case Some(value: xs): { xs.add(item: 2); } case None: { } }; }   // refused
+```
+
+The message reads "`xs` (a payload of `l`) is held by the enclosing `borrow` … Write through `v`", and the write is made
+through `v`. `v.poke()` in the same window builds, and so does the same `match` on a local `P`. **Fix:** a payload bound from
+a `fn ref` call on the window's name is a place through that name. A test fixture. **Size:** S?
+
+<a id="s2-owned-locked-mint"></a>
+
+### `lock()` on an `Owned<Locked<C>>` field is refused as an ungranted mint (KR-738)
+
+Found 2026-12-25 on the Mac by the second adversarial review of the synchronized cells' `const fn` change, as a false
+refusal. `0.9.1338` refuses it too.
+
+```kama fragment
+type resource H { Owned<Locked<C>> o; …
+    public const fn void bump() { borrow this.o.lock().value() as v { v.n = v.n + 1; } } }   // refused
+```
+
+The message reads "`this.o.lock()` closes a window, so only a granted mint may make one". Over a `Locked<C> o` field the same
+body builds and answers 42. The mint gate reads `lock()` as `Owned`'s own member and does not reach the `Locked` behind the
+auto-deref. **Fix:** the gate judges the auto-deref's target, as a call does. A test fixture. **Size:** S?
+
 <a id="s2-increment-value"></a>
 
 ### Whether `++` and `--` are values (KR-728)

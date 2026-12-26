@@ -1382,7 +1382,8 @@ declaration is held to rules that follow from that: <!-- test: global_allocator_
 - **Its members are `const fn`s, and so is every method a program calls on it.** Every isolate calls the one instance
   at once, so a body changes it only through its cells' operations, which are `const fn`s too. Raw storage is written <!-- xfail: global_allocator_plain_members -->
   through a pointer the body makes (`UnsafePtr<uint8> u = cast<UnsafePtr<uint8>>(addr(of: this.used[s])); u[0] = 1;`),
-  where the pool's own synchronization (a lock, or one isolate) is what `unsafe` vouches for. This is Rust's shape:
+  where the pool's own synchronization (a lock, or one isolate) is what `unsafe` vouches for, for every read of that
+  storage as for the write: a safe `const fn` that reads `this.used[s]` outside the lock races it. This is Rust's shape:
   `GlobalAlloc::alloc` takes `&self`, and its documented example holds an `UnsafeCell<[u8; ARENA_SIZE]>` arena beside an
   `AtomicUsize`. Through `0.9.1340` the members were plain `fn`s, and a pool's method could replace an `Atomic` field
   with a plain store while another isolate's `allocate` ran on it (KR-730).
