@@ -12506,39 +12506,30 @@ a one-nanosecond `sleep`, a trip through the timer heap where a `yield` would be
 a no-op. Go preempts; tokio budgets 128 operations per task inside its resources, so no loop has to think about it, and that
 is the larger question to rule: a `yield` alone, or a budget in std's socket calls as well.
 
-<a id="s6-tsan-ci"></a>
+<a id="s6-msan-ci"></a>
 
-### The ThreadSanitizer leg in a gate (KR-731)
+### The MemorySanitizer leg, unarmed and in no gate (KR-732)
 
-**Filed 2026-12-25, at the maintainer's ask.** `./dev test tsan` (`KAMA_TSAN=1`) builds every native positive fixture
-with ThreadSanitizer, every unit optimized (`--debug-optimize '*'`), proves itself armed on
-`tests/tsan/armed_race.kama`, and fails on any report. SPEC's concurrency paragraph names it as the check of the
-shared-nothing model. It runs in no gate: `./dev`'s help keeps `tsan`, `msan` and `linux` out of `all` and `matrix`,
-since each was a container round-trip on macOS, and says that is how the leg "came to be fully implemented in
-run_tests.sh and reachable from nothing for months". CI's jobs run neither. A race the leg would report is found only
-when someone thinks to run it.
+**Filed 2026-12-26**, as the rest of a row that put the ThreadSanitizer leg on every push (CI's `tsan` job; why is in
+the git log). `./dev test msan` (`KAMA_MSAN=1`) builds every native positive fixture with MemorySanitizer and origin
+tracking and fails on any report. Its header in run_tests.sh names it the floor for `slot`, the one construct whose
+purpose is memory the compiler has not initialized, which neither ASan nor the wasm leg can see. Two things keep it
+from being that floor:
 
-- **What others do:** Go runs its race-detector builder (`gotip-linux-amd64-race`) on a change before it lands, a
-  pre-submit job it holds to about 15 to 20 minutes (golang.org/issue/65828); Chromium runs TSan builders
-  continuously, built at its release level (`is_debug = false`). Neither leaves the detector to a hand run.
-- **Cost:** measured once, on the Windows box's WSL (4 processors, 4 GB, `KAMA_JOBS=4`, 2026-12-25, `0.9.1339`):
-  59 minutes, 44 of them the fixtures (4,563 passed) and 14 the guards. CI's longest job, the compiler under ASan, took
-  112 minutes on its first run (CI #635) and runs alone on its runner; how long a push waits is already its time.
-  That run's one failure was `fiber_sched`, on WSL's map limit alone (docs/platforms/windows.md), which a runner's
-  Ubuntu does not keep.
-- **Options:** (1) a job of its own on every push, beside `compiler-asan`; (2) a slice on every push (the fixtures
-  that `spawn`, open a `scope`, run `parallel_*` or use a channel) and the whole leg on a schedule; (3) a schedule only.
-- **Measured on a runner** by `.github/workflows/tsan.yml` (tsan #1, `f261c9d2`, 2026-12-26), which runs the leg on
-  `ubuntu-26.04` when started by hand, and once on the push that changes the file, since GitHub dispatches only a
-  workflow on the default branch. **58 minutes, all green:** 3 to build the compiler, 18 for the guards (135 passed),
-  23 for the single-file fixtures, 1 for the multi-file ones, 3 for the xfails and 5 for analysis agreement, with
-  4,565 passed and 0 failed, the arming probe reported. The runner already has `vm.max_map_count` at 1048576, so
-  `fiber_sched` passed with no change to the job. ci #688 ran at the same time on the same commit. Its ASan job took
-  109 minutes and its linux-x64 job 85, so the leg would finish about 50 minutes before the push's last job.
-- **Recommended: (1)**, since one run on a runner fits well inside the ASan job's time, and so costs a push no wait.
-  (2) would add a list of which fixtures race, one more thing to keep true. A scheduled run alone reports a race a
-  day late, to whoever reads it, which is the leg's failure today in another form.
-- MSan's leg (`./dev test msan`) is in the same place, and the same decision answers it.
+- **It is not armed.** The header says a clean corpus means something only after a probe that reads an uninitialized
+  `slot` is reported, and no such probe exists. The TSan leg's went unarmed the same way, and when one was written
+  (`tests/tsan/armed_race.kama`) it showed the leg blind to a race behind a debug loop's calls. A green MSan run is
+  evidence of nothing until its probe is reported on each run, as TSan's is.
+- **It runs in no gate.** `./dev`'s help keeps it out of `all` and `matrix`, and CI has no job for it, so it asserts
+  only when someone runs it. Go runs MSan on a builder of its own, beside its race builder
+  (`gotip-linux-amd64-msan-clang15`, golang.org/issue/70054), and Chromium runs MSan builders continuously beside
+  its TSan ones.
+- **Cost:** not measured. The TSan job's numbers are the guide: 58 minutes on a runner with the guards, about 40
+  without, against the ASan job's 109 (tsan #1 and CI #688, `f261c9d2`). MSan with origins is slower than TSan per
+  access, so it wants one run on a runner before a job is added.
+- **Recommended:** the probe first, a `slot` read before it is written, reported on every run before the suite counts.
+  Then one run of the leg on a runner, then a job beside `tsan` with the guards skipped, if it fits inside the ASan
+  job's time, as TSan's did.
 
 ## 7. 2.0 — dual-mode: compiled + scripting/REPL (flagship)
 

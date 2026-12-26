@@ -58,8 +58,10 @@ every experiment is where a session's wall-clock goes. Match the rung to the que
 `tsan`, `msan` and `linux` are opt-in and NOT in `all`/`matrix`, on purpose: each is a container
 round-trip over the whole corpus, and paying three more of them per commit is a tax nobody would keep
 paying. The cost of that choice is that they only assert when someone runs them — which is exactly how
-KAMA_TSAN came to be fully implemented in run_tests.sh and reachable from nothing for months. Run them
-when closing a campaign, and always when the change touched concurrency (`tsan`) or `slot` (`msan`).
+KAMA_TSAN came to be fully implemented in run_tests.sh and reachable from nothing for months, until CI's
+`tsan` job began running it on every push (2026-12-26). `msan` and `linux` still run nowhere else: run them
+when closing a campaign, and `msan` always when the change touched `slot`. Run `tsan` here before pushing a
+change to concurrency, rather than learning of a race from CI an hour later.
 `frames` is opt-in for the same reason, on the host: run it whenever a change touches what the emitter drops,
 moves or registers as an owner.
 

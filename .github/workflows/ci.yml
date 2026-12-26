@@ -134,6 +134,33 @@ jobs:
         if: failure()
         run: sh tools/ci-leftovers.sh
 
+  # The ThreadSanitizer leg (`./dev test tsan`): every native positive fixture built with TSan and every unit optimized,
+  # after a probe whose race it must report, and any report fails it. It is the check SPEC names for the shared-nothing
+  # model, and until 2026-12-26 it ran in no gate. Its one run on a runner (tsan #1, f261c9d2) took 58 minutes, 18 of
+  # them the guards, against 109 for the ASan job on the same commit, so beside that job a push waits no longer.
+  # KAMA_SKIP_CHECKS=1 leaves the guards to the linux-x64 leg, as `./dev matrix` leaves them to `./dev check`: no
+  # guard sees the sanitizer, so here they would repeat that leg's run on the same image. fiber_sched needs more than
+  # 62,000 mappings under TSan, which the 1048576 Ubuntu ships allows and the kernel's own 65530 does not.
+  tsan:
+    name: ThreadSanitizer fixture suite (linux-x64)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install flex + bison
+        run: |   # as the ASan job
+          for t in flex bison make clang clang++; do command -v "$t" >/dev/null || miss=1; done
+          [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y flex bison make clang; }
+      - name: The map limit Ubuntu ships
+        run: sudo sysctl -w vm.max_map_count=1048576
+      - name: Build
+        run: make -j4
+      - name: The ThreadSanitizer leg
+        run: KAMA_TSAN=1 KAMA_SKIP_CHECKS=1 ./run_tests.sh
+        timeout-minutes: 120
+      - name: What the job left running
+        if: failure()
+        run: sh tools/ci-leftovers.sh
+
   windows-test:
     name: build + test (windows-x64)
     runs-on: windows-2025
