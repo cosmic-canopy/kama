@@ -11,6 +11,7 @@
 #     watch <expression>                     an `int32` that changes when the object does
 #     unsafe                                 optional: the chain's functions are `unsafe fn` (`{UNSAFE}`)
 #   wrap <name> <type> <expression>         a carrier: `{E}` the value inside it, of type `{X}`; `<type>` uses `{X}`
+#     when  <type pattern>                   optional: the only values it takes, `{X}` then what the pattern matched
 #   bound <name>                           then indented:
 #     when  <type pattern>                   optional: the carriers it takes (default: all)
 #     as    <type>                           optional: the type the chain sees (default: the carrier's)
@@ -86,6 +87,18 @@ wrap src Shared<Src{N}<{X}>> Bs{N}::<{X}>::wrap(x: {E})
 # exemption keeps plain (`g1`). No carrier had one: the contract carrier above is reached through a handle.
 wrap vsrc Bv{N}<{X}> Bv{N}::<{X}>.make(item: {E})
   decl type contract VSrc{N}<T> for resource { const fn T get(); } type resource Bv{N}<T: Copyable<T>> implements VSrc{N}<T> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } }
+# A program's own container over an `UnsafePtr<T>`, and its own marked iterator, by value (KR-532 step 4, the typed route):
+# not marked, since it owns what it points at. Refused where its two `const fn`s are declared until the route is built.
+wrap own Bc{N}<{X}> Bc{N}::<{X}>.make(x: {E})
+  decl @handleFor(T) type value Im{N}<T: Copyable<T>> implements Iterator<T> { UnsafePtr<T> d; isize p; public unsafe ctor over(UnsafePtr<T> at) { this.d = at; this.p = 0; } public unsafe fn Optional<T> next() { if (this.p > 0) { return Optional::None; } this.p = 1; return Optional::Some(value: copy this.d[0]); } } type resource Bc{N}<T: Copyable<T>> implements Iterable<T> { DynamicArray<T> xs; UnsafePtr<T> d; public unsafe ctor make(T x) { DynamicArray<T> a = DynamicArray.empty(); a.add(item: give x); this.d = a.dataPtrMut(); this.xs = give a; } public unsafe {{const }}fn Im{N}<T> iterator() { return Im{N}::<T>.over(at: this.d); } public unsafe {{const }}fn UnsafePtr<T> raw() { return this.d; } }
+# The same container given the pointer itself, so its element is a plain value (`p[0].bump()` changes the target), and a
+# program's own marked handle over it, whose `const fn` hands the pointer to a writable caller
+wrap ownptr Bp{N}<{X}> Bp{N}::<{X}>.of(p: {E})
+  when UnsafePtr<{X}>
+  decl type resource Bp{N}<T> { UnsafePtr<T> d; public unsafe ctor of(UnsafePtr<T> p) { this.d = p; } public unsafe {{const }}fn UnsafePtr<T> raw() { return this.d; } }
+wrap mark Hp{N}<{X}> Hp{N}::<{X}>.over(at: {E})
+  when UnsafePtr<{X}>
+  decl @handleFor(T) type value Hp{N}<T> { UnsafePtr<T> d; public unsafe ctor over(UnsafePtr<T> at) { this.d = at; } public unsafe const fn UnsafePtr<T> raw() { return this.d; } public unsafe const fn Hp{N}<T> again() { return Hp{N}::<T>.over(at: this.d); } }
 # ---- where the one `const` is
 bound constref
   chain {UNSAFE}fn void chain{N}({{const ref|ref}} {C} lent) { {BODY} }
@@ -170,6 +183,13 @@ move rawfirst DynamicArray<{X}> {X} rawFirst{N}(xs: {E})
   decl unsafe fn T rawFirst{N}<T: Copyable<T>>(const ref DynamicArray<T> xs) { UnsafePtr<const T> p = xs.dataPtr(); return copy p[0]; }
 move bag DynamicArray<{X}> {X} Bag{N}<{X}> k{V} = Bag{N}::<{X}>.make(); {X} {V} = k{V}.firstOf(other: {E}); {REST}
   decl type resource Bag{N}<T: Copyable<T>> { DynamicArray<T> items; public ctor make() { this.items = DynamicArray.empty(); } public const fn T firstOf(const ref DynamicArray<T> other) { return copy other[0]; } }
+move ownloop Bc{N}<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
+move ownnext Bc{N}<{X}> Optional<{X}> Im{N}<{X}> it{V} = {E}.iterator(); Optional<{X}> {V} = it{V}.next(); {REST}
+move ownfirst Bc{N}<{X}> {X} ownFirst{N}(b: {{|ref }}{E})
+  decl unsafe fn T ownFirst{N}<T: Copyable<T>>({{const ref|ref}} Bc{N}<T> b) { return copy b.raw()[0]; }
+move ownraw Bp{N}<{X}> UnsafePtr<{X}> {E}.raw()
+move markraw Hp{N}<{X}> UnsafePtr<{X}> {E}.raw()
+move markagain Hp{N}<{X}> Hp{N}<{X}> {E}.again()
 # ---- the moves: kept as it is
 move local {X} {X} {T} {V} = {E}; {REST}
 move copy {X} {X} {T} {V} = copy {E}; {REST}
@@ -179,6 +199,9 @@ move pass {X} {X} passOn{N}(x: {E})
 move passval {X} {X} passVal{N}(x: copy {E})
   decl fn T passVal{N}<T: Copyable<T>>(T x) { return x; }
 move downgrade Shared<{X}> Weak<{X}> {E}.downgrade()
+# A shallow form built straight over a read-only place's address, and the handle read back out of it (`r11`)
+move reform Shared<{X}> Shared<{X}> reform{N}(x: {{|ref }}{E})
+  decl @handleFor(T) type value Mk{N}<T: Copyable<T>> { UnsafePtr<T> d; public unsafe ctor over(UnsafePtr<T> at) { this.d = at; } public unsafe const fn T first() { return copy this.d[0]; } } unsafe fn T reform{N}<T: Copyable<T>>({{const ref|ref}} T x) { Mk{N}<{{const }}T> m = Mk{N}::<{{const }}T>.over(at: addr(of: x)); return m.first(); }
 # ---- the moves: into a carrier again
 move relist {X} DynamicArray<{X}> {T} k{V} = copy {E}; DynamicArray<{T}> {V} = DynamicArray.empty(); {V}.add(item: give k{V}); {REST}
 move addall DynamicArray<{X}> DynamicArray<{X}> DynamicArray<{X}> {V} = DynamicArray.empty(); {V}.addAll(items: {E}.view()); {REST}

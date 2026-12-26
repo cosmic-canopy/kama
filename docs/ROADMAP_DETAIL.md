@@ -4929,6 +4929,19 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   `out T`, though the result would narrow. (One instance's adapter to a contract with a member that writes does not give
   the form the conformance, which refuses nothing origin runs: a list lent `const`, and an element of one, still meet the
   bound. Only a list declared over read-only handles does not, and the adapter does not name that type.)
+- **The typed route's instruments, the order's step 3, written before any of its code; its bite tests are owed.** The
+  matrix has a program's own marked by-value iterator as a type of value (`it`), a program's own container over an
+  `UnsafePtr<T>` as two positions (`own-loop`, looped by value; `own-raw`, its pointer indexed), and a group `route` of
+  66 cells: the raw pointer, a holder, a body that writes, a minted iterator, a form's constructor: 2,032 cells in all.
+  What the route will accept is listed as refused under KR-532, so building it empties 46 lines of `expected.txt`, and
+  the three `route.shallow.ctor.*` writes, accepted today, turn refused. The generator has the same container, the
+  pointer itself and a program's own marked handle as carriers, and seven moves (`ownloop`, `ownnext`, `ownfirst`,
+  `ownraw`, `markraw`, `markagain`, `reform`, the last a form built over a read-only place's address): 23,711 chains at
+  2 moves, the 4,636 new ones all refused, every step with a control that builds, 354 minimal as before.
+  - *Why the bite tests matter here more than usual:* every new chain is refused today because the route is not built,
+    so none has yet shown that it would catch it built wrong.
+  - *The generator is slower than when it was tuned:* about 50 ms of `kama check` a chain, 17 ms on 2026-12-17, the same
+    on `0.9.1451` and here. Not looked into; its last phase now stops at a step's first control that builds.
 - **Origin's two new `const` rows, run here:** of KR-733's four accepted writes one is refused (through a `Shared` of an
   immutable type) and three still build; KR-739 answers as filed. Neither is claimed.
 
@@ -5857,8 +5870,8 @@ waiting programs, its whole gate green.
    session*) and ruled the same day (*Step 4, ruled*, below): the typed route, E2 first, the casts deleted by typing
    and kept only as the fallback. Its step 1's probe found E2 unsound as prototyped (*Done in a twenty-fifth
    session*); *E2, corrected* was ruled the same day and is built (`0.9.1455`), and the order's step 2, the typed
-   route's argument, is written (*The typed route's argument*). **The next session opens on the order's step 3**, its
-   instruments, before any of its code.
+   route's argument, is written (*The typed route's argument*), and its step 3's instruments. **What comes next is their
+   bite tests**, before any of its code.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -5988,8 +6001,8 @@ rule is `romaybe` restricted to the types that have both sides.
 
 **The order, amended.** Step 1 became: S4-5 on the prototype; the path cells into the matrix; the bite test again;
 then E2 corrected on `dev` with the native suite and the sanitizers. **Done (`0.9.1455`):** the native suite on it,
-and both legs on `0.9.1456`, the head it sits under, in the gate started there. Steps 2 to 6 stand. Step 2, the argument, is written (*The typed route's argument*, below): **the next session opens
-on step 3**, its instruments, before any of its code.
+and both legs on `0.9.1456`, the head it sits under, in the gate started there. Steps 2 to 6 stand. Step 2, the argument, is written (*The typed route's argument*, below), and step 3's
+instruments (*Done in a twenty-sixth session*): **what comes next is their bite tests**, on the prototype, then steps 4 and 5.
 
 **The typed route's argument (2026-12-25), the order's step 2.** Written before any of its code. Each claim that names
 a probe was run on `0.9.1456` (`.scratch/kr532/probes/s25c/`, and step 4's 35 probes again, of which only `r02b` and

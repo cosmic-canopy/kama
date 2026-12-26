@@ -36,7 +36,7 @@
 # parallel. KAMA_CONST_CHAINS_SOLO=1 runs every chain alone and must give the same answers, the proof of the grouping
 # (as in the matrix): run it when steps.txt or the grouping changes.
 #
-#     KAMA_CONST_CHAINS_MOVES=3 sh tools/check-const-chains.sh   # deeper (default 2 moves after the bound: 9,236
+#     KAMA_CONST_CHAINS_MOVES=3 sh tools/check-const-chains.sh   # deeper (default 2 moves after the bound: 23,711
 #                                                                 # chains, which hold each of the matrix's three misses)
 #     KAMA_CONST_CHAINS_WRAPS=1 …                                 # shallower carriers (default 2)
 #     KAMA_CONST_CHAINS_SOLO=1 …                                  # every chain alone: the proof of the grouping
@@ -135,6 +135,7 @@ phase == "steps" {
     if (k == "unsafe") { if (cur != "t") die("`unsafe` outside a `target`"); tunsafe[tn] = 1; next }
     if (k == "wrap")   { cur = "w"; wn = ++nw; wname[wn] = $2; wtype[wn] = field(3); wexpr[wn] = words(3); next }
     if (k == "bound")  { cur = "b"; bn = ++nb; bname[bn] = $2; next }
+    if (k == "when" && cur == "w") { wwhen[wn] = words(1); next }
     if (k == "when" || k == "as" || k == "chain" || k == "call" || k == "entry") {
                          if (cur != "b") die("`" k "` outside a `bound`"); bpart[bn, k] = words(1); next }
     if (k == "move")   { cur = "m"; mn = ++nm; mname[mn] = $2; mfrom[mn] = field(3); mto[mn] = field(4); mtext[mn] = words(4); next }
@@ -191,9 +192,12 @@ function carry(t, ty, ex, path, cdecl, left,    w, b, c, as, x) {
         walk(bpart[b, "entry"], as, "{REST}", path "." bname[b], cdecl, 0, moves)
     }
     if (left == 0) return
-    for (w = 1; w <= nw; w++)
-        carry(t, rep(wtype[w], "{X}", ty), rep(rep(wexpr[w], "{X}", ty), "{E}", ex), path "." wname[w],
+    for (w = 1; w <= nw; w++) {
+        x = ty
+        if (w in wwhen) { if (!match_t(wwhen[w], ty)) continue; x = MX }
+        carry(t, rep(wtype[w], "{X}", x), rep(rep(wexpr[w], "{X}", x), "{E}", ex), path "." wname[w],
               (wdecl[w] != "" && !index(cdecl, wdecl[w])) ? cdecl wdecl[w] : cdecl, left - 1)
+    }
 }
 
 phase == "holes" {
@@ -428,7 +432,7 @@ if [ -s "$tmp/uncovered" ]; then
         sound=0
         for f in "$tmp"/ctl/*.kama; do
             [ -f "$f" ] || continue
-            if ( cd "$tmp/ctl" && "$KAMA" check "$(basename "$f")" ) >/dev/null 2>&1; then sound=1; fi
+            if ( cd "$tmp/ctl" && "$KAMA" check "$(basename "$f")" ) >/dev/null 2>&1; then sound=1; break; fi
         done
         rm -f "$tmp"/ctl/*.kama
         if [ "$sound" = 0 ]; then
