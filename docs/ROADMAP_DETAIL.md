@@ -12528,11 +12528,16 @@ when someone thinks to run it.
   Ubuntu does not keep.
 - **Options:** (1) a job of its own on every push, beside `compiler-asan`; (2) a slice on every push (the fixtures
   that `spawn`, open a `scope`, run `parallel_*` or use a channel) and the whole leg on a schedule; (3) a schedule only.
-- **The measurement is `.github/workflows/tsan.yml`** (2026-12-25): the leg on `ubuntu-26.04`, started by hand, and
-  once by the push that changes the file, since GitHub dispatches only a workflow on the default branch.
-- **Recommended: (1)**, if one run on a runner (a `workflow_dispatch` of the job) fits inside the ASan job's time,
-  since then it costs a push no wait; otherwise (2). A scheduled run alone reports a race a day late, to whoever
-  reads it, which is the leg's failure today in another form.
+- **Measured on a runner** by `.github/workflows/tsan.yml` (tsan #1, `f261c9d2`, 2026-12-26), which runs the leg on
+  `ubuntu-26.04` when started by hand, and once on the push that changes the file, since GitHub dispatches only a
+  workflow on the default branch. **58 minutes, all green:** 3 to build the compiler, 18 for the guards (135 passed),
+  23 for the single-file fixtures, 1 for the multi-file ones, 3 for the xfails and 5 for analysis agreement, with
+  4,565 passed and 0 failed, the arming probe reported. The runner already has `vm.max_map_count` at 1048576, so
+  `fiber_sched` passed with no change to the job. ci #688 ran at the same time on the same commit. Its ASan job took
+  109 minutes and its linux-x64 job 85, so the leg would finish about 50 minutes before the push's last job.
+- **Recommended: (1)**, since one run on a runner fits well inside the ASan job's time, and so costs a push no wait.
+  (2) would add a list of which fixtures race, one more thing to keep true. A scheduled run alone reports a race a
+  day late, to whoever reads it, which is the leg's failure today in another form.
 - MSan's leg (`./dev test msan`) is in the same place, and the same decision answers it.
 
 ## 7. 2.0 — dual-mode: compiled + scripting/REPL (flagship)
