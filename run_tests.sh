@@ -146,6 +146,11 @@ if [ "${KAMA_MSAN:-0}" != "0" ]; then
     fi
     SAN_FLAGS=(--cc "clang -fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer -g")
     export MSAN_OPTIONS="halt_on_error=1"
+    # A longer cap than the other legs' 120 s, unless the caller set one: MSan and its origins run the byte-at-a-time
+    # fixtures 3 times as long as ASan does, and CI's runner 2 to 4 times as long again as WSL. On the leg's first run
+    # there (CI #692) the cap killed archive_tar_flips and the three compress_*_write fixtures while they were still
+    # running; WSL's 84 s for the slowest makes about 300 s there. Without origins it would still pass 120.
+    : "${KAMA_FIXTURE_TIMEOUT:=600}"
     "$KAMA" build "$TESTS_DIR/msan/armed_slot.kama" "${SAN_FLAGS[@]}" -o "$TMP/msan_armed" > "$TMP/msan_armed.log" 2>&1 \
         || { echo "FAIL msan: the arming probe did not build"; sed 's/^/  /' "$TMP/msan_armed.log" | head -5; exit 1; }
     "$TMP/msan_armed" > /dev/null 2> "$TMP/msan_armed.err" || true

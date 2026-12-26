@@ -165,9 +165,9 @@ jobs:
   # a probe whose read of a `slot` nothing wrote it must report, and any report fails it. It is the floor for `slot`, the
   # one construct whose purpose is memory nothing has written yet, which neither the ASan job nor the wasm leg can see;
   # until 2026-12-26 it ran in no gate, and its first run over the whole corpus failed 101 fixtures (0.9.1345 fixed
-  # them). In WSL on the same Ubuntu, 4 jobs and no guards, the green leg took 32 minutes; WSL and a runner agreed on the
-  # TSan leg (59 and 58 minutes with guards), so beside the ASan job a push waits no longer. KAMA_SKIP_CHECKS=1 as
-  # `tsan`'s. fiber_sched passed at the kernel's own map limit here, so this job raises none.
+  # them). On a runner the leg takes about 50 minutes (CI #692; 27 to 32 in WSL), inside the ASan job's, so a push waits
+  # no longer; its slowest fixtures take minutes each, so the leg sets a longer fixture cap (run_tests.sh).
+  # KAMA_SKIP_CHECKS=1 as `tsan`'s. fiber_sched passes at the kernel's own map limit, so this job raises none.
   msan:
     name: MemorySanitizer fixture suite (linux-x64)
     runs-on: ubuntu-26.04
