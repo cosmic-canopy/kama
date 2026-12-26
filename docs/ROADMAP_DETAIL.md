@@ -5733,8 +5733,9 @@ waiting programs, its whole gate green.
    std's by-value iterators deleted. **Next.** Prototyped in a twenty-fourth session (*Done in a twenty-fourth
    session*) and ruled the same day (*Step 4, ruled*, below): the typed route, E2 first, the casts deleted by typing
    and kept only as the fallback. Its step 1's probe found E2 unsound as prototyped (*Done in a twenty-fifth
-   session*); *E2, corrected* was ruled the same day and is built (`0.9.1455`). **The next session opens on the
-   order's step 2**, the typed route's argument before its code.
+   session*); *E2, corrected* was ruled the same day and is built (`0.9.1455`), and the order's step 2, the typed
+   route's argument, is written (*The typed route's argument*). **The next session opens on the order's step 3**, its
+   instruments, before any of its code.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -5864,8 +5865,104 @@ rule is `romaybe` restricted to the types that have both sides.
 
 **The order, amended.** Step 1 became: S4-5 on the prototype; the path cells into the matrix; the bite test again;
 then E2 corrected on `dev` with the native suite and the sanitizers. **Done (`0.9.1455`),** but for the sanitizer leg,
-which the gate left running on `0.9.1456` carries. Steps 2 to 6 stand, and **the next session opens on step 2**, the
-typed route's argument before its code. Step 3 gains one cell: a container reached through a read-only `Deref` step.
+which the gate left running on `0.9.1456` carries. Steps 2 to 6 stand. Step 2, the argument, is written (*The typed route's argument*, below): **the next session opens
+on step 3**, its instruments, before any of its code.
+
+**The typed route's argument (2026-12-25), the order's step 2.** Written before any of its code. Each claim that names
+a probe was run on `0.9.1456` (`.scratch/kr532/probes/s25c/`, and step 4's 35 probes again, of which only `r02b` and
+`r02c` moved from their answers before E2). The references were read again, not recalled: D's specification, *Type
+Qualifiers*, section *Inout* (dlang.org/spec/const3.html), and Tschantz and Ernst, *Javari: Adding Reference
+Immutability to Java* (OOPSLA 2005), sections 3.4, 3.5 and 5. No D or Java compiler on this box: what a compiler
+should confirm is listed at the end.
+
+*The two forms, in Javari's terms.* Javari gives a type argument its own mutability, apart from the reference's:
+"the mutability of the parameterized type `List` does not affect the mutability of the type argument" (3.4), and its
+table reads `readonly List</*mutable*/ Date> ld3; // mutate` beside `readonly List<readonly Date> ld4; // (neither)`.
+Those are kama's two forms of a view of handles:
+
+    View<const T>, T bound to Shared<Pane>      read-only slots of writable handles    readonly List<mutable Date>
+    View<const Shared<Pane>>, spelled           read-only all through (decision 7)     readonly List<readonly Date>
+
+The first, the *shallow* form, exists only in a generic body, where `const` qualifies a type parameter. And a list
+that is a field, read through a read-only reference to its owner, is the second: "the reference through which `lst`
+is accessed determines the mutability of the elements … `d = roDateList.lst.get(0); // error: elems are readonly`".
+That is R3 with point b.
+
+*Invariant 1: a shallow form is made only by narrowing a writable one.* Its by-value reads hand out `T`, writable
+(decision 7's second part; Javari's "mutate"), so no read-only source may become one. Javari has the same refusal:
+`rld = roDateList.lst; // error: different type params`, with `rld` a `readonly List<mutable Date>`.
+- *std's `View`:* held at every sink tried, by S3's rule: a container's own window taken in the body, a `const` view
+  parameter, a `const` local, a deep view handed to a `View<const T>` parameter with `T` written or inferred, an
+  `Optional` payload, a `match` binding, a helper that hands its argument back, a `return`, an assignment, a `?:`, a
+  slice, the explicit iterator, a generic view's field in its `const fn`, a generic type's constructor. Each is
+  refused from a read-only source and builds from a writable one; a `cast` makes no view. Sixteen matrix cells
+  (`shallow.*`). `View`'s constructor is private, so narrowing is the only way in.
+- *A program's own marked type, its constructor public* (`s25c/w/l1` to `l7`). Closed by construction: a generic
+  function takes no `const` type argument (`mk::<const T>` is refused: it "binds no type parameter"), inference does not
+  bind one, and a `static fn` that returns its own type is refused as a constructor. **Open: the constructor written
+  at the shallow form,** `Mk::<const T>.over(at: addr(of: x))` with `x` a `const ref T` (`l3`; in an `Optional`
+  payload, `l5`; a marked `Wrap<const T>` built so and minting an `Mk<const T>` from it, `l6`; the matrix's
+  `ptrown.shallow.build`). It builds today and leaks nothing today, because a program's shallow instance has no
+  by-value read at all: `copy this.d[0]` there is a read-only handle (R3), which is `q02`'s refusal.
+- *Why the pointer cannot carry it.* Javari separates each level of an array (`readonly Date[] ad3; // mutate`
+  against `readonly (readonly Date)[]`, 3.5). kama's `UnsafePtr<const T>` has one reading, the deep one (an element
+  read through it is a read-only handle, R3), so a read-only pointer says nothing of where it came from, and a
+  shallow form's constructor, whose parameter is that pointer, cannot tell a writable caller's storage from a
+  `const ref`'s.
+- **The rule to build (S4-3's second half): a shallow form names no constructor.** `X::<const T>.ctor(…)` is refused
+  where `const` qualifies a type parameter bound to something with a read-only form; the value is made by narrowing an
+  `X<T>` (`Mk<const T> m = Mk::<T>.over(at: p)`), which needs the writable pointer. One way to make one.
+- *What must stay legal, and is the provenance argument made a rule:* a marked type's member minting another marked
+  type at its own parameter, `return Iter::<T>.over(at: this.data)`. In the shallow instance that is a shallow
+  iterator made from a read-only pointer, and it is sound because the pointer is `this`'s own and `this` was made by
+  narrowing (`l7` builds: a writable `Wrap<T>` narrowed, then minting). So the shallow instance's own `UnsafePtr<T>`
+  field reads as its slots read-only and its handles as `T` says, which is E2's reading one level down, and the
+  refusal above is what makes it sound. This is the launder std's eleven casts are, stated as a type rule.
+- *Where kama allows what Javari refuses:* the shallow form narrows to the deep one, and Javari has no conversion
+  between the two (`rlrd = mutDateList.lst; // error: different type params`; "Javari does not allow covariance
+  across the mutability of array element types"). Ruled with S3 on GUT's ground: nothing is stored through a
+  `const X`, so reading what it holds as `X`'s read-only form is covariance where the result is read-only. A
+  difference with its own argument, not a hole.
+
+*Invariant 2: a `const fn` that hands out its pointer is checked as each caller sees it, and each caller gets its own
+check's result* (romaybe at the pointer). A container is not marked (it owns its elements), so E2 does not reach it:
+`const fn UnsafePtr<T> raw()` in a generic resource is refused for every caller today (`r02`, `r02d`), and so is
+`const fn Iter<T> iterator()` minting from `this.data` (finding 5). The rule: point h's two walks for every instance
+that holds an `UnsafePtr<T>` over its own parameter, an `int32` instance too.
+- *The write walk* reads the pointer as `UnsafePtr<T>` and types the result `Iter<T>`. *The read walk* reads it
+  `UnsafePtr<const T>`, and a handle through it as its form, and types the result as `Iter`'s read-only form. Both must
+  pass. That is Javari's `romaybe` as written: "the type checker conceptually duplicates the method, creating two
+  versions of it … In the first version of the method, all instances of romaybe are replaced by readonly. In the
+  second version, all instances of romaybe are removed", and "the method must be valid for both readonly and mutable
+  types" (5).
+- *D's `inout` is the same result reached with one check.* "The inout state of the return type is changed to match
+  that of the argument type passed to the inout parameter", and in the body "Inout types can be implicitly converted
+  to const or inout const, but to nothing else. Other types cannot be implicitly converted to inout." So D's body
+  cannot write through the pointer or keep it writable, which is what "both walks pass" forbids here: a write in the
+  write walk is refused by the read walk (`ptrown.body.write` is this for a marked type).
+- *Each caller's result is its own walk's:* the path argument E2 needed, again. A receiver read through `const` gets
+  the read walk's type. The receiver an auto-deref makes is typed for a marked holder since `0.9.1455`; an unmarked
+  container reached through a read-only step has its class result typed read-only already
+  (`constFnTypeParamResult`), and **owes a cell with a pointer result and with a minted iterator**.
+- *Where the wildcard exists.* D and Javari have a read-only side for every type. kama's forms are partial, which is
+  where E2 as first ruled fell through. The same condition, by construction: the write walk reads the pointer writable
+  only where the member has a read walk; elsewhere the deep reading stays.
+- *One body's C for both.* A form and its plain type are one layout (R5), and the read walk's C is dropped today
+  (point h). What a read-only caller holds is then the plain struct named as the form. E2's fixture does this for a
+  receiver (a plain `Win<int32>` passed as the form's `this`, clean under the sanitizers); for a minted iterator
+  handed back it is the prototype's to show, not argued here.
+
+*Not confirmed by the pages read, so not relied on:* that D refuses an `inout` field, and how D types an `inout`
+member function's result, or an `inout` constructor (the specification's *Inout* section states neither; an earlier
+note here recalled the first). *For the Mac, with a D compiler:* an `inout` method returning a pointer field, called on
+a mutable, a `const` and an `immutable` object; a write through the `inout` pointer in its body; a struct with an
+`inout` field.
+
+*What it asks of step 3's instruments:* the constructor at a shallow form, as a cell that must flip from built to
+refused (`ptrown.shallow.build` holds today for another reason); the mint at the type's own parameter, which must
+stay built (`l7`); an unmarked container's `const fn` handing out its pointer and minting, for a writable caller, a
+`const ref` one, and one through a read-only `Deref` step, at `int32` and at a handle; an instance with no read walk.
+The sixteen `shallow.*` cells are not yet bite-tested against a compiler without S3's rule.
 
 **The order, soundness first.** A green corpus is not evidence here; each step names its instrument.
 1. *E2 to production.* Probe that a read-only caller never holds a marked type's plain instance, path by path: a
