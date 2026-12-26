@@ -45,7 +45,8 @@ fail=0
 say() { echo "check-onpanic-disarm: $1" >&2; fail=1; }
 
 HANDLER=$(printf '%s\n' "$C" | awk '/SysTick_Handler\(void\)$/,/^}/')
-printf '%s\n' "$HANDLER" | grep -q 'if (kama__dg_SysTick_Handler) { kama__held = kama_recover_top; kama_recover_top = 0; }' \
+# A body C entered marks the slot disarmed (KR-734), where a destructor empties it: both are off, for a panic.
+printf '%s\n' "$HANDLER" | grep -q 'if (kama__dg_SysTick_Handler) { kama__held = kama_recover_top; kama_recover_top = KAMA_RECOVER_DISARMED; }' \
     || say "the interrupt handler does not turn recovery off on entry"
 printf '%s\n' "$HANDLER" | grep -q 'if (kama__dg_SysTick_Handler) kama_recover_top = kama__held;' \
     || say "the interrupt handler does not turn recovery back on at its exit"

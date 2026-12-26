@@ -1,0 +1,17 @@
+// KR-734: a constructor named `into` is one of its type's own bodies, as any constructor is. Its in-place body's C name
+// ends in `__into` twice, and in 0.9.1343's first build the step count read the constructor's own name as the in-place
+// suffix, so `into` was no type's body and recovered. It stores `other.a`, faults, and would store `other.b`: recovery
+// is off, and the process ends at the fault, as for trap/onpanic_cell_ctor's `mirror`.
+import { std::concurrent::Atomic };
+type resource Pair {
+    Atomic<int32> a; Atomic<int32> b;
+    public ctor make() { this.a = Atomic.make(value: 0); this.b = Atomic.make(value: 0); }
+    public ctor into(const ref Pair other, int32 d) {
+        other.a.store(value: 1); int32 x = 10 / d; other.b.store(value: 1);
+        this.a = Atomic.make(value: x); this.b = Atomic.make(value: 0);
+    }
+    public const fn int32 torn() { return this.a.load() - this.b.load(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { Pair q = Pair.into(other: ref p, d: d); return q.torn(); }
+fn uint8 main() { Pair p = Pair.make(); int32 r = region(p: ref p, d: 0); return cast<uint8>(40 + r + p.torn()); }

@@ -7623,6 +7623,14 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         if (rejectThisHandleWrite(v->unaryExpression, v->line)) return "0";   // a `shared fn`'s handle (KR-395)
         if (refuseValueTarget(v->unaryExpression, v->line)) return "0";
         checkConstWrite(v->unaryExpression, v->line);   // no write to/through const
+        if (_usesOnPanic && v->token == EQ)   // KR-734: a pointer local given a pointer read out of a read-only place
+            if (auto* pid = dynamic_cast<IdentifierNode*>(v->unaryExpression.get())) {
+                auto lc = pid->value ? _localCTypes.find(*pid->value) : _localCTypes.end();
+                if (lc != _localCTypes.end() && cellWritablePtr(lc->second)) {
+                    if (cellReadOnlyPlace(v->expression.get(), 0, false)) _cellPtrLocals.emplace(factOwner(), *pid->value);
+                    else { const std::string q = cellPtrParamOf(v->expression.get()); if (!q.empty()) _cellPtrLocalParam[{ factOwner(), *pid->value }] = q; }
+                }
+            }
         if (v->token != EQ && refuseCompoundRhsWrite(v)) return "0";
         // In a body entered clean, a compound whose place is held over its right side (placeBeforeValue) emits that side
         // as inside a window, so a write through `this` there is checked against the hold (insideOwnWindow). So does a
@@ -8203,6 +8211,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // one of the two production sites (the other is `addr(of:)`). It stays possible, which is what
         // keeps MMIO writable; it just cannot happen in a function carrying no marker.
         if (namesUnsafePtr(v->type)) rejectRawOutsideUnsafe("`cast<UnsafePtr<…>>(…)`", v->line);
+        if (v->type && v->type->value && *v->type->value == "UnsafePtr") noteCellLaunder(v->unaryExpression);   // KR-734
         // A cast lowers to a C cast, and C casts only between SCALARS and POINTERS. Anything that lowers to
         // an aggregate produces `((Pair)(x))`, which the C compiler rejects — and used to reject with no
         // kama diagnostic at all, naming a mangled type the user never wrote.
@@ -8859,8 +8868,12 @@ bool CEmitter::openDisarm(const std::string& bodyC, bool isDtor)
 
 void CEmitter::emitDisarmPrologue(const std::string& bodyC, int depth)
 {
+    if (!_probingTemplate) _guardReaders[bodyC].insert(_fastBody ? _currentFunc + "__kama_local" : _currentFunc);   // its twins read one guard
     indent(depth);
-    *_out << "kama_recover_t* kama__held = 0; if (kama__dg_" << bodyC << ") { kama__held = kama_recover_top; kama_recover_top = 0; }\n";
+    // A destructor empties the slot, and a body that writes through cells in two steps (KR-734) marks it, since a waiting
+    // fiber of a landing isolate is told apart by it (kama__park_ending).
+    *_out << "kama_recover_t* kama__held = 0; if (kama__dg_" << bodyC << ") { kama__held = kama_recover_top; kama_recover_top = "
+          << (_disarmDtors.count(bodyC) ? "0" : "KAMA_RECOVER_DISARMED") << "; }\n";
 }
 
 void CEmitter::emitDisarmEpilogue(const std::string& bodyC, int depth)
@@ -9458,25 +9471,331 @@ void CEmitter::emitFrameClear(int ix, int depth, const char* what, const std::st
 // can enter — an `expose fn` (an `@interrupt` handler is one), a `@foreignEntry` body, a function bound to a
 // `@foreignEntry` or `@callerThread` signature. A body C can call disarms however it is reached: C's own frames are not
 // the only reason, since an interrupt is entered from no kama frame at all.
+// ...and, of the bodies a region reaches, each of a type's own that writes its value through a cell (KR-734).
 std::set<std::string> CEmitter::disarmedBodies()
 {
     std::set<std::string> on;
     if (_disarmGuards.empty()) return on;
     const std::set<std::string> reach = regionReach();
+    const std::map<std::string, CellWrite> cells = cellWriteBodies();
+    std::set<std::string> reachKeys;   // a body's guard is its key's, whichever twin a caller reaches (`m__kama_local`)
+    for (const std::string& r : reach) reachKeys.insert(cellBodyKey(r));
     for (const std::string& b : _disarmGuards) {
         if (_onPanicFns.count(b)) continue;
         if (_disarmDtors.count(b) ? reach.count(b) > 0 : (_cCallableFns.count(b) || _foreignEntryFns.count(b))) on.insert(b);
+        else if (reachKeys.count(cellBodyKey(b)) && cells.count(cellBodyKey(b))) on.insert(b);
     }
     return on;
+}
+
+// KR-734: one name for a body and its twins. A checked twin and a frame-local fast body are the method itself, a
+// constructor's in-place body is the constructor, and a call names whichever it takes.
+std::string CEmitter::cellBodyKey(std::string n) const
+{
+    for (const std::string t : { "__kama_checked", "__kama_local" })   // reserved, so no name a program gives ends so
+        if (n.size() > t.size() && n.compare(n.size() - t.size(), t.size(), t) == 0) n.resize(n.size() - t.size());
+    if (_cellIntoBodies.count(n)) n.resize(n.size() - 6);   // the `__into` the emitter added, never a constructor's `into`
+    return n;
+}
+
+// Is `n` a place of a read-only input: `this` in a `const fn`, a `const ref` parameter, or a value no body owns
+// (`global::<T>()`, a module `static`)? Followed along any path: a field, an element, a payload or an element a binding
+// names, what a method hands out of its receiver or a free function out of an argument, either arm of a `?:`. A local the
+// body owns, a temporary or a writable input is none: the region rule judges those already. Nor is what an exclusive
+// lock's guard hands out: that is the window's place, written under the lock, and the window is the step (a fault in it is never
+// recovered), so `v.hits = v.hits + 1` in `borrow this.l.lock().value() as v` is no second one. Past the depth that stops
+// an alias cycle, the answer is yes, so a launder is never missed.
+bool CEmitter::cellReadOnlyPlace(ASTNode* n, int depth, bool statics)
+{
+    if (!n) return false;
+    if (depth > 8) return true;
+    IdentifierNode* id = nullptr;
+    for (;;) {
+        if (auto* t = dynamic_cast<TernaryExpressionNode*>(n))
+            return cellReadOnlyPlace(t->LHS.get(), depth + 1, statics) || cellReadOnlyPlace(t->RHS.get(), depth + 1, statics);
+        if (auto* c = dynamic_cast<CastNode*>(n)) {   // `cast<UnsafePtr<T>>(this.handle)` is the same pointer
+            if (!c->unaryExpression) return false;
+            n = c->unaryExpression.get(); continue;
+        }
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+            if (!ma->expression) return false;
+            n = ma->expression.get(); continue;
+        }
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+            if (ea->expression) { n = ea->expression.get(); continue; }
+            id = ea->identifier.get();
+            break;
+        }
+        if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+            if (isGlobalCall(inv)) return true;
+            {   // an exclusive window's mint: its place is the window's (a shared window's does not stop a recovery)
+                auto g = _genericTypeInstOf.find(callReturnTypeRaw(inv));
+                if (g != _genericTypeInstOf.end() && g->second == "std__concurrent__LockGuard") return false;
+            }
+            if (auto* cm = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {   // what a method hands out of its receiver
+                if (!cm->expression) return false;
+                n = cm->expression.get(); continue;
+            }
+            if (inv->args && invocationReturnsPlace(inv))   // a free function's place is one of its arguments'
+                for (auto& a : *inv->args)
+                    if (a && a->expression && cellReadOnlyPlace(a->expression.get(), depth + 1, statics)) return true;
+            return false;
+        }
+        break;
+    }
+    if (!id && dynamic_cast<ThisAccessNode*>(n)) return rootIsConst("this");   // `base` too
+    if (!id) id = dynamic_cast<IdentifierNode*>(n);
+    if (!id || !id->value) return false;
+    if (isImplicitField(id)) return rootIsConst("this");
+    const std::string& name = *id->value;
+    if (!id->qualifier || id->qualifier->empty()) {
+        if (_cellPtrLocals.count({ factOwner(), name })) return true;   // a pointer copied out of a read-only place
+        // A name a `borrow`, a `ref` binding, a `foreach` element or a `case` payload gave a place: that place, or a part.
+        auto ro = _refBindingOperand.find(name);
+        if (ro != _refBindingOperand.end() && ro->second && ro->second.get() != n) return cellReadOnlyPlace(ro->second.get(), depth + 1, statics);
+        auto va = _viewAliasRecv.find(name);   // a window's alias views what its mint was called on
+        if (va != _viewAliasRecv.end() && va->second && va->second.get() != n) return cellReadOnlyPlace(va->second.get(), depth + 1, statics);
+        if (_refParams.count(name) && !_outParams.count(name) && rootIsConst(name)) return true;
+        if (_localTypes.count(name)) return false;
+    }
+    return statics && _moduleStatics.count(resolveModuleVarImpl(name, id->qualifier)) > 0;
+}
+
+// `cast<UnsafePtr…>(addr(of: p))` over a read-only place: the body writes it, through the pointer. It is how a cell's
+// own operation writes its value (`Atomic.store`), and how a pool's bookkeeping does.
+void CEmitter::noteCellLaunder(const SharedExpression& operand)
+{
+    if (_probingTemplate || factOwner().empty() || !_usesOnPanic) return;
+    auto* inv = dynamic_cast<InvocationNode*>(operand.get());
+    if (!inv || inv->expression || !inv->identifier || !inv->identifier->value || *inv->identifier->value != "addr"
+        || !isFloorBuiltinCall(inv->identifier.get()) || !inv->args || inv->args->size() != 1)
+        return;
+    ASTNode* place = (*inv->args)[0]->expression.get();
+    if (cellReadOnlyPlace(place, 0)) { noteCellBase(inv, inv->line); return; }
+    const std::string q = cellPtrParamOf(place);
+    if (!q.empty() && dynamic_cast<IdentifierNode*>(place) == nullptr) noteCellParamWrite(q, inv);   // `addr(of: p[0])`
+}
+
+// A base step of the body being written: one per source site, however often the emitter writes it.
+void CEmitter::noteCellBase(const void* node, int line)
+{
+    if (_probingTemplate || factOwner().empty() || !_usesOnPanic || cellGivenBack()) return;
+    if (!_cellBaseSeen.emplace(factOwner(), node).second) return;
+    CellSite site; site.line = line; site.loop = cellInLoop(); site.base = true;
+    _cellSites[factOwner()].push_back(site);
+}
+
+// A pointer handed to `callee`'s writable pointer parameter `param`. Read out of a read-only place (`this.handle` in a
+// `const fn`), it is a step as often as the callee writes through it, once for C: an `extern fn`'s `UnsafePtr` is how a
+// channel's operation writes the channel, and `LockGuard.over`, which only keeps it, writes nothing. A copy of this
+// body's own pointer parameter hands that on. A module `static` is the isolate's own, which KR-502 judges, so it is none
+// here; a parameter that only reads takes an `UnsafeConstPtr`.
+void CEmitter::noteCellPtrArg(const SharedExpression& e, const std::string& callee, const std::string& param, int line)
+{
+    if (!_usesOnPanic || _probingTemplate || factOwner().empty() || !e) return;
+    if (cellReadOnlyPlace(e.get(), 0, false)) {
+        if (cellGivenBack() || !_cellBaseSeen.emplace(factOwner(), e.get()).second) return;
+        CellSite site; site.line = line; site.loop = cellInLoop(); site.ptrCallee = callee; site.ptrParam = param;
+        _cellSites[factOwner()].push_back(site);
+        return;
+    }
+    const std::string q = cellPtrParamOf(e.get());
+    if (!q.empty() && _cellBaseSeen.emplace(factOwner(), e.get()).second)
+        _cellParamEdges[{ factOwner(), q }].push_back(CellPtrEdge{ callee, param, cellInLoop() });
+}
+
+// The writable pointer parameter of the body being written that `n` is a place through or a copy of; "" for none.
+std::string CEmitter::cellPtrParamOf(ASTNode* n) const
+{
+    for (int depth = 0; n && depth < 16; ++depth) {
+        if (auto* c = dynamic_cast<CastNode*>(n)) { n = c->unaryExpression.get(); continue; }
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) { n = ma->expression.get(); continue; }
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+            n = ea->expression ? static_cast<ASTNode*>(ea->expression.get()) : static_cast<ASTNode*>(ea->identifier.get());
+            continue;
+        }
+        auto* id = dynamic_cast<IdentifierNode*>(n);
+        if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return "";
+        const std::pair<std::string, std::string> k{ factOwner(), *id->value };
+        if (_cellPtrParams.count(k)) return *id->value;
+        auto l = _cellPtrLocalParam.find(k);
+        return l != _cellPtrLocalParam.end() ? l->second : "";
+    }
+    return "";
+}
+
+// A write through this body's pointer parameter `param`: counted for the callers that hand it a read-only place's.
+void CEmitter::noteCellParamWrite(const std::string& param, const void* node)
+{
+    if (_probingTemplate || factOwner().empty() || !_cellBaseSeen.emplace(factOwner(), node).second) return;
+    int& n = _cellParamWrites[{ factOwner(), param }];
+    n = std::min(2, n + (cellInLoop() ? 2 : 1));
+}
+
+// Is the body being written in a loop, a loop's condition or a `for`'s update here?
+bool CEmitter::cellInLoop() const
+{
+    for (size_t i = _scopes.size(); i-- > 0; ) {
+        if (_scopes[i].isLoopBoundary || _scopes[i].loopHead) return true;
+        if (_scopes[i].isFunctionRoot) return false;
+    }
+    return false;
+}
+
+// The type's own bodies that write through cells in two steps or more, each with its first two. A body WRITES when it
+// launders, is an exclusive lock's mint, or calls a body that writes, to a fixpoint. A step is a launder, a window (the
+// call of a mint), or a call of a writer: of a type's own body, one step (whole, or with recovery off), and of any other
+// as many as it takes (`both(a: ref this.a, b: ref this.b)` is two); a step in a loop, or in a body that calls itself,
+// is many. A call through a slot or a `fnptr` is one step of any body it may run. One step leaves a value whole at every
+// instant, so `hit()`'s one `fetchAdd`, or `ConcurrentMap.get`'s one window, recovers from a fault before or after it.
+// Every step counts, whatever it reaches, so a body that writes its own cells and a cell it was handed runs with recovery off too. A function no
+// type owns and no `friend` grant names writes only through the types' own bodies, so it never runs with recovery off:
+// `both`, and a region that stores two `Atomic` inputs, recover as before.
+std::map<std::string, CEmitter::CellWrite> CEmitter::cellWriteBodies()
+{
+    auto own = [&](const std::string& n) { return _bodyClass.count(n) || _cellFriends.count(n); };
+    // Each step's bodies, by the name a body goes by: a `fnptr` signature is each function bound to it.
+    // A body's wrapper choosing between its twins (`m` calling `m__kama_checked` or `m__kama_local`, a factory calling
+    // its `__into`) is no step: the twin's own steps are the body's.
+    std::map<const CellSite*, std::vector<std::string>> targets;
+    for (auto& kv : _cellSites)
+        for (const CellSite& c : kv.second) {
+            std::vector<std::string>& v = targets[&c];
+            const bool wrapper = cellBodyKey(kv.first) == kv.first;
+            for (const std::string& t : c.callees) {
+                if (wrapper && t != kv.first && cellBodyKey(t) == kv.first) continue;
+                if (t.compare(0, kCellSig.size(), kCellSig) != 0) { v.push_back(cellBodyKey(t)); continue; }
+                auto tg = _sigTargets.find(t.substr(kCellSig.size()));
+                if (tg != _sigTargets.end()) for (const std::string& f : tg->second) v.push_back(cellBodyKey(f));
+            }
+        }
+    // How often each body writes through each of its pointer parameters, counting what it hands the pointer to (C, or a
+    // call no body names, once), to a fixpoint; and so how many steps a handed pointer of a read-only place is.
+    std::set<std::string> ptrBodies;
+    for (auto& k : _cellPtrParams) ptrBodies.insert(cellBodyKey(k.first));
+    std::map<std::pair<std::string, std::string>, int> pw;
+    auto through = [&](const std::string& callee, const std::string& param) {
+        const std::string k = cellBodyKey(callee);
+        if (!ptrBodies.count(k)) return 1;
+        auto it = pw.find({ k, param });
+        return it == pw.end() ? 0 : it->second;
+    };
+    std::set<std::pair<std::string, std::string>> raw;
+    for (auto& w : _cellParamWrites) raw.insert(w.first);
+    for (auto& e : _cellParamEdges) raw.insert(e.first);
+    for (bool grew = true; grew; ) {
+        grew = false;
+        for (auto& r : raw) {
+            auto d = _cellParamWrites.find(r);
+            int n = d != _cellParamWrites.end() ? d->second : 0;
+            auto es = _cellParamEdges.find(r);
+            if (es != _cellParamEdges.end())
+                for (auto& e : es->second) { const int t = through(e.callee, e.param); n += e.loop && t ? 2 : t; }
+            int& cur = pw[{ cellBodyKey(r.first), r.second }];
+            if (std::min(n, 2) > cur) { cur = std::min(n, 2); grew = true; }
+        }
+    }
+    auto siteBase = [&](const CellSite& c) {   // a launder or a store, or a handed pointer, before any call's steps
+        const int n = c.base ? 1 : c.ptrCallee.empty() ? 0 : through(c.ptrCallee, c.ptrParam);
+        return n && c.loop ? 2 : n;
+    };
+    std::map<std::string, std::vector<const std::vector<CellSite>*>> bodies;   // a body -> its C bodies' steps (twins)
+    std::map<const std::vector<CellSite>*, const std::vector<CellExit>*> exitsOf;
+    for (auto& kv : _cellSites) {
+        bodies[cellBodyKey(kv.first)].push_back(&kv.second);
+        auto ex = _cellExits.find(kv.first);
+        exitsOf[&kv.second] = ex == _cellExits.end() ? nullptr : &ex->second;
+    }
+    std::set<std::string> writes(_cellMints.begin(), _cellMints.end());
+    auto writer = [&](const CellSite& c) {
+        if (siteBase(c)) return true;
+        for (const std::string& k : targets[&c]) if (writes.count(k)) return true;
+        return false;
+    };
+    for (bool grew = true; grew; ) {
+        grew = false;
+        for (auto& kv : bodies) {
+            if (writes.count(kv.first)) continue;
+            for (auto* v : kv.second)
+                for (const CellSite& c : *v)
+                    if (writer(c)) { writes.insert(kv.first); grew = true; break; }
+        }
+    }
+    std::map<std::string, int> steps;   // capped at 2, "many"; each only grows
+    auto stepsOf = [&](const std::string& b) { auto it = steps.find(b); return it == steps.end() ? 0 : it->second; };
+    auto siteSteps = [&](const CellSite& c) {
+        int n = 0;
+        for (const std::string& k : targets[&c]) if (writes.count(k)) n = std::max(n, own(k) ? 1 : std::max(1, stepsOf(k)));
+        return std::max(siteBase(c), n && c.loop ? 2 : n);   // a write in a loop is many; a loop that only reads is none
+    };
+    // A C body's heaviest path, and its steps: its own path (every step on no early exit), or an exit's (the steps before
+    // the exit's end that are on no exit, or on it or an exit it lies inside).
+    auto heaviest = [&](const std::vector<CellSite>* v) {
+        std::pair<int, std::vector<const CellSite*>> best{ 0, {} };
+        auto take = [&](std::vector<const CellSite*> path) {
+            int n = 0;
+            for (const CellSite* c : path) n = std::min(2, n + siteSteps(*c));
+            if (n > best.first || best.second.empty()) best = { n, std::move(path) };
+        };
+        std::vector<const CellSite*> own;
+        for (const CellSite& c : *v) if (!c.exit) own.push_back(&c);
+        take(own);
+        const std::vector<CellExit>* ex = exitsOf[v];
+        if (ex) for (const CellExit& g : *ex) {
+            std::set<int> chain;
+            for (int at = g.id; at; ) {
+                chain.insert(at);
+                int up = 0;
+                for (const CellExit& e : *ex) if (e.id == at) up = e.parent;
+                at = up;
+            }
+            std::vector<const CellSite*> path;
+            for (size_t k = 0; k < g.end && k < v->size(); ++k)
+                if (!(*v)[k].exit || chain.count((*v)[k].exit)) path.push_back(&(*v)[k]);
+            take(path);
+        }
+        return best;
+    };
+    for (bool grew = true; grew; ) {
+        grew = false;
+        for (auto& kv : bodies) {
+            if (!writes.count(kv.first)) continue;
+            int most = 0;
+            for (auto* v : kv.second) most = std::max(most, heaviest(v).first);
+            if (most > stepsOf(kv.first)) { steps[kv.first] = most; grew = true; }
+        }
+    }
+    std::map<std::string, CellWrite> out;
+    for (auto& kv : bodies) {
+        if (!own(kv.first) || stepsOf(kv.first) < 2) continue;
+        for (auto* v : kv.second) {   // the C body that takes two, and the first two steps of its heaviest path
+            CellWrite w;
+            int sum = 0;
+            for (const CellSite* c : heaviest(v).second) {
+                const int n = siteSteps(*c);
+                if (!n) continue;
+                if (!w.first) w.first = c; else if (!w.second) w.second = c;
+                sum += n;
+                if (sum >= 2) break;
+            }
+            if (sum >= 2) { out.emplace(kv.first, w); break; }
+        }
+    }
+    return out;
 }
 
 // Written at the end of every unit, every guard the graph sets: a unit that holds the body reads it, and in any other one
 // it is an unused `static` (KAMA_UNUSED). So no guard depends on knowing which unit a generic or homed body landed in.
 void CEmitter::emitDisarmGuards(const std::set<std::string>& on)
 {
-    for (const std::string& g : on)
-        if (!_unreached.count(g))   // a pruned body takes its tentative guard with it
-            *_out << "static KAMA_UNUSED unsigned char kama__dg_" << g << " = 1;\n";
+    for (const std::string& g : on) {
+        // A pruned body takes its tentative guard with it, unless a twin that reads the same guard was kept: a region's
+        // own local calls `m__kama_local` straight, and `m` itself may be reached by nothing.
+        bool kept = !_unreached.count(g);
+        auto rd = _guardReaders.find(g);
+        if (rd != _guardReaders.end()) for (const std::string& r : rd->second) kept = kept || !_unreached.count(r);
+        if (kept) *_out << "static KAMA_UNUSED unsigned char kama__dg_" << g << " = 1;\n";
+    }
 }
 
 // A destructible local (or owning by-value parameter) the body being emitted OWNS, recorded where the local is registered
@@ -9924,6 +10243,11 @@ void CEmitter::noteSigCall(const std::string& sigC, int line)
     if (_probingTemplate || sigC.empty()) return;
     const std::string& owner = factOwner();
     if (!owner.empty()) _sigCalls[owner].insert(sigC);
+    if (!owner.empty() && _usesOnPanic) {   // KR-734: a step of each function bound to the signature
+        CellSite site; site.line = line; site.loop = cellInLoop();
+        site.callees.push_back(kCellSig + sigC);   // the signature's targets are known once every body is
+        _cellSites[owner].push_back(site);
+    }
     for (int s : _landOpen) _landSigs[s].insert(sigC);
     for (int w : _lendOpen) _lendSigs[w].emplace(sigC, line);   // KR-564: first call through it, for the sentence
     if (!owner.empty()) for (int k : _fiberSpanOpen) _spanSigs[owner][sigC].insert(k);
@@ -12786,6 +13110,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (isViewCType(ty)) _moveState[nm] = MoveState::NotMoved;
                 _localTypes[nm] = (cls || iface) ? ty : "";   // record all names (shadow fields)
                 _localCTypes[nm] = ty;                        // full C type (incl. primitives) for assignment-RHS lowering
+                if (_usesOnPanic && d->initializer && cellWritablePtr(ty)) {   // KR-734: what it writes through, its source does
+                    if (cellReadOnlyPlace(d->initializer.get(), 0, false)) _cellPtrLocals.emplace(factOwner(), nm);
+                    else { const std::string q = cellPtrParamOf(d->initializer.get()); if (!q.empty()) _cellPtrLocalParam[{ factOwner(), nm }] = q; }
+                }
                 _localTypeNodes[nm] = declType;               // kama type node (keeps char vs uint32 for interpolation)
                 // Every `slot` is a hole, whatever its type: it is what an `out` argument may fill (KR-495), so a
                 // primitive one is tracked as a class one is. The class and `fnptr` paths below seed it again after
@@ -37865,6 +38193,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         const std::string meant = (unknownLabels.size() == 1 && unfilled.size() == 1) ? unfilled[0] : std::string();
         for (auto& u : unknownLabels) unsupported(argNoParam(shown, u, meant).c_str(), srcLine);
     }
+    for (auto& p : params) {   // KR-734: a pointer handed to a parameter that may write through it
+        auto a = p.byRef || !cellWritablePtr(p.className) ? byName.end() : byName.find(p.name);
+        if (a != byName.end()) noteCellPtrArg(a->second->expression, cName, p.name, srcLine);
+    }
 
     // The store rule through a helper. A non-`const` `ref` to a composite view that closes its window (the one way such a
     // view reaches a helper, KR-124) lets the callee store a view it is handed into it, as the view's own non-`const fn`
@@ -39199,7 +39531,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     if (!trailingArg.empty()) { if (!first) callArgs += ", "; callArgs += trailingArg; }
     // Two direct calls, one taken: the C compiler can inline either (a select of function pointers it could not).
     std::string call = localAlt.empty() ? sharedMark + cName + "(" + callArgs + ")"
-                                        : "(__builtin_expect(kama_tclean, 1) ? " + localAlt + "(" + callArgs + ") : " + cName
+                                        : "(__builtin_expect(kama_tclean, 1) ? " + localAlt + "(" + callArgs + ") : /*kama:alt*/" + cName
                                           + "(" + callArgs + "))";
     // A bindable's call: the object leads the bound function's arguments, and a free function takes none. The same
     // arguments serve both, so each is evaluated once, in the branch taken.
@@ -43505,6 +43837,12 @@ bool CEmitter::rejectCaptureWrite(SharedExpression place, int line)
 void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
 {
     if (!target) return;
+    // KR-734: a store the const rules let through a read-only place goes through a pointer read out of it, a write; one
+    // through a pointer parameter is counted for the callers that hand it one. A local's own new value is neither.
+    if (_usesOnPanic && !dynamic_cast<IdentifierNode*>(target.get())) {
+        if (cellReadOnlyPlace(target.get(), 0, false)) noteCellBase(target.get(), srcLine);
+        else { const std::string q = cellPtrParamOf(target.get()); if (!q.empty()) noteCellParamWrite(q, target.get()); }
+    }
     if (refuseTernaryWrite(target, srcLine)) return;   // a `?:` is read and never written (KR-585)
     // The window's freeze rides this helper for the same reason the const rules do: it is on every write
     // path there is. Independent of the const arms below, so a write that is both gets both sentences.
@@ -45795,8 +46133,8 @@ bool CEmitter::accessAllowed(ClassInfo* owner, Visibility vis, const std::string
                 if (!g.accessorMethod.empty()) acc += "__" + g.accessorMethod;   // `Type::method` form
             }
             if (g.accessorIsClass)          { if (cur && cur->name == acc) return true; }
-            else if (g.accessorIsFnTemplate) { if (fnTemplateCorresponds(g.accessor, ownerArgs)) return true; }
-            else                            { if (!_currentFunc.empty() && _currentFunc == acc) return true; }
+            else if (g.accessorIsFnTemplate) { if (fnTemplateCorresponds(g.accessor, ownerArgs)) return noteCellFriend(); }
+            else                            { if (!_currentFunc.empty() && _currentFunc == acc) return noteCellFriend(); }
         }
     }
     return false;
@@ -51611,6 +51949,30 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
         std::set<int> spanOpen;                  // ...and the fiber spans open here (`/*kama:fs±N*/`)
         std::vector<std::set<int>> spanIn, spanSlotIn;
         auto inRegions = [&](int at) { for (int r : regions) _lockRegionBlind.emplace(r, at); };
+        // KR-734: the C loops open here, so a call in one is a step that may happen many times. A `for`, `while` or `do`
+        // is pending (`loopPend`, its paren depth) until its body's `{` opens (`loopBrace`, the brace depth inside), or
+        // a `;` at its depth ends a body of one statement, or a `do`'s `while (…);`.
+        // A call inside `__typeof__(…)` or `sizeof(…)` is never made (`__typeof__(f(x)) t = f(x);`): no step (`unevalAt`).
+        const bool cells = !header && _usesOnPanic;
+        std::vector<int> loopPend, loopBrace;
+        int brace = 0, unevalAt = 0;
+        bool spawnNext = false;
+        // The paths of a body are its own and each early exit's: a block whose last statement is `return`, holding no
+        // `break`, `continue`, `goto` or `case` that could leave it some other way. Each exit drops what is live there,
+        // so two exits' drops of one value are one step on either path, not two.
+        struct ExitFrame { size_t start; int depth; bool bad = false, ret = false, after = false; };
+        std::vector<ExitFrame> exitFrames;
+        int exitIds = 0;
+        auto exitToken = [&](char c) {   // a token past a `return;` at its block's own level: the return is not last
+            if (!exitFrames.empty() && exitFrames.back().after && exitFrames.back().depth == brace && c != '}')
+                exitFrames.back().ret = exitFrames.back().after = false;
+        };
+        auto cellStep = [&](std::vector<std::string> callees, bool many = false) {
+            if (unevalAt) return;
+            CellSite site; site.callees = std::move(callees); site.line = line;
+            site.loop = many || !loopPend.empty() || !loopBrace.empty();
+            _cellSites[b.name].push_back(std::move(site));
+        };
         for (size_t i = b.open + 1; i < b.close; ) {
             const char c = s[i];
             if (c == '\n') { lineStart = true; ++i; continue; }
@@ -51624,6 +51986,9 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             if (c == '/' && i + 1 < n && (s[i + 1] == '/' || s[i + 1] == '*')) {
                 if (!header && s.compare(i, 11, "/*kama:sh*/") == 0) sharedNext = true;   // KR-395: the next name is a judged call
                 if (!header && s.compare(i, 11, "/*kama:bl*/") == 0) inRegions(line);   // a call no graph sees (emitReorderedCall)
+                // KR-734: the other arm of a call written as a choice of twins (`kama_tclean ? m__kama_local(…) : m(…)`),
+                // up to the choice's `)`: one call, so one step, which the first arm took.
+                if (cells && s.compare(i, 12, "/*kama:alt*/") == 0 && !unevalAt) unevalAt = pdepth;
                 if (!header && s.compare(i, 9, "/*kama:lw") == 0 && i + 10 < n) {   // a lock-window region edge
                     const int r = atoi(s.c_str() + i + 10);
                     if (s[i + 9] == '+') { regions.insert(r); _lockRegionBody.emplace(r, b.name); } else regions.erase(r);
@@ -51646,8 +52011,35 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             if (!identStart(c)) {
                 // `->` is one token for the member test below.
                 if (c == '-' && i + 1 < n && s[i + 1] == '>') { prevTok = "->"; i += 2; continue; }
+                if (cells) exitToken(c);
+                if (cells && c == '{') {
+                    ++brace;
+                    if (!loopPend.empty() && loopPend.back() == pdepth) { loopPend.pop_back(); loopBrace.push_back(brace); }
+                    exitFrames.push_back(ExitFrame{ _cellSites[b.name].size(), brace });
+                }
+                if (cells && c == '}') {
+                    if (!loopBrace.empty() && loopBrace.back() == brace) loopBrace.pop_back();
+                    if (!exitFrames.empty() && exitFrames.back().depth == brace) {
+                        const ExitFrame x = exitFrames.back();
+                        exitFrames.pop_back();
+                        std::vector<CellSite>& v = _cellSites[b.name];
+                        if (!x.bad && x.ret && x.after && x.start < v.size()) {
+                            const int id = ++exitIds;
+                            std::vector<CellExit>& ex = _cellExits[b.name];
+                            for (CellExit& inner : ex) if (!inner.parent && inner.end <= v.size() && inner.end > x.start) inner.parent = id;
+                            for (size_t k = x.start; k < v.size(); ++k) if (!v[k].exit) v[k].exit = id;
+                            ex.push_back(CellExit{ id, 0, v.size() });
+                        }
+                    }
+                    --brace;
+                }
+                if (cells && c == ';') {
+                    while (!loopPend.empty() && loopPend.back() == pdepth) loopPend.pop_back();
+                    if (!exitFrames.empty() && exitFrames.back().ret && exitFrames.back().depth == brace) exitFrames.back().after = true;
+                }
                 if (c == '(') ++pdepth;
                 if (c == ')') { if (provenAt && pdepth == provenAt) provenAt = 0;
+                                if (unevalAt && pdepth == unevalAt) unevalAt = 0;
                                 if (noParksAt && pdepth == noParksAt) noParksAt = 0;
                                 if (slotAt && pdepth == slotAt) { slotAt = 0; slotType.clear(); }
                                 if (pdepth) --pdepth; }
@@ -51666,6 +52058,33 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             const bool afterType = prevTok == "*" || (!prevTok.empty() && identStart(prevTok[0]) && !kNotAType.count(prevTok));
             if (!member && afterType && (next == '=' || next == ';' || next == ',' || next == '['))
                 declared.insert(id);
+            if (cells && !member && (id == "for" || id == "while" || id == "do")) loopPend.push_back(pdepth);
+            // A `break;` straight after a `return …;` in its block never runs (a `match` arm's case ends so): it neither
+            // leaves the block nor follows the return.
+            if (cells && (id == "break" || id == "continue") && next == ';' && !exitFrames.empty() && exitFrames.back().after
+                && exitFrames.back().depth == brace) {
+                prevTok = ";"; i = f + 1; continue;
+            }
+            if (cells) {
+                exitToken('x');
+                if (id == "break" || id == "continue" || id == "goto" || id == "case" || id == "default")
+                    for (ExitFrame& x : exitFrames) x.bad = true;
+                if (id == "return" && !exitFrames.empty() && exitFrames.back().depth == brace)
+                    { exitFrames.back().ret = true; exitFrames.back().after = false; }
+            }
+            if (cells && !member && next == '(' && !unevalAt
+                && (id == "__typeof__" || id == "typeof" || id == "sizeof" || id == "_Alignof" || id == "__alignof__"))
+                unevalAt = pdepth + 1;
+            if (cells && !member && next == '(' && (id == b.name || defined.count(id))) cellStep({ id });
+            // A body named as a value runs where it is handed: a spawn's entry once per spawn (a fiber the body joins, or
+            // an isolate, does its writes for it), any other (a callback C calls, a closure) any number of times.
+            if (cells && !member && next != '(' && prevTok == "&" && id != b.name && defined.count(id)) {
+                cellStep({ id }, !spawnNext);
+                spawnNext = false;
+            }
+            if (cells && !member && next == '(' && id.compare(0, 5, "kama_") == 0
+                && (id.compare(0, 16, "kama_sched_spawn") == 0 || id.compare(0, 18, "kama_isolate_spawn") == 0))
+                spawnNext = true;
             if (!member && id != b.name && defined.count(id)) {
                 refs.push_back(Ref{ id, line, next == '(' }); refIn.push_back(regions); landIn.push_back(landOpen); lendIn.push_back(lendOpen); spanIn.push_back(spanOpen);
                 if (!header && _onPanicFns.count(id)) _onPanicCallFiles.emplace(std::make_pair(b.name, id), file);
@@ -51757,6 +52176,13 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                     } else {
                         auto fl = _slotsByField.find(id);
                         if (fl != _slotsByField.end()) ts = &fl->second;
+                    }
+                    // One step of whichever target the slot holds. A `fnptr` field's call is noted where it is written
+                    // (noteSigCall), as a step of every function bound to its signature.
+                    if (cells && ts) {
+                        std::vector<std::string> callees;
+                        for (const SlotTarget& tg : *ts) if (defined.count(tg.fn)) callees.push_back(tg.fn);
+                        cellStep(callees);
                     }
                     if (ts && provenAt) {
                         for (const SlotTarget& tg : *ts) if (defined.count(tg.fn)) { slotOnly.push_back(Ref{ tg.fn, line, true, tg.via }); slotOnlyIn.push_back(regions); landSlotIn.push_back(landOpen); lendSlotIn.push_back(lendOpen); spanSlotIn.push_back(spanOpen); }
@@ -52763,6 +53189,42 @@ void CEmitter::checkParkWindows()
 void CEmitter::checkOnPanicRegions()
 {
     if (_onPanicFns.empty()) return;
+    // KR-734: a type's own body that writes through cells in two steps runs with recovery off. A region cannot, since
+    // recovering is what it is for, so one that would is refused: a recovered panic between the steps could leave the
+    // value half-written.
+    {
+        const std::map<std::string, CellWrite> cells = cellWriteBodies();
+        auto shown = [&](const CellSite* c) {
+            const std::string what = c->base ? std::string("a write through a pointer")
+                                   : !c->ptrCallee.empty() ? "`" + displayBody(c->ptrCallee) + "`, handed a pointer it writes through"
+                                   : c->callees.empty() || c->callees.front().compare(0, kCellSig.size(), kCellSig) == 0
+                                   ? std::string("a call through a `fnptr`")
+                                   : "`" + displayBody(c->callees.front()) + "`";
+            return what + " at line " + std::to_string(c->line);
+        };
+        for (auto& kv : _onPanicFns) {
+            auto c = cells.find(cellBodyKey(kv.first));
+            if (c == cells.end() || !c->second.first) continue;
+            const CellWrite& w = c->second;
+            const std::string twice = "writes through cells in two steps (" + shown(w.first)
+                                    + (w.second ? ", then " + shown(w.second)
+                                       : std::string(w.first->loop ? ", in a loop" : ", which itself takes two")) + ")";
+            ScopedStr _f(_emitDeclFile, kv.second.file);
+            std::string msg = "`" + kv.second.display + "` is `@onPanic`, but ";
+            auto bc = _bodyClass.find(c->first);
+            if (bc != _bodyClass.end()) {
+                const std::string cls = demangleForDisplay(bc->second);
+                msg += "it is a method of `" + cls + "` that " + twice + ", and such a method runs with recovery off: a "
+                       "recovered panic between them could leave the `" + cls + "` half-written. Make the region a function "
+                       "outside `" + cls + "` that takes it by `const ref` and calls a method for the writes";
+            } else {
+                msg += "a `friend` grant lets it reach a type's private members, and it " + twice + ", so it runs with "
+                       "recovery off: a recovered panic between them could leave that value half-written. Move the writes "
+                       "into a method of the value's type, and call it from the region";
+            }
+            unsupported(msg.c_str(), kv.second.line);
+        }
+    }
     // KR-502 step 2, S1: an `@onPanic` entry an isolate starts is that isolate's boundary, and has no other use. Spawned,
     // its gate is the isolate's (S2): a panic in it ends the isolate, so it may write the isolate's own statics and wait
     // for an isolate, both of which end with it. Anywhere else it would be a region that recovers into its caller, held
@@ -53595,6 +54057,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
             std::string pty = p->type ? cType(p->type) : "";
             _localTypes[pn] = (isClass(pty) || isInterface(pty) || isSigType(pty)) ? pty : "";   // record (incl. fnptr params)
             _localCTypes[pn] = pty;                    // full C type (incl. enums/primitives) — e.g. a plain-enum `match` subject
+            if (_usesOnPanic && !paramByRef(p.get()) && cellWritablePtr(pty)) _cellPtrParams.emplace(factOwner(), pn);   // KR-734
             _localTypeNodes[pn] = p->type;             // kama type node (keeps char vs uint32 for interpolation)
             // a by-value smart-ptr OR owning collection/`string` param is OWNED by the callee — drop it at
             // fn-end (a `ref` param is a borrow — never). The function-root scope is created later
@@ -54863,6 +55326,24 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     ScopedNoHeap _nh(_noHeapActive, hasNoHeapAttr(attrs));
     _currentClass = &owner;
     _currentFunc  = cName;   // a method may be a `Class::method` friend accessor
+    _bodyClass[cellBodyKey(cName)] = owner.name;   // KR-734: a type's own body
+    {   // ...and an exclusive lock's mint writes: the window it opens is the write. The guard's own constructor is handed
+        // a window already open, and opens none.
+        auto g = retType ? _genericTypeInstOf.find(retType) : _genericTypeInstOf.end();
+        auto self = _genericTypeInstOf.find(owner.name);
+        if (_usesOnPanic && !_probingTemplate && g != _genericTypeInstOf.end()
+            && (self == _genericTypeInstOf.end() || self->second != g->second)) {
+            if (g->second == "std__concurrent__LockGuard") _cellMints.insert(cellBodyKey(cName));
+        }
+        // A std method that hands out a handle with a drop of its own (a guard, a channel's endpoint, a weak reference)
+        // takes a lock or a count that drop gives back, which a recovery runs: what it writes so is no step, as a std
+        // copy's is (noteCellBase). An exclusive guard's window is still its mint's step (above). A program's body that
+        // returns one has its own steps counted, and a std one that also wrote anything else would have to be split.
+        auto r = retType && !_inNamedCtorBody ? _classes.find(retType) : _classes.end();
+        if (_usesOnPanic && !_probingTemplate && owner.name.compare(0, 5, "std__") == 0 && r != _classes.end()
+            && r->first.compare(0, 5, "std__") == 0 && (r->second.destructible || r->second.closesWindow))
+            _cellGivenBack.insert(cellBodyKey(cName));
+    }
     // An operator is emitted with no member name; it is held to the rule under the name its author wrote (`operator~`),
     // and is never a mint. Through 0.9.1222 it was skipped, and `operator~() { return this.inner.lock(); }` made a
     // `LockGuard` outside any `borrow` that nothing dropped: the lock stayed taken.
@@ -55026,15 +55507,17 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     _slotLocals.clear(); _slotDeclared.clear();
     Scope root; root.isFunctionRoot = true;
     _scopes.push_back(root);
-    // KR-494 O1: a method C can enter (bound to a crossing signature) turns recovery off; a constructor is never bound,
-    // and a region arms instead. A checked twin is the same method, so it shares the method's guard.
+    // KR-494 O1: a method C can enter (bound to a crossing signature) turns recovery off, and so does one that writes,
+    // through a cell, a value it does not own (KR-734), which a constructor may; a region arms instead. A checked twin is
+    // the same method, so it shares the method's guard.
     std::string dgName = cName;
     {
         static const std::string kTwin = "__kama_checked";
         if (dgName.size() > kTwin.size() && dgName.compare(dgName.size() - kTwin.size(), kTwin.size(), kTwin) == 0)
             dgName.resize(dgName.size() - kTwin.size());
     }
-    ScopedStr _dg(_disarmGuard, (!ctorBody && !_onPanicArmed && openDisarm(dgName, false)) ? dgName : std::string());
+    if (ctorBody && _ctorInto) { dgName += "__into"; _cellIntoBodies.insert(dgName); }   // the in-place body is the one a caller reaches, its factory pruned
+    ScopedStr _dg(_disarmGuard, (!_onPanicArmed && openDisarm(dgName, false)) ? dgName : std::string());
     ScopedBool _consuming(_consumingThis, isConsuming);
     if (isConsuming) {
         if (retType && isViewCType(retType))
@@ -55050,6 +55533,12 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
                        && owner.kind != TypeKind::Value && params && params->size() == 1 && (*params)[0]
                        && (*params)[0]->identifier && (*params)[0]->identifier->value;
     ScopedStr _cs(_copySource, copyCtor ? *(*params)[0]->identifier->value : std::string());
+    // KR-734: a std handle's copy takes a count its drop gives back, which a recovery runs, so what it writes so is no
+    // step (noteCellBase). A program's own copy is counted as any body is: what it writes, no drop of its undoes.
+    if (ctorBody && memberName && std::string(memberName) == "copy" && owner.copyable && _usesOnPanic
+        && owner.name.compare(0, 5, "std__") == 0) {
+        _cellGivenBack.insert(cName); _cellGivenBack.insert(cName + "__into");
+    }
     if (params) {
         for (auto& p : *params) {
             if (!p->identifier || !p->identifier->value) continue;
@@ -55067,6 +55556,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
             std::string pty = p->type ? cType(p->type) : "";
             _localTypes[pn] = (isClass(pty) || isInterface(pty) || isSigType(pty)) ? pty : "";   // record (incl. fnptr params)
             _localCTypes[pn] = pty;                    // full C type (incl. enums/primitives) — e.g. a plain-enum `match` subject
+            if (_usesOnPanic && !paramByRef(p.get()) && cellWritablePtr(pty)) _cellPtrParams.emplace(factOwner(), pn);   // KR-734
             _localTypeNodes[pn] = p->type;             // kama type node (keeps char vs uint32 for interpolation)
             // a by-value smart-ptr OR owning collection/`string` param is owned by the callee — drop it at
             // fn-end (a `ref` is a borrow — never). The root scope is already on the stack, so record it
@@ -57544,7 +58034,78 @@ void CEmitter::emitEnumHashDefinition(ClassInfo& ci)
 // from emitClassDefinitions (which is how a GENERIC enum instance gets its bodies — its instance goes
 // through emitGenericTypeInst phase 2 like any other) and, via emitVariantSynthBodies, from the two
 // sites that emit a concrete enum's bodies by hand.
+// KR-734: a body `@generate` writes is its type's own, and takes the guard every other one does (openDisarm): in a program
+// that declares a region it is written as `<fn>__kama_sb`, and `<fn>` is a wrapper that turns recovery off around it
+// when it writes through cells in two steps (a `format` of two fields whose own `format`s each bump a cell).
 void CEmitter::emitSynthBody(ClassInfo& ci, const std::string& name, MethodInfo& mi)
+{
+    if (!_usesOnPanic || _probingTemplate || mi.cName.empty()) { emitSynthText(ci, name, mi); return; }
+    // The capture is a fact sink of its own, resolved before it is rewritten: a fact measured in a buffer nobody resolves
+    // falls back to `_currentFunc`, which a synthesized body does not set, and lands on whatever body was emitted last.
+    std::ostringstream text;
+    {
+        FactSink sink(*this, &text);
+        std::ostream* saved = _out;
+        _out = &text;
+        emitSynthText(ci, name, mi);
+        _out = saved;
+        resolvePendingFacts(&text, text.str(), /*last=*/false);
+    }
+    if (!guardSynthBody(mi.cName, ci.name, text.str())) *_out << text.str();
+}
+
+// `text` holds `fn`'s definition, `[static inline ]R fn(P)` then `{` on a line of its own, and maybe other functions; it
+// is written with that one renamed, then the wrapper. False, writing nothing, when it holds no such definition.
+bool CEmitter::guardSynthBody(const std::string& fn, const std::string& owner, const std::string& text)
+{
+    size_t ls = std::string::npos, le = 0, at = 0;
+    for (size_t p = text.find(fn + "("); p != std::string::npos; p = text.find(fn + "(", p + 1)) {
+        if (p > 0 && text[p - 1] != ' ') continue;
+        const size_t e = text.find('\n', p);
+        if (e == std::string::npos || e == 0 || text[e - 1] != ')' || text.compare(e, 3, "\n{\n") != 0) continue;
+        const size_t s0 = text.rfind('\n', p);
+        ls = s0 == std::string::npos ? 0 : s0 + 1; le = e; at = p;
+        break;
+    }
+    if (ls == std::string::npos) return false;
+    const std::string head = text.substr(ls, at - ls);                         // `[static inline ]R `
+    const std::string params = text.substr(at + fn.size() + 1, le - 1 - (at + fn.size() + 1));
+    std::string ret = head;
+    for (const char* w : { "static ", "inline " }) for (size_t q; (q = ret.find(w)) != std::string::npos; ) ret.erase(q, strlen(w));
+    while (!ret.empty() && isspace((unsigned char)ret.back())) ret.pop_back();
+    while (!ret.empty() && isspace((unsigned char)ret.front())) ret.erase(0, 1);
+    std::string args;
+    auto identChar = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
+    if (params != "void" && !params.empty()) {
+        int depth = 0;
+        size_t from = 0;
+        auto name = [&](size_t a, size_t b) {
+            while (b > a && !identChar(params[b - 1])) --b;
+            size_t c = b; while (c > a && identChar(params[c - 1])) --c;
+            args += (args.empty() ? "" : ", ") + params.substr(c, b - c);
+        };
+        for (size_t k = 0; k < params.size(); ++k) {
+            if (params[k] == '(') ++depth; else if (params[k] == ')') --depth;
+            else if (params[k] == ',' && depth == 0) { name(from, k); from = k + 1; }
+        }
+        name(from, params.size());
+    }
+    *_out << text.substr(0, ls) << (head.find("static") == std::string::npos ? "static " : "") << head << fn << "__kama_sb("
+          << text.substr(at + fn.size() + 1) << "\n";
+    _bodyClass[cellBodyKey(fn)] = owner;
+    openDisarm(fn, false);
+    *_out << head << fn << "(" << params << ")\n{\n";
+    ScopedStr _cf(_currentFunc, fn);
+    emitDisarmPrologue(fn, 1);
+    const bool isVoid = ret == "void";
+    *_out << "    " << (isVoid ? "" : ret + " kama_sbr = ") << fn << "__kama_sb(" << args << ");\n";
+    emitDisarmEpilogue(fn, 1);
+    if (!isVoid) *_out << "    return kama_sbr;\n";
+    *_out << "}\n\n";
+    return true;
+}
+
+void CEmitter::emitSynthText(ClassInfo& ci, const std::string& name, MethodInfo& mi)
 {
     // A graph node's pair IS the walker: `serialize` writes the whole envelope from this root and
     // `deserialize` reads it back as a handle. Everything else is the by-value derive.

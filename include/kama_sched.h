@@ -358,7 +358,8 @@ static inline void kama__sched_parkClean(void) {
     if (kama_accesses.head) kama_panic(kama_string_lit(acc, sizeof acc - 1));
 #if defined(KAMA_ONPANIC)
     static const char rec[] = "fiber scheduler: a park inside an `@onPanic` region (the park rule missed it)";
-    if (kama_recover_top && kama_recover_top->prev != KAMA_RECOVER_BOUNDARY) kama_panic(kama_string_lit(rec, sizeof rec - 1));
+    if (kama_recover_top && kama_recover_top != KAMA_RECOVER_DISARMED && kama_recover_top->prev != KAMA_RECOVER_BOUNDARY)
+        kama_panic(kama_string_lit(rec, sizeof rec - 1));
 #endif
 #endif
 }
@@ -371,7 +372,15 @@ static inline void kama__sched_parkClean(void) {
 // wait before then, which it does not enter. Not sooner: a destructor's return is no point a landing may start from,
 // since its owner's frame entry is cleared after it, and a field it overwrote, or an element unsafe code drops and then
 // writes, still holds the dropped value; a call such as a wait is one.
+// KR-734: a fiber waiting inside a body that runs with recovery off, other than a destructor (one that writes through cells
+// in two steps, or one C called), can neither end there, which would leave its value half-written or unwind C frames, nor
+// wait on, since what it waits for may be what the landing ended. So the process ends, as at a panic inside that body.
 static inline int kama__park_ending(void) {
+    if (kama__fibers.landing && kama_recover_top == KAMA_RECOVER_DISARMED) {
+        static const char why[] = "not recovered: this isolate is ending, and one of its fibers waits inside a body that "
+                                  "runs with recovery off, where it cannot end";
+        kama_panic(kama_string_lit(why, sizeof why - 1));
+    }
     return kama__fibers.landing && kama_recover_top && kama_recover_top != KAMA_RECOVER_BOUNDARY;
 }
 static inline void kama__park_leave(void) {
@@ -999,6 +1008,8 @@ static inline kama_fiber* kama_sched_spawn(void (*entry)(void*), void* arg, size
     // Started where recovery is on, on a boundary's isolate: the fiber has a landing of its own, and the isolate's landing
     // ends it, before it starts if the landing has begun (its spawner's own code ran on after a destructor's wait, F3).
     // Started in a destructor, where recovery is off, it is that destructor's, and runs to its end (KR-502 step 2 item 3).
+    // Started in a body that writes through cells in two steps (KR-734), it is armed: ending it cuts none of that body,
+    // which its spawner runs, and the spawner's own wait there ends the process at the landing (kama__park_ending).
     f->armed = kama_isolate_end && kama_recover_top;   /* only a boundary's isolate keeps a record */
     f->cancelled = f->armed && kama__fibers.landing;
 #endif

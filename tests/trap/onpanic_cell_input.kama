@@ -1,0 +1,14 @@
+// KR-734: a type's own method that writes its cells in two steps runs with recovery off. Here a region is handed a
+// `Pair` by `const ref`, and `set` stores `a`, faults, and would store `b`: the process ends at the fault, as it does
+// with no region. In 0.9.1340–0.9.1342 the region recovered there and the caller read `a = 1, b = 0`. A region that
+// writes a cell it was handed whole (`stats.hit()`) recovers as before (tests/onpanic_cell_whole).
+import { std::concurrent::Atomic };
+type resource Pair {
+    Atomic<int32> a; Atomic<int32> b;
+    public ctor make() { this.a = Atomic.make(value: 0); this.b = Atomic.make(value: 0); }
+    public const fn void set(int32 d) { this.a.store(value: 1); int32 x = 10 / d; this.b.store(value: 1); }
+    public const fn int32 torn() { return this.a.load() - this.b.load(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { p.set(d: d); return 0; }
+fn uint8 main() { Pair p = Pair.make(); int32 r = region(p: ref p, d: 0); return cast<uint8>(40 + r + p.torn()); }

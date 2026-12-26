@@ -363,7 +363,10 @@ static inline int32_t kama__wait_queued(void* cell, const void* old, void* seen,
 // `Atomic.waitUntil`: wait while the `width`-byte cell holds the bytes at `old`, until `by` (a kama_now_mono_ns time;
 // KAMA__WAIT_NONE for none). 0 when it loaded another value, 1 when the deadline passed first; `seen` holds the last
 // value loaded either way.
-static inline int32_t kama_atomic_wait_until(void* cell, const void* old, void* seen, size_t width, uint64_t by) {
+// The cell is read, never written: `Atomic` hands its readers a read-only place, which is how the compiler tells them from
+// its writers (KR-734). The wait table keys on the address, so the `const` goes here, once.
+static inline int32_t kama_atomic_wait_until(const void* at, const void* old, void* seen, size_t width, uint64_t by) {
+    void* const cell = (void*)at;
     if (kama__wait_changed(cell, old, seen, width)) return 0;
 #if KAMA__WAIT_HOW == KAMA__WAIT_TABLE
     return kama__wait_queued(cell, old, seen, width, by);
@@ -386,7 +389,8 @@ static inline int32_t kama_atomic_wait_until(void* cell, const void* old, void* 
 
 // `Atomic.wait`: `waitUntil` with no deadline. Its own entry so that on bare metal a wait with no deadline never names
 // the clock, which a board supplies there (KR-341): a board that declares none still links a program that waits.
-static inline void kama_atomic_wait(void* cell, const void* old, void* seen, size_t width) {
+static inline void kama_atomic_wait(const void* at, const void* old, void* seen, size_t width) {
+    void* const cell = (void*)at;   /* read, never written (kama_atomic_wait_until) */
 #if KAMA__WAIT_HOW == KAMA__WAIT_POLL
     while (!kama__wait_changed(cell, old, seen, width)) KAMA__WAIT_PAUSE();
 #else
@@ -394,7 +398,9 @@ static inline void kama_atomic_wait(void* cell, const void* old, void* seen, siz
 #endif
 }
 
-// `notifyOne` (all = 0) and `notifyAll` (all = 1): wake waiters on `cell`. A store to the cell comes first.
+// `notifyOne` (all = 0) and `notifyAll` (all = 1): wake waiters on `cell`. A store to the cell comes first. Its pointer is
+// writable, unlike a wait's: a wake changes what the cell's waiters do, so it is a step of whatever body calls it, and a
+// store then a notify are two (KR-734), lest a recovery between them leave the waiters parked on a value already set.
 static inline void kama_atomic_notify(void* cell, int32_t all) {
 #if KAMA__WAIT_HOW == KAMA__WAIT_TABLE
     kama__wait_bucket* b = kama__wait_bucket_of(cell);

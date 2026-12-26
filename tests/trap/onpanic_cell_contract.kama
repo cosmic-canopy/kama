@@ -1,0 +1,20 @@
+// KR-734: a write through a cell is followed through a contract value, to each implementer. `Outer.set` raises its two
+// flags with a fault between; each `Flag` is a `Cell`, whose `raise` stores its `Atomic`, so `set` runs with recovery
+// off and the process ends at the fault. In 0.9.1340–0.9.1342 the region recovered with one flag up.
+import { std::concurrent::Atomic };
+type contract Flag for resource implements Sendable { const fn void raise(); const fn int32 up(); }
+type resource Cell implements Flag, Sendable {
+    Atomic<int32> v;
+    public ctor make() { this.v = Atomic.make(value: 0); }
+    public const fn void raise() { this.v.store(value: 1); }
+    public const fn int32 up() { return this.v.load(); }
+}
+type resource Outer implements Sendable {
+    Owned<Flag> a; Owned<Flag> b;
+    public ctor make() { Owned<Flag> x = new Cell.make(); Owned<Flag> y = new Cell.make(); this.a = give x; this.b = give y; }
+    public const fn void set(int32 d) { this.a.raise(); int32 x = 10 / d; this.b.raise(); }
+    public const fn int32 torn() { return this.a.up() - this.b.up(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Outer o, int32 d) { o.set(d: d); return 0; }
+fn uint8 main() { Outer o = Outer.make(); int32 r = region(o: ref o, d: 0); return cast<uint8>(40 + r + o.torn()); }

@@ -1,0 +1,16 @@
+// KR-734: every write of a type's own method is a step, whatever part of the value it reaches, here a `case` payload.
+// `set` stores one payload cell, faults, and would store the other, so it runs with recovery off and the process ends
+// at the fault. In 0.9.1340–0.9.1342 the region recovered with `a = 1, b = 0`.
+import { std::concurrent::Atomic };
+type enum Slot {
+    Two(Atomic<int32> a, Atomic<int32> b), Empty;
+    public const fn void set(int32 d) {
+        match (this) {
+            case Two(a: x, b: y): { x.store(value: 1); int32 q = 10 / d; y.store(value: 1); }
+            case Empty: { }
+        };
+    }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Slot s, int32 d) { s.set(d: d); return 0; }
+fn uint8 main() { Slot s = Slot::Two(a: Atomic.make(value: 0), b: Atomic.make(value: 0)); return cast<uint8>(40 + region(s: ref s, d: 0)); }

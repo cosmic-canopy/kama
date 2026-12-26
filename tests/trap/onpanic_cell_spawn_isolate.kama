@@ -1,0 +1,25 @@
+// KR-734: as trap/onpanic_cell_spawn_fiber, with isolates. `set` spawns an isolate that raises `a` (through a handle
+// copy, which is no step of its own) and joins it, faults, and would do the same for `b`: two steps, recovery off.
+import { std::concurrent::Isolate, std::concurrent::Locked };
+fn void raise(Locked<int32> l) { borrow l.lock().value() as v { v = 1; } }
+type resource Pair implements Sendable, Copyable<This>(bare: give) {
+    Locked<int32> a; Locked<int32> b;
+    public ctor make() { this.a = Locked.make(value: 0); this.b = Locked.make(value: 0); }
+    public ctor copy(ref Pair source) { this.a = copy source.a; this.b = copy source.b; }
+    public const fn void set(int32 d) {
+        Isolate w1 = spawn raise(l: copy this.a); give w1.join();
+        int32 x = 10 / d;
+        Isolate w2 = spawn raise(l: copy this.b); give w2.join();
+    }
+    public const fn int32 torn() { int32 x = 0; int32 y = 0; borrow this.a.lock().value() as v { x = v; } borrow this.b.lock().value() as v { y = v; } return x - y; }
+}
+@onPanic
+fn void worker(Pair p, int32 d) { p.set(d: d); }
+fn bool panicked(Isolate h) { return match (give h.joinResult()) { case Ok(value: _): false; case Err(error: _): true; }; }
+fn uint8 main() {
+    Pair p = Pair.make();
+    Pair q = Pair.make();
+    Isolate w = spawn worker(p: copy p, d: 0);
+    bool pk = panicked(h: give w);
+    return cast<uint8>(40 + (pk ? 1 : 0) + p.torn());
+}

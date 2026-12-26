@@ -1,0 +1,25 @@
+// KR-734: a notify writes its cell (it wakes the cell's waiters), so it is a step. `open` raises the flag, faults, and
+// would wake the waiter: two steps, recovery off, and the process ends at the fault. Recovered, `open` would return
+// with the flag raised and the waiter asleep, and its retry, finding the flag raised, would never wake it.
+import { std::concurrent::Atomic, std::time::sleep, std::time::Duration };
+type resource Gate {
+    Atomic<int32> flag;
+    public ctor make() { this.flag = Atomic.make(value: 0); }
+    public const fn void open(int32 d) {
+        if (this.flag.load() == 1) { return; }
+        this.flag.store(value: 1); int32 x = 10 / d; this.flag.notifyAll();
+    }
+    public const fn int32 await() { return this.flag.wait(whileEquals: 0); }
+}
+@onPanic(recover: -1)
+fn int32 tryOpen(const ref Gate g, int32 d) { g.open(d: d); return 0; }
+fn void waiter(const ref Gate g) { _ = g.await(); }
+fn void opener(const ref Gate g) { sleep(d: Duration.fromMillis(ms: 50i64)); if (tryOpen(g: ref g, d: 0) != 0) { _ = tryOpen(g: ref g, d: 1); } }
+fn uint8 main() {
+    Gate g = Gate.make();
+    scope {
+        spawn fiber waiter(g: ref g);
+        spawn fiber opener(g: ref g);
+    }
+    return 42;
+}

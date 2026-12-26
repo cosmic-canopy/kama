@@ -1,0 +1,16 @@
+// KR-734: a constructor that writes through cells in two steps runs with recovery off, as a method does, whatever value
+// the cells belong to. `mirror` stores `other.a`, faults, and would store `other.b`, so the process ends at the fault.
+// A constructor that returns turns recovery back on (tests/onpanic_cell_whole).
+import { std::concurrent::Atomic };
+type resource Pair {
+    Atomic<int32> a; Atomic<int32> b;
+    public ctor make() { this.a = Atomic.make(value: 0); this.b = Atomic.make(value: 0); }
+    public ctor mirror(const ref Pair other, int32 d) {
+        other.a.store(value: 1); int32 x = 10 / d; other.b.store(value: 1);
+        this.a = Atomic.make(value: x); this.b = Atomic.make(value: 0);
+    }
+    public const fn int32 torn() { return this.a.load() - this.b.load(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { Pair q = Pair.mirror(other: ref p, d: d); return q.torn(); }
+fn uint8 main() { Pair p = Pair.make(); int32 r = region(p: ref p, d: 0); return cast<uint8>(40 + r + p.torn()); }

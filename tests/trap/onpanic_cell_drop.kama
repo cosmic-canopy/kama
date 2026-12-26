@@ -1,0 +1,23 @@
+// KR-734: a drop is a call of the destructor, and a destructor that writes is a step. `Bumper`'s writes the `Locked` it
+// holds, a handle on `this.first`, when `b`'s scope ends, before the fault; `run` then would store `second`. Two steps,
+// so `run` runs with recovery off and the process ends at the fault.
+import { std::concurrent::Atomic, std::concurrent::Locked };
+type resource Bumper {
+    Locked<int32> l;
+    public ctor make(Locked<int32> l) { this.l = give l; }
+    ~Bumper() { borrow this.l.lock().value() as v { v = v + 1; } }
+}
+type resource Keeper {
+    Locked<int32> first; Atomic<int32> second;
+    public ctor make() { this.first = Locked.make(value: 0); this.second = Atomic.make(value: 0); }
+    public const fn int32 run(int32 d) {
+        scope { Bumper b = Bumper.make(l: copy this.first); }
+        int32 q = 10 / d;
+        this.second.store(value: 1);
+        return q;
+    }
+    public const fn int32 torn() { int32 f = 0; borrow this.first.lock().value() as v { f = v; } return f - this.second.load(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Keeper k, int32 d) { return k.run(d: d); }
+fn uint8 main() { Keeper k = Keeper.make(); int32 r = region(k: ref k, d: 0); return cast<uint8>(40 + r + k.torn()); }

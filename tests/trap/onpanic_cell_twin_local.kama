@@ -1,0 +1,25 @@
+// KR-734: a method a `Shared` holder calls is written twice, and a frame's own value calls the fast twin
+// `set__kama_local` directly. That twin takes the guard its method does: `set` opens a window on each of two `Locked`
+// cells it was handed, with a fault between, so it runs with recovery off in either twin and the process ends.
+import { std::concurrent::Locked };
+type resource Pair {
+    Locked<int32> a; Locked<int32> b; int32 calls;
+    public ctor make(Locked<int32> a, Locked<int32> b) { this.a = give a; this.b = give b; this.calls = 0; }
+    public fn int32 set(int32 d) {
+        this.calls = this.calls + 1;
+        borrow this.a.lock().value() as x { x = 1; }
+        int32 q = 10 / d;
+        borrow this.b.lock().value() as y { y = 1; }
+        return q;
+    }
+}
+fn int32 read(const ref Locked<int32> l) { int32 v = 0; borrow l.lock().value() as x { v = x; } return v; }
+fn int32 elsewhere(Shared<Pair> s) { return s.set(d: 1); }
+@onPanic(recover: -1)
+fn int32 region(const ref Locked<int32> a, const ref Locked<int32> b, int32 d) { Pair p = Pair.make(a: copy a, b: copy b); return p.set(d: d); }
+fn uint8 main() {
+    Locked<int32> a = Locked.make(value: 0);
+    Locked<int32> b = Locked.make(value: 0);
+    int32 r = region(a: ref a, b: ref b, d: 0);
+    return cast<uint8>(40 + r + read(l: ref a) - read(l: ref b));
+}

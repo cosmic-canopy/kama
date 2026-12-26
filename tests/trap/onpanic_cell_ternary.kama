@@ -1,0 +1,16 @@
+// KR-734: every write of a type's own method is a step, here through either arm of a `?:` that names its cells. `set`
+// stores one, faults, and would store the other, so it runs with recovery off and the process ends at the fault.
+import { std::concurrent::Atomic };
+type resource Pair {
+    Atomic<int32> a; Atomic<int32> b;
+    public ctor make() { this.a = Atomic.make(value: 0); this.b = Atomic.make(value: 0); }
+    public const fn int32 set(bool first, int32 d) {
+        (first ? this.a : this.b).store(value: 1);
+        int32 x = 10 / d;
+        (first ? this.b : this.a).store(value: 1);
+        return x;
+    }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { return p.set(first: true, d: d); }
+fn uint8 main() { Pair p = Pair.make(); return cast<uint8>(40 + region(p: ref p, d: 0)); }

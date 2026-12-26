@@ -1,0 +1,161 @@
+// KR-734: what is ONE step, so that a fault after it in a type's own body is recovered (two steps run with recovery
+// off: trap/onpanic_cell_input, trap/onpanic_cell_channel). A method a `Shared` holder calls is a wrapper over two
+// twins, and its steps are the twin's, not two. A loop that only reads is no step. A shared lock's window writes
+// nothing, and its guard's drop gives back the count of readers it took, so `lockShared()` is no step, and after the
+// recovery the lock is free for a writer. A handle's copy is none either: what it writes of its source, its drop gives
+// back. One channel send is one step, and so is one store beside a `sender()`, whose count of senders its drop gives
+// back. One call of a twinned method is one step, though it is written as a choice of two twins. Two stores on exits
+// that exclude each other (an early `return`'s block, an `if`'s or a `match` arm's, and the rest) are one step on each
+// path. One exclusive window is one step whatever it writes of its value, a field or an element. Each body below takes
+// one step and then faults.
+import { std::concurrent::Atomic, std::concurrent::Locked, std::concurrent::ReadWriteLocked, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver };
+type resource Counter {
+    int32 n; Atomic<int32> hits;
+    public ctor make() { this.n = 0; this.hits = Atomic.make(value: 0); }
+    public fn int32 hit(int32 d) { this.n = this.n + 1; _ = this.hits.fetchAdd(delta: 1); return 10 / d; }
+    public const fn int32 count() { return this.hits.load(); }
+}
+type resource Stats {
+    Atomic<int32> hits; InlineArray<Atomic<int32>>#(4) buckets;
+    public ctor make() {
+        this.hits = Atomic.make(value: 0);
+        this.buckets = [Atomic.make(value: 1), Atomic.make(value: 2), Atomic.make(value: 3), Atomic.make(value: 4)];
+    }
+    public const fn int32 hitAndSum(int32 d) {
+        _ = this.hits.fetchAdd(delta: 1);
+        int32 s = 0;
+        int32 i = 0;
+        while (i < 4) { s = s + this.buckets[i].load(); i = i + 1; }
+        return s / d;
+    }
+    public const fn void hit() { _ = this.hits.fetchAdd(delta: 1); }
+    @onPanic(recover: -1)
+    public const fn int32 serve(int32 d) {
+        this.hit();
+        int32 s = 0;
+        int32 i = 0;
+        while (i < 4) { s = s + this.buckets[i].load(); i = i + 1; }
+        return s / d;
+    }
+    public const fn int32 count() { return this.hits.load(); }
+}
+type resource Tally {
+    ReadWriteLocked<int32> total; Atomic<int32> reads;
+    public ctor make() { this.total = ReadWriteLocked.make(value: 7); this.reads = Atomic.make(value: 0); }
+    public const fn int32 peek(int32 d) {
+        int32 t = 0;
+        borrow this.total.lockShared().value() as v { t = v; }
+        _ = this.reads.fetchAdd(delta: 1);
+        return t / d;
+    }
+    public const fn int32 set(int32 v) { borrow this.total.lock().value() as w { w = v; } return this.reads.load(); }
+    public const fn int32 current() { int32 t = 0; borrow this.total.lockShared().value() as v { t = v; } return t; }
+}
+type resource Keeper {
+    Shared<Counter> seen; Atomic<int32> reads;
+    public ctor make() { Shared<Counter> c = new Counter.make(); this.seen = give c; this.reads = Atomic.make(value: 0); }
+    public const fn int32 share(int32 d) {
+        const Shared<Counter> held = copy this.seen;
+        _ = this.reads.fetchAdd(delta: 1);
+        return held.count() / d;
+    }
+}
+type resource Outbox {
+    Sender<int32> tx;
+    public ctor make(Sender<int32> tx) { this.tx = give tx; }
+    public const fn int32 post(int32 d) { _ = this.tx.trySend(item: 1); return 10 / d; }
+}
+type resource Hub {
+    Channel<int32> ch; Atomic<int32> n;
+    public ctor make() { this.ch = Channel.bounded(capacity: 4); this.n = Atomic.make(value: 0); }
+    public const fn int32 mint(int32 d) { Sender<int32> s = this.ch.sender(); this.n.store(value: 1); return 10 / d; }
+    public const fn int32 count() { return this.n.load(); }
+}
+type resource Inner {
+    int32 k; Atomic<int32> hits;
+    public ctor make() { this.k = 0; this.hits = Atomic.make(value: 0); }
+    public fn void hit() { this.k = this.k + 1; _ = this.hits.fetchAdd(delta: 1); }
+}
+type resource Outer {
+    int32 n; Inner inner;
+    public ctor make() { this.n = 0; this.inner = Inner.make(); }
+    public fn int32 run(int32 d) {
+        int32 i = 0;
+        while (i < 3) { i = i + 1; }
+        this.n = i;
+        this.inner.hit();
+        return 10 / d;
+    }
+}
+type resource Either {
+    Atomic<int32> a; Atomic<int32> b;
+    public ctor make() { this.a = Atomic.make(value: 0); this.b = Atomic.make(value: 0); }
+    public const fn int32 pick(bool first, int32 d) {
+        if (first) { this.a.store(value: 1); return 10 / d; }
+        this.b.store(value: 1);
+        return 10 / d;
+    }
+}
+type enum Which { First, Second }
+type resource Arms {
+    Atomic<int32> a; Atomic<int32> b;
+    public ctor make() { this.a = Atomic.make(value: 0); this.b = Atomic.make(value: 0); }
+    public const fn int32 pick(Which w, int32 d) {
+        match (w) { case First: { this.a.store(value: 1); return 10 / d; } case Second: { } };
+        this.b.store(value: 1);
+        return 10 / d;
+    }
+}
+type value Hits implements Sendable { public int32 n; public InlineArray<int32>#(2) by; public ctor make() { this.n = 0; this.by = [0, 0]; } }
+type resource Window {
+    Locked<Hits> l;
+    public ctor make() { this.l = Locked.make(value: Hits.make()); }
+    public const fn int32 hit(int32 d) { borrow this.l.lock().value() as v { v.n = v.n + 1; v.by[1] = v.by[1] + 1; } return 10 / d; }
+    public const fn int32 count() { int32 h = 0; borrow this.l.lock().value() as v { h = v.n + v.by[1]; } return h; }
+}
+fn int32 shares() { Shared<Inner> a = new Inner.make(); a.hit(); Shared<Outer> b = new Outer.make(); return b.run(d: 1); }
+@onPanic(recover: -1)
+fn int32 mint(const ref Hub h, int32 d) { return h.mint(d: d); }
+@onPanic(recover: -1)
+fn int32 nested(int32 d) { Shared<Outer> o = new Outer.make(); return o.run(d: d); }
+@onPanic(recover: -1)
+fn int32 pick(const ref Either e, bool first, int32 d) { return e.pick(first: first, d: d); }
+@onPanic(recover: -1)
+fn int32 arm(const ref Arms a, int32 d) { return a.pick(w: Which::First, d: d); }
+@onPanic(recover: -1)
+fn int32 window(const ref Window w, int32 d) { return w.hit(d: d); }
+@onPanic(recover: -1)
+fn int32 twin(int32 d) { Shared<Counter> c = new Counter.make(); return c.hit(d: d); }
+@onPanic(recover: -1)
+fn int32 sum(const ref Stats s, int32 d) { return s.hitAndSum(d: d); }
+@onPanic(recover: -1)
+fn int32 peek(const ref Tally t, int32 d) { return t.peek(d: d); }
+@onPanic(recover: -1)
+fn int32 share(int32 d) { Keeper k = Keeper.make(); return k.share(d: d); }
+@onPanic(recover: -1)
+fn int32 post(const ref Outbox o, int32 d) { return o.post(d: d); }
+fn int32 got(const ref Receiver<int32> r) { return match (r.tryRecv()) { case Ok(value: v): v; case Err(error: _): 0; }; }
+fn uint8 main() {
+    Stats s = Stats.make();
+    Stats v = Stats.make();
+    Tally t = Tally.make();
+    Channel<int32> c = Channel.bounded(capacity: 4);
+    Receiver<int32> rx = c.receiver();
+    Outbox o = Outbox.make(tx: c.sender());
+    Hub h = Hub.make();
+    Either e = Either.make();
+    Arms m = Arms.make();
+    Window wn = Window.make();
+    int32 warm = shares() - 10;                                         // 0: `Inner` and `Outer` are held in a `Shared`
+    int32 r = twin(d: 0) + sum(s: ref s, d: 0) + v.serve(d: 0) + peek(t: ref t, d: 0) + share(d: 0)
+            + post(o: ref o, d: 0) + mint(h: ref h, d: 0) + nested(d: 0)
+            + pick(e: ref e, first: true, d: 0) + pick(e: ref e, first: false, d: 0) + warm
+            + arm(a: ref m, d: 0) + window(w: ref wn, d: 0);            // -12: each recovered after its one step
+    int32 wrong = 0;
+    if (s.count() != 1 || v.count() != 1) { wrong = wrong + 1; }       // each took its step before the fault
+    if (t.set(v: 8) != 1 || t.current() != 8) { wrong = wrong + 2; }     // the readers' count was given back
+    if (got(r: ref rx) != 1) { wrong = wrong + 4; }                    // the send happened
+    if (h.count() != 1 || wn.count() != 2) { wrong = wrong + 8; }      // and the window's writes are whole
+    return cast<uint8>(52 + r + wrong * 10);                            // 40
+}

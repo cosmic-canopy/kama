@@ -1,0 +1,19 @@
+// KR-734: copying a collection copies each element, and each element's copy constructor is a step. `dup` is one
+// `copy` statement, and its two elements' constructors bump their sources' cells, the second faulting before its bump:
+// two steps (one in a loop counts two), so it runs with recovery off and the process ends at the fault.
+import { std::concurrent::Atomic, std::collections::DynamicArray };
+type resource Ticket implements Copyable<This>(bare: give) {
+    Atomic<int32> issued; int32 div;
+    public ctor make(int32 div) { this.issued = Atomic.make(value: 0); this.div = div; }
+    public ctor copy(ref Ticket source) { int32 x = 10 / source.div; _ = source.issued.fetchAdd(delta: 1); this.issued = Atomic.make(value: 0); this.div = source.div; }
+    public const fn int32 count() { return this.issued.load(); }
+}
+type resource Holder {
+    DynamicArray<Ticket> tickets;
+    public ctor make() { this.tickets = DynamicArray.empty(); this.tickets.add(item: Ticket.make(div: 1)); this.tickets.add(item: Ticket.make(div: 0)); }
+    public const fn int32 dup() { DynamicArray<Ticket> c = copy this.tickets; return cast<int32>(c.length()); }
+    public const fn int32 torn() { return this.tickets[0].count() - this.tickets[1].count(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Holder h) { return h.dup(); }
+fn uint8 main() { Holder h = Holder.make(); int32 r = region(h: ref h); return cast<uint8>(40 + r + h.torn()); }

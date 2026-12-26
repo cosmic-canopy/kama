@@ -1,0 +1,25 @@
+// KR-734: as trap/onpanic_cell_fiber_wait, one fiber deeper. `pass` runs with recovery off (it stores `first`, joins a
+// fiber of its own, and would store `second`), and the fiber it joins waits on `flag`. `opener` faults before it opens the
+// gate, the isolate lands, and `waiter` is parked in `pass`'s join while `inner` waits: ending `inner` would let the join
+// return into the rest of `pass`, past a write the landing cut, so the process ends.
+import { std::concurrent::Atomic, std::concurrent::Isolate, std::time::sleep, std::time::Duration };
+type resource Gate implements Sendable {
+    Atomic<int32> first; Atomic<int32> flag; Atomic<int32> second;
+    public ctor make() { this.first = Atomic.make(value: 0); this.flag = Atomic.make(value: 0); this.second = Atomic.make(value: 0); }
+    public const fn void await() { _ = this.flag.wait(whileEquals: 0); }
+    public const fn void pass() { this.first.store(value: 1); scope { spawn fiber inner(g: ref this); } this.second.store(value: 1); }
+    public const fn void open() { this.flag.store(value: 1); this.flag.notifyAll(); }
+}
+fn void inner(const ref Gate g) { g.await(); }
+fn void waiter(const ref Gate g) { g.pass(); }
+fn void opener(const ref Gate g, int32 d) { sleep(d: Duration.fromMillis(ms: 20i64)); int32 x = 10 / d; g.open(); }
+@onPanic
+fn void worker(int32 d) {
+    Gate g = Gate.make();
+    scope {
+        spawn fiber waiter(g: ref g);
+        spawn fiber opener(g: ref g, d: d);
+    }
+}
+fn bool panicked(Isolate h) { return match (give h.joinResult()) { case Ok(value: _): false; case Err(error: _): true; }; }
+fn uint8 main() { Isolate w = spawn worker(d: 0); bool p = panicked(h: give w); return cast<uint8>(40 + (p ? 1 : 0)); }

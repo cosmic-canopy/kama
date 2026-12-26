@@ -1,0 +1,31 @@
+// KR-734: an isolate's boundary is no boundary for the one process-wide pool. `setPair` writes the pool's two cells
+// with a fault between, so it runs with recovery off and the process ends at the fault. In 0.9.1340–0.9.1342 the
+// boundary ended the isolate there, and the program went on to read the pool at `1 0`
+// (xfail/onpanic_boundary_pool_write is the same write through plain fields, refused where it is written).
+import { core::println, std::concurrent::Atomic, std::concurrent::Isolate };
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(262144) storage;   // 2 MiB: 64 blocks of 32 KiB, room for an isolate
+    Atomic<usize> bumped;
+    Atomic<int32> first;
+    Atomic<int32> second;
+    public const fn void setPair(int32 d) { this.first.store(value: 1); int32 x = 10 / d; this.second.store(value: 1); }
+    public const fn int32 torn() { return this.first.load() - this.second.load(); }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        usize slot = this.bumped.fetchAdd(delta: 1);
+        if (slot >= 64 || bytes > 32768) { return Optional::None; }
+        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
+        return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 32768));
+    }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
+}
+@onPanic
+fn void worker(int32 d) { global::<Pool>().setPair(d: d); }
+fn bool panicked(Isolate h) { return match (give h.joinResult()) { case Ok(value: _): false; case Err(error: _): true; }; }
+fn uint8 main() {
+    Isolate w = spawn worker(d: 0);
+    bool p = panicked(h: give w);
+    int32 t = global::<Pool>().torn();
+    println(s: "worker panicked ${p}; torn ${t}");
+    return cast<uint8>(40 + t);
+}

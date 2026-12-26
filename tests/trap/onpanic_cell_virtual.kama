@@ -1,0 +1,22 @@
+// KR-734: a write through a cell is followed through a virtual call, to each override. `Base.run` calls two steps with
+// a fault between, and `Leaf`'s overrides store its two cells, so `run` runs with recovery off and the process ends at
+// the fault. In 0.9.1340–0.9.1342 the region recovered with `a = 1, b = 0`.
+import { std::concurrent::Atomic };
+type virtual(maxDepth: 1) resource Base implements Sendable {
+    public ctor make() { }
+    public const fn int32 run(int32 d) { this.stepA(); int32 x = 10 / d; this.stepB(); return x; }
+    public const fn int32 torn() { return this.diff(); }
+    protected virtual const fn void stepA() { }
+    protected virtual const fn void stepB() { }
+    protected virtual const fn int32 diff() { return 0; }
+}
+type final resource Leaf extends Base {
+    Atomic<int32> a; Atomic<int32> b;
+    public ctor make() { this.base = Base.make(); this.a = Atomic.make(value: 0); this.b = Atomic.make(value: 0); }
+    protected override const fn void stepA() { this.a.store(value: 1); }
+    protected override const fn void stepB() { this.b.store(value: 1); }
+    protected override const fn int32 diff() { return this.a.load() - this.b.load(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Base o, int32 d) { return o.run(d: d); }
+fn uint8 main() { Leaf l = Leaf.make(); int32 r = region(o: ref l, d: 0); return cast<uint8>(40 + r + l.torn()); }

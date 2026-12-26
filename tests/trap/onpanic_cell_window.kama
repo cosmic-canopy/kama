@@ -1,0 +1,15 @@
+// KR-734: a write in a loop is many steps, here a store into each element of a window over a field. The second turn of
+// the loop faults after the first stored, so `set` runs with recovery off and the process ends at the fault. In
+// 0.9.1340–0.9.1342 the region recovered with one cell stored.
+import { std::concurrent::Atomic, std::collections::ConstView };
+type resource Row {
+    InlineArray<Atomic<int32>>#(2) cells;
+    public ctor make() { this.cells = [Atomic.make(value: 0), Atomic.make(value: 0)]; }
+    public const fn void set(int32 d) {
+        int32 i = 0;
+        borrow this.cells.view() as v { foreach (const ref Atomic<int32> c in v) { int32 x = 10 / (d - i); c.store(value: 1); i = i + 1; } }
+    }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Row w, int32 d) { w.set(d: d); return 0; }
+fn uint8 main() { Row w = Row.make(); return cast<uint8>(40 + region(w: ref w, d: 1)); }

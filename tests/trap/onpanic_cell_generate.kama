@@ -1,0 +1,19 @@
+// KR-734: a body `@generate` writes is its type's own, guarded as one written by hand. `Pair`'s `format` formats `a`,
+// whose `format` bumps its cell, then `b`, whose `format` faults before its bump: two steps, so it runs with recovery
+// off and the process ends at the fault.
+import { std::concurrent::Atomic };
+type resource Tag implements Formattable {
+    Atomic<int32> shown; int32 div;
+    public ctor make(int32 div) { this.shown = Atomic.make(value: 0); this.div = div; }
+    public const fn void format(ref Formatter f) { int32 x = 10 / this.div; _ = this.shown.fetchAdd(delta: 1); f.writeStr(s: "t"); }
+    public const fn int32 count() { return this.shown.load(); }
+}
+@generate(Formattable)
+type resource Pair {
+    Tag a; Tag b;
+    public ctor make() { this.a = Tag.make(div: 1); this.b = Tag.make(div: 0); }
+    public const fn int32 torn() { return this.a.count() - this.b.count(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p) { string s = "${p}"; return 0; }
+fn uint8 main() { Pair p = Pair.make(); int32 r = region(p: ref p); return cast<uint8>(40 + r + p.torn()); }

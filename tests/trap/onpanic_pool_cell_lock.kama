@@ -1,0 +1,33 @@
+// KR-734: the `@globalAllocator` pool's own `const fn` that takes the pool's spin lock (an `Atomic<int32>`) and faults
+// while it holds it runs with recovery off, so the process ends at the fault. In 0.9.1340–0.9.1342 a region recovered
+// there with the lock still taken, and the next allocation spun forever. The pool's three entries were already so
+// (trap/onpanic_pool_fault).
+import { core::eprintln, std::concurrent::Atomic, std::collections::DynamicArray };
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(65536) storage;
+    Atomic<int32> lock;
+    Atomic<usize> bumped;
+    const fn void acquire() { int32 open = 0; while (!this.lock.compareExchange(expected: open, desired: 1)) { open = 0; } }
+    const fn void release() { this.lock.store(value: 0); }
+    public const fn int32 audit(int32 z) { this.acquire(); int32 x = 10 / z; this.release(); return x; }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        if (bytes > 1024) { return Optional::None; }
+        this.acquire();
+        usize slot = this.bumped.load();
+        this.bumped.store(value: slot + 1);
+        this.release();
+        if (slot >= 64) { return Optional::None; }
+        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
+        return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
+    }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
+}
+@onPanic(recover: -1)
+fn int32 region(int32 z) { return global::<Pool>().audit(z: z); }
+fn uint8 main() {
+    int32 r = region(z: 0);                                             // ends the process at the fault
+    if (r == -1) { eprintln(s: "recovered; now allocating"); }
+    DynamicArray<uint8> ys = DynamicArray.withCapacity(capacity: 16);   // spun forever in 0.9.1340–0.9.1342
+    return 42;
+}

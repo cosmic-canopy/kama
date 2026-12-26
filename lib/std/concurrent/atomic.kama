@@ -74,7 +74,7 @@ fn int32 orderBits(MemoryOrder o) {
 }
 
 extern "kama_atomic.h";
-extern fn void   kama_atomic_load     (UnsafePtr cell, UnsafePtr dst, usize width, int32 mo);
+extern fn void   kama_atomic_load     (UnsafeConstPtr cell, UnsafePtr dst, usize width, int32 mo);
 extern fn void   kama_atomic_store    (UnsafePtr cell, UnsafePtr val, usize width, int32 mo);
 extern fn void   kama_atomic_swap     (UnsafePtr cell, UnsafePtr val, UnsafePtr dst, usize width, int32 mo);
 extern fn int32  kama_atomic_cas      (UnsafePtr cell, UnsafePtr expected, UnsafePtr desired, usize width, int32 smo, int32 fmo);
@@ -82,9 +82,9 @@ extern fn void   kama_atomic_fetch_add(UnsafePtr cell, UnsafePtr delta, UnsafePt
 extern fn void   kama_atomic_fetch_sub(UnsafePtr cell, UnsafePtr delta, UnsafePtr dst, usize width, int32 mo);
 
 extern "kama_wait.h";
-extern fn void   kama_atomic_wait      (UnsafePtr cell, UnsafePtr old, UnsafePtr seen, usize width);
-extern fn int32  kama_atomic_wait_until(UnsafePtr cell, UnsafePtr old, UnsafePtr seen, usize width, uint64 deadline);
-extern fn void   kama_atomic_notify    (UnsafePtr cell, int32 all);
+extern fn void   kama_atomic_wait      (UnsafeConstPtr cell, UnsafePtr old, UnsafePtr seen, usize width);
+extern fn int32  kama_atomic_wait_until(UnsafeConstPtr cell, UnsafePtr old, UnsafePtr seen, usize width, uint64 deadline);
+extern fn void   kama_atomic_notify    (UnsafePtr cell, int32 all);   // wakes the cell's waiters: a write (KR-734)
 
 // Why `waitUntil` has no value: its deadline passed while the cell still held the value it waited on. Non-exhaustive,
 // so a cancelled fiber's wait can answer here too once fibers can be cancelled (KR-296).
@@ -117,7 +117,7 @@ type resource Atomic<T> implements Sendable {   // one lock-free word: sendable 
     // The `out` boundary over the type-erased C call: `kama_atomic_load` IS an out-parameter, just spelled
     // `void*`. Naming it that way is what lets the caller's hole be filled the one way a `slot` allows.
     unsafe const fn void loadInto(MemoryOrder order, out T dst) {
-        kama_atomic_load(cell: cast<UnsafePtr>(addr(of: this.value)), dst: cast<UnsafePtr>(addr(of: dst)),
+        kama_atomic_load(cell: addr(of: this.value), dst: cast<UnsafePtr>(addr(of: dst)),
                          width: sizeof(T), mo: orderBits(o: order));
     }
 
@@ -224,12 +224,12 @@ type resource Atomic<T> implements Sendable {   // one lock-free word: sendable 
     // never reaches the clock, which on bare metal is the board's to supply (KR-341).
     @parks
     unsafe const fn void waitInto(T whileEquals, out T seen) {
-        kama_atomic_wait(cell: cast<UnsafePtr>(addr(of: this.value)), old: cast<UnsafePtr>(addr(of: whileEquals)),
+        kama_atomic_wait(cell: addr(of: this.value), old: cast<UnsafePtr>(addr(of: whileEquals)),
                          seen: cast<UnsafePtr>(addr(of: seen)), width: sizeof(T));
     }
     @parks
     unsafe const fn int32 waitUntilInto(T whileEquals, uint64 deadline, out T seen) {
-        return kama_atomic_wait_until(cell: cast<UnsafePtr>(addr(of: this.value)), old: cast<UnsafePtr>(addr(of: whileEquals)),
+        return kama_atomic_wait_until(cell: addr(of: this.value), old: cast<UnsafePtr>(addr(of: whileEquals)),
                                       seen: cast<UnsafePtr>(addr(of: seen)), width: sizeof(T), deadline: deadline);
     }
 

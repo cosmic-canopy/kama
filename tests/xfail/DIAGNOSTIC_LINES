@@ -1558,6 +1558,7 @@ onpanic_boundary_parallel_for	onpanic_boundary_parallel_for.kama:6:0
 onpanic_boundary_pool_write	onpanic_boundary_pool_write.kama:22:0 onpanic_boundary_pool_write.kama:22:26
 onpanic_boundary_recursive	onpanic_boundary_recursive.kama:8:0
 onpanic_boundary_static_table	onpanic_boundary_static_table.kama:11:0
+onpanic_cell_method_region	onpanic_cell_method_region.kama:12:0 onpanic_cell_method_region.kama:14:0
 onpanic_contract_input	onpanic_contract_input.kama:7:0
 onpanic_extensible_input	onpanic_extensible_input.kama:18:0
 onpanic_fnptr_scope_join	onpanic_fnptr_scope_join.kama:16:0

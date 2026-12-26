@@ -1,0 +1,14 @@
+// KR-734: a call of a body outside the type is as many steps as that body takes. `set` passes its own two cells to
+// `both`, which stores one, faults, and would store the other, so `set` writes in two steps, runs with recovery off,
+// and the process ends at the fault. `both` alone is no type's body and recovers (tests/onpanic_cell_whole).
+import { std::concurrent::Atomic };
+fn void both(const ref Atomic<int32> a, const ref Atomic<int32> b, int32 d) { a.store(value: 1); int32 x = 10 / d; b.store(value: 1); }
+type resource Pair {
+    Atomic<int32> a; Atomic<int32> b;
+    public ctor make() { this.a = Atomic.make(value: 0); this.b = Atomic.make(value: 0); }
+    public const fn void set(int32 d) { both(a: ref this.a, b: ref this.b, d: d); }
+    public const fn int32 torn() { return this.a.load() - this.b.load(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { p.set(d: d); return 0; }
+fn uint8 main() { Pair p = Pair.make(); int32 r = region(p: ref p, d: 0); return cast<uint8>(40 + r + p.torn()); }

@@ -154,7 +154,9 @@ KAMA__ATOMIC_MASKED(8, uint64_t)
 #endif
 
 // ---- load: *out = atomic_load(cell) --------------------------------------------------------------------
-static inline void kama_atomic_load(void* cell, void* out, size_t width, int32_t mo) {
+// `const`: a load reads the cell, so `Atomic.load` hands it a read-only place, and the compiler tells a cell's readers
+// from its writers by that (KR-734).
+static inline void kama_atomic_load(const void* cell, void* out, size_t width, int32_t mo) {
     switch (width) {
         case 1: *(uint8_t *)out = kama__atomic_load1((uint8_t *)cell, mo); break;
         case 2: *(uint16_t*)out = kama__atomic_load2((uint16_t*)cell, mo); break;

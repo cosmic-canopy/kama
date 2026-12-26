@@ -1,0 +1,26 @@
+// KR-734: a fiber that waits inside a body running with recovery off cannot be ended when its isolate lands: ending it
+// unwinds its frame, and that body is the one a recovery must not cut in half. So the process ends. `pass` stores
+// `first`, waits on `flag`, and would store `second`: two steps. `opener` faults before it opens the gate (outside `open`,
+// which stores and notifies, two steps, so a fault inside it is not recovered at all), the isolate's boundary recovers
+// that and lands, and `waiter` is still parked in `pass`. Before the rule the landing left the waiter
+// parked and the join never came back. A fiber waiting in a one-step body is ended where it waits, as any other is, and
+// one waiting in a destructor finishes the destructor first (recovery is off there too, and that wait goes on).
+import { std::concurrent::Atomic, std::concurrent::Isolate, std::time::sleep, std::time::Duration };
+type resource Gate implements Sendable {
+    Atomic<int32> first; Atomic<int32> flag; Atomic<int32> second;
+    public ctor make() { this.first = Atomic.make(value: 0); this.flag = Atomic.make(value: 0); this.second = Atomic.make(value: 0); }
+    public const fn void pass() { this.first.store(value: 1); _ = this.flag.wait(whileEquals: 0); this.second.store(value: 1); }
+    public const fn void open() { this.flag.store(value: 1); this.flag.notifyAll(); }
+}
+fn void waiter(const ref Gate g) { g.pass(); }
+fn void opener(const ref Gate g, int32 d) { sleep(d: Duration.fromMillis(ms: 20i64)); int32 x = 10 / d; g.open(); }
+@onPanic
+fn void worker(int32 d) {
+    Gate g = Gate.make();
+    scope {
+        spawn fiber waiter(g: ref g);
+        spawn fiber opener(g: ref g, d: d);
+    }
+}
+fn bool panicked(Isolate h) { return match (give h.joinResult()) { case Ok(value: _): false; case Err(error: _): true; }; }
+fn uint8 main() { Isolate w = spawn worker(d: 0); bool p = panicked(h: give w); return cast<uint8>(40 + (p ? 1 : 0)); }

@@ -1,0 +1,53 @@
+// KR-734: a landing does not cut a body that writes through cells in two steps; the fiber finishes the body and ends
+// after it. `Runner.run` drops a `Slow`, whose destructor naps and then sends 107, and then sends 7 itself: a drop that
+// writes is a step, so `run` takes two and runs with recovery off. The isolate lands at 20 ms while the fiber waits in
+// that destructor, which finishes (F3), and so does `run`: 107 and 7 both arrive, the pair whole. The fiber then ends at
+// the end of its caller's statement (F5), so the caller's next send, 77, never does. A body that took one step ends
+// where its drop was (tests/onpanic_fiber_drop_wait_ends), and one that waits in its own code when the landing comes
+// ends the process (trap/onpanic_cell_fiber_wait). Before this rule the fiber ended right after the drop: 107 alone.
+import { std::concurrent::Isolate, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver,
+         std::time::sleep, std::time::Duration };
+fn void nap(int64 ms) { sleep(d: Duration.fromMillis(ms: ms)); }
+fn void crasher(int32 z) { nap(ms: 20i64); int32 x = 10 / z; nap(ms: 5000i64); }
+type resource Slow {
+    Sender<int32> tx;
+    public ctor make(Sender<int32> tx) { this.tx = give tx; }
+    ~Slow() { nap(ms: 60i64); _ = this.tx.trySend(item: 107); }
+}
+type value Runner {
+    int32 tag;
+    public ctor make(int32 tag) { this.tag = tag; }
+    public fn void run(Sender<int32> tx, Sender<int32> keep) {
+        { Slow s = Slow.make(tx: give keep); }
+        _ = tx.trySend(item: this.tag);
+    }
+}
+fn void inMethod(Sender<int32> tx, Sender<int32> keep, Sender<int32> after) {
+    Runner r = Runner.make(tag: 7);
+    r.run(tx: give tx, keep: give keep);
+    _ = after.trySend(item: 77);
+}
+@onPanic
+fn void worker(Sender<int32> tx, Sender<int32> keep, Sender<int32> after, int32 z) {
+    scope {
+        spawn fiber inMethod(tx: give tx, keep: give keep, after: give after);
+        spawn fiber crasher(z: z);
+    }
+}
+fn bool panicked(Isolate h) { return match (give h.joinResult()) { case Ok(value: _): false; case Err(error: _): true; }; }
+fn int32 sum(const ref Receiver<int32> r) {
+    int32 s = 0;
+    bool more = true;
+    while (more) {
+        match (r.tryRecv()) { case Ok(value: v): { s = s + v; } case Err(error: _): { more = false; } };
+    }
+    return s;
+}
+fn uint8 main() {
+    Channel<int32> c = Channel.bounded(capacity: 8);
+    Receiver<int32> rx = c.receiver();
+    Isolate w = spawn worker(tx: c.sender(), keep: c.sender(), after: c.sender(), z: 0);
+    bool p = panicked(h: give w);
+    int32 got = sum(r: ref rx);   // 107 + 7 = 114; with 77 it would be 191, and with 107 alone 107
+    return cast<uint8>((p ? 1 : 0) + (got == 114 ? 41 : got == 107 ? 10 : 20));   // 42
+}

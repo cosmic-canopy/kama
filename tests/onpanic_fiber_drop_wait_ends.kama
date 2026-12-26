@@ -71,16 +71,18 @@ fn void inGeneric<T: Sendable>(Sender<T> tx, Sender<int32> keep, T v) {
     { Slow s = slow(keep: give keep, tag: 6); }
     _ = tx.trySend(item: v);
 }
-// 7. A method.
+// 7. A method: the code past the drop returns the tag its caller sends. A send of its own after the drop would make it
+//    a method that writes in two steps, which a landing does not cut: it runs to its end (KR-734,
+//    tests/onpanic_cell_landing_finishes).
 type value Runner {
     int32 tag;
     public ctor make(int32 tag) { this.tag = tag; }
-    public fn void run(Sender<int32> tx, Sender<int32> keep) {
+    public fn int32 run(Sender<int32> keep) {
         { Slow s = slow(keep: give keep, tag: this.tag); }
-        _ = tx.trySend(item: this.tag);
+        return this.tag;
     }
 }
-fn void inMethod(Sender<int32> tx, Sender<int32> keep) { Runner r = Runner.make(tag: 7); r.run(tx: give tx, keep: give keep); }
+fn void inMethod(Sender<int32> tx, Sender<int32> keep) { Runner r = Runner.make(tag: 7); _ = tx.trySend(item: r.run(keep: give keep)); }
 // 9. A function marked `unsafe`: the statement that ends is its safe caller's.
 unsafe fn void dropsInUnsafe(Sender<int32> keep) { { Slow s = slow(keep: give keep, tag: 9); } }
 fn void afterUnsafe(Sender<int32> tx, Sender<int32> keep) {

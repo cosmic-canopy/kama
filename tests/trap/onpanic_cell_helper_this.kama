@@ -1,0 +1,17 @@
+// KR-734: a type's own method that writes its value through helpers outside the type runs with recovery off. `set`
+// hands `this` to two free functions, each storing one cell through an accessor, with a fault between, so the process
+// ends at the fault. Each helper alone writes a cell it was handed whole and recovers (tests/onpanic_cell_whole).
+import { std::concurrent::Atomic };
+type resource Pair {
+    Atomic<int32> a; Atomic<int32> b;
+    public ctor make() { this.a = Atomic.make(value: 0); this.b = Atomic.make(value: 0); }
+    public const fn const ref Atomic<int32> aCell() { return this.a; }
+    public const fn const ref Atomic<int32> bCell() { return this.b; }
+    public const fn int32 set(int32 d) { raiseA(p: ref this); int32 x = 10 / d; raiseB(p: ref this); return x; }
+    public const fn int32 torn() { return this.a.load() - this.b.load(); }
+}
+fn void raiseA(const ref Pair p) { p.aCell().store(value: 1); }
+fn void raiseB(const ref Pair p) { p.bCell().store(value: 1); }
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { return p.set(d: d); }
+fn uint8 main() { Pair p = Pair.make(); int32 r = region(p: ref p, d: 0); return cast<uint8>(40 + r + p.torn()); }

@@ -1,0 +1,14 @@
+// KR-734: a function a `friend` grant names reaches a type's private members, so it is held as the type's own body is.
+// `touch` stores `Pair`'s `a`, faults, and would store `b`, so it runs with recovery off and the process ends at the
+// fault. In 0.9.1340–0.9.1342 the region recovered with `a = 1, b = 0`.
+import { std::concurrent::Atomic };
+fn void touch(const ref Pair p, int32 d) { p.a.store(value: 1); int32 x = 10 / d; p.b.store(value: 1); }
+type resource Pair {
+    Atomic<int32> a; Atomic<int32> b;
+    friend touch[a, b];
+    public ctor make() { this.a = Atomic.make(value: 0); this.b = Atomic.make(value: 0); }
+    public const fn int32 torn() { return this.a.load() - this.b.load(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { touch(p: ref p, d: d); return 0; }
+fn uint8 main() { Pair p = Pair.make(); int32 r = region(p: ref p, d: 0); return cast<uint8>(40 + r + p.torn()); }

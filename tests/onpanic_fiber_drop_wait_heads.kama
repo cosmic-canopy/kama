@@ -126,8 +126,11 @@ fn void foreachOperand(Sender<int32> tx, Sender<int32> keep, Sender<int32> back)
     foreach (const ref Token t in freshTokens(keep: give keep, back: give back)) { _ = tx.trySend(item: 8); }
 }
 // 9. A field initializer in a constructor's fill: the constructor's body and its caller's next statement never run. A
-//    field's default reads no argument, so its Slow reports nothing; the form reports 109 itself before it starts.
-fn int32 slowly() { Slow s = Slow.make(tx: Optional::None, tag: 0); return 7; }
+//    field's default reads no argument, so what it drops only waits and reports nothing; the form reports 109 itself
+//    before it starts. A drop that could report would be a write, and with the body's send the constructor would take
+//    two steps and run to its end (KR-734, tests/onpanic_cell_landing_finishes).
+type resource Napper { int32 n; public ctor make() { this.n = 0; } ~Napper() { nap(ms: 200i64); } }
+fn int32 slowly() { Napper s = Napper.make(); return 7; }
 type resource Prefilled {
     int32 x = slowly();
     Sender<int32> tx;

@@ -1,0 +1,28 @@
+// KR-734: what a fiber a body spawns and joins writes is that body's writing. `post` sends through `audit` in one
+// fiber, faults, and would send through `tx` in another: two steps, though neither send is spelled in `post`. It runs
+// with recovery off, so the isolate's boundary does not recover it with the audit sent and the item not, and the process ends.
+import { std::concurrent::Isolate, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver };
+fn void sendOne(const ref Sender<int32> s, int32 v) { _ = s.trySend(item: v); }
+type resource Outbox implements Sendable {
+    Sender<int32> tx; Sender<int32> audit;
+    public ctor make(Sender<int32> tx, Sender<int32> audit) { this.tx = give tx; this.audit = give audit; }
+    public const fn void post(int32 item, int32 d) {
+        scope { spawn fiber sendOne(s: ref this.audit, v: item); }
+        int32 x = item / d;
+        scope { spawn fiber sendOne(s: ref this.tx, v: x); }
+    }
+}
+@onPanic
+fn void worker(Outbox o, int32 d) { o.post(item: 10, d: d); }
+fn bool panicked(Isolate h) { return match (give h.joinResult()) { case Ok(value: _): false; case Err(error: _): true; }; }
+fn int32 got(const ref Receiver<int32> r) { return match (r.tryRecv()) { case Ok(value: _): 1; case Err(error: _): 0; }; }
+fn uint8 main() {
+    Channel<int32> c = Channel.bounded(capacity: 4);
+    Channel<int32> a = Channel.bounded(capacity: 4);
+    Receiver<int32> rx = c.receiver();
+    Receiver<int32> ra = a.receiver();
+    Outbox o = Outbox.make(tx: c.sender(), audit: a.sender());
+    Isolate w = spawn worker(o: give o, d: 0);
+    bool p = panicked(h: give w);
+    return cast<uint8>(40 + (p ? 1 : 0) + got(r: ref ra) - got(r: ref rx));
+}

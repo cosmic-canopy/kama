@@ -1,0 +1,17 @@
+// KR-734: an exclusive lock's window writes its host. `Pair` holds two `Locked` cells and `set` writes both, each in
+// its own window, with a fault between the windows, so it runs with recovery off and the process ends at the fault.
+// In 0.9.1340–0.9.1342 the region recovered with `a = 1, b = 0`; a fault inside a window was already never recovered.
+import { std::concurrent::Locked };
+type resource Pair implements Sendable {
+    Locked<int32> a; Locked<int32> b;
+    public ctor make() { this.a = Locked.make(value: 0); this.b = Locked.make(value: 0); }
+    public const fn int32 set(int32 d) {
+        borrow this.a.lock().value() as x { x = 1; }
+        int32 q = 10 / d;
+        borrow this.b.lock().value() as y { y = 1; }
+        return q;
+    }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { return p.set(d: d); }
+fn uint8 main() { Pair p = Pair.make(); return cast<uint8>(40 + region(p: ref p, d: 0)); }

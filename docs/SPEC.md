@@ -1533,11 +1533,10 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   - a write to a module `static` in any body the region reaches with recovery on, named with the chain, however it <!-- xfail: onpanic_static_write -->
     is reached: a mutating method or a `ref` loop on it, a function or method that hands out its place, a `borrow` <!-- xfail: onpanic_static_ref_fn, onpanic_static_ref_method, onpanic_pool_write -->
     of one of its elements or fields, a constructor the region runs, and `global::<T>()`, the program's one pool or <!-- xfail: onpanic_static_borrow_alias, onpanic_static_ctor_write -->
-    board clock, which is a static by another spelling. That place is read-only, so a region writes it only by its
-    cells' operations, each whole at every instant, as it may an `Atomic` it takes `const ref` (Rust's atomics are
-    `RefUnwindSafe`, and its `UnsafeCell` is not). A destructor and a body C can enter run with recovery off
-    (below), so no recovery stops one of their writes part-way, and they may write one; so may anything through an
-    `UnsafePtr` static, the vouched way out.
+    board clock, which is a static by another spelling. That place is read-only, so it is written only through its
+    cells, by its own methods, and a method that writes them runs with recovery off (below). A destructor and a body C
+    can enter run with recovery off too, so no recovery stops one of their writes part-way, and they may write one; so
+    may anything through an `UnsafePtr` static, the vouched way out.
 
   Rust's `UnwindSafe` draws the same lines (`&mut T` is not unwind safe, `&T` is when `T` is, an `Rc<T>` only over a
   `T` with nothing to write) and leaves them advisory; here they are the gate.
@@ -1582,6 +1581,46 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   line `kama: not recovered: this thread holds a lock …` follows the panic's own, and the process ends. A shared window <!-- test: onpanic_shared_window -->
   cannot write its value and does not stop a recovery, as Rust poisons an `RwLock` only in write mode. A `borrow` that
   names one lock through two handles traps before it takes either, so that trap is recovered, with no lock held. <!-- test: trap/onpanic_lock_group_twice -->
+- **A panic inside a type's own body that writes through synchronized cells in two steps is not recovered.**
+  Such a value is whole between its type's methods, not inside one: a `Pair.set` that stores `a` and then `b` leaves
+  `a = 1, b = 0` if it faults between, and a pool's method that takes the pool's own spin lock and releases it leaves it <!-- test: trap/onpanic_cell_input, trap/onpanic_pool_cell_lock -->
+  taken. So a method, constructor or static method runs with recovery off, by the guard above, when it takes two steps <!-- test: trap/onpanic_cell_ctor, trap/onpanic_pool_static_cells -->
+  or more that write through a cell, and so does a function a `friend` grant lets reach a type's private members. A <!-- test: trap/onpanic_cell_friend -->
+  step is one operation that writes a cell, one exclusive lock's window, or one call of a body that writes: a call of <!-- test: trap/onpanic_cell_locked -->
+  the type's own body is one step, which leaves the value whole or ends the process; a call of any other body is as <!-- test: trap/onpanic_cell_helper, trap/onpanic_cell_helper_this -->
+  many steps as that body takes; a call through a contract value, a virtual method or a `fnptr` is a step of any body <!-- test: trap/onpanic_cell_contract, trap/onpanic_cell_virtual -->
+  it may run; and a step in a loop, or in a body that calls itself, is many. Every step counts, whatever it writes: a <!-- test: trap/onpanic_cell_window -->
+  field, an element, a `case` payload, either arm of a `?:`, another value's field, or a cell it was handed. A channel's <!-- test: trap/onpanic_cell_payload, trap/onpanic_cell_ternary -->
+  send or receive writes the channel, and a notify the cell whose waiters it wakes, so each is a step, and so is a <!-- test: trap/onpanic_cell_channel, trap/onpanic_boundary_channel, trap/onpanic_cell_notify -->
+  pointer read out of a read-only place and handed to C, stored through, or handed to a body that writes through it. A
+  copy is a call of the copy constructor and a drop a call of the destructor, spelled or not, so each is as many steps <!-- test: trap/onpanic_cell_copy, trap/onpanic_cell_copy_bare, trap/onpanic_cell_copy_elements -->
+  as that body takes, and what a fiber or isolate a body spawns and joins writes is that body's writing. What std's own <!-- test: trap/onpanic_cell_drop, trap/onpanic_cell_spawn_fiber, trap/onpanic_cell_spawn_isolate -->
+  drops give back is the exception: a handle's copy (its count), a channel's `sender()` (its count of senders) and a
+  shared window (its count of readers) are no step, since the drop that ends each undoes its write. A body `@generate`
+  writes is its type's own, and a method written twice for a `Shared` holder takes its guard in both. The rule is <!-- test: trap/onpanic_cell_generate, trap/onpanic_cell_twin_local -->
+  coarse where tracking every place would miss one through an alias, a copy or an indirect call, so the unit is the
+  whole body, wherever its value lives (a region's own `Pair` too, and a fault before the first write): the steps along
+  one path add up, where branches that join again are one path and a block that ends in `return` (an `if`'s, a `match`
+  arm's) is a path of its own (the steps before it and in it), an exclusive window counts even when it only reads, and
+  once whatever it writes of its value, and a pointer made writable from a read-only place counts as a write even when C
+  only reads through it. One step leaves the value whole at every
+  instant, so `stats.hit()` (one `fetchAdd`) and `ConcurrentMap.get` (one window) recover from a fault before or after <!-- test: onpanic_cell_whole -->
+  it, and so does a region that is `Stats`' own method calling it once, and so do one send, a loop that only reads, a <!-- test: onpanic_cell_one_step -->
+  copied handle, a shared window beside one write, and two writes on exits that exclude each other. A fault in a
+  two-step body ends the process, so neither a region nor an isolate's boundary recovers into a half-written value, and <!-- test: trap/onpanic_boundary_pool_cell -->
+  nor does a landing: a fiber running such a body when its isolate lands finishes the body and ends after it, and one <!-- test: onpanic_cell_landing_finishes -->
+  that waits inside it, or joins a fiber that waits, can neither end there nor wait on, so the process ends with <!-- test: trap/onpanic_cell_fiber_wait, trap/onpanic_cell_fiber_nested -->
+  `kama: panic: not recovered: this isolate is ending, …`. A function no type owns and no grant names
+  never runs with recovery off: it writes only through the types' own bodies, each of which leaves its value whole, so
+  a region that stores two `Atomic` inputs, or calls two of a value's methods, recovers as before, and how the two
+  relate is the caller's logic. A lock a type leaves taken between two of its public calls is that type's own protocol:
+  `Locked`'s windows are the locks a fault never leaves taken (above). A region cannot run with recovery off, so a
+  region that is such a body is refused, with the way out: a function outside the type that takes the value by `const <!-- xfail: onpanic_cell_method_region -->
+  ref` and calls a method for the writes. This is PostgreSQL's critical section, which "causes any ereport(ERROR) or
+  ereport(FATAL) to become ereport(PANIC)", where Rust's `UnwindSafe` is a "speed bump" that atomics pass. The cost lands
+  only in a program that declares a region, in the bodies a region reaches: a thread-local load and two stores per call.
+  In `0.9.1340`–`0.9.1342`, which made the cells' operations `const fn`s, a region recovered from each of these with the
+  value half-written.
 - **The process-level panic hook does not run** for a recovered panic: the region's declared recovery *is*
   the handling, and `setPanicHandler`'s hook keeps its contract of running only when the process is about
   to terminate. <!-- test: onpanic_handler_not_run -->

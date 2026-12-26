@@ -1,0 +1,25 @@
+// KR-734: a channel's operation is a write step, as an `Atomic`'s is: a `Sender` is a handle on a cell the receiver
+// shares. `post` bumps its count (one `fetchAdd`), faults, and would send, so it runs with recovery off and the process
+// ends at the fault. In 0.9.1340–0.9.1342 a channel's operation counted as no step, `post` recovered, and the count said
+// 1 with nothing sent. One send alone is one step and recovers (tests/onpanic_cell_one_step).
+import { std::concurrent::Atomic, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver };
+type resource Outbox {
+    Atomic<int32> sent; Sender<int32> tx;
+    public ctor make(Sender<int32> tx) { this.sent = Atomic.make(value: 0); this.tx = give tx; }
+    public const fn void post(int32 item, int32 d) {
+        _ = this.sent.fetchAdd(delta: 1);
+        int32 x = item / d;
+        _ = this.tx.trySend(item: x);
+    }
+    public const fn int32 count() { return this.sent.load(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Outbox o, int32 d) { o.post(item: 10, d: d); return 0; }
+fn int32 got(const ref Receiver<int32> r) { return match (r.tryRecv()) { case Ok(value: _): 1; case Err(error: _): 0; }; }
+fn uint8 main() {
+    Channel<int32> c = Channel.bounded(capacity: 4);
+    Receiver<int32> rx = c.receiver();
+    Outbox o = Outbox.make(tx: c.sender());
+    int32 r = region(o: ref o, d: 0);
+    return cast<uint8>(40 + r + o.count() - got(r: ref rx));
+}

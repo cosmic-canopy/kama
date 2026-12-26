@@ -2508,6 +2508,54 @@ private:
     void        emitDisarmEpilogue(const std::string& bodyC, int depth);
     std::set<std::string> disarmedBodies();                          // the guards the graph sets
     void        emitDisarmGuards(const std::set<std::string>& on);   // their definitions, at a unit's end
+    // KR-734: a type's own body (a method, constructor or static method, or a function its `friend` grant names) that
+    // writes through synchronized cells in two steps or more turns recovery off for its extent, as a `Locked` write
+    // window does: a fault between the steps would leave a value the region does not own half-written. A write is any:
+    // what it reaches is not followed, since a place of the value travels through copies of a handle, `fnptr`s,
+    // contract values and views. The call graph's scan of the C gives each body's calls (buildCallGraph), and the
+    // emitter the rest as it writes each body; cellWriteBodies decides, once every body is. The base cases are how an
+    // `unsafe` body writes what its `const` promised to keep: a pointer made from a read-only place (`cast<UnsafePtr>(
+    // addr(of: this.value))`, a cell's own operation), or read out of one (`this.handle`, a channel's), stored through or
+    // handed to a writable pointer parameter; and an exclusive lock's mint, by the window it opens.
+    // One step of a body: a launder (`base`), or a call of `callees` (one, a slot's every target, or a `fnptr`
+    // signature's). `loop`: it may happen many times.
+    // `ptrCallee`/`ptrParam`: a pointer read out of a read-only place handed to that parameter, a step as many times as
+    // the callee writes through it (once for C).
+    // `exit`: the innermost early exit it is on (a block of the C that ends in `return`), 0 for the body's own path.
+    struct CellSite { std::vector<std::string> callees; int line = 0; bool loop = false; bool base = false;
+                      std::string ptrCallee, ptrParam; int exit = 0; };
+    // An early exit of a C body: its id, the exit it lies inside (0: none), and the index of the first step past it.
+    struct CellExit { int id = 0, parent = 0; size_t end = 0; };
+    std::map<std::string, std::vector<CellExit>> _cellExits;      // C body -> its early exits
+    struct CellPtrEdge { std::string callee, param; bool loop = false; };
+    struct CellWrite { const CellSite* first = nullptr; const CellSite* second = nullptr; };
+    std::map<std::string, std::vector<CellSite>> _cellSites;      // C body -> its steps, in order
+    std::set<std::string>                        _cellMints;      // the exclusive locks' mints: writers, no step of their own
+    std::set<std::string>                        _cellFriends;    // the functions a `friend` grant lets reach a type's privates
+    bool noteCellFriend() { if (_usesOnPanic && !_probingTemplate) _cellFriends.insert(cellBodyKey(factOwner())); return true; }
+    std::map<std::string, std::string>           _bodyClass;      // a type's own body -> its type
+    std::set<std::string>                        _cellIntoBodies; // a constructor's in-place body (`<factory>__into`)
+    std::set<std::string>                        _cellGivenBack;  // std's copies and hand-outs: a count a drop gives back
+    std::map<std::string, std::set<std::string>> _guardReaders;   // a disarm guard -> the C bodies whose prologue reads it
+    bool cellGivenBack() const { const std::string o = factOwner(); return _cellGivenBack.count(o) || _cellGivenBack.count(cellBodyKey(o)); }
+    std::set<std::pair<std::string, std::string>> _cellPtrLocals; // (body, local): a pointer read out of a read-only place
+    std::set<std::pair<std::string, const void*>> _cellBaseSeen;  // (body, node): a base step, once however often emitted
+    // A body's writable pointer parameters, how often it writes through each (capped at 2), and where it hands each on.
+    std::set<std::pair<std::string, std::string>> _cellPtrParams;
+    std::map<std::pair<std::string, std::string>, std::string> _cellPtrLocalParam;   // (body, local) -> the parameter it copies
+    std::map<std::pair<std::string, std::string>, int> _cellParamWrites;
+    std::map<std::pair<std::string, std::string>, std::vector<CellPtrEdge>> _cellParamEdges;
+    std::string cellPtrParamOf(ASTNode* n) const;
+    void        noteCellParamWrite(const std::string& param, const void* node);
+    std::string cellBodyKey(std::string n) const;
+    void        noteCellBase(const void* node, int line);
+    void        noteCellPtrArg(const SharedExpression& e, const std::string& callee, const std::string& param, int line);
+    static bool cellWritablePtr(const std::string& cType) { return !cType.empty() && cType.back() == '*' && cType.find("const") == std::string::npos; }
+    const std::string kCellSig = "kama__cellsig__";   // a step's callee that names a `fnptr` signature
+    bool        cellReadOnlyPlace(ASTNode* n, int depth, bool statics = true);
+    bool        cellInLoop() const;
+    void        noteCellLaunder(const SharedExpression& operand);
+    std::map<std::string, CellWrite> cellWriteBodies();   // a type's body that writes in two steps -> its first two
     std::set<std::string> regionReach();                             // every body some region's call graph reaches
     // KR-502 step 1: recovery runs the destructors of the frames it leaves. In a program that declares a region, each
     // free function and method body records the owners it holds in one FRAME: `void* kama__fe[N]` (an entry per owner:
@@ -4260,6 +4308,8 @@ private:
     // every synth method a variant carries. See emitVariantSynthBodies for why a CONCRETE enum reaches
     // this from two hand sites rather than from emitClassDefinitions.
     void emitSynthBody(ClassInfo& ci, const std::string& name, MethodInfo& mi);
+    void emitSynthText(ClassInfo& ci, const std::string& name, MethodInfo& mi);
+    bool guardSynthBody(const std::string& fn, const std::string& owner, const std::string& text);
     void emitVariantSynthBodies(ClassInfo& ci);
     // True (and diagnosed) for a PRIMITIVE serde field with no wire form — `isize`/`usize`, whose width
     // is platform-varying. Both directions funnel through it; see the definition for why.

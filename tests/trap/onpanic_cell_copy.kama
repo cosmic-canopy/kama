@@ -1,0 +1,24 @@
+// KR-734: a copy constructor is its type's own body, and copying runs it. `Ticket`'s bumps the cell of its source, so
+// `dup`, which copies `a`, faults, and would copy `b`, writes in two steps, runs with recovery off, and the process ends
+// at the fault (the region would have left `a` counted and `b` not).
+import { std::concurrent::Atomic };
+type resource Ticket implements Copyable<This>(bare: give) {
+    Atomic<int32> issued;
+    public ctor make() { this.issued = Atomic.make(value: 0); }
+    public ctor copy(ref Ticket source) { _ = source.issued.fetchAdd(delta: 1); this.issued = Atomic.make(value: 0); }
+    public const fn int32 count() { return this.issued.load(); }
+}
+type resource Pair {
+    Ticket a; Ticket b;
+    public ctor make() { this.a = Ticket.make(); this.b = Ticket.make(); }
+    public const fn int32 dup(int32 d) {
+        Ticket x = copy this.a;
+        int32 q = 10 / d;
+        Ticket y = copy this.b;
+        return q;
+    }
+    public const fn int32 torn() { return this.a.count() - this.b.count(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { return p.dup(d: d); }
+fn uint8 main() { Pair p = Pair.make(); int32 r = region(p: ref p, d: 0); return cast<uint8>(40 + r + p.torn()); }

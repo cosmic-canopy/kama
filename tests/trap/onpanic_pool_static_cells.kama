@@ -1,0 +1,24 @@
+// KR-734: a value no body owns (`global::<T>()`, the program's one pool) is written whole only by its type's own
+// bodies. `Pool::setPair`, a static method, stores the pool's `first` through its field, faults, and would store
+// `second`, so it runs with recovery off and the process ends at the fault. In 0.9.1340–0.9.1342 the region recovered
+// with the pool's two cells apart.
+import { std::concurrent::Atomic };
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(65536) storage;
+    Atomic<usize> bumped;
+    Atomic<int32> first;
+    Atomic<int32> second;
+    public static fn void setPair(int32 d) { global::<Pool>().first.store(value: 1); int32 x = 10 / d; global::<Pool>().second.store(value: 1); }
+    public const fn int32 torn() { return this.first.load() - this.second.load(); }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        usize slot = this.bumped.fetchAdd(delta: 1);
+        if (slot >= 64 || bytes > 1024) { return Optional::None; }
+        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
+        return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
+    }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
+}
+@onPanic(recover: -1)
+fn int32 region(int32 d) { Pool::setPair(d: d); return 0; }
+fn uint8 main() { int32 r = region(d: 0); return cast<uint8>(40 + r + global::<Pool>().torn()); }

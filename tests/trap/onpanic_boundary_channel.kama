@@ -1,0 +1,27 @@
+// KR-734: an isolate's boundary recovers as a region does, so a two-step body it reaches runs with recovery off there
+// too. The worker's `post` sends to the audit channel, faults, and would send the post: the process ends at the fault.
+// In 0.9.1340–0.9.1342 the boundary recovered it, and the parent read an audit that said posted with nothing sent.
+import { std::concurrent::Isolate, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver };
+type resource Outbox implements Sendable {
+    Sender<int32> tx; Sender<int32> audit;
+    public ctor make(Sender<int32> tx, Sender<int32> audit) { this.tx = give tx; this.audit = give audit; }
+    public const fn void post(int32 item, int32 d) {
+        _ = this.audit.trySend(item: item);
+        int32 x = item / d;
+        _ = this.tx.trySend(item: x);
+    }
+}
+@onPanic
+fn void worker(Outbox o, int32 d) { o.post(item: 10, d: d); }
+fn bool panicked(Isolate h) { return match (give h.joinResult()) { case Ok(value: _): false; case Err(error: _): true; }; }
+fn int32 got(const ref Receiver<int32> r) { return match (r.tryRecv()) { case Ok(value: _): 1; case Err(error: _): 0; }; }
+fn uint8 main() {
+    Channel<int32> c = Channel.bounded(capacity: 4);
+    Channel<int32> a = Channel.bounded(capacity: 4);
+    Receiver<int32> rx = c.receiver();
+    Receiver<int32> ra = a.receiver();
+    Outbox o = Outbox.make(tx: c.sender(), audit: a.sender());
+    Isolate w = spawn worker(o: give o, d: 0);
+    bool p = panicked(h: give w);
+    return cast<uint8>(40 + (p ? 1 : 0) + got(r: ref ra) - got(r: ref rx));
+}

@@ -1,0 +1,20 @@
+// KR-734: a copy spelled nowhere is still a call of the copy constructor. `Copyable<This>(bare: copy)` copies `this.a`
+// into `take`'s by-value parameter, and that constructor bumps its source's cell: `dup` writes in two steps, one per
+// copy, with a fault between, so it runs with recovery off and the process ends at the fault.
+import { std::concurrent::Atomic };
+type resource Ticket implements Copyable<This>(bare: copy) {
+    Atomic<int32> issued;
+    public ctor make() { this.issued = Atomic.make(value: 0); }
+    public ctor copy(ref Ticket source) { _ = source.issued.fetchAdd(delta: 1); this.issued = Atomic.make(value: 0); }
+    public const fn int32 count() { return this.issued.load(); }
+}
+fn int32 take(Ticket t) { return 0; }
+type resource Pair {
+    Ticket a; Ticket b;
+    public ctor make() { this.a = Ticket.make(); this.b = Ticket.make(); }
+    public const fn int32 dup(int32 d) { int32 s = take(t: this.a); int32 q = 10 / d; int32 u = take(t: this.b); return q + s + u; }
+    public const fn int32 torn() { return this.a.count() - this.b.count(); }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { return p.dup(d: d); }
+fn uint8 main() { Pair p = Pair.make(); int32 r = region(p: ref p, d: 0); return cast<uint8>(40 + r + p.torn()); }
