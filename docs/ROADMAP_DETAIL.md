@@ -4889,6 +4889,14 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   searches the C type for the letters `const`, so the same body over a pointer field recovers half-written for a type
   named `Reconst` and not for one named `Pair` (`isConstRawCType` is the exact test). Programs: `w/cnt/onePair.kama`,
   `twoReconst.kama`, and `b_*` in origin's spelling.
+- **A store that skipped the `const` rules, fixed in `0.9.1458`; origin has it.** Found writing step 3's cells, not by any
+  instrument: `this.d[0] = give v` in a `const fn` stored through the type's own pointer, where `this.d[0] = v` is
+  refused. One arm of the assignment statement (a value moved or copied into a raw slot) never called
+  `checkConstWrite`, the one check every write path is meant to run. So it wrote through `const this`, a `const`
+  pointer went as far as the C compiler, and a crash region counted no step for it: a helper that stores one slot,
+  faults, and would store the next recovered with the pair torn (43 on origin's `0.9.1344`, 134 wanted). One line. The
+  answer moves on none of the 3,990 fixtures; five `ptr.*.give` cells, `xfail/const_ptr_store_give` and
+  `trap/onpanic_give_store` hold it. Every other arm calls the check. It applies to origin as it stands.
 - **Origin's two new `const` rows, run here:** of KR-733's four accepted writes one is refused (through a `Shared` of an
   immutable type) and three still build; KR-739 answers as filed. Neither is claimed.
 
