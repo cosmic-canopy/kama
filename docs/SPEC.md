@@ -7193,7 +7193,8 @@ pointer. A member that writes through what its marked parameter names and says n
 `when [T: nonconst]` is how it says so. A `const` receiver is the form, so it indexes through the form's `ref T
 operator[]`: `const Win<int32> c` reads `c[0]` as a `const ref int32`, and a type needs no `const ref T operator[]` <!-- test: const_view_form_ok -->
 beside it, in a generic body too (`const Win<T> c`). Through the form that operator reads `this` as a `const fn` does, so one that changes the handle itself is <!-- xfail: const_form_index_writes_this -->
-refused in its own body.
+refused in its own body. A marked `type value` is copied by its kind, so it is its form through `const` whether or not
+it declares `Copyable`: `Hv<int32> k = c;` from a `const Hv<int32> c` is refused as a widening, and `Hv<const int32> n = c;` narrows. <!-- xfail: const_marked_value_copy --> <!-- test: const_marked_value_ok -->
 
 **A kind word names no type.** `value`, `resource`, `view`, `contract`, `adapter` and `intrinsic` say what a type
 is, so none of them names a type or a type parameter: `type value value { … }` and `type contract resource for

@@ -43,6 +43,7 @@ match.int.refarg accepted right: a `match` binding of a value is a copy of its o
 match.pt.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.fieldwrite accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.mutcall accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.hv.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 
 # ==== reads refused
 # right as it is

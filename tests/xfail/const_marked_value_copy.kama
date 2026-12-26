@@ -1,0 +1,28 @@
+// A program's own marked handle that is a plain `type value` is copied by its kind, so read through a `const` place it
+// is its read-only form, as a `Shared` is: a plain copy of a `const` one is refused as a widening, in a local, an
+// argument and a list, and so is the writer called on it, which its form does not have. Through 0.9.1452 a marked value
+// had no read-only form unless it declared `Copyable`, and `Hv<int32> k = c; k.put(v: 9);` from a `const Hv<int32> c`
+// built in safe code and wrote the element (the program answered 9).
+import { std::collections::DynamicArray };
+@handleFor(T) type value Hv<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
+    public unsafe fn void put(T v) when [T: nonconst] { this.d[0] = v; }
+}
+type value Bx { public Hv<int32> h; public ctor of(Hv<int32> h) { this.h = h; } }
+fn void take(Hv<int32> h) { h.put(v: 9); }
+fn void local(const Hv<int32> c) { Hv<int32> k = c; k.put(v: 9); }   // -> REJECT
+fn void arg(const Hv<int32> c) { take(h: c); }   // -> REJECT
+fn void call(const Hv<int32> c) { c.put(v: 9); }   // -> REJECT
+fn void field(const ref Bx b) { Hv<int32> k = b.h; k.put(v: 9); }   // -> REJECT
+fn void elem(const ref DynamicArray<Hv<int32>> hs) { Hv<int32> k = hs[0]; k.put(v: 9); }   // -> REJECT
+fn void keep(const Hv<int32> c) { DynamicArray<Hv<int32>> all = DynamicArray.empty(); all.add(item: c); }   // -> REJECT
+unsafe fn uint8 go() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 1);
+    Hv<int32> h = Hv::<int32>.over(at: addr(of: a[0]));
+    DynamicArray<Hv<int32>> hs = DynamicArray.empty(); hs.add(item: h);
+    Bx b = Bx.of(h: h);
+    local(c: h); arg(c: h); call(c: h); field(b: b); elem(hs: hs); keep(c: h);
+    return cast<uint8>(a[0]);
+}
+fn uint8 main() { return go(); }

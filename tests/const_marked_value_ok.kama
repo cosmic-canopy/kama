@@ -1,0 +1,27 @@
+// A program's own marked handle that is a plain `type value`, and what builds with it: a writable one is copied and
+// written through; a `const` one reads, narrows to its read-only form and is kept `const`; and a `match` arm's binding
+// of one out of a writable `Optional` is the arm's own copy, handed on writable (a handle payload is copied out of the
+// arm, where a plain value read in place is bound `const`). 9 + 9 + 9 + 9 + 6 = 42.
+import { std::collections::DynamicArray };
+@handleFor(T) type value Hv<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
+    public unsafe fn void put(T v) when [T: nonconst] { this.d[0] = v; }
+    public unsafe const fn T read() when [T: Copyable<T>] { return copy this.d[0]; }
+}
+fn void take(Hv<int32> h) { h.put(v: 9); }
+fn int32 reads(const Hv<int32> c) { Hv<const int32> n = c; const Hv<int32> k = c; return n.read() + k.read() + c.read(); }
+fn int32 narrowed(Hv<const int32> n) { return n.read(); }
+unsafe fn uint8 go() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 1); a.add(item: 2);
+    Hv<int32> h = Hv::<int32>.over(at: addr(of: a[0]));
+    Hv<int32> k = h;                         // a writable one copies, and the copy writes
+    k.put(v: 3);
+    int32 r = reads(c: h) + narrowed(n: h);  // 3 + 3 + 3 + 3 = 12
+    Optional<Hv<int32>> w = Optional::Some(value: Hv::<int32>.over(at: addr(of: a[1])));
+    match (w) { case Some(value: u): { take(h: u); } case None: { } };   // the arm's own copy, handed on
+    int32 z = match (w) { case Some(value: u): u.read(); case None: 0; };  // 9
+    take(h: h);                              // a[0] = 9
+    return cast<uint8>(a[0] + a[1] + z + r + 3);   // 9 + 9 + 9 + 12 + 3
+}
+fn uint8 main() { return go(); }

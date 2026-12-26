@@ -23549,9 +23549,12 @@ bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mang
     } else {
         auto c = _classes.find(mangled);
         if (c == _classes.end()) return false;
-        // ...a copy, as every handoff asks it: a handle over a contract is the built-in one, copied by its kind, and a
-        // view (`type view`) is copied as the borrow it is.
-        if (!(isSmartPtrClass(mangled) ? smartKind(mangled) != CollKind::Owned : c->second.copyable || c->second.isBorrow))
+        // ...a copy, as every handoff asks it: a handle over a contract is the built-in one, copied by its kind, a view
+        // (`type view`) is copied as the borrow it is, and a `type value` is copied by its kind too, whether or not it
+        // declares `Copyable`. Through 0.9.1452 a marked value had no form, so a `const` one was copied plain and written
+        // through: `Hv<int32> k = c; k.put(v: 9);` from a `const Hv<int32> c`, in safe code.
+        if (!(isSmartPtrClass(mangled) ? smartKind(mangled) != CollKind::Owned
+              : c->second.copyable || c->second.isBorrow || c->second.kind == TypeKind::Value))
             return false;
         for (size_t i = 0; i < form.size(); ++i) {
             if (!form[i] || !handleParam(tmpl, i)) continue;
@@ -53251,8 +53254,12 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     _scopes.back().viewStorage[bn] = vs;
                     _moveState[bn] = MoveState::NotMoved;   // live from here, as a view local is (KR-704)
                 }
+                // A handle payload (a marked value, which has a read-only form) is copied out too, two words like a view:
+                // read in place its binding would be `const`, and a `const` handle is the read-only one, so the arm
+                // could not hand its own copy on.
                 if (inPlaceOk && !discard && !alias && _classes.count(bcty) && !_classes[bcty].isScalarRecv
-                    && !_classes[bcty].destructible && !variantNeedsCopyFn(_classes[bcty]) && !isViewCType(bcty)) {
+                    && !_classes[bcty].destructible && !variantNeedsCopyFn(_classes[bcty]) && !isViewCType(bcty)
+                    && !_constFormOf.count(bcty)) {
                     _localTypes[bn] = bcty;
                     bool written = false;
                     forEachPlaceUse(a->block, [&](const std::vector<std::string>& wp, int) {

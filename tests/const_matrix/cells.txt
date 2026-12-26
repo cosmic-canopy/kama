@@ -57,6 +57,15 @@ head fn int32 fillView(View<int32> v) { v[0] = 7; return 0; }
 head fn Weak<Leaf> mkWk() { Shared<Leaf> l = new Leaf.make(); return l.downgrade(); }
 head type immutable value Frozen { public int32 n; public ctor make(int32 n) { this.n = n; } }
 head fn Shared<Frozen> mkShi() { Shared<Frozen> f = new Frozen.make(n: 3); return f; }
+head static int32 hvSlot = 0;
+head @handleFor(T) type value Hv<T> {
+head     UnsafePtr<T> d;
+head     public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
+head     public unsafe fn void put(T v) when [T: nonconst] { this.d[0] = v; }
+head     public unsafe const fn T read() when [T: Copyable<T>] { return copy this.d[0]; }
+head }
+head unsafe fn Hv<int32> mkHv() { return Hv::<int32>.over(at: addr(of: hvSlot)); }
+head fn int32 takeHv(Hv<int32> h) { h.put(v: 9); return 0; }
 
 # ---- the types of value
 leaf int int32 0
@@ -70,6 +79,7 @@ leaf opt Optional<Shared<Leaf>> mkOpt()
 leaf shs DynamicArray<Shared<Leaf>> mkShs()
 leaf hold Holder Holder.make()
 leaf shi Shared<Frozen> mkShi()
+leaf hv Hv<int32> mkHv()
 
 # ---- the operations on each
 op int assign write {R} = 1;
@@ -145,6 +155,18 @@ op hold handlearg write takeShared(s: {R}.handleMut());
 op hold handleconst read const Shared<Leaf> q = {R}.handle(); int32 z = q.get();
 op shi copyread read Shared<Frozen> q = {R}; int32 z = q.n;
 op shi read read int32 z = {R}.n;
+# A program's own marked handle, a plain `type value` over a raw pointer: copied by its kind, so read through `const` it
+# is its read-only form, `Hv<const int32>`, as a `Shared` is (through 0.9.1452 it had none, and a `const` one was copied
+# plain and written through)
+op hv assign write {R} = mkHv();
+op hv put write {R}.put(v: 9);
+op hv copylocal write Hv<int32> q = {R}; q.put(v: 9);
+op hv arg write takeHv(h: {R});
+op hv storeelem write DynamicArray<Hv<int32>> keep = DynamicArray.empty(); keep.add(item: {R}); keep[0].put(v: 9);
+op hv wrap write Optional<Hv<int32>> wrapped = Optional::Some(value: {R}); int32 z = match (wrapped) { case Some(value: u): takeHv(h: u); case None: 0; };
+op hv read read int32 z = {R}.read();
+op hv constcopy read const Hv<int32> q = {R}; int32 z = q.read();
+op hv narrow read Hv<const int32> q = {R}; int32 z = q.read();
 
 # ---- the positions
 pos local
