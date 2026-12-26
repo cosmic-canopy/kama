@@ -1757,7 +1757,11 @@ static void setLooseRoot(const std::vector<std::string>& operands)
 // whose name C could not join is not one either: a first folder that opens a C register (`k`, `kama_x`),
 // or any folder holding `__` or opening a prefix kama builds — a folder `kF_main/` beside `main.kama` made
 // its export and that file's private `h` one C name, refused as a "duplicate function".
-static std::string reservedByCRegister(const std::string& ident);
+// Nor is a first folder named for a reserved root, `std`, `core` or `global`, which no import can reach either.
+// Through 0.9.1343 a loose `std/evil.kama` was module `std::evil`, its C names opened `std__` like std's own, and
+// every rule that trusts std by that prefix trusted it: an `unsafe` copy constructor there was given back, so a
+// region recovered from a fault between its two writes where the same file elsewhere ended the process.
+static std::string reservedNameReason(const std::string& ident);
 static std::string segmentCReason(const std::string& seg);
 static std::string looseModuleFor(const std::string& absPath)
 {
@@ -1770,7 +1774,7 @@ static std::string looseModuleFor(const std::string& absPath)
         if (i != rel.size() && rel[i] != '/') continue;
         const std::string seg = rel.substr(s, i - s);
         if (!kamaIsIdentifier(seg) || !segmentCReason(seg).empty()) return std::string();
-        if (mod.empty() && !reservedByCRegister(seg).empty()) return std::string();
+        if (mod.empty() && !reservedNameReason(seg).empty()) return std::string();
         mod += (mod.empty() ? "" : "::") + seg;
         if (i == rel.size()) break;
         s = i + 1;

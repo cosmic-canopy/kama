@@ -9314,7 +9314,8 @@ regardless of cwd). `std`, `core` and `global` are reserved roots. A module alre
 satisfies an import without a disk lookup. **A build with no `kama.json` does no searching at all** — you
 pass every source file, and each one's module is its directory below the operand set's deepest common
 ancestor, which makes `kama build a.kama b.kama` a genuine subset of a project build rather than a second
-dialect. Loading is transitive and deduped by path, so import cycles load once. The stdlib is **optional on disk**:
+dialect; a folder no import could name (a reserved root, a C register, a name that is no identifier) is no module, and
+its files keep their file-private scope (`tools/check-modules.sh`). Loading is transitive and deduped by path, so import cycles load once. The stdlib is **optional on disk**:
 no `import std::…` means the resolver never touches it, and nothing is auto-linked — a `no_std`-like floor
 (only `kama_runtime.h` is mandatory; the prelude `Optional`/`Result`/`Deref`/`HeapOwner` is baked into the
 compiler).

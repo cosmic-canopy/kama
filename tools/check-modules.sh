@@ -213,6 +213,22 @@ else
         || { bad "the refused import of \`kF_app\` does not say the folder is not a module:"; head -3 "$tmp/reg2.log" >&2; }
 fi
 
+# A loose folder named for a reserved root is not a module either. Through 0.9.1343 `std/h.kama` was module `std::h`,
+# its C names opened `std__` as std's own do, and every rule that trusts std by that prefix trusted the program's file.
+for root in std core global; do
+    q="$tmp/loose-$root"; mkdir -p "$q/$root" "$tmp/lr-$root"
+    printf 'fn uint8 main() { return cast<uint8>(1); }\n' > "$q/app.kama"
+    printf 'type value Probe {\n    int32 v;\n    public ctor make() { this.v = 2; }\n    public fn int32 get() { return this.v; }\n}\nfn int32 h() { Probe p = Probe.make(); return p.get(); }\n' > "$q/$root/h.kama"
+    if ! "$KAMA" build "$q/app.kama" "$q/$root/h.kama" -o "$tmp/lr-$root/app" --keep-c > "$tmp/lr-$root.log" 2>&1; then
+        bad "a loose folder named \`$root\` beside app.kama does not build:"; head -3 "$tmp/lr-$root.log" >&2; continue
+    fi
+    if grep -qE "\\b${root}__[A-Za-z_]*Probe" "$(kama_kept_c "$tmp/lr-$root/app")"/*.c "$(kama_kept_c "$tmp/lr-$root/app")"/*.h 2>/dev/null; then
+        bad "a loose folder named \`$root\` is a module: its names open \`${root}__\`, the reserved root's own prefix"
+    else
+        ok "a loose folder named \`$root\` is not a module, so no name of its opens \`${root}__\`"
+    fi
+done
+
 # ---------------------------------------------------------------------------------------------------
 [ "$fail" -eq 0 ] && echo "check-modules: PASS" || echo "check-modules: FAIL" >&2
 exit "$fail"
