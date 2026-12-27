@@ -1,0 +1,16 @@
+// A method that is not a `const fn` takes its object as `ref` alone: bound over a `const ref` receiver it would
+// write what the caller holds read-only. So does a `const fn` gated `when [T: nonconst]`, which the read-only form does not
+// have. Must fail.
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn void bump() { this.n = this.n + 1; } }
+@handleFor(T) type value Win<T> {
+    UnsafePtr<T> p;
+    public unsafe ctor of(ref T t) { this.p = addr(of: t); }
+    public unsafe const fn void put(T v) when [T: nonconst] { UnsafePtr<T> q = cast<UnsafePtr<T>>(this.p); q[0] = give v; }
+}
+fnptr void Writer(const ref Leaf l);
+fnptr void Putter(const ref Win<int32> w, int32 v);
+fn uint8 main() {
+    Writer f = Leaf::bump;                 // ERROR: `bump` writes its object
+    Putter p = Win::<int32>::put;          // ERROR: `put` writes what a `const` window may not
+    return 0;
+}

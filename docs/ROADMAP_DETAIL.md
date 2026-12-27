@@ -4964,8 +4964,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   - *The generator is slower than when it was tuned:* about 50 ms of `kama check` a chain, 17 ms on 2026-12-17, the same
     on `0.9.1451` and here. Not looked into; its last phase now stops at a step's first control that builds.
 - **Origin's two new `const` rows, run here:** of the four accepted writes to a field its type makes read-only, one was
-  refused (through a `Shared` of an immutable type) and three still built: fixed since (last item). KR-739 answers as
-  filed, and is claimed (2026-12-26).
+  refused (through a `Shared` of an immutable type) and three still built: fixed since (last item). A `const fn`
+  bound over a `const ref` receiver was refused as filed (built since, `0.9.1468`).
 - **The whole gate on step 3's head ran green** (`0.9.1459` and the instruments): native 4,609, the
   sanitizers 4,610, wasm 4,455, 139 guards.
 - **The order's step 4, the directions no probe had tried, run** (`.scratch/kr532/probes/s28`). Four defects fixed,
@@ -5017,8 +5017,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     `const fn` has just made builds and runs on origin and here, `probes/s28/fresh`). What tells the two apart is the
     arc's typing. Those are the call-result and contract-result defects, whose rows on origin already say that today's
     rule is not patched first.
-- **What a function value's bind did not ask, fixed on origin (`0.9.1360`), and none of it about `const`.** Found beside KR-739, all on
-  origin then (`.scratch/kr532/probes/s30/k739`). In safe code: a function that returns a place bound to a `fnptr` that
+- **What a function value's bind did not ask, fixed on origin (`0.9.1360`), and none of it about `const`.** Found beside the `const fn`
+  that would not bind over a `const ref` receiver, all on origin then (`.scratch/kr532/probes/s30/k739`). In safe code: a function that returns a place bound to a `fnptr` that
   returns a value, whose call read the address as the value; a `give fn` bound over `ref`, or with its object, dropped the
   object twice; an `out` parameter stood in for a `ref` one and the other way round (a list leaked, an unfilled `slot`
   read); a `static fn` bound with an object was handed it as its first argument; a private or protected method was called
@@ -5034,8 +5034,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     `cast` to a `fnptr` was the neighbour left: KR-761, filed.
   - *Not changed, a question:* `Base::area` over a `virtual` method calls `Base`'s own, whatever the object is (C++'s
     pointer to a virtual member dispatches). Only the type family can name one, virtual methods being protected.
-- **KR-739 waits for S4-6's forms.** Over a `const ref` receiver a `const fn` must bind as a read-only caller calls it. For
-  a generic that is its read-only form's result (the bind has it, `memberResultCType` over `_constFormOf`). A concrete
+- **A `const fn` bound over a `const ref` receiver waited for S4-6's forms** (built since, `0.9.1468`): it must bind as a
+  read-only caller calls it. For a generic that is its read-only form's result (the bind has it, `memberResultCType` over `_constFormOf`). A concrete
   `const fn Frame get() { return copy this.f; }` has none until S4-6's commit 1, and binding it would hand a `const ref`
   caller a writable `Frame`: the same route is open today through a `const fnptr` (`bind.result.holder`, open until S4-6).
 - **A field its type makes read-only is written by its constructors alone** (`0.9.1464`, claimed on origin 2026-12-26). Every
@@ -5970,8 +5970,7 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    far longer at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
-   that is none: KR-739 (S) needs S4-6's forms and follows its commit 1, as its item 6 (session 26's record says why), and
-   KR-746 is its commit 3.
+   that is none: KR-746 is S4-6's commit 4.
 
 **Nothing next in the order waits on the maintainer.** S4-6 was ruled on 2026-12-26 (*S4-6, prepared* is its build map),
 and so was its commit 2's timing, most of R6 cut with the forms and not after step 5. Point h was ruled on 2026-12-19. The rest is put when the step it
@@ -6401,7 +6400,7 @@ from this list, not by merging: the spike copies classes where the real one shou
 6. **One rule a handle does not need.** A `const fn` cannot spell `const Frame` (R1), so `const fn Frame get() { return copy
    this.f; }` stands, and the *call* is typed by the receiver: `const Frame` through a `const` one. In
    `rejectClassIdentityMismatch`, for a value read through `this` alone. A bind is such a call: onto a `const fnptr`
-   (`BindableFunctionPtr.bind`, cell `bind.result.holder`), and over a `const ref` receiver, which is **KR-739**: in
+   (`BindableFunctionPtr.bind`, cell `bind.result.holder`), and over a `const ref` receiver (built, `0.9.1468`): in
    `checkFnPtrBind`, a `const fn`'s receiver matches `const ref` as well as `ref`, its result then its form's; a method
    that is not `const`, and one gated `when [T: nonconst]`, which the form lacks, still match `ref` alone.
 7. **Bounds.** A form meets a contract every member of which is a `const fn` (`contractAllConst`) but `Copyable`, whose
@@ -6497,6 +6496,15 @@ for a form lent as a contract was accepted, and so was the plain case under it, 
   `Bg<T>` read through its `const fn T get()`.
 - *A control for every probe.* Of 77 probes that were refused as wanted, 25 were refused by a parse error in the probe. The
   matrix has controls, which caught two such cells the same day; a probe set needs them as much.
+
+**Built: S4-6's commit 2, a `const fn` bound over a `const ref` receiver (2026-12-27, `0.9.1468`).** By the map's item 6, in
+`resolveTypeMemberFn` and `checkFnPtrBind`; the bind answers what the direct call answers.
+- *One question decides who may bind:* does the type's read-only form have the method? A method that is not `const` and one
+  gated `when [T: nonconst]` are both told by it. A marked type with no form (a `resource` that is not `Copyable`) has no
+  second answer: its gated `const fn` is callable through `const` directly, so it binds, and only an `unsafe` cast in its
+  own body writes. SPEC says so of it already.
+- *The refusal says what the method hands back* over `const ref`, where its result is what does not match.
+- 8 cells (`bind.recv.*`), `fnptr_const_receiver`, two refusals.
 
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
@@ -7744,28 +7752,6 @@ auto-deref. The same gate refuses any granted mint through a handle: with `Box i
 it today is over a place inside, `borrow h.items().viewMut() as v`, or in a method of `Box` itself. **Fix:** the gate judges the
 auto-deref's target, as a call does; through a `Shared` the window then holds what the call hands back, as over any call. A test
 fixture for each. **Size:** S?
-
-<a id="s2-const-fn-unbound-ref"></a>
-
-### A `const fn` cannot be bound to a `fnptr` whose receiver is `const ref` (KR-739)
-
-Found 2026-12-26 on the Mac by the seventh adversarial review of `0.9.1343` (a two-step body over cells runs with recovery off), as a false refusal. `0.9.1338` refuses it too.
-
-```kama fragment
-type resource Pair { int32 a; public ctor make() { this.a = 7; } public const fn int32 get() { return this.a; } }
-fnptr int32 Getter(const ref Pair p);
-fn uint8 main() { Pair p = Pair.make(); Getter g = Pair::get; return cast<uint8>(35 + g(p: ref p)); }   // refused
-```
-
-The message reads "method 'Pair::get' does not match the fnptr signature … (its first param must be `ref Pair`):
-parameter 1 (`self`) is `ref`, and the signature's is `const ref`". With `fnptr int32 Getter(ref Pair p)` the program
-builds and answers 42, but a function holding a `const ref Pair` cannot call it ("cannot write to `const p`"). So a
-`const fn` is reachable through a `fnptr` only from a writable holder. The cause is `resolveTypeMemberFn`, which offers
-every method's receiver as `ref` (`ParamSig{"self", true, cls}`), whatever the method's `const`. **Fix:** a `const fn`'s
-receiver is `const ref`, so it matches a `const ref` signature and, as any `const ref` parameter does, a `ref` one; a
-method that is not `const` still matches only `ref`. An xfail for the non-`const` method over a `const ref` signature, and
-a test fixture for both forms. **Size:** S
-
 
 <a id="s2-adapter-unnamed-instance"></a>
 

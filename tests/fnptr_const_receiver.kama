@@ -1,0 +1,63 @@
+// A `const fn` bound alone, `Type::method`, takes its object as `const ref` or as `ref`, so a function that holds
+// it read-only can call one through a `fnptr`. Over `const ref` it hands back what such a caller gets, `Shared<const Leaf>`
+// where the declaration names a `Shared<Leaf>`. Exit 42.
+import { std::memory::Shared };
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+type virtual(maxDepth: 1) resource Shape {
+    int32 k;
+    public ctor make(int32 k) { this.k = k; }
+    public const fn int32 area() { return this.scale() * this.k; }
+    protected virtual const fn int32 scale() { return 1; }
+}
+type final resource Square extends Shape {
+    public ctor make(int32 k) { this.base = Shape.make(k: k); }
+    protected override const fn int32 scale() { return 2; }
+}
+type resource Box<T: Copyable<T>> {
+    T v;
+    public ctor of(T v) { this.v = give v; }
+    public const fn T get() { return copy this.v; }
+    public const fn int32 same(const ref T other) { return 1; }
+}
+type resource Frame { Shared<Leaf> s; public ctor make(Shared<Leaf> s) { this.s = give s; } public const fn int32 look() { return this.s.get(); } }
+fnptr int32 Reader(const ref Leaf l);
+fnptr int32 Getter(ref Leaf l);
+fnptr int32 Area(const ref Shape s);
+fnptr int32 Looker(const ref Frame f);
+fnptr Shared<const Leaf> Kept(const ref Box<Shared<Leaf>> b);
+fnptr Shared<Leaf> Held(ref Box<Shared<Leaf>> b);
+fnptr int32 Same(const ref Box<Shared<Leaf>> b, const ref Shared<Leaf> other);
+static Reader slot0 = Leaf::get;                                  // a module `static`
+type resource Table { Reader r; public ctor make() { this.r = Leaf::get; } public const fn int32 run(const ref Leaf l) { return this.r(l: l); } }
+fn int32 app(Reader r, const ref Leaf l) { return r(l: l); }
+fn int32 kept(const ref Box<Shared<Leaf>> b) {
+    Kept k = Box::<Shared<Leaf>>::get;
+    Same s = Box::<Shared<Leaf>>::same;
+    Shared<const Leaf> l = k(b: b);
+    Shared<Leaf> o = new Leaf.make(n: 0);
+    return l.get() + s(b: b, other: o);
+}
+fn uint8 main() {
+    const Leaf five = Leaf.make(n: 5);
+    Leaf one = Leaf.make(n: 1);
+    Reader r = Leaf::get;
+    Getter g = Leaf::get;                                          // the `ref` spelling, as before
+    r = Leaf::get;
+    if (r(l: five) != 5 || g(l: ref one) != 1) { return 1; }
+    if (slot0(l: five) + app(r: Leaf::get, l: five) + Table.make().run(l: five) != 15) { return 2; }
+    Reader arm = r(l: five) == 5 ? Leaf::get : r;
+    if (arm(l: five) != 5) { return 3; }
+    const Square sq = Square.make(k: 4);
+    Area a = Shape::area;
+    if (a(s: sq) != 8) { return 4; }                               // the override runs
+    Shared<Leaf> l = new Leaf.make(n: 7);
+    const Frame f = Frame.make(s: copy l);
+    Looker look = Frame::look;
+    if (look(f: f) != 7) { return 5; }
+    Box<Shared<Leaf>> b = Box::<Shared<Leaf>>.of(v: copy l);
+    Held h = Box::<Shared<Leaf>>::get;                             // over `ref`, the handle as declared
+    Shared<Leaf> w = h(b: ref b);
+    w.bump();
+    if (kept(b: b) != 9) { return 6; }
+    return 42;
+}

@@ -970,6 +970,8 @@ fnptr_call_result_narrowed	fnptr_call_result_narrowed.kama:12:4 fnptr_call_resul
 fnptr_callee_untyped	fnptr_callee_untyped.kama:8:23
 fnptr_const_bind_field	fnptr_const_bind_field.kama:14:15
 fnptr_const_contract_bind	fnptr_const_contract_bind.kama:13:4
+fnptr_const_receiver_result	fnptr_const_receiver_result.kama:15:4 fnptr_const_receiver_result.kama:16:4
+fnptr_const_receiver_writer	fnptr_const_receiver_writer.kama:13:4 fnptr_const_receiver_writer.kama:14:4
 fnptr_const_ref_bind_adds	fnptr_const_ref_bind_adds.kama:13:4
 fnptr_const_ref_bind_drops	fnptr_const_ref_bind_drops.kama:14:4
 fnptr_ctor	fnptr_ctor.kama:11:4

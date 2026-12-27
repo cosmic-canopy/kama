@@ -52352,7 +52352,17 @@ bool CEmitter::resolveTypeMemberFn(IdentifierNode* id, FnPtrTarget& out)
     if (!mi->isStatic) out.sig.params.push_back(ParamSig{"self", true, cls});   // receiver-first
     for (auto& p : mi->params) out.sig.params.push_back(p);
     out.display      = (mi->isStatic ? "static function '" : "method '") + demangleForDisplay(cls) + "::" + *id->value + "'";
-    if (!mi->isStatic) out.mismatchNote = " (its first param must be `ref " + cls + "`)";
+    if (!mi->isStatic) {
+        // A `const fn`'s receiver is `const ref`, which a `ref` one lends to as well. One the read-only form does not
+        // have, gated `when [T: nonconst]`, writes through its object, and no `const` place calls it.
+        auto form = _constFormOf.find(cls);
+        ClassInfo* fo = nullptr;
+        if (mi->isConst && (form == _constFormOf.end() || !_classes.count(form->second)
+                            || findMethod(&_classes[form->second], *id->value, &fo)))
+            out.constOf = cls;
+        out.mismatchNote = " (its first param must be `ref " + demangleForDisplay(cls)
+                         + (out.constOf.empty() ? "`)" : "` or `const ref " + demangleForDisplay(cls) + "`)");
+    }
     // `.` constructs and `::` resolves scope (scope_op_on_ctor), and a constructor is no function value, as C++ takes
     // no constructor's address.
     out.isCtor = mi->isCtor;
@@ -52438,8 +52448,17 @@ void CEmitter::checkFnPtrBind(const std::string& sigCName, const FnPtrTarget& t,
     }
     auto sit = _sigs.find(sigCName);
     if (sit == _sigs.end()) return;
-    if (!sigMatches(sit->second, t.sig)) {
-        const std::string why = sigConstMismatch(sit->second, t.sig);   // "" where the shapes differ, which the note explains
+    FuncSig have = t.sig;
+    std::string why;
+    if (!t.constOf.empty() && !sit->second.params.empty() && sit->second.params[0].isConst && sit->second.params[0].byRef) {
+        have.params[0].isConst = true;   // called over a `const ref`, it hands back what such a caller reads
+        have.retCType = readOnlyCallersResult(t.constOf, *t.id->value, have.retCType, why);
+        if (why.empty() && have.retCType != t.sig.retCType)
+            why = " — over a `const ref` it hands back a `" + shownCType(have.retCType) + "`";
+        if (sit->second.retCType == have.retCType) why.clear();   // the result is right, so something else is not
+    }
+    if (!sigMatches(sit->second, have)) {
+        if (why.empty()) why = sigConstMismatch(sit->second, have);   // "" where the shapes differ, which the note explains
         unsupported((t.display + " does not match the " + (t.kind == FnPtrTarget::Method ? "fnptr" : "FunctionPtr")
                      + " signature" + (sit->second.shown.empty() ? std::string() : " `" + sit->second.shown + "`")
                      + (why.empty() ? t.mismatchNote : why)).c_str(), line);

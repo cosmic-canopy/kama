@@ -1,0 +1,18 @@
+// Over a `const ref` receiver a `const fn` hands back what a read-only caller gets: a `Shared<const Leaf>` where it
+// declares a `Shared<Leaf>`, and a type's read-only form, which no signature spells, where the result holds a handle. Must fail.
+import { std::memory::Shared };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn void bump() { this.n = this.n + 1; } }
+type resource Frame implements Copyable<This>(bare: copy) {
+    Shared<Leaf> s;
+    public ctor make(Shared<Leaf> s) { this.s = give s; }
+    public ctor copy(ref This source) { this.s = copy source.s; }
+    public fn void poke() { this.s.bump(); }
+}
+type resource Box<T: Copyable<T>> { T v; public ctor of(T v) { this.v = give v; } public const fn T get() { return copy this.v; } }
+fnptr Shared<Leaf> Held(const ref Box<Shared<Leaf>> b);
+fnptr Frame Framed(const ref Box<Frame> b);
+fn uint8 main() {
+    Held h = Box::<Shared<Leaf>>::get;     // ERROR: it hands back a `Shared<const Leaf>`
+    Framed f = Box::<Frame>::get;          // ERROR: it hands back a `const Frame`
+    return 0;
+}

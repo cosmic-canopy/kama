@@ -6463,7 +6463,8 @@ one-definition rule gives a template instance one address.
 A function binds only to a `fnptr` that agrees on each one, in every bind position: a local, an assignment, a call <!-- xfail: fnptr_const_ref_bind_drops, fnptr_const_contract_bind, fnptr_const_bind_field -->
 argument, a field, a function promoted into a `BindableFunctionPtr` and a method bound into one. It is compared <!-- xfail: bindable_promote_const_param, bindable_bind_const_param -->
 exactly, as a conformance is, so a function that is more `const` than the signature does not bind either: one <!-- xfail: fnptr_const_ref_bind_adds -->
-spelling per signature, as C++'s and Rust's function pointer types have. Until `0.9.1172` it was not compared at all:
+spelling per signature, as C++'s and Rust's function pointer types have. (A method's receiver is not spelled, so a
+`const fn` bound by `Type::method` takes either: *Unbound method references*, below.) Until `0.9.1172` it was not compared at all:
 `fnptr void Looker(const ref Leaf d);` took `fn void write(ref Leaf d)`, and a call through it wrote a `const ref`
 place. An `out` parameter and a `ref` one are as distinct, since one is filled and the other holds a value already. <!-- xfail: fnptr_out_for_ref -->
 
@@ -6511,6 +6512,11 @@ fn uint8 main() {
     return 0;
 }
 ```
+
+A **`const fn`** takes its receiver as `const ref`, and as `ref` too, as a call lends it either, so a function that holds
+the object read-only reaches one through `fnptr int32 Getter(const ref Pair p);`. Over `const ref` it hands back what a <!-- test: fnptr_const_receiver -->
+read-only caller gets, as onto a `const fnptr`: a `Shared<const Leaf>` where it declares a `Shared<Leaf>`. A method <!-- xfail: fnptr_const_receiver_result -->
+that is not `const`, or one gated `when [T: nonconst]`, takes `ref` alone. <!-- xfail: fnptr_const_receiver_writer -->
 
 A **`static fn`** reached the same way is the function itself, with no receiver: `Op f = Plain::twice;` binds it by <!-- test: fnptr_static -->
 its own signature, and a receiver-first one does not match it. A generic type's member is reached the same way once <!-- test: fnptr_generic_member -->

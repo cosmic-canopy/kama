@@ -178,6 +178,7 @@ struct FnPtrTarget {
     std::string             display;      // "function 'dbl'" / "method 'Vec2::dot'" — diagnostic subject
     std::string             name;         // the bare spelling, for "declare `dbl` `@noheap` too"
     std::string             mismatchNote; // the extra clause a METHOD's shape error needs, else ""
+    std::string             constOf;      // the class whose `const fn` this is, "" for one a `const` receiver cannot call
     std::string             refusal;      // a name that is no function value (a ctor): checkFnPtrBind says so
     bool                    saidAlready = false;   // refused where it was discovered: nothing more to say
     bool                    noHeap = false;   // the target's own `@noheap` declaration
