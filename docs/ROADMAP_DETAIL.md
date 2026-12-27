@@ -4726,18 +4726,46 @@ the cast: a constructor that only keeps a pointer writes nothing through it, and
 What others do: Rust's `*mut T` is `UnwindSafe` where `T: RefUnwindSafe`, so a wrapper over a raw pointer is judged by the
 pointee's type and its author overrides it by hand (`impl UnwindSafe`). C++, Go and Zig judge nothing.
 
-**The question:** what a kept pointer counts as.
-1. **Many steps, always.** Sound and a few lines. It ends the process for a program's own guard over a C handle
-   (`return Guard.over(h: this.h);` after `c_lock(h: this.h)`), whose destructor puts the handle back and which recovers
-   today, so a package that wraps a C library loses recovery.
-2. **What its object writes (recommended).** A body's writes through a pointer field of its own `this` are summed as those
-   through a pointer parameter are (`_cellParamWrites`, with `this` for the parameter), and a local built over a pointer
-   into a read-only place hands that sum to the body for each method it calls, a destructor's included unless a grant says
-   it gives back what the constructor took. An object that leaves the body (returned, stored, added to a collection) is
-   not followed, and counts as in 1 unless its type is such a guard.
-3. **Leave it to the `unsafe` author,** as SPEC says today, with no row.
+**Ruled 2026-12-27: count what the object's methods write.** A body's writes through a pointer field of its own `this` are
+summed as those through a pointer parameter are (`_cellParamWrites`, with `this` for the parameter), and a local built over
+a pointer into a read-only place hands that sum to the body for each method it calls, a destructor's included unless a
+grant says it gives back what the constructor took. An object that leaves the body (returned, stored, added to a
+collection) is not followed, and counts as many steps unless its type is such a guard. No peer does this: the nearest is
+Rust, whose judgement of the program above is to accept it. Its `*mut T` is `UnwindSafe` where `T: RefUnwindSafe`, the
+trait is composed from the fields' types, its docs call it a speed bump and mostly an advisory, and `AssertUnwindSafe`
+opts out (doc.rust-lang.org, `std::panic`, read 2026-12-27). kama's rule is stricter since a region that recovers promises
+a whole value.
 
-**Size:** M for 2, S for 1.
+Refused with it: counting every kept pointer as many steps (sound and short, but it ends the process for a program's own
+guard over a C handle, `return Guard.over(h: this.h);` after `c_lock(h: this.h)`, which recovers today), and leaving it to
+the `unsafe` author.
+
+**Size:** M.
+
+<a id="s2-chosen-literal-arith"></a>
+
+### Arithmetic over a literal chosen at run time is done as an `int32` (KR-769)
+
+Found 2026-12-27 on the Windows box, probing the neighbours of the rule that types a `match` by the other operand. Each
+built and run on `0.9.1366`, with `c` true at run time:
+
+| program | today | what it should do |
+|---|---|---|
+| `int8 x = (c ? 100 : 1) + 100;` | holds -56, silently | trap, as `n + 100` over an `int8 n` does ("the result 200 does not fit the operand type") |
+| `id(x: (c ? 100 : 1) + 100)` into an `int8`, `x = -(c ? -128 : 1);`, `int16 y = (c ? 30000 : 1) * 2;` | the same | the same |
+| `int64 x = (c ? 2147483647 : 1) + 1;` | traps, "int32 + overflowed" | hold 2147483648 |
+| `uint32 v = (c ? 2147483647 : 1) * 2;` | traps, "int32 * overflowed" | hold 4294967294 |
+
+SPEC's table says arithmetic over literals "is still the literal", so it needs no `cast` and takes its destination's
+type. That holds while the constant folder can fold it. `isLiteralExpr` also answers true for a `?:` whose arms are
+literals, which nothing folds, so the conversion rule passes the sum over and the emitter computes it at C's `int`
+(`int8_t k_x = KAMA_ADD_T(i32, (k_c ? 100 : 1), 100, …)`) and narrows it without a check. The same sum over a `match` of
+literals is refused ("a local is declared `int8`, so it cannot be initialized with an `int32`"), so the two disagree.
+
+**The fix:** the destination's type reaches the operands, as it reaches a lone `?:` of literals: the sum is computed and
+checked at `int8`, and each arm that does not fit is refused. The `match` form then builds too. With no number for a
+destination (`print`, a generic `T` nothing else fixes), an `int32` stays the default.
+**Size:** S.
 
 <a id="s2-increment-value"></a>
 
@@ -13841,6 +13869,56 @@ Nearly all of it is `math`, 610 ms to 105. The binary does not change, since the
 **To try first:** in the folded file nothing outside can call a module's function, so it can be declared `static`, and
 clang never emits an unused `static` function. Untested. What must stay external: `main`, whatever a `csources` file
 or an exported C symbol names. The larger answer, emitting only what a program reaches, is the lever this section's analysis bullet names, and it would shorten KR-501's half too.
+
+<a id="s9-instance-cost"></a>
+
+### Every generic instance costs `kama check` about 30 ms (KR-767)
+
+Reported 2026-12-27 by a project of a few hundred types. Measured the same day on the Windows box, `0.9.1366`, idle, two
+runs each: a generated project of `n` value types, each held by a `DynamicArray` of its own that one function fills and
+measures.
+
+| instances | `kama check` |
+|---|---|
+| 5 | 0.43 s |
+| 30 | 1.10 s |
+| 100 | 3.10 s |
+| 200 | 6.14 s |
+
+So about 30 ms for each instance, in a straight line, and memory grows with it (242 MB at 200 instances with 200 files).
+Files alone are cheap: 5 instances and 400 more files take 0.8 s. An instance's whole surface is analysed each time,
+called or not, and so is that of every type its members name.
+
+**In order:**
+1. A profile of 100 instances, and the costs ranked, before any code is touched.
+2. The fixes it supports that change speed alone: the C stays byte-identical over the corpus.
+3. **A brief, with no code:** checking a generic's body once instead of once per instance, emitting an instance's methods only
+   when something calls them, and keeping the analysis of what did not change between two builds. KR-501 (what an
+   import loads) and KR-750 (unused functions handed to clang) want the same lever, so the three are decided together.
+
+**Size:** M for 1 and 2.
+
+<a id="s9-unchanged-build"></a>
+
+### A build does again what nothing changed (KR-768)
+
+Reported 2026-12-27 and measured the same day on the Windows box, `0.9.1366`:
+
+- **An unchanged project is analysed, emitted and linked again.** The project of 100 instances above takes 5.5 s to build
+  the first time and 3.3 s the second with nothing touched, of which the analysis is 3.1: the cache spares clang and
+  nothing else. So the wait is KR-767's, and this row is what is left once an instance is cheap.
+- **A web page cannot be run again without a build.** `kama run --target WASM` links the page into a directory of its own each
+  time, since the page carries a script that reports to the runner (1.7 s for one `println`), and no form of `run` opens
+  a page `kama build` wrote: `kama run out/app.html` reads it as kama source.
+- **A package's C is compiled once per program per project.** One package with a 1.6 MB C object, in two projects that each
+  build two programs: compiled four times, about 0.55 s each, since `.kama-cache/<binary>/` belongs to one output. The two
+  objects of one project are the same bytes, and the two projects' differ, so a shared cache's key must hold what differs.
+
+Go's build cache belongs to the user, so a dependency's C is compiled once per machine; Cargo's `target/` belongs to the
+workspace, so once per project.
+
+**A brief is owed,** after KR-767's: what a build must compare to do nothing at all, where a shared object cache lives and
+what clears it, and what `run` of a built page would serve.
 
 <a id="s9-fnptr-indirect"></a>
 
