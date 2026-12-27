@@ -148,6 +148,11 @@ command -v cc >/dev/null 2>&1 || skip "no C compiler on PATH (the CLI compiles s
 
 tmp=$(mktemp -d)
 trap 'kama_rm_tree "$tmp"' EXIT
+# The CLI compiles the grammar into ONE library per user (~/.cache/tree-sitter/lib/kama.so) and rebuilds it only when
+# src/parser.c is newer, so a second worktree with another grammar was judged by this one's, or the other way round:
+# 391 problems on a tree that has none. This run compiles its own.
+mkdir "$tmp/lib"
+export TREE_SITTER_LIBDIR="$tmp/lib"
 
 # ---- 3. GENERATE IS A NO-OP --------------------------------------------------------------------------
 # Regenerate into a COPY, never in place: generating in the worktree would leave it dirty on failure and
