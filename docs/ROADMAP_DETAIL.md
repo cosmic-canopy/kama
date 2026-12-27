@@ -4801,6 +4801,115 @@ neither knows the other spoke; a literal is exempt from the second. **Fix:** the
 and the conversion is not asked after it. An initializer that is a `match` is told twice too, at the declaration and at
 the arm: `int32 x = match (o) { case Some(value: v): v; case None: 0; };` over an `Optional<int64>`. **Size:** S.
 
+<a id="s2-match-operand-target"></a>
+
+### A `match` that is an operand is judged against the declaration's type (KR-766)
+
+Found 2026-12-27 on the Windows box, probing which positions judge a `match` by its arms.
+
+```kama fragment
+type enum E { A, B }
+fn uint8 main() {
+    E e = E::A; int64 s = 1i64;
+    bool b = match (e) { case A: s; case B: 0; } > 3;                       // "a `match` arm expects a `bool`"
+    int32 n = cast<int32>(match (e) { case A: s; case B: 0; });             // "expects `int32` … an `int64`"
+    int32 m = match (e) { case A: true; case B: false; } ? 1 : 2;           // "expects a number … a `bool`"
+    return 0;
+}
+```
+
+All three are refused on `0.9.1359`, and `return match (e) { … } > 3;` from a `fn bool` is too. `int64 x = 1 + match (e) { … }`
+builds, because the operand's type and the local's are the same one. In an assignment (`t = 1 + match …;`) or an `if`'s
+condition the same operand is refused as a `match` that "must appear in a typed position". **Cause:** `_matchTargetCType`
+is set for a whole initializer or `return`, and `emitMatch` takes it however deep the `match` sits. An index and an
+argument set their own. **Fix:** an operand's `match` yields the type its arms have, which `typeOfExpr` already answers at
+check time: the target reaches a `match` only where the `match` is the value (itself, a `?:`'s arm, another `match`'s arm),
+and anywhere else the target is that type. A `match` whose arms are all literals takes the other operand's type, as a
+literal does. **Size:** S.
+
+<a id="s2-region-kept-pointer"></a>
+
+### Two writes through a pointer kept in another object recover half-written (KR-763)
+
+Found 2026-12-27 on the Windows box, probing the neighbours of the rule that follows a pointer cast out of `this`.
+
+```kama fragment
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type resource Holder {
+    UnsafePtr<Two> q;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
+    public unsafe fn void setA(int32 v) { this.q[0].a = v; }
+    public unsafe fn void setB(int32 v) { this.q[0].b = v; }
+}
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    public unsafe const fn int32 set(int32 d) {
+        Holder h = Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        h.setA(v: 1); int32 x = 10 / d; h.setB(v: 1); return x;
+    }
+}
+```
+
+A region that calls `set(d: 0)` recovers with `a` written and `b` not (`0.9.1364`, and `0.9.1359`). `set` counts one step,
+the cast: a constructor that only keeps a pointer writes nothing through it, and `setA` writes through a field of a
+`Holder` nobody declared read-only, so neither is a write of `set`'s.
+
+What others do: Rust's `*mut T` is `UnwindSafe` where `T: RefUnwindSafe`, so a wrapper over a raw pointer is judged by the
+pointee's type and its author overrides it by hand (`impl UnwindSafe`). C++, Go and Zig judge nothing.
+
+**The question:** what a kept pointer counts as.
+1. **Many steps, always.** Sound and a few lines. It ends the process for a program's own guard over a C handle
+   (`return Guard.over(h: this.h);` after `c_lock(h: this.h)`), whose destructor puts the handle back and which recovers
+   today, so a package that wraps a C library loses recovery.
+2. **What its object writes (recommended).** A body's writes through a pointer field of its own `this` are summed as those
+   through a pointer parameter are (`_cellParamWrites`, with `this` for the parameter), and a local built over a pointer
+   into a read-only place hands that sum to the body for each method it calls, a destructor's included unless a grant says
+   it gives back what the constructor took. An object that leaves the body (returned, stored, added to a collection) is
+   not followed, and counts as in 1 unless its type is such a guard.
+3. **Leave it to the `unsafe` author,** as SPEC says today, with no row.
+
+**Size:** M for 2, S for 1.
+
+<a id="s2-null-fnptr"></a>
+
+### `null` reaches a `fnptr` in safe code (KR-764)
+
+Found 2026-12-27 on the Windows box, beside which positions ask a function value's bind.
+
+```kama fragment
+fnptr int32 F(int32 a);
+fn int32 run(F f) { return f(a: 1); }
+fn uint8 main() { return cast<uint8>(run(f: null)); }     // builds, and calls address 0
+```
+
+SPEC says a `fnptr` is non-null, and two sinks hold to it: a local (`F k = null;`, and through an arm of a `?:` or a
+`match`) and a store (`k = null;`). An argument, a `return`, an arm of a `?:` or a `match` there or in a store, a field's
+initializer, a `static`, an element (`[null]`) and a payload (`Optional::Some(value: null)`) take it without a word
+(`0.9.1359`, `0.9.1364`). KR-761 is the same hole through a `cast`.
+
+**Fix:** `checkFnPtrValueBind` is the check all of them pass through, so a `null` is refused there. **To rule on first:** an
+`extern fn`'s callback, where `c_set(cb: null)` is how C is told to clear one. Either that parameter alone still takes
+`null`, since C calls it and not kama, or a program declares it `UnsafePtr`. The first is recommended: a C API's own `null`
+crosses where every other one does, at the FFI boundary. **Size:** S.
+
+<a id="s2-const-cast-twice"></a>
+
+### A constant `cast` that does not fit is refused twice (KR-765)
+
+Found 2026-12-27 on the Windows box, counting the errors each refused value reports.
+
+```kama fragment
+int8 x = cast<int8>(300);     // the same sentence at the declaration and at the `cast`
+```
+
+Both messages read "300 does not fit `int8` (-128 to 127), so this is not a conversion but a different number", one at the
+statement and one at the `cast` (`0.9.1364`, `0.9.1359` too); an argument and a `return` do the same. **Cause:** the
+constant folder and the emit walk each call `rejectConstCastOverflow`, and a repeat is dropped only at one position. The
+folder is given its caller's line and not the `cast`'s. **Fix:** hand the folder's refusal the `cast` node, so the two are
+one position and the second is the repeat it is. `check-diag-once` takes a case; `cast_const_oob`, `cast_const_oob_unsigned`,
+`char_cast_const_*`, `comptime_fn_narrow_cast` and `shadow_module_const_local` each lose a row. **Size:** S.
+
 <a id="s2-increment-value"></a>
 
 ### Whether `++` and `--` are values (KR-728)
