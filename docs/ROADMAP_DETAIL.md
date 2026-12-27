@@ -13847,31 +13847,90 @@ or an exported C symbol names. The larger answer, emitting only what a program r
 
 <a id="s9-instance-cost"></a>
 
-### Every generic instance costs `kama check` about 30 ms (KR-767)
+### Every generic instance is written whole, called or not (KR-767)
 
-Reported 2026-12-27 by a project of a few hundred types. Measured the same day on the Windows box, `0.9.1366`, idle, two
-runs each: a generated project of `n` value types, each held by a `DynamicArray` of its own that one function fills and
-measures.
+**Brief, 2026-12-27, for rulings. No code before them.** KR-501 (what an import loads) and KR-750 (unused functions handed
+to clang) are the same question asked of a dependency's code and of the C compiler, so the decisions below cover all three.
 
-| instances | `kama check` |
-|---|---|
-| 5 | 0.43 s |
-| 30 | 1.10 s |
-| 100 | 3.10 s |
-| 200 | 6.14 s |
+**Where it stands, `0.9.1369`, Windows box.** `kama check` of a generated project of `n` value types, each held by a
+`DynamicArray` of its own: 0.26 s at 5 instances, 0.76 s at 30, 2.3 s at 100, 4.8 s at 200. That is after two fixes that
+took a fifth off and changed nothing else (see `0.9.1369`'s commit). What is left is not a hot spot. It is the work: 63% of
+the instructions, at 30 instances, go to writing instances.
 
-So about 30 ms for each instance, in a straight line, and memory grows with it (242 MB at 200 instances with 200 files).
-Files alone are cheap: 5 instances and 400 more files take 0.8 s. An instance's whole surface is analysed each time,
-called or not, and so is that of every type its members name.
+**Nearly all of it is thrown away.** kama writes every member of every instance, then reads the finished C for what `main`
+reaches and cuts the rest before clang sees it (`computeUnreached`, since `0.9.561`). A second share is written, kept and dropped by
+the linker, because a conformance's table counts as reached whether or not anything converts to that contract.
 
-**In order:**
-1. A profile of 100 instances, and the costs ranked, before any code is touched.
-2. The fixes it supports that change speed alone: the C stays byte-identical over the corpus.
-3. **A brief, with no code:** checking a generic's body once instead of once per instance, emitting an instance's methods only
-   when something calls them, and keeping the analysis of what did not change between two builds. KR-501 (what an
-   import loads) and KR-750 (unused functions handed to clang) want the same lever, so the three are decided together.
+| program | bodies written | reached today, share of the C | reached if a table is followed only where something converts to it |
+|---|---|---|---|
+| 30 instances | 3,408 | 732, 22% | 341, 13% |
+| 100 instances | 10,478 | 2,272, 22% | 1,111, 14% |
+| `bench` `map` | 596 | 158, 31% | 44, 12% |
+| `bench` `alloc` | 492 | 108, 24% | 21, 6% |
+| `bench` `math` | 475 | 180, 67% | 14, 3% |
 
-**Size:** M for 1 and 2.
+**What not writing it is worth.** `kama check` on a throwaway build that skips the bodies on a given list; Linux in the Windows
+box's VM, minimum of 7, interleaved, ms:
+
+| program | today | instances' bodies only when reached | and std's own bodies | and tables by use | no such body at all |
+|---|---|---|---|---|---|
+| 30 instances | 692 | 322 | 321 | 281 | 229 |
+| 100 instances | 2,241 | 923 | 918 | 791 | 600 |
+| `map` | 252 | 215 | 213 | 204 | 196 |
+| `alloc` | 153 | 128 | 128 | 122 | 121 |
+| `math` | 291 | 286 | 146 | 138 | 286 |
+| `tests/math_vec.kama` | 181 | 177 | 129 | 120 | 177 |
+
+**What it would stop refusing.** Nothing in the corpus. The throwaway build ran each of the 2,283 single-file programs in
+`tests/xfail/` as decision 1 would: no instance's body at first, then each one the C names, until no new name appears. **All 2,283 are
+still refused,** one of them with a follow-on error fewer. (With no instance's body at all, 33 are accepted.) The as-written walk, which checks each
+generic once with its parameters opaque, settles 1,713 of the 1,722 uses in std that depend on a parameter, and the 9 it
+leaves are in the derived members of `Optional` and `Result`. Two kinds of program do change:
+- `Holder<int64>`, where a method nobody calls holds `comptime assert(cond: sizeof(T) <= 4, …)`: refused today, built then.
+- A mistake the as-written walk cannot see yet. `fn int32 wrong() { return ident(x: this.v); }` in a `Box<T>` returns a `T` as
+  an `int32`; an instance reports it, called or not, and the walk does not. That hole is KR-286.
+
+**What others do** (read 2026-12-27).
+- **C++** instantiates a member of a class template only when it is used: "unless the member is used in the program, it is
+  not instantiated, and does not require a definition" (cppreference, *Class template*).
+- **Rust** collects what is reached before writing code: for a `main` that uses two functions, "the monomorphization
+  collector will give you a list of `[main, banana, peach::<u64>]`. These are the functions that will have machine code
+  generated for them" (rustc-dev-guide, *Monomorphization*).
+- **Go** writes one body for every type argument of one memory shape, and **Swift** writes specialised copies when it optimises.
+
+**Decisions.**
+
+1. **An instance's body is written when something reaches it.** *Recommended.* The program's own bodies are written first, and
+   each finished text is read for the names of bodies not yet written, the way `computeUnreached` reads the whole today.
+   Text cannot miss a way of naming a function, where a hook at each call site can. Bodies go to buffers and come out in
+   today's order, so for this decision alone **the gate is exact: the C clang receives stays byte-identical**, less the
+   numbering of temporaries. *Sacrifice:* emission in two steps, and instances are still all declared.
+2. **A conformance's table is written where something converts to that contract.** *Recommended,* as a second step, since here the C
+   does change. It is most of KR-750: the 144 functions `math` hands clang are mostly held by tables nobody uses. *Sacrifice:*
+   each way a table is reached must be found (a conversion, a boxed error, a serde sink); one missed is C that does not
+   build, not a wrong program. The alternative KR-750 lists, declaring the folded file's functions `static`, helps clang and not `kama check`.
+3. **What only a type argument decides is refused where the member is called.** *Recommended,* as in C++ and Rust, **with KR-286
+   first**, so that what an uncalled member still hides is only what the argument decides, and never a plain mistake. The
+   other answer, `kama check` walking everything while `kama build` does not, keeps the wait in the editor and lets the two
+   disagree.
+4. **A `comptime assert` in a member's body is judged for each instance that reaches it; the type's own, for every instance, as
+   now.** *Recommended.* Rust leaves the first open ("If the const block expression is not executed at runtime, it may or may
+   not be evaluated", the Reference, *const blocks*); kama's rule would be definite, and SPEC's "once per instantiation" is reworded to say it.
+5. **A fetched package's and std's ordinary bodies are written when reached too (KR-501).** *Recommended:* `math` 291 ms to 146. The project's own files,
+   its workspace members and its `path` dependencies are still judged whole, since nobody else has judged them.
+   *It needs one thing first:* `kama publish` does not run `kama check`, so a package can be published with a body that does not
+   compile. It should refuse one, as `cargo publish` does by building the package.
+6. **std's generics are not checked as written again in every program.** *Recommended.* That walk is a third of the
+   instructions `map` still costs with no instance body at all, its answer depends on std and the target alone, and kama's own gate already asks it
+   (`check-self-import.sh` runs `kama check` over `lib/`). *Sacrifice:* the language server's index of references inside std's
+   generics comes from that walk, so a query still runs it.
+7. **One body shared by several instances, as Go and Swift have: a non-goal.** Each operation on a `T` would go through a table, and
+   GOALS promises generics that cost nothing at run time.
+8. **Analysis kept between builds: not now.** The whole-program walks (heap use, locks, re-entry) need facts from every body, so a
+   cache would have to hold those too. What 1 to 6 leave is measured first. KR-768's unchanged build needs only a stamp.
+
+**Order, if ruled as recommended:** KR-286 (M), then 1 with 3 and 4 (L), 2 (M), 6 (S), 5 with `publish`'s check (M). KR-501 and KR-750
+close with 5 and 2.
 
 <a id="s9-unchanged-build"></a>
 
