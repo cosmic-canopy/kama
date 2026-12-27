@@ -1,6 +1,6 @@
 # kama benchmark results
 
-_Generated: 2026-12-27 01:22 · arch: aarch64 (Linux) · in the `kama-bench` container_
+_Generated: 2026-12-27 02:31 · arch: aarch64 (Linux) · in the `kama-bench` container_
 
 Toolchains: clang `Ubuntu clang version 18.1.3 (1ubuntu1)` · rustc 1.97.1 (8bab26f4f 2026-07-14) · blood 0.0.24 (#65b46083, store vintage #e480e909) · go version go1.27.3 linux/arm64 · dotnet 8.0.428 · openjdk version "21.0.13.1" 2026-11-17 · node v24.19.0 · Lua 5.4.6  Copyright (C) 1994-2023 Lua.org, PUC-Rio · Python 3.12.3
 Timing: `hyperfine --warmup 2 --runs 8 --shell=none` (median; the lowest one where several passes were run); the `(N×)` after each time is relative to kama for that workload (native → kama, wasm → kama→wasm). Peak RSS: `/usr/bin/time -v`.
@@ -106,13 +106,13 @@ diverged:
   ranking it against everyone else's general-purpose library maps would read as a codegen win when the
   actual finding is the trivial "a purpose-built preallocated map beats a general-purpose one".
   Every map that can be pre-sized is (see *Methodology — pre-sizing*), so what remains is hash and
-  layout: kama 4.34 ms, C++ `unordered_map` 4.66 ms, Rust `HashMap` 6.54 ms,
-  Blood `Map` 3.98 ms.
-  kama keeps its **stronger default hash** (splitmix64, two dependent 64-bit multiplies) here; the
-  pluggable `H: Hasher` slot's `FastHasher` is `map_kernel`'s single Fibonacci multiply, so a program
-  that wants that tradeoff writes `Map<int32, int64, FastHasher>`. It is deliberately NOT used here:
-  tuning one language's hash while the others stay idiomatic would tilt the row. That is what
-  `map_kernel` is for.
+  layout: kama 4.46 ms, C++ `unordered_map` 4.87 ms, Rust `HashMap` 6.91 ms,
+  Blood `Map` 4.08 ms.
+  kama runs its **default hash** here, as every language does: one multiply between two folds, over tags read eight
+  slots at a time. The pluggable `H: Hasher` slot's `FastHasher` is `map_kernel`'s bare Fibonacci multiply, which
+  suits these keys (0, 1, 2, …) and few others, so it is deliberately NOT used: tuning one language's hash while the
+  others stay idiomatic would tilt the row. That is what `map_kernel` is for.
+  kama fills a table to 75%, so room for 200,000 is 524,288 slots here, 19% full (KR-752 asks about filling it further).
 - **math** — 2×10⁶ iterations of the `std::math` hot ops an engine leans on: `F32Vec4` add/sub/scale, `dot`,
   `F32Mat4*F32Vec4`, `F32Mat4*F32Mat4`, and the `F32Quat` Hamilton product. Every input is a small integer-valued
   float32 so all intermediates are **exactly representable** (`|v| < 2^24`) — the checksum is therefore
@@ -142,7 +142,7 @@ diverged:
 | dispatch | 5.96 (1.0×) | 5.91 (1.0×) | 6.17 (1.0×) | 6.16 (1.0×) | 6.1 (1.0×) | 10.11 (1.7×) | 26.33 (4.4×) | 28.49 (4.8×) | 100.4 (16.8×) | 607.26 (101.9×) |
 | alloc | 1.06 (1.0×) | 1.0 (0.9×) | 1.51 (1.4×) | 2.15 (2.0×) | 1.59 (1.5×) | 5.72 (5.4×) | 25.23 (23.8×) | 40.61 (38.3×) | 24.22 (22.8×) | 108.2 (102.1×) |
 | fnptr | 2.34 (1.0×) | 2.3 (1.0×) | 2.56 (1.1×) | 2.52 (1.1×) | 3.18 (1.4×) | 4.52 (1.9×) | 31.0 (13.2×) | 28.35 (12.1×) | 136.36 (58.3×) | 691.35 (295.4×) |
-| map | 4.34 (1.0×) | — | 4.66 (1.1×) | 6.54 (1.5×) | 3.98 (0.9×) | 8.94 (2.1×) | 52.99 (12.2×) | 40.47 (9.3×) | 7.23 (1.7×) | 140.66 (32.4×) |
+| map | 4.46 (1.0×) | — | 4.87 (1.1×) | 6.91 (1.5×) | 4.08 (0.9×) | 9.22 (2.1×) | 53.75 (12.1×) | 42.65 (9.6×) | 7.23 (1.6×) | 140.66 (31.5×) |
 | map_kernel | 2.52 (1.0×) | 2.37 (0.9×) | 2.74 (1.1×) | 2.76 (1.1×) | 2.47 (1.0×) | 4.26 (1.7×) | 27.32 (10.8×) | 27.09 (10.8×) | 50.22 (19.9×) | 217.73 (86.4×) |
 | math | 2.94 (1.0×) | 2.9 (1.0×) | 3.18 (1.1×) | 3.7 (1.3×) | 3.25 (1.1×) | 53.05 (18.0×) | 109.2 (37.1×) | 109.83 (37.4×) | 3773.74 (1283.6×) | 4223.24 (1436.5×) |
 | bulk | 10.49 (1.0×) | 10.35 (1.0×) | 78.61 (7.5×) | 10.82 (1.0×) | 9.9 (0.9×) | 274.02 (26.1×) | 111.86 (10.7×) | 68.14 (6.5×) | 3400.1 (324.1×) | 23.56 (2.2×) |
@@ -157,7 +157,7 @@ diverged:
 | dispatch | 2 | 2 | 3 | 2 | 2 | 2 | 21 | 40 | 2 | 8 |
 | alloc | 2 | 2 | 3 | 2 | 2 | 6 | 25 | 78 | 2 | 8 |
 | fnptr | 2 | 2 | 3 | 2 | 2 | 2 | 21 | 40 | 2 | 8 |
-| map | 7 | n/a | 7 | 5 | 4 | 6 | 24 | 69 | 4 | 21 |
+| map | 7 | n/a | 7 | 5 | 4 | 6 | 24 | 70 | 4 | 21 |
 | map_kernel | 4 | 4 | 5 | 4 | 4 | 4 | 24 | 44 | 13 | 18 |
 | math | 2 | 2 | 3 | 2 | 2 | 2 | 21 | 143 | 2 | 8 |
 | bulk | 9 | 8 | 15 | 9 | 9 | 41 | 73 | 158 | 195 | 16 |
@@ -191,14 +191,14 @@ Interpreted languages (Lua, Python, JS) have no compile step and are omitted._
 
 | lang | compile time | binaries built |
 |---|---|---|
-| kama | 3461 ms | 10 |
-| C | 344 ms | 9 |
-| C++ | 839 ms | 10 |
-| Rust | 1770 ms | 10 |
-| Blood | 3026 ms | 10 |
-| Go | 2146 ms | 10 |
-| C# (JIT) | 1568 ms | 1 |
-| Java (JIT) | 309 ms | 1 |
+| kama | 3566 ms | 10 |
+| C | 337 ms | 9 |
+| C++ | 835 ms | 10 |
+| Rust | 1677 ms | 10 |
+| Blood | 3057 ms | 10 |
+| Go | 1623 ms | 10 |
+| C# (JIT) | 1623 ms | 1 |
+| Java (JIT) | 366 ms | 1 |
 
 ## WASM track — execution time under node (median, ms)
 
@@ -210,7 +210,7 @@ Interpreted languages (Lua, Python, JS) have no compile step and are omitted._
 | dispatch | 32.84 (1.0×) | 23.17 (0.7×) | 23.23 (0.7×) |
 | alloc | 19.66 (1.0×) | 19.23 (1.0×) | 18.86 (1.0×) |
 | fnptr | 14.63 (1.0×) | 42.49 (2.9×) | 42.53 (2.9×) |
-| map | 26.99 (1.0×) | 45.11 (1.7×) | — |
+| map | 28.75 (1.0×) | 46.38 (1.6×) | — |
 | map_kernel | 20.89 (1.0×) | 28.12 (1.3×) | — |
 | math | 18.5 (1.0×) | 179.51 (9.7×) | — |
 | bulk | 32.48 (1.0×) | 64.42 (2.0×) | 64.9 (2.0×) |
@@ -225,7 +225,7 @@ Interpreted languages (Lua, Python, JS) have no compile step and are omitted._
 | dispatch | 46 | 47 | 46 |
 | alloc | 46 | 49 | 49 |
 | fnptr | 44 | 47 | 47 |
-| map | 53 | 54 | n/a |
+| map | 51 | 54 | n/a |
 | map_kernel | 47 | 53 | n/a |
 | math | 44 | 52 | n/a |
 | bulk | 58 | 139 | 140 |
@@ -246,8 +246,8 @@ _kama→wasm is transpile-to-C **plus** `emcc -O3`; TS is `tsc`. Hand-written JS
 
 | lang | compile time | binaries built |
 |---|---|---|
-| kama→wasm | 16392 ms | 10 |
-| TS | 215 ms | 1 |
+| kama→wasm | 16044 ms | 10 |
+| TS | 232 ms | 1 |
 
 ## Caveats
 - **`dispatch` measures *true* dynamic dispatch.** An earlier variant called two stack locals of

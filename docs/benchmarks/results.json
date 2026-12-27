@@ -1,6 +1,6 @@
 {
   "env": {
-    "generated": "2026-12-27 01:22",
+    "generated": "2026-12-27 02:31",
     "arch": "aarch64",
     "kernel": "Linux",
     "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
@@ -720,8 +720,8 @@
       "track": "native",
       "lang": "kama",
       "workload": "map",
-      "time_ms": "4.34",
-      "rss_kb": "7468",
+      "time_ms": "4.46",
+      "rss_kb": "7460",
       "size_bytes": "67848",
       "exit": "192"
     },
@@ -729,8 +729,8 @@
       "track": "native",
       "lang": "cpp",
       "workload": "map",
-      "time_ms": "4.66",
-      "rss_kb": "7332",
+      "time_ms": "4.87",
+      "rss_kb": "7328",
       "size_bytes": "67840",
       "exit": "192"
     },
@@ -738,8 +738,8 @@
       "track": "native",
       "lang": "rust",
       "workload": "map",
-      "time_ms": "6.54",
-      "rss_kb": "5908",
+      "time_ms": "6.91",
+      "rss_kb": "5916",
       "size_bytes": "332504",
       "exit": "192"
     },
@@ -747,8 +747,8 @@
       "track": "native",
       "lang": "blood",
       "workload": "map",
-      "time_ms": "3.98",
-      "rss_kb": "4184",
+      "time_ms": "4.08",
+      "rss_kb": "4120",
       "size_bytes": "133240",
       "exit": "192"
     },
@@ -756,8 +756,8 @@
       "track": "native",
       "lang": "go",
       "workload": "map",
-      "time_ms": "8.94",
-      "rss_kb": "6500",
+      "time_ms": "9.22",
+      "rss_kb": "6372",
       "size_bytes": "1990421",
       "exit": "192"
     },
@@ -765,8 +765,8 @@
       "track": "native",
       "lang": "csharp",
       "workload": "map",
-      "time_ms": "52.99",
-      "rss_kb": "24844",
+      "time_ms": "53.75",
+      "rss_kb": "24912",
       "size_bytes": "9728",
       "exit": "192"
     },
@@ -774,8 +774,8 @@
       "track": "native",
       "lang": "java",
       "workload": "map",
-      "time_ms": "40.47",
-      "rss_kb": "71672",
+      "time_ms": "42.65",
+      "rss_kb": "71748",
       "size_bytes": "5633",
       "exit": "192"
     },
@@ -801,17 +801,17 @@
       "track": "wasm",
       "lang": "kama-wasm",
       "workload": "map",
-      "time_ms": "26.99",
-      "rss_kb": "55200",
-      "size_bytes": "13405",
+      "time_ms": "28.75",
+      "rss_kb": "53236",
+      "size_bytes": "13948",
       "exit": "192"
     },
     {
       "track": "wasm",
       "lang": "js",
       "workload": "map",
-      "time_ms": "45.11",
-      "rss_kb": "56220",
+      "time_ms": "46.38",
+      "rss_kb": "56236",
       "size_bytes": "292",
       "exit": "192"
     },
@@ -1151,43 +1151,43 @@
   ],
   "compile": {
     "kama": {
-      "compile_ms": "3461",
+      "compile_ms": "3566",
       "artifacts": "10"
     },
     "c": {
-      "compile_ms": "344",
+      "compile_ms": "337",
       "artifacts": "9"
     },
     "cpp": {
-      "compile_ms": "839",
+      "compile_ms": "835",
       "artifacts": "10"
     },
     "rust": {
-      "compile_ms": "1770",
+      "compile_ms": "1677",
       "artifacts": "10"
     },
     "blood": {
-      "compile_ms": "3026",
+      "compile_ms": "3057",
       "artifacts": "10"
     },
     "go": {
-      "compile_ms": "2146",
+      "compile_ms": "1623",
       "artifacts": "10"
     },
     "csharp": {
-      "compile_ms": "1568",
+      "compile_ms": "1623",
       "artifacts": "1"
     },
     "java": {
-      "compile_ms": "309",
+      "compile_ms": "366",
       "artifacts": "1"
     },
     "kama-wasm": {
-      "compile_ms": "16392",
+      "compile_ms": "16044",
       "artifacts": "10"
     },
     "ts": {
-      "compile_ms": "215",
+      "compile_ms": "232",
       "artifacts": "1"
     }
   }
