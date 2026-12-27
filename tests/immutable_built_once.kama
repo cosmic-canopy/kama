@@ -1,0 +1,27 @@
+// An `immutable` type's fields are written by its constructors and nowhere else, as a `const` field is. What stays legal: a
+// constructor and a copy constructor writing them, the place that holds such a value taking another one, and, through a
+// handle, the field beside a `const` one. Exit 42.
+import { std::collections::DynamicArray };
+type immutable value Node { public int32 v; public ctor make(int32 v) { this.v = v; this.v += 1; } }
+type immutable resource Name implements Copyable<This>(bare: copy) {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public ctor copy(ref This source) { this.n = source.n; }
+    public const fn int32 get() { return this.n; }
+}
+type value Mixed { public const int32 k; public int32 m; public ctor make(int32 k) { this.k = k; this.m = 0; } }
+
+fn uint8 main() {
+    Node a = Node.make(v: 3);
+    a = Node.make(v: 9);                                  // the place takes another value: 10
+    DynamicArray<Node> d = DynamicArray.empty();
+    d.add(item: a);
+    d[0] = Node.make(v: 4);                               // and an element does: 5
+    Name n = Name.make(n: 7);
+    Name m = n;
+    Shared<Mixed> s = new Mixed.make(k: 8);
+    s.m = 12;
+    Owned<Mixed> o = new Mixed.make(k: 0);
+    o.m += 0;
+    return cast<uint8>(a.v + d[0].v + m.get() + s.k + s.m + o.m);   // 10 + 5 + 7 + 8 + 12
+}

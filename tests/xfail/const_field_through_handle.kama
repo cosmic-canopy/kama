@@ -1,0 +1,13 @@
+// A `const` field is read-only through a handle to its object as it is on the object. Through `0.9.1463` the check asked the
+// handle's own type, which has no such field, so each of these built.
+type value Tag { public const int32 k; public ctor make(int32 k) { this.k = k; } }
+fn void nine(ref int32 x) { x = 9; }
+fn uint8 main() {
+    Shared<Tag> s = new Tag.make(k: 1);
+    s.k = 5;                                              // -> REJECT
+    s.k += 5;                                             // -> REJECT
+    nine(x: ref s.k);                                     // -> REJECT
+    Owned<Tag> o = new Tag.make(k: 1);
+    o.k = 5;                                              // -> REJECT
+    return 0;
+}

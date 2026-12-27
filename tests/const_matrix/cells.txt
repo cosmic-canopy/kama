@@ -393,6 +393,25 @@ cell field.base.dtor.call write type virtual(maxDepth: 1) resource B{N} { {{cons
 cell field.base.ctor.read read type virtual(maxDepth: 1) resource B{N} { {{const }}int32 cf; {{const }}Pt cc; friend L{N}[cf, cc]; public ctor make() { this.cf = 9; this.cc = Pt.make(); } protected virtual fn int32 tag() { return 0; } } type final resource L{N} extends B{N} { int32 k; public ctor make() { this.base = B{N}.make(); this.k = this.cf + this.cc.get(); this.k = 0; } protected override fn int32 tag() { return 0; } } fn uint8 drive{N}() { L{N} l = L{N}.make(); return 0; }
 cell field.base.own.ctor read type virtual(maxDepth: 1) resource B{N} { {{const }}int32 cf; {{const }}Pt cc; friend L{N}[cf, cc]; public ctor make() { this.cf = 9; this.cc.bump(); this.cc = Pt.make(); } protected virtual fn int32 tag() { return 0; } } type final resource L{N} extends B{N} { int32 k; public ctor make() { this.base = B{N}.make(); this.k = 0; } protected override fn int32 tag() { return 0; } } fn uint8 drive{N}() { L{N} l = L{N}.make(); return 0; }
 
+# A field its type makes read-only: every field of a `type immutable` type, and a `const` field reached through a handle. Both
+# were written in safe code through `0.9.1463`.
+cell field.imm.local write type {{immutable }}value Nd{N} { public int32 v; public ctor make(int32 v) { this.v = v; } } fn uint8 drive{N}() { Nd{N} n = Nd{N}.make(v: 1); n.v = 4; return 0; }
+cell field.imm.inc write type {{immutable }}value Nd{N} { public int32 v; public ctor make(int32 v) { this.v = v; } } fn uint8 drive{N}() { Nd{N} n = Nd{N}.make(v: 1); n.v++; return 0; }
+cell field.imm.owned write type {{immutable }}value Nd{N} { public int32 v; public ctor make(int32 v) { this.v = v; } } fn uint8 drive{N}() { Owned<Nd{N}> n = new Nd{N}.make(v: 1); n.v = 4; return 0; }
+cell field.imm.shared write type {{immutable }}value Nd{N} { public int32 v; public ctor make(int32 v) { this.v = v; } } fn uint8 drive{N}() { Shared<Nd{N}> n = new Nd{N}.make(v: 1); n.v = 4; return 0; }
+cell field.imm.elem write type {{immutable }}value Nd{N} { public int32 v; public ctor make(int32 v) { this.v = v; } } fn uint8 drive{N}() { DynamicArray<Nd{N}> d = DynamicArray.empty(); d.add(item: Nd{N}.make(v: 1)); d[0].v = 4; return 0; }
+cell field.imm.foreach write type {{immutable }}value Nd{N} { public int32 v; public ctor make(int32 v) { this.v = v; } } fn uint8 drive{N}() { DynamicArray<Nd{N}> d = DynamicArray.empty(); d.add(item: Nd{N}.make(v: 1)); foreach (ref Nd{N} e in d) { e.v = 4; } return 0; }
+cell field.imm.refarg write type {{immutable }}value Nd{N} { public int32 v; public ctor make(int32 v) { this.v = v; } } fn void w{N}(ref int32 x) { x = 9; } fn uint8 drive{N}() { Nd{N} n = Nd{N}.make(v: 1); w{N}(x: ref n.v); return 0; }
+cell field.imm.refparam write type {{immutable }}value Nd{N} { public int32 v; public ctor make(int32 v) { this.v = v; } } fn void w{N}(ref Nd{N} n) { n.v = 9; } fn uint8 drive{N}() { Nd{N} n = Nd{N}.make(v: 1); w{N}(n: ref n); return 0; }
+cell field.imm.method write type {{immutable }}resource Bo{N} { int32 v; public ctor make(int32 v) { this.v = v; } public fn void set(int32 q) { this.v = q; } } fn uint8 drive{N}() { Bo{N} b = Bo{N}.make(v: 1); b.set(q: 4); return 0; }
+cell field.imm.method.bare write type {{immutable }}resource Bo{N} { int32 v; public ctor make(int32 v) { this.v = v; } public fn void set(int32 q) { v = q; } } fn uint8 drive{N}() { Bo{N} b = Bo{N}.make(v: 1); b.set(q: 4); return 0; }
+cell field.imm.whole read type {{immutable }}value Nd{N} { public int32 v; public ctor make(int32 v) { this.v = v; } } fn uint8 drive{N}() { Nd{N} n = Nd{N}.make(v: 1); n = Nd{N}.make(v: 4); return 0; }
+cell field.const.shared write type value Tg{N} { public {{const }}int32 k; public ctor make(int32 k) { this.k = k; } } fn uint8 drive{N}() { Shared<Tg{N}> t = new Tg{N}.make(k: 1); t.k = 5; return 0; }
+cell field.const.shared.compound write type value Tg{N} { public {{const }}int32 k; public ctor make(int32 k) { this.k = k; } } fn uint8 drive{N}() { Shared<Tg{N}> t = new Tg{N}.make(k: 1); t.k += 5; return 0; }
+cell field.const.owned write type value Tg{N} { public {{const }}int32 k; public ctor make(int32 k) { this.k = k; } } fn uint8 drive{N}() { Owned<Tg{N}> t = new Tg{N}.make(k: 1); t.k = 5; return 0; }
+cell field.const.shared.refarg write type value Tg{N} { public {{const }}int32 k; public ctor make(int32 k) { this.k = k; } } fn void w{N}(ref int32 x) { x = 9; } fn uint8 drive{N}() { Shared<Tg{N}> t = new Tg{N}.make(k: 1); w{N}(x: ref t.k); return 0; }
+cell field.const.shared.read read type value Tg{N} { public {{const }}int32 k; public ctor make(int32 k) { this.k = k; } } fn uint8 drive{N}() { Shared<Tg{N}> t = new Tg{N}.make(k: 1); int32 x = t.k; return 0; }
+
 # ---- a handle leaving through a `return` or into a field
 group sink
 cell sink.return.param write fn Shared<Leaf> f{N}({{const}} Shared<Leaf> c) { return c; } fn int32 drive{N}() { Shared<Leaf> s = f{N}(c: mkSh()); return s.bump(); }

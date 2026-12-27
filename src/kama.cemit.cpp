@@ -24735,7 +24735,7 @@ bool CEmitter::scanPlaceIsConst(SharedExpression e, std::map<std::string, Shared
             for (auto& f : owner->fields) if (f.name == name) own = namesTypeParamIn(f.type, ps->second);
         return _scanThisConst && !own;
     }
-    return through(ma->expression) || (owner && owner->constFields.count(name));
+    return through(ma->expression) || (owner && owner->fieldIsConst(name));
 }
 
 // The type of an expression for inference, or null. `_scanByValue`: of the VALUE it hands over, so what is read through
@@ -46992,7 +46992,9 @@ bool CEmitter::rootIsConst(const std::string& root) const
 // A `const` field is built in its type's constructors and is a read-only place from then on, deeply: a write through
 // it, a call that is not `const`, a `ref` pass, a `give` and a writable copy of a handle in it are all refused where
 // every other const place refuses them, through `chainThroughConstPlace`. Until `0.9.1176` only assigning the field
-// itself was refused, and 29 of the 35 ways of writing through one were accepted.
+// itself was refused, and 29 of the 35 ways of writing through one were accepted. Every field of an `immutable` type is one
+// (`ClassInfo::fieldIsConst`): such a type is what a `Shared` may hand to another isolate, and through 0.9.1463 the
+// qualifier judged the types of its fields and no write to them, so two isolates raced on one in safe code.
 //
 // Two bodies are exempt, and only for the fields their OWN type declares (a place rooted at `this` or `base`, or a bare
 // field name): a constructor, where the field is being built, and with `teardown` the destructor, where the object's
@@ -47006,7 +47008,7 @@ std::string CEmitter::constFieldStep(ASTNode* n, bool teardown, std::string* dec
     const bool exempt = _inNamedCtorBody || (teardown && _inDtorBody);
     // `f` is `const` in `owner`, the type that declares it; a body is exempt for its own type's fields alone.
     auto judged = [&](const ClassInfo* owner, const std::string& f, bool own) {
-        if (!owner || !owner->constFields.count(f)) return std::string();
+        if (!owner || !owner->fieldIsConst(f)) return std::string();
         if (own && exempt && _currentClass && owner->name == _currentClass->name) return std::string();
         if (declaredBy) *declaredBy = owner->name;
         return f;
@@ -47015,7 +47017,10 @@ std::string CEmitter::constFieldStep(ASTNode* n, bool teardown, std::string* dec
         if (!ma->identifier || !ma->identifier->value || !ma->expression) return "";
         const bool own = dynamic_cast<ThisAccessNode*>(ma->expression.get()) != nullptr;   // `this`, or `base` (KR-647)
         std::string cls = exprClass(ma->expression);   // `this`: the class being emitted; `base`: its base (KR-647)
-        if (!cls.empty() && isSmartPtrClass(cls)) cls = _classes.at(cls).collElemClass;   // pointee
+        // The type that has the field, down a `Deref` chain as a read reaches it: through 0.9.1463 only the receiver itself
+        // was asked, so a `const` field was written through a `Shared` or an `Owned` of its type.
+        if (!cls.empty() && !fieldOnWrapper(cls, *ma->identifier->value))
+            cls = memberHolder(cls, *ma->identifier->value, /*field=*/true);
         auto it = _classes.find(cls);
         if (it == _classes.end()) return "";
         return judged(findFieldOwner(&it->second, *ma->identifier->value), *ma->identifier->value, own);
@@ -48753,6 +48758,10 @@ void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
     else if (rootIsConst(root))
         unsupported(("cannot write to `const " + root + "` (const is deep — neither the "
                      "binding nor anything reached through it may be mutated)" + constRootNote(root)).c_str(), srcLine);
+    else if (!constField.empty() && !_classes[constOwner].constFields.count(constField))
+        unsupported(("cannot write the field `" + constField + "` of `" + demangleForDisplay(constOwner) + "`, an `immutable` "
+                     "type: its constructors build it, and nothing writes it afterwards. Make a new value and assign that").c_str(),
+                    srcLine);
     else if (!constField.empty())
         unsupported(("cannot assign to the `const` field `" + constField + "` outside the constructors of `"
                      + demangleForDisplay(constOwner) + "`, the type that declares it").c_str(), srcLine);

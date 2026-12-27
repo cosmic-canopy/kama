@@ -467,6 +467,7 @@ const_field_other_in_ctor	const_field_other_in_ctor.kama:33:8
 const_field_owned_call	const_field_owned_call.kama:29:36
 const_field_return	const_field_return.kama:29:38
 const_field_shared_call	const_field_shared_call.kama:29:36
+const_field_through_handle	const_field_through_handle.kama:11:4 const_field_through_handle.kama:7:4 const_field_through_handle.kama:8:4 const_field_through_handle.kama:9:4
 const_field_write_through	const_field_write_through.kama:29:29
 const_fn_handle_direct_call	const_fn_handle_direct_call.kama:17:29 const_fn_handle_direct_call.kama:18:37 const_fn_handle_direct_call.kama:19:23
 const_fn_result_spelled	const_fn_result_spelled.kama:19:44 const_fn_result_spelled.kama:20:42 const_fn_result_spelled.kama:21:35 const_fn_result_spelled.kama:22:48
@@ -1203,6 +1204,7 @@ iface_ref_concrete	iface_ref_concrete.kama:12:23
 iface_return	iface_return.kama:5:0
 immutable_bound_mutable	immutable_bound_mutable.kama:11:11
 immutable_declared	immutable_declared.kama:5:0
+immutable_field_write	immutable_field_write.kama:10:27 immutable_field_write.kama:13:27 immutable_field_write.kama:16:4 immutable_field_write.kama:17:4 immutable_field_write.kama:18:4 immutable_field_write.kama:19:4 immutable_field_write.kama:21:4 immutable_field_write.kama:24:4 immutable_field_write.kama:25:32 immutable_field_write.kama:9:34
 immutable_mutable_field	immutable_mutable_field.kama:5:0
 immutable_on_const_field	immutable_on_const_field.kama:5:0 immutable_on_const_field.kama:6:0
 immutable_on_field	immutable_on_field.kama:13:4

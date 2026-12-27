@@ -4963,8 +4963,9 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     `onpanic_const_handles` aborts (134); without the one for a read-only handle as an input it is refused at three lines.
   - *The generator is slower than when it was tuned:* about 50 ms of `kama check` a chain, 17 ms on 2026-12-17, the same
     on `0.9.1451` and here. Not looked into; its last phase now stops at a step's first control that builds.
-- **Origin's two new `const` rows, run here:** of KR-733's four accepted writes one is refused (through a `Shared` of an
-  immutable type) and three still build; KR-739 answers as filed. Both are claimed since (2026-12-26).
+- **Origin's two new `const` rows, run here:** of the four accepted writes to a field its type makes read-only, one was
+  refused (through a `Shared` of an immutable type) and three still built: fixed since (last item). KR-739 answers as
+  filed, and is claimed (2026-12-26).
 - **The whole gate on step 3's head ran green** (`0.9.1459` and the instruments): native 4,609, the
   sanitizers 4,610, wasm 4,455, 139 guards.
 - **The order's step 4, the directions no probe had tried, run** (`.scratch/kr532/probes/s28`). Four defects fixed,
@@ -5029,6 +5030,15 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   a generic that is its read-only form's result (the bind has it, `memberResultCType` over `_constFormOf`). A concrete
   `const fn Frame get() { return copy this.f; }` has none until S4-6's commit 1, and binding it would hand a `const ref`
   caller a writable `Frame`: the same route is open today through a `const fnptr` (`bind.result.holder`, listed under KR-741).
+- **A field its type makes read-only is written by its constructors alone** (`0.9.1464`, claimed on origin 2026-12-26). Every
+  field of a `type immutable` type is a `const` field now (`ClassInfo::fieldIsConst`), and the `const`-field check finds a
+  field down a `Deref` chain as a read does, so one is not written through a `Shared` or an `Owned`. With the arc's
+  read-only `Shared` of an immutable value, no safe route to the race the row described is left (`probes/s30/k733`, 34
+  programs). On origin the fix alone would leave `a.set(…)` and a whole replacement by `ref` through such a `Shared`, so it
+  stays with the arc. 16 cells (`field.imm.*`, `field.const.*`), three fixtures. It refuses programs that built: one that
+  writes such a field from a constructor's helper method, as a `const` field's has been since `0.9.1176`.
+  - *Beside it, not `const` and not filed:* `type immutable value G<T: Immutable> { public T v; … }` over `int32` is refused as
+    holding "a mutable member `v` of type `int32_t`", on origin too: `fieldTypeDeeplyImmutable` reads the parameter's node.
 - **What the probing says about method.** The generator had 27,000 chains and none with a type that merely *holds* a
   handle, so it was green over the largest class found since step 1: a carrier is what an instrument is blind to, not
   a step. And probing the *answer's* edges before writing the brief found half the class outside the first answer, and
@@ -5939,9 +5949,9 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 3. `sh tools/check-const-matrix.sh` (90 s) and `KAMA_CONST_CHAINS_JOBS=12 sh tools/check-const-chains.sh` (3 min 15 s;
    far longer at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
-4. Fix any open defect this box claims before the order below, since a defect comes before a feature: KR-733
-   (S to M), claimed 2026-12-26 and not started, needs nothing of the forms. KR-739 (S) does: it follows S4-6's commit 1,
-   as its item 6 (session 26's record says why). KR-746 is S4-6's commit 3.
+4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
+   that is none: KR-739 (S) needs S4-6's forms and follows its commit 1, as its item 6 (session 26's record says why), and
+   KR-746 is its commit 3.
 
 **Nothing next in the order waits on the maintainer.** S4-6 was ruled on 2026-12-26 (*S4-6, prepared* is its build map),
 and so was its commit 2's timing, most of R6 cut with the forms and not after step 5. Point h was ruled on 2026-12-19. The rest is put when the step it
@@ -7630,60 +7640,6 @@ writable handles), which closes by typing with KR-532's step 2: a handle read th
 `Shared<const Pane>`.
 
 **Fix:** not by typing alone. Measured 2026-12-25 on the Linux box's own build of KR-532's arc: with a handle read through the `const` source typed read-only, `Shared<Pane> p = copy source.h;` is refused, and so is `this.h = copy source.h;`, the store every copy constructor makes (std's `Shared` and `Weak` first), so that arc carries the exception above as it is and this program still answers 99 there. It closes with KR-532's arc by checking the constructor as each caller sees it, the source and `this` read-only together; a brief first. Today's copy rule is not patched first. **Size:** M?.
-
-<a id="s2-readonly-field-written"></a>
-
-### A field its type makes read-only is written after the constructor (KR-733)
-
-Found 2026-12-25 on the Mac by the adversarial review of the synchronized cells' `const fn` change; reproduced on
-`0.9.1338` and `0.9.1342`.
-
-```kama fragment
-type immutable value Node { public int32 v; public ctor make(int32 v) { this.v = v; } }
-type immutable resource Box { int32 v; public ctor make(int32 v) { this.v = v; } public fn void set(int32 v) { this.v = v; } }
-type value N { public const int32 k; public ctor make(int32 k) { this.k = k; } }
-fn uint8 main() {
-    Node n = Node.make(v: 3); n.v = 4;                    // builds: a field of an immutable type
-    Shared<Node> a = new Node.make(v: 1); a.v = 7;        // builds, through the handle
-    Box b = Box.make(v: 1); b.set(v: 5);                  // builds: a method writes `this.v`
-    Shared<N> c = new N.make(k: 1); c.k = 5;              // builds: a `const` field through the handle
-    N d = N.make(k: 1); d.k = 5;                          // refused: "cannot assign to a `const` field outside the constructor"
-    return 0;
-}
-```
-
-Two holes, one promise. SPEC's *Immutable sharing* says `type immutable` marks a type "**deeply** immutable, which the
-compiler verifies", but what it verifies is only the fields' TYPES: no write to a field of an immutable type is refused,
-in a method, on a local or through a `Shared`. And a `const` field ("built in a constructor, read-only after") is
-refused on a local and accepted through `Shared`'s auto-deref. The first is a data race in safe code: a
-`Shared<immutable T>` is `Sendable`, so one isolate's `a.set(v: i)` or `a.v = i` runs beside another's read of its copy
-(the review's `g06` and `p11`, TSan: "data race", `--release`). The table of the row that stopped such a value being
-replaced whole recorded `a.x = 4` on an immutable value
-as refused; it is not, and no xfail held it.
-
-**Neighbours, both fixed in KR-532's arc:** the value behind such a `Shared` replaced whole, by `derefMut()`, and a
-derived constructor's write of its base's `const` field.
-
-**Fix:** every field of an immutable type is a `const` field, and a `const` field's write is refused on every path a
-write takes (a member write through a handle's auto-deref included), with the constructor's own writes the one
-exception. An xfail per form. **Size:** S–M.
-
-**Ruled 2026-12-26 by the maintainer: a plain `fn` on a `type immutable` is refused, and its methods are written
-`const fn`.** The question was what a method that does not say `const` means there, since every field is read-only.
-Constructors, destructors and operators need no marker.
-
-| language | how a method of a read-only type is written |
-|---|---|
-| C# `readonly struct` | unmarked: "All other instance members except constructors are implicitly `readonly`" ([struct](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/builtin-types/struct)) |
-| D `immutable struct` | unmarked: "It has an equivalent effect as declaring each member of the struct as const, immutable or shared" ([struct](https://dlang.org/spec/struct.html)); in a mutable struct the method is marked, `void foo() immutable` ([const](https://dlang.org/spec/const3.html)) |
-| Swift `struct` | the other way round: "By default, the properties of a value type can't be modified from within its instance methods", and `mutating` opts in (the Swift book's *Methods*, `Methods.md` in swiftlang/swift-book) |
-| kama | marked, one spelling: a method that only reads is a `const fn` on every type |
-
-C# and D infer it. kama has already refused the same inference twice: a contract's `const fn` implemented by a plain
-`fn` is an error and not taken as `const`, and `Shared<const Leaf>` over an immutable `Leaf` is refused as a second
-spelling (KR-544). Inferring would leave two spellings of one method and make `fn` mean different things by its type. The
-sacrifice is a word on every method of an immutable type, and a source break for the types that omit it; the message names
-`const fn`, so each is one word to fix.
 
 <a id="s2-guard-alias-child"></a>
 

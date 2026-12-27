@@ -541,6 +541,8 @@ struct ClassInfo {
     // emitter VERIFIES deep/transitive immutability (computeDeeplyImmutable); a qualified type with a mutable
     // field is a compile error. Distinct from a `const` binding (which permits a mutable alias elsewhere).
     bool                              isImmutableQualified = false;
+    // Written by its type's constructors alone: a `const` field, and every field of an `immutable` type.
+    bool fieldIsConst(const std::string& f) const { return isImmutableQualified || constFields.count(f) != 0; }
     // Deeply/transitively immutable (computed): `isImmutableQualified` AND every field/base/variant-payload/
     // element is itself deeply immutable, with no raw `UnsafePtr`/mutable-`Owned`/mutable collection. Populated by
     // computeDeeplyImmutable(). A `Shared<T>`/`Weak<T>` over such a `T` is sendable across isolates (its

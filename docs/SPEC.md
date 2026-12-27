@@ -7545,6 +7545,7 @@ A `const` field is built in its type's constructors and is a read-only place fro
 local is. In a method that is not a `const fn`, `this` is writable and the field is not: assigning it, writing a
 field or an element of it, a call on it that is not `const`, a `foreach (ref …)` over it and a call that is not <!-- xfail: const_field_write_through, const_field_element, const_field_call, const_field_collection_call, const_field_foreach_ref -->
 `const` through a `Shared` or an `Owned` it holds are all refused, through the bare field name as through `this.`. <!-- xfail: const_field_shared_call, const_field_owned_call, const_field_bare -->
+So is a write to it through a handle to its object (`s.k = 5;` over a `Shared<Tag>`), which built through `0.9.1463`. <!-- xfail: const_field_through_handle -->
 A handle in it copies out as it does from any `const` place: into a `const` local, and not into a plain one or a <!-- xfail: const_field_copy -->
 `return`, which no caller judges when the method is not `const`. <!-- xfail: const_field_return -->
 
@@ -11022,6 +11023,9 @@ The other way to share safely is to share something that cannot change. `type im
 `type immutable resource T`) marks a type **deeply** immutable, which the compiler verifies: every
 field, base and variant payload must itself be a primitive, a `string`, an `enum`, or another deeply
 immutable type. A mutable member is a compile error naming that member. <!-- xfail: immutable_mutable_field -->
+**Every field of it is a `const` field** (*A `const` field*): its constructors build it, and no other body writes it, <!-- xfail: immutable_field_write -->
+through `this`, a `ref` parameter, a list's element or a handle. The place that holds such a value still takes another <!-- test: immutable_built_once -->
+one. Through `0.9.1463` only the fields' types were judged, and `n.v = 4;` built.
 **A primitive means every primitive**, the platform-varying `isize`/`usize` included — they are scalars <!-- test: immutable_size_types -->
 with no interior mutability, so they are as shareable as `int64`. That half went unenforced and was
 wrongly rejected until `0.9.144`: the compiler's own list said "a primitive" while its check read an

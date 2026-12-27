@@ -1,0 +1,27 @@
+// `type immutable` is a promise about writes, not only about the types of its fields: a `Shared` of one crosses isolates, so
+// a write to a field is a data race beside another isolate's read. Through `0.9.1463` each of these built.
+import { std::collections::DynamicArray };
+type immutable value Inner { public int32 a; public ctor make(int32 a) { this.a = a; } }
+type immutable value Node { public int32 v; public Inner i; public ctor make(int32 v) { this.v = v; this.i = Inner.make(a: v); } }
+type immutable resource Box {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public fn void set(int32 v) { this.v = v; }           // -> REJECT: a method
+    public fn void add() { v += 1; }                      // -> REJECT: by its bare name
+}
+fn void nine(ref int32 x) { x = 9; }
+fn void lent(ref Node n) { n.v = 8; }                     // -> REJECT: through a `ref` parameter
+fn uint8 main() {
+    Node n = Node.make(v: 3);
+    n.v = 4;                                              // -> REJECT
+    n.i.a = 4;                                            // -> REJECT: a field of a field
+    n.i = Inner.make(a: 4);                               // -> REJECT: a field, whole
+    nine(x: ref n.v);                                     // -> REJECT: lent to be written
+    Owned<Node> o = new Node.make(v: 1);
+    o.v = 7;                                              // -> REJECT: through a handle
+    DynamicArray<Node> d = DynamicArray.empty();
+    d.add(item: Node.make(v: 1));
+    d[0].v++;                                             // -> REJECT: an element's
+    foreach (ref Node e in d) { e.v = 6; }                // -> REJECT
+    return 0;
+}
