@@ -1,0 +1,5 @@
+export { Frozen };
+type immutable value Frozen {
+    public int32 id;
+    public ctor make(int32 id) { this.id = id; }
+}

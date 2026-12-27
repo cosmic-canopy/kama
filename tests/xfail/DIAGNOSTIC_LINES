@@ -1204,11 +1204,13 @@ iface_ref_concrete	iface_ref_concrete.kama:12:23
 iface_return	iface_return.kama:5:0
 immutable_bound_mutable	immutable_bound_mutable.kama:11:11
 immutable_declared	immutable_declared.kama:5:0
-immutable_field_write	immutable_field_write.kama:10:27 immutable_field_write.kama:13:27 immutable_field_write.kama:16:4 immutable_field_write.kama:17:4 immutable_field_write.kama:18:4 immutable_field_write.kama:19:4 immutable_field_write.kama:21:4 immutable_field_write.kama:24:4 immutable_field_write.kama:25:32 immutable_field_write.kama:9:34
+immutable_field_write	immutable_field_write.kama:10:4 immutable_field_write.kama:11:4 immutable_field_write.kama:12:4 immutable_field_write.kama:13:4 immutable_field_write.kama:15:4 immutable_field_write.kama:18:4 immutable_field_write.kama:19:32 immutable_field_write.kama:7:27
 immutable_mutable_field	immutable_mutable_field.kama:5:0
 immutable_on_const_field	immutable_on_const_field.kama:5:0 immutable_on_const_field.kama:6:0
 immutable_on_field	immutable_on_field.kama:13:4
 immutable_on_method	immutable_on_method.kama:10:4
+immutable_plain_fn	immutable_plain_fn.kama:7:4 immutable_plain_fn.kama:8:34 immutable_plain_fn.kama:8:4 immutable_plain_fn.kama:9:4
+immutable_plain_fn_adapter	w.kama:5:45
 impl_conflict	impl_conflict.kama:7:0
 implements_arg_unknown_once	implements_arg_unknown_once.kama:6:33 implements_arg_unknown_once.kama:7:34 implements_arg_unknown_once.kama:8:34
 implements_names_a_type	implements_names_a_type.kama:4:24

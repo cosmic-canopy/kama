@@ -25,7 +25,7 @@ file @compileFor(DEBUG);
 type immutable value Point {
     int32 x;
     public ctor make(int32 x) { this.x = x; }
-    public fn int32 get() { return this.x; }
+    public const fn int32 get() { return this.x; }
 }
 
 type final resource Handle {

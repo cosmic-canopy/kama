@@ -1,0 +1,14 @@
+// An `immutable` type's methods only read, so each says `const fn`, as a reading method does on every type: a plain `fn` would
+// be a second spelling of one, and through a `Shared` it could not be called. One that reads, one that writes a
+// field and a `shared fn` are refused alike; a constructor, a `static fn`, an operator and a `give fn` need no marker.
+type immutable resource Box {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public fn int32 get() { return this.v; }              // -> REJECT
+    public fn void set(int32 v) { this.v = v; }           // -> REJECT, and the write
+    public shared fn int32 whole() { return this.v; }     // -> REJECT
+    public const fn int32 read() { return this.v; }
+    public static fn int32 two() { return 2; }
+    public give fn int32 finish() { return this.v; }
+}
+fn uint8 main() { Box b = Box.make(v: 1); return cast<uint8>(b.read() + Box::two()); }

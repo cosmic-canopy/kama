@@ -1,0 +1,3 @@
+// A plain `fn` that an adapter adds to an `immutable` type is refused as the type's own is: write `const fn`. This MUST fail to compile.
+import { plainfn::model::Frozen, plainfn::w::weigh };
+fn uint8 main() { return cast<uint8>(weigh(f: Frozen.make(id: 7))); }

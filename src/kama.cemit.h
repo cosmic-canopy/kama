@@ -5180,6 +5180,7 @@ private:
     std::vector<UnprovenSharedCall> _unprovenSharedCalls;
     bool isSharedMethod(const MethodInfo* mi) const;
     void checkSharedDecl(ClassMethodDeclarationNode* md, const std::string& typeShown, const char* refusedKind);
+    void checkImmutableMethodDecl(ClassMethodDeclarationNode* md, const std::string& typeShown);
     void bindSharedThis(const std::vector<SharedCompilationUnit>& units);
     bool sharedReceiverOk(const MethodInfo* mi, const std::string& method, const std::string& owner,
                           const std::string& derefFrom, SharedExpression recvExpr, int line);

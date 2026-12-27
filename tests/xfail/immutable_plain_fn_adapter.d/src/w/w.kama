@@ -1,0 +1,9 @@
+import { plainfn::model::Frozen };
+export { Weighable, Named, weigh };
+type contract Weighable for value { fn int32 heavy(); }
+type contract Named for value { fn int32 name(); }
+type adapter <Frozen> implements Weighable { public fn int32 heavy() { return this.id; } }        // -> REJECT
+type adapter <Frozen> implements Named { public const fn int32 name() { return this.id; } }
+fn int32 heavyOf<T: Weighable>(T x) { return x.heavy(); }
+fn int32 nameOf<T: Named>(T x) { return x.name(); }
+fn int32 weigh(Frozen f) { return heavyOf(x: f) + nameOf(x: f); }

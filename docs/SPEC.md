@@ -11026,6 +11026,8 @@ immutable type. A mutable member is a compile error naming that member. <!-- xfa
 **Every field of it is a `const` field** (*A `const` field*): its constructors build it, and no other body writes it, <!-- xfail: immutable_field_write -->
 through `this`, a `ref` parameter, a list's element or a handle. The place that holds such a value still takes another <!-- test: immutable_built_once -->
 one. Through `0.9.1463` only the fields' types were judged, and `n.v = 4;` built.
+Its methods only read, so each is written `const fn`, as a reading method is on every type, and a plain `fn` there is <!-- xfail: immutable_plain_fn, immutable_plain_fn_adapter -->
+refused, an adapter's included. A constructor, a `static fn`, an operator and a `give fn` need no marker.
 **A primitive means every primitive**, the platform-varying `isize`/`usize` included — they are scalars <!-- test: immutable_size_types -->
 with no interior mutability, so they are as shareable as `int64`. That half went unenforced and was
 wrongly rejected until `0.9.144`: the compiler's own list said "a primitive" while its check read an

@@ -5035,7 +5035,9 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   field down a `Deref` chain as a read does, so one is not written through a `Shared` or an `Owned`. With the arc's
   read-only `Shared` of an immutable value, no safe route to the race the row described is left (`probes/s30/k733`, 34
   programs). On origin the fix alone would leave `a.set(…)` and a whole replacement by `ref` through such a `Shared`, so it
-  stays with the arc. 16 cells (`field.imm.*`, `field.const.*`), three fixtures. It refuses programs that built: one that
+  stays with the arc. 16 cells (`field.imm.*`, `field.const.*`), three fixtures. The other half of the ruling made on the
+  Mac the same evening is `0.9.1465`: a plain `fn` on an immutable type is refused, an adapter's too, and says `const fn`
+  (two fixtures; two more, and nothing in std or the twelve packages, had one). `0.9.1464` refuses programs that built: one that
   writes such a field from a constructor's helper method, as a `const` field's has been since `0.9.1176`.
   - *Beside it, not `const` and not filed:* `type immutable value G<T: Immutable> { public T v; … }` over `int32` is refused as
     holding "a mutable member `v` of type `int32_t`", on origin too: `fieldTypeDeeplyImmutable` reads the parameter's node.

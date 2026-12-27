@@ -19705,6 +19705,7 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                                            !ci.baseName.empty() || ci.isVirtualClass || ci.isAbstractClass);
                         mi.isShared = md->isShared;   // `shared fn …` (KR-395)
                         checkSharedDecl(md, ci.name, ci.isBorrow ? "a `type view`" : nullptr);
+                        if (ci.isImmutableQualified) checkImmutableMethodDecl(md, ci.name);
                         checkConstPlaceReturn(md->isConst, md->isRef, md->isConstRef, *md->name->value, md->line);
                         checkWhenParams(md->whenParams, md->whenBounds, cd->typeParams, ci.name, md->line);
                         if (md->whenParams)   // `fn … when [P: B, …]` — conditional method (AND of all)
@@ -31752,6 +31753,17 @@ bool CEmitter::isSharedMethod(const MethodInfo* mi) const
     return mi && (mi->isShared || (mi->node && mi->node->isShared));
 }
 
+// An `immutable` type's methods only read, so each is written `const fn`, the one spelling a reading method has on every type
+// (ruled 2026-12-26; C# and D infer it). Not a constructor, a `static fn` or an operator, which have none of it to say, nor
+// a `give fn`, which consumes the object.
+void CEmitter::checkImmutableMethodDecl(ClassMethodDeclarationNode* md, const std::string& typeShown)
+{
+    if (!md || md->isConst || md->isCtor || md->isConsuming || modHas(md->modifiers, "static")) return;
+    const std::string m = md->name && md->name->value ? *md->name->value : std::string("?");
+    unsupported(("`" + m + "` is a plain `fn` of `" + demangleForDisplay(typeShown) + "`, an `immutable` type: nothing writes its "
+                 "fields after its constructor, so its methods only read — write `const fn`").c_str(), md);
+}
+
 // Who may declare `shared fn` (KR-395 decision 6). `refusedKind` names a declaring type no `Shared` can stand behind
 // a method of: a view, which lives on the stack; a scalar, whose methods take the value itself and so have no object
 // address to find the handle from; and, until its step lands, a contract.
@@ -37199,6 +37211,8 @@ MethodInfo CEmitter::enumMethodInfo(ClassMethodDeclarationNode* md, const std::s
         auto tc = _classes.find(tkey);
         checkSharedDecl(md, tkey, tc != _classes.end() && tc->second.isScalarRecv ? "a scalar" : nullptr);
     }
+    const auto adapted = _classes.find(tkey);
+    if (adapted != _classes.end() && adapted->second.isImmutableQualified) checkImmutableMethodDecl(md, tkey);
     checkConstPlaceReturn(md->isConst, md->isRef, md->isConstRef, mname, md->line);
     mi.isUnsafe     = modHas(md->modifiers, "unsafe");
     mi.isPlaceReturn = md->isRef;
