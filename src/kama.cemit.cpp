@@ -1578,14 +1578,14 @@ bool cNumContains(const std::string& dst, const std::string& src)
 bool isNumericLiteral(const ASTNode* n)
 {
     if (!n) return false;
-    if (auto* u = dynamic_cast<const SimpleUnaryExpressionNode*>(n))
+    if (auto* u = nodeCast<const SimpleUnaryExpressionNode*>(n))
         return isNumericLiteral(u->expression.get());
-    return dynamic_cast<const Int8Node*>(n)   || dynamic_cast<const Int16Node*>(n)
-        || dynamic_cast<const Int32Node*>(n)  || dynamic_cast<const Int64Node*>(n)
-        || dynamic_cast<const UInt8Node*>(n)  || dynamic_cast<const UInt16Node*>(n)
-        || dynamic_cast<const UInt32Node*>(n) || dynamic_cast<const UInt64Node*>(n)
-        || dynamic_cast<const Float32Node*>(n)|| dynamic_cast<const Float64Node*>(n)
-        || dynamic_cast<const CharNode*>(n);
+    return nodeCast<const Int8Node*>(n)   || nodeCast<const Int16Node*>(n)
+        || nodeCast<const Int32Node*>(n)  || nodeCast<const Int64Node*>(n)
+        || nodeCast<const UInt8Node*>(n)  || nodeCast<const UInt16Node*>(n)
+        || nodeCast<const UInt32Node*>(n) || nodeCast<const UInt64Node*>(n)
+        || nodeCast<const Float32Node*>(n)|| nodeCast<const Float64Node*>(n)
+        || nodeCast<const CharNode*>(n);
 }
 // A LITERAL EXPRESSION: a numeric literal, or arithmetic built only out of them. D2a types a literal by
 // its destination, and const arithmetic over literals is still the literal — `int8 a = 2 + 3;` is the
@@ -1619,8 +1619,8 @@ static bool isSmallLiteralShift(const BinaryExpressionNode* b)
 bool isLiteralExpr(const ASTNode* n)
 {
     if (!n) return false;
-    if (auto* u = dynamic_cast<const SimpleUnaryExpressionNode*>(n)) return isLiteralExpr(u->expression.get());
-    if (auto* b = dynamic_cast<const BinaryExpressionNode*>(n)) {
+    if (auto* u = nodeCast<const SimpleUnaryExpressionNode*>(n)) return isLiteralExpr(u->expression.get());
+    if (auto* b = nodeCast<const BinaryExpressionNode*>(n)) {
         if (b->token == LTLT || b->token == GTGT) return isSmallLiteralShift(b);
         if (b->isLiteralMemo < 0)
             b->isLiteralMemo = isLiteralExpr(b->RHS.get()) && isLiteralExpr(b->LHS.get());   // the right first: a chain recurses left
@@ -1630,7 +1630,7 @@ bool isLiteralExpr(const ASTNode* n)
     // produce is one, so the destination types the whole expression, exactly as it does for `2 + 3`. Only
     // the condition varies, and that is a `bool`. Without this, `isize from = neg ? 1 : 0;` was rejected:
     // the arms defaulted to `int32` and the D2a exemption never fired because the node is not a literal.
-    if (auto* t = dynamic_cast<const TernaryExpressionNode*>(n))
+    if (auto* t = nodeCast<const TernaryExpressionNode*>(n))
         return isLiteralExpr(t->LHS.get()) && isLiteralExpr(t->RHS.get());
     return isNumericLiteral(n);
 }
@@ -2002,33 +2002,33 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
     ASTNode* n = e.get();
 
     // --- literals: the one place a type is known outright -------------------------------------------
-    if (dynamic_cast<StringNode*>(n))   return "kama_string";
-    if (dynamic_cast<BooleanNode*>(n))  return "bool";
-    if (dynamic_cast<CharNode*>(n))     return "kama_char";  // a codepoint, and its own type since 0.9.104
-    if (dynamic_cast<Int8Node*>(n))     return "int8_t";
-    if (dynamic_cast<Int16Node*>(n))    return "int16_t";
-    if (dynamic_cast<Int32Node*>(n))    return "int32_t";
-    if (dynamic_cast<Int64Node*>(n))    return "int64_t";
-    if (dynamic_cast<UInt8Node*>(n))    return "uint8_t";
-    if (dynamic_cast<UInt16Node*>(n))   return "uint16_t";
-    if (dynamic_cast<UInt32Node*>(n))   return "uint32_t";
-    if (dynamic_cast<UInt64Node*>(n))   return "uint64_t";
-    if (dynamic_cast<Float32Node*>(n))  return "float";
-    if (dynamic_cast<Float64Node*>(n))  return "double";
+    if (nodeCast<StringNode*>(n))   return "kama_string";
+    if (nodeCast<BooleanNode*>(n))  return "bool";
+    if (nodeCast<CharNode*>(n))     return "kama_char";  // a codepoint, and its own type since 0.9.104
+    if (nodeCast<Int8Node*>(n))     return "int8_t";
+    if (nodeCast<Int16Node*>(n))    return "int16_t";
+    if (nodeCast<Int32Node*>(n))    return "int32_t";
+    if (nodeCast<Int64Node*>(n))    return "int64_t";
+    if (nodeCast<UInt8Node*>(n))    return "uint8_t";
+    if (nodeCast<UInt16Node*>(n))   return "uint16_t";
+    if (nodeCast<UInt32Node*>(n))   return "uint32_t";
+    if (nodeCast<UInt64Node*>(n))   return "uint64_t";
+    if (nodeCast<Float32Node*>(n))  return "float";
+    if (nodeCast<Float64Node*>(n))  return "double";
     // An interpolation lowers to a `string` — UNLESS it carries a tag, whose function decides the type.
-    if (auto* is = dynamic_cast<InterpolatedStringNode*>(n)) {
+    if (auto* is = nodeCast<InterpolatedStringNode*>(n)) {
         if (!is->tag) return "kama_string";
         std::string key = resolveFunc(*is->tag, nullptr);
         auto f = _funcs.find(key);
         return f != _funcs.end() ? f->second.retCType : "";
     }
     // `null` is deliberately typeless here: `rejectNullInit` owns it and says something better.
-    if (dynamic_cast<NullNode*>(n)) return "";
+    if (nodeCast<NullNode*>(n)) return "";
 
     // --- places -------------------------------------------------------------------------------------
-    if (dynamic_cast<ThisAccessNode*>(n)) { ClassInfo* v = thisView(n); return v ? v->name : ""; }   // `base` too (KR-647)
-    if (dynamic_cast<ThisHandleNode*>(n)) return _sharedThisC;   // a `shared fn`'s handle, rebuilt (KR-395)
-    if (dynamic_cast<IdentifierNode*>(n) || dynamic_cast<MemberAccessNode*>(n)) {
+    if (nodeCast<ThisAccessNode*>(n)) { ClassInfo* v = thisView(n); return v ? v->name : ""; }   // `base` too (KR-647)
+    if (nodeCast<ThisHandleNode*>(n)) return _sharedThisC;   // a `shared fn`'s handle, rebuilt (KR-395)
+    if (nodeCast<IdentifierNode*>(n) || nodeCast<MemberAccessNode*>(n)) {
         // `lvalueCType` answers a local/param and a field of the current class; `receiverScalarCType`
         // reaches a PRIMITIVE field through an arbitrary receiver, which lvalueCType's own path already
         // covers but a const-generic binding does not; `exprClass` reaches a module `static` and resolves
@@ -2050,7 +2050,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
         // `ownsByValue` LHS detection. This one is read only by `neverNullType` and the numeric rules,
         // which is exactly the blast radius this answer should have.
         if (ct.empty())
-            if (auto* id = dynamic_cast<IdentifierNode*>(n))
+            if (auto* id = nodeCast<IdentifierNode*>(n))
                 if (id->value && (!id->qualifier || id->qualifier->empty())) {
                     auto it = _localTypeNodes.find(*id->value);
                     if (it != _localTypeNodes.end()) ct = classifierCType(it->second);
@@ -2065,7 +2065,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
         // LAST qualifier segment, resolved through the file's scope with the segments before it. Quiet —
         // `resolveUserName` on a non-enum qualifier just fails to match `_enums` and leaves "".
         if (ct.empty())
-            if (auto* id = dynamic_cast<IdentifierNode*>(n))
+            if (auto* id = nodeCast<IdentifierNode*>(n))
                 if (id->value && id->qualifier && !id->qualifier->empty()) {
                     auto enumQual = std::make_shared<StringList>();
                     for (size_t i = 0; i + 1 < id->qualifier->size(); ++i)
@@ -2103,10 +2103,10 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
     // --- calls --------------------------------------------------------------------------------------
     // `callReturnTypeRaw` is UNFILTERED by design — it was extracted out of `exprClass` precisely so a
     // non-class return (a plain enum, a primitive) survives, which is what makes it usable here.
-    if (auto* inv = dynamic_cast<InvocationNode*>(n)) return callReturnTypeRaw(inv);
+    if (auto* inv = nodeCast<InvocationNode*>(n)) return callReturnTypeRaw(inv);
 
     // --- indexing -----------------------------------------------------------------------------------
-    if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+    if (auto* ea = nodeCast<ElementAccessNode*>(n)) {
         // A `Simd`/`Mask` is not indexed (KR-627), so the access has no type to judge a destination by: its own
         // refusal is the one diagnostic, where `bool z = m[0]` was told a `bool` cannot hold a number.
         const SharedExpression recv = ea->expression ? ea->expression
@@ -2124,20 +2124,20 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
     // same shape `.as<T>()` has, so it gets the same answer. Without this every rule downstream reads it
     // as a bare `T` — and the kind rule then rejects `Optional<int8> r = try cast<int8>(v);` as a number
     // initializing a type.
-    if (auto* c  = dynamic_cast<CastNode*>(n))
+    if (auto* c  = nodeCast<CastNode*>(n))
         return c->isTry ? classifierCType(optionalTypeNode(c->type)) : classifierCType(c->type);
-    if (auto* bc = dynamic_cast<BitcastNode*>(n)) return classifierCType(bc->type);
-    if (auto* ad = dynamic_cast<AsDowncastNode*>(n)) return classifierCType(optionalTypeNode(ad->type));
-    if (dynamic_cast<SizeofNode*>(n)) return "size_t";   // `sizeof`/`alignof` are a `usize`
-    if (auto* inv = dynamic_cast<InvocationNode*>(n))    // `sizeof(ptr: p)`, the intrinsic call form
+    if (auto* bc = nodeCast<BitcastNode*>(n)) return classifierCType(bc->type);
+    if (auto* ad = nodeCast<AsDowncastNode*>(n)) return classifierCType(optionalTypeNode(ad->type));
+    if (nodeCast<SizeofNode*>(n)) return "size_t";   // `sizeof`/`alignof` are a `usize`
+    if (auto* inv = nodeCast<InvocationNode*>(n))    // `sizeof(ptr: p)`, the intrinsic call form
         if (inv->identifier && inv->identifier->value
             && (*inv->identifier->value == "sizeof" || *inv->identifier->value == "alignof")) return "size_t";
 
     // --- operators ----------------------------------------------------------------------------------
     // A comparison or a logical connective yields `bool` WHATEVER its operands are, so this arm is
     // certain where the arithmetic one is not.
-    if (dynamic_cast<LogicalAndOrNode*>(n)) return "bool";
-    if (auto* be = dynamic_cast<BinaryExpressionNode*>(n)) {
+    if (nodeCast<LogicalAndOrNode*>(n)) return "bool";
+    if (auto* be = nodeCast<BinaryExpressionNode*>(n)) {
         switch (be->token) {
             case EQEQ: case NOTEQ: case LT: case GT: case LEQ: case GEQ: return "bool";
             default: break;
@@ -2183,18 +2183,18 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
         }
         return "";
     }
-    if (auto* su = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
+    if (auto* su = nodeCast<SimpleUnaryExpressionNode*>(n)) {
         // A user operator carries its own return type; otherwise `!x` is a `bool`, and `-x`/`+x`/`~x` carry the
         // operand's type through.
         std::string oc = operatorResultType(su->token, /*unary*/0, su->expression, nullptr);
         if (!oc.empty()) return oc;
         return su->token == EXCLAMATION ? std::string("bool") : typeOfExpr(su->expression);
     }
-    if (auto* pr = dynamic_cast<PreIncrDecrNode*>(n)) {
+    if (auto* pr = nodeCast<PreIncrDecrNode*>(n)) {
         std::string oc = operatorResultType(pr->token, 0, pr->expression, nullptr);
         return !oc.empty() ? oc : typeOfExpr(pr->expression);
     }
-    if (auto* po = dynamic_cast<PostIncrDecrNode*>(n)) {
+    if (auto* po = nodeCast<PostIncrDecrNode*>(n)) {
         std::string oc = operatorResultType(po->token, 0, po->expression, nullptr);
         return !oc.empty() ? oc : typeOfExpr(po->expression);
     }
@@ -2202,7 +2202,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
     // A marked scalar is the value it marks. An owning value's marker is judged by its class, where it is handed off.
     // Untyped through 0.9.1356, so a position that did not strip the marker converted: `int32 x = copy a;` over an
     // `int64 a` kept its low 32 bits, and a `Color` took a `Shape`.
-    if (auto* h = dynamic_cast<HandoffNode*>(n)) {
+    if (auto* h = nodeCast<HandoffNode*>(n)) {
         const std::string t = typeOfExpr(h->value);
         return t == "bool" || idFamilyOf(t) != IdFamily::None ? t : "";
     }
@@ -2210,7 +2210,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
     // --- value-producing branches -------------------------------------------------------------------
     // Every arm shares a type, so the first that resolves is representative — the same walk `exprClass`
     // makes, including a block arm's terminal `:= expr;`.
-    if (auto* tx = dynamic_cast<TernaryExpressionNode*>(n)) {
+    if (auto* tx = nodeCast<TernaryExpressionNode*>(n)) {
         // A branch that is a bare LITERAL is not representative of the ternary's type. A literal takes its
         // type from its DESTINATION (D2a, the same exemption `numericHandoff` and the operand rule apply),
         // so `cap == 0 ? 4 : cap * 2` is an `isize` expression with a literal in one arm — not an `int32`
@@ -2227,7 +2227,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
         std::string lc = typeOfExpr(tx->LHS);
         return !lc.empty() ? lc : typeOfExpr(tx->RHS);
     }
-    if (auto* mx = dynamic_cast<MatchNode*>(n)) {
+    if (auto* mx = nodeCast<MatchNode*>(n)) {
         // Two passes, for the same reason the ternary above takes one: an arm that is a bare LITERAL is
         // contextually typed (D2a), so it is not representative of the match. `isize got = match (rr) {
         // case Ok(value: c): c; case Err(error: e): 0 - 1; }` is an `isize` match with a literal in its
@@ -2237,7 +2237,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
             SharedExpression v = a->body;
             if (!v && a->block && a->block->statements)
                 for (auto& st : *a->block->statements)
-                    if (auto* av = dynamic_cast<ArmValueNode*>(st.get())) v = av->value;
+                    if (auto* av = nodeCast<ArmValueNode*>(st.get())) v = av->value;
             return v;
         };
         if (mx->arms) {
@@ -4193,19 +4193,19 @@ bool CEmitter::alwaysExits(const SharedStatement& s) const
 {
     if (!s) return false;
     ASTNode* n = s.get();
-    if (dynamic_cast<ReturnNode*>(n)) return true;
-    if (auto* b = dynamic_cast<BlockNode*>(n)) {
+    if (nodeCast<ReturnNode*>(n)) return true;
+    if (auto* b = nodeCast<BlockNode*>(n)) {
         if (b->statements) for (auto& st : *b->statements) if (alwaysExits(st)) return true;
         return false;
     }
-    if (auto* sc = dynamic_cast<ScopeNode*>(n)) return alwaysExits(sc->body);  // `scope { … }` always runs
-    if (auto* bn = dynamic_cast<BorrowNode*>(n)) return alwaysExits(bn->body); // `borrow … { … }` always runs
+    if (auto* sc = nodeCast<ScopeNode*>(n)) return alwaysExits(sc->body);  // `scope { … }` always runs
+    if (auto* bn = nodeCast<BorrowNode*>(n)) return alwaysExits(bn->body); // `borrow … { … }` always runs
     // An `if` only guarantees an exit when BOTH arms do — a bare `if` may fall through by design.
-    if (auto* f = dynamic_cast<IfNode*>(n))
+    if (auto* f = nodeCast<IfNode*>(n))
         return f->elseStatement && alwaysExits(f->ifStatement) && alwaysExits(f->elseStatement);
     // A `match` is exhaustive by construction (the emitter rejects a non-exhaustive one), so it exits when
     // every arm does. An arm is either a single expression or a block.
-    if (auto* m = dynamic_cast<MatchNode*>(n)) {
+    if (auto* m = nodeCast<MatchNode*>(n)) {
         if (!m->arms || m->arms->empty()) return false;
         for (auto& a : *m->arms) {
             if (!a) return false;
@@ -4220,11 +4220,11 @@ bool CEmitter::alwaysExits(const SharedStatement& s) const
     // break-free body counts. The condition is the literal `true` in every loop, or absent in a `for`: the test
     // emission reads (settleLoopExit), which through 0.9.1205 this did not for `for (;true;)` or `do … while (true)`,
     // so a function ending in one was refused as reaching its end.
-    if (auto* w = dynamic_cast<WhileNode*>(n))
+    if (auto* w = nodeCast<WhileNode*>(n))
         return isLiteralTrue(w->booleanExpression) && !loopBroken(w, w->whileStatement);
-    if (auto* fo = dynamic_cast<ForNode*>(n))
+    if (auto* fo = nodeCast<ForNode*>(n))
         return (!fo->booleanExpression || isLiteralTrue(fo->booleanExpression)) && !loopBroken(fo, fo->body);
-    if (auto* d = dynamic_cast<DoWhileNode*>(n))
+    if (auto* d = nodeCast<DoWhileNode*>(n))
         return isLiteralTrue(d->booleanExpression) && !loopBroken(d, d->doWhileStatement);
     // A bare `panic(…)` never returns. An invocation IS an ExpressionStatementNode, so a call in statement
     // position arrives here directly.
@@ -7243,11 +7243,11 @@ std::string CEmitter::emitHoistedInit(SharedExpression e)
 // parser's stack bounds but which costs it one slot a level, so it alone reaches past what C takes.
 static SharedExpression chainInner(ASTNode* n)
 {
-    if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) return b->LHS;
-    if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) return l->LHS;
-    if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n)) return u->expression;
-    if (auto* iv = dynamic_cast<InvocationNode*>(n))
-        if (auto* ma = dynamic_cast<MemberAccessNode*>(iv->expression.get())) return ma->expression;
+    if (auto* b = nodeCast<BinaryExpressionNode*>(n)) return b->LHS;
+    if (auto* l = nodeCast<LogicalAndOrNode*>(n)) return l->LHS;
+    if (auto* u = nodeCast<SimpleUnaryExpressionNode*>(n)) return u->expression;
+    if (auto* iv = nodeCast<InvocationNode*>(n))
+        if (auto* ma = nodeCast<MemberAccessNode*>(iv->expression.get())) return ma->expression;
     return nullptr;
 }
 
@@ -7406,21 +7406,21 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     // Compile-time code, on every path: the subset the interpreter evaluates, and nothing else (KR-102). An array
     // literal is the interpreter's too, as an initializer — the one place the run-time rules let one stand — and
     // a statement's assignment arrives here as an expression; its `=`-only rule is the statement gate's.
-    if (_ctCheck && !n->synthesized && !ctExprKindSupported(n) && !dynamic_cast<ArrayLiteralNode*>(n)
-        && !dynamic_cast<AssignmentNode*>(n)) {
+    if (_ctCheck && !n->synthesized && !ctExprKindSupported(n) && !nodeCast<ArrayLiteralNode*>(n)
+        && !nodeCast<AssignmentNode*>(n)) {
         ctRefuse(kCtUnsupportedExpr, n->line);
         return "0";
     }
     // ...and text, which only a constant's initializer builds: a `comptime fn` body builds none yet (KR-599, KR-605).
     if (_ctCheck && !_ctTextOK && !n->synthesized
-        && (dynamic_cast<StringNode*>(n) || dynamic_cast<InterpolatedStringNode*>(n))) {
+        && (nodeCast<StringNode*>(n) || nodeCast<InterpolatedStringNode*>(n))) {
         ctRefuse(kCtTextInFn, n->line);
         return "0";
     }
 
-    if (auto* mm = dynamic_cast<MatchNode*>(n)) return emitMatch(mm);   // value-producing match (lifted)
-    if (auto* al = dynamic_cast<ArrayLiteralNode*>(n)) return emitArrayLiteral(al);   // `[…]` -> a Fixed value
-    if (auto* iso = dynamic_cast<IsolateNode*>(n)) return emitIsolateExpr(iso);   // `= isolate worker(...)` handle
+    if (auto* mm = nodeCast<MatchNode*>(n)) return emitMatch(mm);   // value-producing match (lifted)
+    if (auto* al = nodeCast<ArrayLiteralNode*>(n)) return emitArrayLiteral(al);   // `[…]` -> a Fixed value
+    if (auto* iso = nodeCast<IsolateNode*>(n)) return emitIsolateExpr(iso);   // `= isolate worker(...)` handle
 
     // 5b-B. A wide unsuffixed literal that reached emission without a destination claiming it. Contextual
     // literal typing gives a literal its destination's type and `int32` when nothing constrains it — this
@@ -7428,28 +7428,28 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     // rather than at the parse, because only here is it known whether a destination spoke for it.
     if (expr->wideUnsuffixed && !_litGoverned.count(n)) {
         std::string mag;
-        if (auto* s = dynamic_cast<Int64Node*>(n))       mag = std::to_string((long long)s->value);
-        else if (auto* u = dynamic_cast<UInt64Node*>(n)) mag = std::to_string((unsigned long long)u->value);
+        if (auto* s = nodeCast<Int64Node*>(n))       mag = std::to_string((long long)s->value);
+        else if (auto* u = nodeCast<UInt64Node*>(n)) mag = std::to_string((unsigned long long)u->value);
         unsupported(("integer literal `" + mag + "` does not fit `int32`, the width of an unsuffixed "
                      "literal, and nothing here says which width to use — write it (`" + mag + "i64`, `"
                      + mag + "ui64`), or give it a destination whose type it can take").c_str(), expr);
     }
-    if (auto* v = dynamic_cast<Int8Node*>(n))   return std::to_string((int)v->value);
-    if (auto* v = dynamic_cast<Int16Node*>(n))  return std::to_string((int)v->value);
-    if (auto* v = dynamic_cast<Int32Node*>(n))  return std::to_string(v->value);
+    if (auto* v = nodeCast<Int8Node*>(n))   return std::to_string((int)v->value);
+    if (auto* v = nodeCast<Int16Node*>(n))  return std::to_string((int)v->value);
+    if (auto* v = nodeCast<Int32Node*>(n))  return std::to_string(v->value);
     // INT64_MIN has no C literal: `-9223372036854775808LL` is the unary minus applied to a magnitude one
     // past LLONG_MAX, which no signed type holds, so C gives it an unsigned type (and clang warns). The
     // idiomatic spelling — what <stdint.h> itself uses for INT64_MIN — is one less, minus one. Reachable
     // since 5b-C gave INT64_MIN a suffixed spelling (`-9223372036854775808i64`).
-    if (auto* v = dynamic_cast<Int64Node*>(n)) {
+    if (auto* v = nodeCast<Int64Node*>(n)) {
         if ((int64_t)v->value == INT64_MIN) return cSignedLiteral(INT64_MIN);
         return std::to_string((long long)v->value) + "LL";
     }
-    if (auto* v = dynamic_cast<UInt8Node*>(n))  return std::to_string((unsigned)v->value) + "U";
-    if (auto* v = dynamic_cast<UInt16Node*>(n)) return std::to_string((unsigned)v->value) + "U";
-    if (auto* v = dynamic_cast<UInt32Node*>(n)) return std::to_string(v->value) + "U";
-    if (auto* v = dynamic_cast<CharNode*>(n))   return std::to_string(v->value) + "U";   // codepoint literal
-    if (auto* v = dynamic_cast<UInt64Node*>(n)) return std::to_string((unsigned long long)v->value) + "ULL";
+    if (auto* v = nodeCast<UInt8Node*>(n))  return std::to_string((unsigned)v->value) + "U";
+    if (auto* v = nodeCast<UInt16Node*>(n)) return std::to_string((unsigned)v->value) + "U";
+    if (auto* v = nodeCast<UInt32Node*>(n)) return std::to_string(v->value) + "U";
+    if (auto* v = nodeCast<CharNode*>(n))   return std::to_string(v->value) + "U";   // codepoint literal
+    if (auto* v = nodeCast<UInt64Node*>(n)) return std::to_string((unsigned long long)v->value) + "ULL";
 
     // A float32 literal: `%.9g` round-trips every float, and a whole number (`16`) needs its decimal point before the
     // `f` — `16f` is an INVALID C literal (an integer with a float suffix).
@@ -7462,7 +7462,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             s += ".0";
         return s + "f";
     };
-    if (auto* v = dynamic_cast<Float64Node*>(n)) {
+    if (auto* v = nodeCast<Float64Node*>(n)) {
         // An unsuffixed literal a `float32` position claimed — its own float32 value, never the double
         // rounded again. One past float32's range was refused where it was claimed.
         if (v->unsuffixed && _float32Lits.count(n))
@@ -7477,11 +7477,11 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             s += ".0";
         return s;
     }
-    if (auto* v = dynamic_cast<Float32Node*>(n)) return float32Spelling(v->value);
-    if (auto* v = dynamic_cast<BooleanNode*>(n)) return v->value ? "true" : "false";
-    if (dynamic_cast<NullNode*>(n))              return "NULL";
+    if (auto* v = nodeCast<Float32Node*>(n)) return float32Spelling(v->value);
+    if (auto* v = nodeCast<BooleanNode*>(n)) return v->value ? "true" : "false";
+    if (nodeCast<NullNode*>(n))              return "NULL";
 
-    if (auto* h = dynamic_cast<HandoffNode*>(n)) {
+    if (auto* h = nodeCast<HandoffNode*>(n)) {
         // `give x` / `copy x`. The move (invalidate source) / retain side effects
         // need a statement context — handled where a value is HANDED OFF: an initializer,
         // assignment, argument, or return (emitDeclarator / the assignment arm / emitReorderedCall
@@ -7502,21 +7502,21 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return emitExpression(h->value);
     }
 
-    if (auto* v = dynamic_cast<StringNode*>(n)) {
+    if (auto* v = nodeCast<StringNode*>(n)) {
         // Lower to a borrowed runtime string. The lexer already produced the raw bytes; emit them as a
         // C string-literal body (shared with inline-asm lowering via cEscapeStringBody).
         const std::string& s = v->value ? *v->value : std::string();
         return "kama_string_lit(\"" + cEscapeStringBody(s) + "\", " + std::to_string(s.size()) + ")";
     }
 
-    if (auto* is = dynamic_cast<InterpolatedStringNode*>(n)) return emitInterpolation(is);
+    if (auto* is = nodeCast<InterpolatedStringNode*>(n)) return emitInterpolation(is);
 
     // KR-395: the handle a `shared fn` was called through, rebuilt from the object's address. A `Shared` keeps its
     // counts at the head of its object's own block (std's `Shared`, `kama_ctrl_of`), and the call rule has shown that
     // a `Shared` holds this object. It retains nothing: the hidden local it initializes is never dropped.
-    if (dynamic_cast<ThisHandleNode*>(n))
+    if (nodeCast<ThisHandleNode*>(n))
         return "((" + _sharedThisC + "){ ." + kName("p") + " = self, ." + kName("c") + " = (void*)kama_ctrl_of(self) })";
-    if (auto* v = dynamic_cast<IdentifierNode*>(n)) {
+    if (auto* v = nodeCast<IdentifierNode*>(n)) {
         // Variable/parameter reference. Qualified/member resolution is later.
         std::string nm = v->value ? *v->value : "";
         // Enum member `[Ns.]Enum.Member` (value=Member, qualifier=[…,Enum]) —
@@ -7715,19 +7715,19 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return bound ? kName(nm) : nm;
     }
 
-    if (auto* tn = dynamic_cast<ThisAccessNode*>(n)) {
+    if (auto* tn = nodeCast<ThisAccessNode*>(n)) {
         if (_inStaticMethod) unsupported("a `static` method has no `this`", tn);
         _ctorSelfUsed = true;               // in a ctor: the implicit `this` storage is needed
         if (_consumingThis) {               // a `give fn`'s receiver, used whole (KR-261)
             if (tn != _writeTarget) checkThisUsable(nullptr, tn->line);
             if (tn->given) return receiverObject("self");   // `give this` hands on the VALUE
         }
-        if (dynamic_cast<BaseThisNode*>(tn))   // `base` is `this` upcast, as its class (thisView) is (KR-647)
+        if (nodeCast<BaseThisNode*>(tn))   // `base` is `this` upcast, as its class (thisView) is (KR-647)
             return baseReachable(tn) ? "(&self->kama_base)" : "0";
         return "self";
     }
 
-    if (auto* v = dynamic_cast<MemberAccessNode*>(n)) {
+    if (auto* v = nodeCast<MemberAccessNode*>(n)) {
         // KR-564: a read of `g.b` reads that field, not all of `g`. The outermost access of a field chain rooted at a
         // module static names its path, and the identifier arm, which records the read fact, takes it; an inner access
         // leaves it alone, so the path kept is the longest.
@@ -7742,12 +7742,12 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return out;
     }
 
-    if (auto* ba = dynamic_cast<BaseAccessNode*>(n)) {   // `base.f` is a member of a BaseThisNode (KR-647)
+    if (auto* ba = nodeCast<BaseAccessNode*>(n)) {   // `base.f` is a member of a BaseThisNode (KR-647)
         unsupported("`base[…]` indexes nothing — a base's members are reached as `base.<member>`", ba);
         return "0";
     }
 
-    if (auto* v = dynamic_cast<ObjectCreationNode*>(n)) {
+    if (auto* v = nodeCast<ObjectCreationNode*>(n)) {
         // `new T(...)` is supported only as a local-variable initializer
         // (handled in LocalVariableDeclaration). Bare expression position needs
         // a temp/statement context that arrives with RAII.
@@ -7755,7 +7755,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return "0";
     }
 
-    if (auto* v = dynamic_cast<BinaryExpressionNode*>(n)) {
+    if (auto* v = nodeCast<BinaryExpressionNode*>(n)) {
         const bool lhsFn = rejectFunctionAsValue(v->LHS, "an operator's operand", v->line);
         const bool rhsFn = rejectFunctionAsValue(v->RHS, "an operator's operand", v->line);   // both said, not one
         if (lhsFn || rhsFn) return "0";
@@ -7763,8 +7763,8 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // smart pointer, or contract is never null (the C habit checks the wrong thing here).
         // `null` is only for `UnsafePtr<T>` at the FFI boundary (exprClass is empty for those).
         if (v->token == EQEQ || v->token == NOTEQ) {
-            bool lNull = dynamic_cast<NullNode*>(v->LHS.get()) != nullptr;
-            bool rNull = dynamic_cast<NullNode*>(v->RHS.get()) != nullptr;
+            bool lNull = nodeCast<NullNode*>(v->LHS.get()) != nullptr;
+            bool rNull = nodeCast<NullNode*>(v->RHS.get()) != nullptr;
             if (lNull && rNull)
                 unsupported("`null` compared with `null` asks nothing — it is always equal; compare a raw "
                             "pointer with `null` (`p != null`)", v);
@@ -7779,7 +7779,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return emitBinaryInOrder(v->token, v->LHS, v->RHS, v->line);   // user operand → dispatch, else raw C
     }
 
-    if (auto* v = dynamic_cast<LogicalAndOrNode*>(n)) {
+    if (auto* v = nodeCast<LogicalAndOrNode*>(n)) {
         const bool isAnd = v->token == ANDAND;
         requireBoolCondition(v->LHS, isAnd ? "`&&`'s operand" : "`||`'s operand", v->line);
         requireBoolCondition(v->RHS, isAnd ? "`&&`'s operand" : "`||`'s operand", v->line);
@@ -7806,7 +7806,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return "(" + sc + (isAnd ? " && " : " || ") + r + ")";
     }
 
-    if (auto* v = dynamic_cast<TernaryExpressionNode*>(n)) {
+    if (auto* v = nodeCast<TernaryExpressionNode*>(n)) {
         requireBoolCondition(v->condition, "a `?:` condition", v->line);
         typeOperandMatch(v->condition);
         // A literal arm is typed by the other arm, as `typeOfExpr` types the ternary: `c ? 0.1 : x` on a
@@ -7844,7 +7844,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // `DynamicArray` as a `string`, and `DynamicArray<string> d = c ? copy a : copy b` over a `DynamicArray<int64>`
         // freed integers as strings (through 0.9.1223). Its arms are one type; a base and a derived class are the base.
         if (intoDst.empty()) {
-            auto bare = [](const SharedExpression& e) { auto* h = dynamic_cast<HandoffNode*>(e.get()); return h ? h->value : e; };
+            auto bare = [](const SharedExpression& e) { auto* h = nodeCast<HandoffNode*>(e.get()); return h ? h->value : e; };
             const std::string lc = exprClass(bare(v->LHS)), rc = exprClass(bare(v->RHS));
             auto typed = [&](const std::string& c) { return _classes.count(c) || isInterface(c); };
             if (!lc.empty() && !rc.empty() && lc != rc && typed(lc) && typed(rc) && ternaryJoin(lc, rc).empty())
@@ -7854,13 +7854,13 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // An arm of a type that owns nothing is a value: `this` the object it points at, and an object beside a contract
         // value the contract's borrow of it, as an argument of that contract is (KR-590).
         auto arm = [&](const SharedExpression& e) {
-            if (mixed) { auto* h = dynamic_cast<HandoffNode*>(e.get()); return emitExpression(h ? h->value : e); }   // refused
+            if (mixed) { auto* h = nodeCast<HandoffNode*>(e.get()); return emitExpression(h ? h->value : e); }   // refused
             if (!intoDst.empty() && intoHandleKind(intoDst, e) != IntoHandle::None) return intoHandleArm(intoDst, e, v->line);
             if (handoff) return ternaryArmHandoff(e, tcls, v->line);
             if (place) return ternaryArmPlace(e, tcls, v->line);
             if (isInterface(tcls) && exprClass(e) != tcls)
                 return contractBorrowOf(tcls, e, emitPlace(e), false, "an arm of this `?:`", v->line, /*readOnly=*/true);
-            if (dynamic_cast<ThisAccessNode*>(e.get())) return receiverObject(emitExpression(e));
+            if (nodeCast<ThisAccessNode*>(e.get())) return receiverObject(emitExpression(e));
             return emitExpression(e);
         };
         std::string c;
@@ -7890,7 +7890,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return spell(sc);
     }
 
-    if (auto* v = dynamic_cast<InvocationNode*>(n)) {
+    if (auto* v = nodeCast<InvocationNode*>(n)) {
         // KR-124 — a view that closes its window exists only as a `borrow` alias, which `emitBorrow` mints itself.
         // Made anywhere else (`c.begin().commit()`) nothing would ever close it, so its destructor would not run.
         auto cmt = _closingMintTemps.find(v);   // a closing mint a `borrow` already made (KR-226): its temporary
@@ -7919,7 +7919,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return r;
     }
 
-    if (auto* v = dynamic_cast<AssignmentNode*>(n)) {
+    if (auto* v = nodeCast<AssignmentNode*>(n)) {
         // An assignment is a statement, whatever it stores (KR-682): `a = b = 0`, `int32 m = (x = 5)` and `if ((x = 5) > 0)`
         // are refused. Through 0.9.1297 `a = b = mkR()` stored one value in both, each of which dropped it (a double
         // free, and `b`'s old value leaked), and through 0.9.1331 `int32 m = (ia[2] = 5)` passed kama and reached clang as
@@ -7933,12 +7933,12 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         markIndexWrite(v->unaryExpression);   // a `[]` it writes through is the writable one (KR-579)
         const std::unique_ptr<HeldScope> heldTarget(holdStoreTarget(v));   // the store's holder (KR-644)
         // Before the const rule: in a `const fn` the thing wrong with `this = …` is not the const.
-        if (dynamic_cast<ThisAccessNode*>(v->unaryExpression.get())) { rejectThisAssign(v->expression, v->line); return "0"; }
+        if (nodeCast<ThisAccessNode*>(v->unaryExpression.get())) { rejectThisAssign(v->expression, v->line); return "0"; }
         if (rejectThisHandleWrite(v->unaryExpression, v->line)) return "0";   // a `shared fn`'s handle (KR-395)
         if (refuseValueTarget(v->unaryExpression, v->line)) return "0";
         checkConstWrite(v->unaryExpression, v->line);   // no write to/through const
         if (_usesOnPanic && v->token == EQ)
-            if (auto* pid = dynamic_cast<IdentifierNode*>(v->unaryExpression.get())) {
+            if (auto* pid = nodeCast<IdentifierNode*>(v->unaryExpression.get())) {
                 auto lc = pid->value ? _localCTypes.find(*pid->value) : _localCTypes.end();
                 if (lc != _localCTypes.end()) noteCellPtrLocal(*pid->value, lc->second, v->expression);
             }
@@ -7947,7 +7947,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // as inside a window, so a write through `this` there is checked against the hold (insideOwnWindow). So does a
         // plain `=` into a collection's element, whose collection is held so.
         SharedExpression heldOver = v->token != EQ ? v->unaryExpression : SharedExpression();
-        if (auto* sea = v->token == EQ ? dynamic_cast<ElementAccessNode*>(v->unaryExpression.get()) : nullptr) {
+        if (auto* sea = v->token == EQ ? nodeCast<ElementAccessNode*>(v->unaryExpression.get()) : nullptr) {
             SharedExpression c = sea->expression ? sea->expression : std::static_pointer_cast<ExpressionNode>(sea->identifier);
             auto ci = c ? _classes.find(receiverClass(c)) : _classes.end();
             if (ci != _classes.end() && ci->second.isIntrinsicColl) heldOver = c;
@@ -7987,7 +7987,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // root binding, which collapses `v[0]` to `v`, and so refused every element write inside a
         // `borrow d.viewMut() as v { … }` as a reseat.
         bool aliasReseat = false;
-        if (auto* lid = dynamic_cast<IdentifierNode*>(v->unaryExpression.get()))
+        if (auto* lid = nodeCast<IdentifierNode*>(v->unaryExpression.get()))
             if (lid->value && (!lid->qualifier || lid->qualifier->empty()))
                 if (const std::vector<std::string>* r = frozenAliasRoot(*lid->value)) {
                     unsupported(("`" + *lid->value + "` is a `borrow` alias — it names the "
@@ -8002,7 +8002,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // `a`'s lock taken for good and released `b`'s twice (KR-582).
         if (!aliasReseat && v->token == EQ) {
             std::string target = lvalueCType(v->unaryExpression);
-            if (auto* t = dynamic_cast<TernaryExpressionNode*>(v->unaryExpression.get()))   // `(c ? a : b) = b`
+            if (auto* t = nodeCast<TernaryExpressionNode*>(v->unaryExpression.get()))   // `(c ? a : b) = b`
                 if (target.empty()) target = ternaryClass(t);
             if (closesWindowCType(target))
                 unsupported(("`" + unparseExpr(v->unaryExpression) + "` is a `" + demangleForDisplay(target)
@@ -8018,7 +8018,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // `rejectNullInit` handles it): a safe type is never null, so writing one there is the same
         // mistake. Keyed on the LHS's class exactly as the comparison arm is — empty means an
         // `UnsafePtr`/FFI slot, which is the one place `null` belongs.
-        if (v->token == EQ && dynamic_cast<NullNode*>(v->expression.get()) && !_refusedValues.count(v->expression.get())) {
+        if (v->token == EQ && nodeCast<NullNode*>(v->expression.get()) && !_refusedValues.count(v->expression.get())) {
             std::string lc = neverNullType(v->unaryExpression);
             if (!lc.empty())
                 unsupported(("`" + lc + "` is never null in safe code, so it cannot be assigned `null` "
@@ -8072,7 +8072,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                                   && (operatorOperand(exprClass(v->unaryExpression))
                                       || operatorOperand(exprClass(v->expression)));
         // Indexed assignment to a collection lowers to __set, not `lhs = rhs`.
-        if (auto* ea = userCompound ? nullptr : dynamic_cast<ElementAccessNode*>(v->unaryExpression.get())) {
+        if (auto* ea = userCompound ? nullptr : nodeCast<ElementAccessNode*>(v->unaryExpression.get())) {
             std::string coll, recvExpr, idx, ixPre;
             std::vector<std::string> ixStmts;
             if (collectionElemAccess(ea, coll, recvExpr, idx, ixPre, &ixStmts)) {
@@ -8219,7 +8219,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             // 0.9.1295 a free form's copied operand was not dropped either. Asked after the value is emitted, which moves.
             const std::string tc = exprClass(v->unaryExpression);
             const bool destructible = _classes.count(tc) && _classes[tc].destructible;
-            auto* tid = dynamic_cast<IdentifierNode*>(v->unaryExpression.get());
+            auto* tid = nodeCast<IdentifierNode*>(v->unaryExpression.get());
             const std::string tkey = tid && tid->value && (!tid->qualifier || tid->qualifier->empty()) ? *tid->value : "";
             auto store = [&](const std::string& place, const std::string& val) {
                 auto ms = tkey.empty() ? _moveState.end() : _moveState.find(tkey);
@@ -8235,8 +8235,8 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             // A target named by fields alone is read and stored by name; one through an index or a call is reached once,
             // below, so its `operator[]` runs once and an element is stored where it was read.
             auto byName = [](SharedExpression t) {
-                while (auto* ma = dynamic_cast<MemberAccessNode*>(t.get())) t = ma->expression;
-                return dynamic_cast<IdentifierNode*>(t.get()) || dynamic_cast<ThisAccessNode*>(t.get());
+                while (auto* ma = nodeCast<MemberAccessNode*>(t.get())) t = ma->expression;
+                return nodeCast<IdentifierNode*>(t.get()) || nodeCast<ThisAccessNode*>(t.get());
             };
             if (_scopes.empty() || _ctCheck || (!operandMayAct(v->expression) && byName(v->unaryExpression))) {
                 const std::string place = emitExpression(v->unaryExpression);
@@ -8319,10 +8319,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         std::string rhs = intoContract ? emitPlace(v->expression) : emitExpression(v->expression);
         // `this` is `self`, the receiver's address, so a store of it stores the object it points at (KR-590), as a
         // declaration and a `return` of it already do.
-        if (!intoContract && dynamic_cast<ThisAccessNode*>(v->expression.get())) rhs = receiverObject(rhs);
+        if (!intoContract && nodeCast<ThisAccessNode*>(v->expression.get())) rhs = receiverObject(rhs);
         if (v->token == EQ) rhs = narrowViewValue(lc, v->expression, rhs, v->line);
         if (isInterface(lc)) {   // KR-534: the binding borrows what it is given, and stands for it from here on
-            const auto* lid = dynamic_cast<IdentifierNode*>(v->unaryExpression.get());
+            const auto* lid = nodeCast<IdentifierNode*>(v->unaryExpression.get());
             const std::string ln = lid && lid->value && (!lid->qualifier || lid->qualifier->empty()) ? *lid->value : std::string();
             const std::string what = ln.empty() ? std::string("the contract binding") : "the contract local `" + ln + "`";
             const long said = _diagAttempts;
@@ -8350,7 +8350,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return "(" + lhs + " " + assignmentOperator(v->token) + " " + rhs + ")";
     }
 
-    if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+    if (auto* ea = nodeCast<ElementAccessNode*>(n)) {
         if (refuseMatchReceiver(ea->expression, "[…]", ea->line)) return "0";
         std::string coll, recvExpr, idx, ixPre;
         if (collectionElemAccess(ea, coll, recvExpr, idx, ixPre)) {
@@ -8376,7 +8376,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             const long said = _diagAttempts;
             if (typeOfExpr(recv).empty()) emitExpression(recv);
             // ...and a name whose binding was refused already said why (a `borrow` of a value, say).
-            const auto* rid = dynamic_cast<IdentifierNode*>(recv.get());
+            const auto* rid = nodeCast<IdentifierNode*>(recv.get());
             const bool refused = rid && rid->value && (!rid->qualifier || rid->qualifier->empty()) && _refusedBindings.count(*rid->value);
             if (_diagAttempts == said && !refused) unsupported("raw pointer access requires an `unsafe fn`", ea);
             return "0";
@@ -8386,7 +8386,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return "(" + emitExpression(recv) + ")[" + ridx + "]";
     }
 
-    if (auto* v = dynamic_cast<PreIncrDecrNode*>(n)) {
+    if (auto* v = nodeCast<PreIncrDecrNode*>(n)) {
         markIndexWrite(v->expression);
         if (refuseValueTarget(v->expression, v->line) || refuseStepKind(v->expression, v->token, v->line)) return "0";
         checkConstWrite(v->expression, v->line);
@@ -8407,7 +8407,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
              + emitPlace(v->expression) + "), 1, " + trapLoc(v->line) + ")";
     }
 
-    if (auto* v = dynamic_cast<PostIncrDecrNode*>(n)) {
+    if (auto* v = nodeCast<PostIncrDecrNode*>(n)) {
         markIndexWrite(v->expression);
         if (refuseValueTarget(v->expression, v->line) || refuseStepKind(v->expression, v->token, v->line)) return "0";
         checkConstWrite(v->expression, v->line);
@@ -8427,7 +8427,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
              + emitPlace(v->expression) + "), 1, " + trapLoc(v->line) + ")";
     }
 
-    if (auto* v = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
+    if (auto* v = nodeCast<SimpleUnaryExpressionNode*>(n)) {
         typeOperandMatch(v->expression);
         if (rejectFunctionAsValue(v->expression, "an operator's operand", v->line)) return "0";
         std::string uop = emitUnaryUserOp(v->token, v->expression, v->line);   // kama_op_neg/kama_op_not/kama_op_bnot/kama_op_pos
@@ -8449,7 +8449,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         if (v->token != EXCLAMATION) {
             const std::string t = typeOfExpr(v->expression);
             // The binary half's raw-pointer rule: `-p`, `~p` and `-null` reached C, which refused them.
-            if ((t.size() > 1 && t.back() == '*') || dynamic_cast<NullNode*>(v->expression.get())) {
+            if ((t.size() > 1 && t.back() == '*') || nodeCast<NullNode*>(v->expression.get())) {
                 unsupported(("`" + op + "` is not defined on a raw pointer — an `UnsafePtr<T>` carries an address, "
                              "it is not a number; `cast<usize>(p)` makes the address one").c_str(), v);
                 return "0";
@@ -8500,7 +8500,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return "(" + op + emitExpression(v->expression) + ")";
     }
 
-    if (auto* v = dynamic_cast<CastNode*>(n)) {
+    if (auto* v = nodeCast<CastNode*>(n)) {
         std::string target = cType(v->type);
         // The target is a literal operand's destination, as it is for `cast<int8>(300)`: `cast<float32>(0.1)` is the
         // float32 literal, not a double rounded again.
@@ -8588,7 +8588,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                 // for a spelling that is not in their file. The operand's declared type node carries the
                 // spelling; the template key answers for the instance shapes that have no node here.
                 std::string srcName;
-                if (auto* id = dynamic_cast<IdentifierNode*>(v->unaryExpression.get()))
+                if (auto* id = nodeCast<IdentifierNode*>(v->unaryExpression.get()))
                     if (id->value && (!id->qualifier || id->qualifier->empty())) {
                         auto tn = _localTypeNodes.find(*id->value);
                         if (tn != _localTypeNodes.end() && tn->second && tn->second->value) srcName = *tn->second->value;
@@ -8672,14 +8672,14 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return "((" + target + ")(" + emitExpression(v->unaryExpression) + "))";
     }
 
-    if (auto* v = dynamic_cast<BitcastNode*>(n)) return emitBitcast(v);
+    if (auto* v = nodeCast<BitcastNode*>(n)) return emitBitcast(v);
 
-    if (auto* ad = dynamic_cast<AsDowncastNode*>(n)) return emitAsDowncast(ad);
+    if (auto* ad = nodeCast<AsDowncastNode*>(n)) return emitAsDowncast(ad);
 
     // `sizeof(T)`/`alignof(T)` -> C `sizeof(<cType>)`/`_Alignof(<cType>)` (a compile-time `size_t`/
     // `usize`). `cType` resolves a generic `T` under substitution, so `n * sizeof(T)` inside a
     // `Vec<T>` monomorphizes to the concrete size. `_Alignof` is C11 (kama emits strict ISO C11).
-    if (auto* v = dynamic_cast<SizeofNode*>(n)) {
+    if (auto* v = nodeCast<SizeofNode*>(n)) {
         if (rejectBareCChar(v->type, v->isAlign ? "an `alignof` operand" : "a `sizeof` operand", v->line)) return "0";
         checkBodyType(v->type, v->isAlign ? "an `alignof` operand" : "a `sizeof` operand", v->line);
         return std::string(v->isAlign ? "_Alignof(" : "sizeof(") + cType(v->type) + ")";
@@ -8687,7 +8687,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
 
     // Compiler-internal zero-init (`(T){0}`), spliced into a synthesized `deserialize` for bypass-ctor
     // construction (no user grammar). `cType` resolves a generic `T` under substitution.
-    if (auto* v = dynamic_cast<ZeroValueNode*>(n)) {
+    if (auto* v = nodeCast<ZeroValueNode*>(n)) {
         return "(" + cType(v->type) + "){0}";
     }
 
@@ -8727,15 +8727,15 @@ bool CEmitter::bodyDiverges(SharedStatement s) const
     if (!s) return false;
     ASTNode* n = s.get();
     if (stmtIsJump(s)) return true;
-    if (auto* b = dynamic_cast<BlockNode*>(n)) {
+    if (auto* b = nodeCast<BlockNode*>(n)) {
         if (b->statements) for (auto& st : *b->statements) if (bodyDiverges(st)) return true;   // the rest is unreachable
         return false;
     }
-    if (auto* sc = dynamic_cast<ScopeNode*>(n)) return bodyDiverges(sc->body);    // `scope { … }` always runs
-    if (auto* bn = dynamic_cast<BorrowNode*>(n)) return bodyDiverges(bn->body);   // `borrow … { … }` always runs
-    if (auto* f = dynamic_cast<IfNode*>(n))
+    if (auto* sc = nodeCast<ScopeNode*>(n)) return bodyDiverges(sc->body);    // `scope { … }` always runs
+    if (auto* bn = nodeCast<BorrowNode*>(n)) return bodyDiverges(bn->body);   // `borrow … { … }` always runs
+    if (auto* f = nodeCast<IfNode*>(n))
         return f->elseStatement && bodyDiverges(f->ifStatement) && bodyDiverges(f->elseStatement);
-    if (auto* m = dynamic_cast<MatchNode*>(n)) {   // exhaustive by construction: diverges when every arm does
+    if (auto* m = nodeCast<MatchNode*>(n)) {   // exhaustive by construction: diverges when every arm does
         if (!m->arms || m->arms->empty()) return false;
         for (auto& a : *m->arms) {
             if (!a) return false;
@@ -8744,10 +8744,10 @@ bool CEmitter::bodyDiverges(SharedStatement s) const
         }
         return true;
     }
-    if (auto* w = dynamic_cast<WhileNode*>(n)) return isLiteralTrue(w->booleanExpression) && !loopBroken(w, w->whileStatement);
-    if (auto* fo = dynamic_cast<ForNode*>(n))   // as alwaysExits reads a loop
+    if (auto* w = nodeCast<WhileNode*>(n)) return isLiteralTrue(w->booleanExpression) && !loopBroken(w, w->whileStatement);
+    if (auto* fo = nodeCast<ForNode*>(n))   // as alwaysExits reads a loop
         return (!fo->booleanExpression || isLiteralTrue(fo->booleanExpression)) && !loopBroken(fo, fo->body);
-    if (auto* d = dynamic_cast<DoWhileNode*>(n)) return isLiteralTrue(d->booleanExpression) && !loopBroken(d, d->doWhileStatement);
+    if (auto* d = nodeCast<DoWhileNode*>(n)) return isLiteralTrue(d->booleanExpression) && !loopBroken(d, d->doWhileStatement);
     return exprDiverges(n);   // a bare `panic(…)`
 }
 
@@ -13364,20 +13364,20 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     // A `comptime fn` body, on every path: the statements the interpreter runs, and plain `=` (KR-102).
     if (_ctFnBody && !n->synthesized) {
         if (!ctStmtKindSupported(n)) { ctRefuse(kCtUnsupportedStmt, n->line); return; }
-        if (auto* as = dynamic_cast<AssignmentNode*>(n))
+        if (auto* as = nodeCast<AssignmentNode*>(n))
             if (as->token != EQ) { ctRefuse(kCtPlainAssign, n->line); return; }
     }
 
     // `:= expr;` is the value of a value-producing `match` arm — the match emitter consumes it as the
     // arm's final statement. Reaching it here means it is misplaced (not last, or in a match used as a
     // statement, or outside any match).
-    if (dynamic_cast<ArmValueNode*>(n)) {
+    if (nodeCast<ArmValueNode*>(n)) {
         unsupported("`:=` produces a match arm's value — it is only valid as the final statement of a "
                     "value-producing `match` arm", n);
         return;
     }
 
-    if (auto* block = dynamic_cast<BlockNode*>(n)) {
+    if (auto* block = nodeCast<BlockNode*>(n)) {
         line(n->line);
         indent(depth);
         emitBlock(block, depth);
@@ -13387,20 +13387,20 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
 
     // `scope { ... }` — structured concurrency (M4): a task scope that joins every child `spawn`ed
     // inside it at the closing brace, before any local dtor (join-before-drop).
-    if (auto* sc = dynamic_cast<ScopeNode*>(n)) {
+    if (auto* sc = nodeCast<ScopeNode*>(n)) {
         emitScope(sc, depth);
         return;
     }
 
     // `borrow h as v { ... }` — the lexical window a view is minted into (the view model).
-    if (auto* bn = dynamic_cast<BorrowNode*>(n)) {
+    if (auto* bn = nodeCast<BorrowNode*>(n)) {
         emitBorrow(bn, depth);
         return;
     }
 
     // `parallel_for (ref T e in coll) { ... }` — disjoint-slice data-parallel loop (M6.3): split `coll`
     // into K non-overlapping sub-Views, run the body on each in a worker isolate, join all at the brace.
-    if (auto* pf = dynamic_cast<ParallelForNode*>(n)) {
+    if (auto* pf = nodeCast<ParallelForNode*>(n)) {
         emitParallelFor(pf, depth);
         if (Scope* ts = innermostTaskScope()) openPendingLends(depth, *ts);   // KR-564: a `parallel_spawn` of a static's elements holds it from here
         return;
@@ -13408,7 +13408,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
 
     // `spawn worker(p: give x);` — a bare `spawn` statement: a deferred-join child of the enclosing
     // `scope { }` (M4). Scope-only; shared-nothing by construction (bare top-level entry + moved arg).
-    if (auto* iso = dynamic_cast<IsolateNode*>(n)) {
+    if (auto* iso = nodeCast<IsolateNode*>(n)) {
         emitIsolate(iso, depth);
         if (Scope* ts = innermostTaskScope()) openPendingLends(depth, *ts);   // KR-564: a child lent a static holds it from here, once its `spawn` is written
         return;
@@ -13417,19 +13417,19 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     // KR-395: the hidden handle the parser declares first in a `shared fn`. A declaration that checkSharedDecl refused
     // (a view's, a scalar's, a static one's) has no handle to rebuild, and declaring it anyway only adds an error.
     if (n->synthesized && !_sharedFnBody
-        && (dynamic_cast<LocalVariableDeclaration*>(n) || dynamic_cast<ConstLocalVariableDeclaration*>(n)))
+        && (nodeCast<LocalVariableDeclaration*>(n) || nodeCast<ConstLocalVariableDeclaration*>(n)))
         return;
 
     // `asm("...")` — inline assembly (MCU 6a). Requires an `unsafe fn` (same greppable seam as raw pointer
     // ops); lowers to the volatile + memory-clobber form so it is never elided/reordered.
-    if (auto* a = dynamic_cast<AsmNode*>(n)) {
+    if (auto* a = nodeCast<AsmNode*>(n)) {
         emitAsm(a, depth);
         return;
     }
 
     // `comptime assert(cond:, msg:)` (M7) — checked here, emits no runtime code. Inside a generic body this
     // runs once per instantiation, with `_comptimeSubst`/`_typeSubst` already bound by emitGenericInst.
-    if (auto* ca = dynamic_cast<ComptimeAssertNode*>(n)) {
+    if (auto* ca = nodeCast<ComptimeAssertNode*>(n)) {
         emitComptimeAssert(ca);
         return;
     }
@@ -13439,9 +13439,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // are structurally identical (name + initializer), so one generic body serves
         // both; a const decl additionally records each name as immutable (no
         // reassignment, and — deep const — no writes THROUGH the binding either).
-        LocalVariableDeclaration* lvd = dynamic_cast<LocalVariableDeclaration*>(n);
+        LocalVariableDeclaration* lvd = nodeCast<LocalVariableDeclaration*>(n);
         ConstLocalVariableDeclaration* cvd = lvd ? nullptr
-                                            : dynamic_cast<ConstLocalVariableDeclaration*>(n);
+                                            : nodeCast<ConstLocalVariableDeclaration*>(n);
         SharedIdentifier declType = lvd ? lvd->type : (cvd ? cvd->type : SharedIdentifier());
         bool isConstDecl = (cvd != nullptr);
         if (declType) {
@@ -13450,7 +13450,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             auto noteInits = [&](auto* decls) {
                 if (decls) for (auto& d : *decls) if (d && d->initializer) {
                     SharedExpression v = d->initializer;
-                    if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
+                    if (auto* h = nodeCast<HandoffNode*>(v.get())) v = h->value;
                     noteHandoffValue(v);
                     const std::string vn = d->name && d->name->value ? *d->name->value : std::string("x");
                     ConstCopyDest cd;   // KR-531
@@ -13468,7 +13468,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             SharedExpression init0 = lvd && lvd->variables && !lvd->variables->empty() ? (*lvd->variables)[0]->initializer
                                    : cvd && cvd->variables && !cvd->variables->empty() ? (*cvd->variables)[0]->initializer
                                    : SharedExpression();
-            auto* lit0 = dynamic_cast<ArrayLiteralNode*>(init0.get());
+            auto* lit0 = nodeCast<ArrayLiteralNode*>(init0.get());
             int64_t litN = lit0 && lit0->elements && !lit0->elements->empty() ? (int64_t)lit0->elements->size() : 1;
             if (!_probingTemplate)
                 if (SharedIdentifier ph = unsizedFixedPlaceholder(declType, "a local's `InlineArray`", n->line, litN)) {
@@ -13710,7 +13710,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                             // Refused, it stands for nothing: a write through it would only say the same thing again.
                             if (_diagAttempts == said) bindContractLocal(nm, d->initializer, /*rebind=*/false);
                         }
-                        if (!c.empty() && isClass(c) && dynamic_cast<ThisAccessNode*>(d->initializer.get()))
+                        if (!c.empty() && isClass(c) && nodeCast<ThisAccessNode*>(d->initializer.get()))
                             // `this` is ALREADY a pointer to the concrete object; fatPointer's `&(lvalue)` would
                             // wrongly take the address OF the `this` pointer. Bind the pointer directly — except
                             // on a scalar receiver (a payload-less enum's method), where `this` is the value and
@@ -13755,8 +13755,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // sig (drives invoke), bind a free function (resolve + signature-check)
                 // or another FunctionPtr; must be initialized (non-null).
                 // A `match` or a `?:` that chooses one is a value like any other, lowered below, each arm a bind (KR-757).
-                if (isSigType(ty) && !dynamic_cast<MatchNode*>(d->initializer.get())
-                    && !dynamic_cast<TernaryExpressionNode*>(d->initializer.get())) {
+                if (isSigType(ty) && !nodeCast<MatchNode*>(d->initializer.get())
+                    && !nodeCast<TernaryExpressionNode*>(d->initializer.get())) {
                     line(n->line); indent(depth);
                     *_out << ty << " " << kName(nm);
                     if (!d->initializer && lvd && lvd->isSlot) {
@@ -13857,14 +13857,14 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     return;
                 }
                 int handoff = 0;   // 0 none, 1 give, 2 copy
-                if (auto* h = dynamic_cast<HandoffNode*>(d->initializer.get())) { handoff = h->isGive ? 1 : 2; init = h->value; }
+                if (auto* h = nodeCast<HandoffNode*>(d->initializer.get())) { handoff = h->isGive ? 1 : 2; init = h->value; }
                 if (handoff && !isNamedValue(init.get()))
                     unsupported("`give`/`copy` apply to a named value — a fresh `new`/constructor/call result needs no marker", n);
 
                 // `T(...)` with no `new` (an InvocationNode whose callee names the
                 // declared class) is STACK construction; `new` is reserved for the heap.
                 InvocationNode* stackCtor = nullptr;
-                if (auto* iv = dynamic_cast<InvocationNode*>(init.get()))
+                if (auto* iv = nodeCast<InvocationNode*>(init.get()))
                     if (iv->identifier && iv->identifier->value && isClass(ty)) {
                         std::string rn = resolveUserName(*iv->identifier->value, iv->identifier->qualifier);
                         // `Box<int32> b = Box(v: 7)` — the ctor names the bare template `Box`, but
@@ -13877,7 +13877,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // `Optional<T> r = try cast<T>(x);` — the fallible conversion, handled here for the same
                 // reason `try new` is: the `Some` payload type comes from the DECLARED destination, and
                 // the operand needs a statement slot so it is evaluated once.
-                if (auto* cst = dynamic_cast<CastNode*>(init.get())) {
+                if (auto* cst = nodeCast<CastNode*>(init.get())) {
                     if (cst->isTry) {
                         declare();
                         line(n->line);
@@ -13889,7 +13889,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     }
                 }
 
-                if (auto* oc = dynamic_cast<ObjectCreationNode*>(init.get())) {
+                if (auto* oc = nodeCast<ObjectCreationNode*>(init.get())) {
                     declare();
                     checkNamelessNewBanned(oc, n->line);   // M8 Phase E: no nameless `new Type(...)`
                     // no-heap gate (covers try/fallible new below) — a placement `new` into an allocator
@@ -14235,7 +14235,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         }
     }
 
-    if (auto* ret = dynamic_cast<ReturnNode*>(n)) {
+    if (auto* ret = nodeCast<ReturnNode*>(n)) {
         line(n->line);
         // A view that closes its window is made only by its mint's `return` (KR-124); the signature check has
         // already refused a function that may not hand one back, so its `return` may build it here.
@@ -14288,13 +14288,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // `ret->expression` (marker and all) to emitOwnedValueInto, which re-unwraps + applies the matrix.
         SharedExpression retExpr = ret->expression;
         if (retExpr)
-            if (auto* h = dynamic_cast<HandoffNode*>(retExpr.get())) retExpr = h->value;
+            if (auto* h = nodeCast<HandoffNode*>(retExpr.get())) retExpr = h->value;
         if (!_returnIsPlace) noteHandoffValue(retExpr);   // a returned place is borrowed, a `?:` of them too (KR-584)
         // The arms a `?:` may hand back, nested ones flattened: each is judged as it would be returned alone (KR-584).
         std::vector<SharedExpression> retArms;
         std::function<void(const SharedExpression&)> armsOf = [&](const SharedExpression& e) {
-            if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) { armsOf(t->LHS); armsOf(t->RHS); return; }
-            auto* h = dynamic_cast<HandoffNode*>(e.get());
+            if (auto* t = nodeCast<TernaryExpressionNode*>(e.get())) { armsOf(t->LHS); armsOf(t->RHS); return; }
+            auto* h = nodeCast<HandoffNode*>(e.get());
             retArms.push_back(h ? h->value : e);
         };
         if (retExpr) armsOf(retExpr);
@@ -14330,9 +14330,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // the structural root-tracing stepped one level through the call — no lifetime analysis added.
             std::string root;
             if (retExpr) {
-                if (auto* inv = dynamic_cast<InvocationNode*>(retExpr.get())) {
+                if (auto* inv = nodeCast<InvocationNode*>(retExpr.get())) {
                     if (inv->expression)
-                        if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get()))
+                        if (auto* ma = nodeCast<MemberAccessNode*>(inv->expression.get()))
                             if (ma->expression) root = rootBinding(ma->expression);   // receiver's root
                 }
                 if (root.empty()) root = rootBinding(retExpr);   // non-call place (field/element/this)
@@ -14356,7 +14356,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             for (const SharedExpression& arm : retArms) {
                 // A call that hands back a value of its own: the value is a temporary of this statement, dropped when
                 // this returns, so it is no place to hand back (KR-584). `this.mk()` rooted at its receiver.
-                if (auto* ai = dynamic_cast<InvocationNode*>(arm.get()))
+                if (auto* ai = nodeCast<InvocationNode*>(arm.get()))
                     if (!isGlobalCall(arm.get()) && !invocationReturnsPlace(ai)) {
                         unsupported(("`" + unparseExpr(arm) + "` hands back a value of its own, which is dropped when this "
                                      "returns, so it is no place to hand back — return a place of `this` or a `ref` "
@@ -14400,7 +14400,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         placeCallees(arm, _placeFnChain[factOwner()]);
                         const std::string name = rootBinding(arm);
                         if (isGlobalCall(placeBase(arm).get())) {
-                            auto* gi = dynamic_cast<InvocationNode*>(placeBase(arm).get());
+                            auto* gi = nodeCast<InvocationNode*>(placeBase(arm).get());
                             const auto& ga = (*gi->identifier->genericArgs)[0];
                             const std::string key = "global::<" + std::string(ga && ga->value ? *ga->value : "?") + ">";
                             _staticPlaceFns[factOwner()][{ key }] = key + "()";
@@ -14476,8 +14476,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             SharedExpression fresh;   // ...or a value a call handed back, which this statement drops
             for (const SharedExpression& arm : retArms)   // each arm of a `?:` (KR-584)
                 for (SharedExpression r = arm; r && !own && !fresh; ) {
-                    auto* rinv = dynamic_cast<InvocationNode*>(r.get());
-                    auto* rma = rinv ? dynamic_cast<MemberAccessNode*>(rinv->expression.get()) : nullptr;
+                    auto* rinv = nodeCast<InvocationNode*>(r.get());
+                    auto* rma = rinv ? nodeCast<MemberAccessNode*>(rinv->expression.get()) : nullptr;
                     if (!rma || !rma->expression) break;
                     if (viewOwnStorage(rma->expression)) own = rma->expression;
                     else if (isFreshValueReceiver(rma->expression)) fresh = rma->expression;
@@ -14523,7 +14523,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // temporary would hold a whole object it never uses.
             SharedExpression errValue;
             if (fallibleInto && !_ctorIntoErrCType.empty())
-                if (auto* iv = dynamic_cast<InvocationNode*>(ret->expression.get()))
+                if (auto* iv = nodeCast<InvocationNode*>(ret->expression.get()))
                     if (iv->identifier && iv->identifier->value && *iv->identifier->value == "Err" && iv->identifier->qualifier
                         && !iv->identifier->qualifier->empty() && *iv->identifier->qualifier->back() == "Result" && iv->args)
                         for (auto& a : *iv->args) if (a) { errValue = a->expression; break; }   // `Err` carries one payload
@@ -14565,7 +14565,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         return;
     }
 
-    if (auto* f = dynamic_cast<IfNode*>(n)) {
+    if (auto* f = nodeCast<IfNode*>(n)) {
         if (emitLadderFlat(f, depth)) return;
         line(n->line);
         const int head = openLandSpan();   // F5: the condition is a span, checked before either branch
@@ -14607,7 +14607,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         return;
     }
 
-    if (auto* w = dynamic_cast<WhileNode*>(n)) {
+    if (auto* w = nodeCast<WhileNode*>(n)) {
         line(n->line);
         // F5: the condition is a span, checked before each pass. The literal `true` calls nothing, and C must still read it
         // as a constant to see a loop with no way out: clang's -Wreturn-type takes a statement expression as one that may
@@ -14651,7 +14651,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         return;
     }
 
-    if (auto* d = dynamic_cast<DoWhileNode*>(n)) {
+    if (auto* d = nodeCast<DoWhileNode*>(n)) {
         line(n->line);
         // The body is a pass's first step and the condition its last, so the body is lowered first, into a buffer, and
         // the condition reads what it left. A condition that builds what it must hold (a value to drop, an interpolation,
@@ -14717,7 +14717,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         return;
     }
 
-    if (auto* f = dynamic_cast<ForNode*>(n)) {
+    if (auto* f = nodeCast<ForNode*>(n)) {
         line(n->line);
         // The counter the init declares lives exactly as long as the loop — in C, and in kama's binding
         // tables through this wrapper Scope, which owns the init's bindings and nothing else: it emits no
@@ -14810,10 +14810,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         return;
     }
 
-    if (dynamic_cast<BreakNode*>(n))    { emitLoopJump(n->line, /*isBreak=*/true, depth);  return; }
-    if (dynamic_cast<ContinueNode*>(n)) { emitLoopJump(n->line, /*isBreak=*/false, depth); return; }
+    if (nodeCast<BreakNode*>(n))    { emitLoopJump(n->line, /*isBreak=*/true, depth);  return; }
+    if (nodeCast<ContinueNode*>(n)) { emitLoopJump(n->line, /*isBreak=*/false, depth); return; }
 
-    if (auto* fe = dynamic_cast<ForEachNode*>(n)) {
+    if (auto* fe = nodeCast<ForEachNode*>(n)) {
         _operandCallees.erase(fe->expression.get());   // another instance of this body had its own iterator
         if (fe->isRef && !fe->isConstRef) markIndexWrite(fe->expression);   // its elements are written in place (KR-579)
         // A `comptime fn` iterates a fixed array, by value (KR-102).
@@ -14886,8 +14886,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // argument's temporary (`echo(s: "abc")`) was `&(rvalue)` again, and a field of a fresh value
         // (`Holder.make().arr`) was copied out and dropped while the rest of its root leaked.
         size_t outerPre = _scopes.empty() ? 0 : _scopes.back().locals.size();
-        const bool operandTemp = isCRvalue(fe->expression) && !dynamic_cast<MemberAccessNode*>(fe->expression.get())
-                              && !dynamic_cast<ElementAccessNode*>(fe->expression.get());
+        const bool operandTemp = isCRvalue(fe->expression) && !nodeCast<MemberAccessNode*>(fe->expression.get())
+                              && !nodeCast<ElementAccessNode*>(fe->expression.get());
         const bool hoistWas = _hoistOK; _hoistOK = true;
         const int csWas = _condScope; _condScope = (int)_scopes.size();   // the loop's wrapper is a block of its own
         std::string recvExpr = operandTemp ? emitExpression(fe->expression) : emitPlace(fe->expression);
@@ -14906,7 +14906,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // `-Werror` away from breaking the build. The loop only READS on the by-value path, so the honest
         // fix is a const receiver pointer (and const-correct `__length`/`__get`), not a cast.
         bool constRecv = false;
-        if (auto* rid = dynamic_cast<IdentifierNode*>(fe->expression.get()))
+        if (auto* rid = nodeCast<IdentifierNode*>(fe->expression.get()))
             if (rid->value) constRecv = _constStatics.count(resolveUserNameImpl(*rid->value, rid->qualifier)) != 0
                                      || _constStatics.count(qualify(*rid->value)) != 0
                                      || _constStatics.count(resolveModuleVarImpl(*rid->value, rid->qualifier)) != 0;   // imported
@@ -14916,7 +14916,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // qualifiers" — and an `InlineArray` returned the same way failed identically. A `const ref` PARAMETER never
         // hit it, because it lowers to a plain pointer; this is the one read-only place whose C type carries the
         // `const`. (A std collection such as `DynamicArray` iterates through its own iterator and never came here.)
-        if (auto* inv = dynamic_cast<InvocationNode*>(fe->expression.get()))
+        if (auto* inv = nodeCast<InvocationNode*>(fe->expression.get()))
             constRecv = constRecv || invocationIsConstPlace(inv);
         // `foreach (ref T e in K)` would hand out a mutable `T*` into a constant. Reject it here rather
         // than emitting code the C compiler has to catch: the `ref` binding exists to write back, and
@@ -15042,7 +15042,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         closeLandSpan(step, depth + 2, true);
 
         SharedStatement last;
-        if (auto* b = dynamic_cast<BlockNode*>(fe->body.get())) {
+        if (auto* b = nodeCast<BlockNode*>(fe->body.get())) {
             if (b->statements) for (auto& st : *b->statements) { if (refuseUnreachable(last, st)) break; emitStatement(st, depth + 2); last = st; }
         } else if (fe->body) {
             emitStatement(fe->body, depth + 2); last = fe->body;
@@ -15070,11 +15070,11 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     // lives here, at the statement: leaving the first handler's block must not mark the target live early.
     // `_ = expr;` — the one explicit discard, ahead of every assignment handler: `_` is no binding, so there
     // is nothing to assign to, only a value to drop.
-    if (auto* as = dynamic_cast<AssignmentNode*>(n))
+    if (auto* as = nodeCast<AssignmentNode*>(n))
         if (as->token == EQ && isDiscardTarget(as->unaryExpression)) { emitExplicitDiscard(as->expression, n->line, depth); return; }
     // The write is an access to the storage it changes (KR-211), checked before any handler below emits it — an
     // owning store drops the old value through the target first.
-    if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
+    if (auto* as = nodeCast<AssignmentNode*>(n)) {
         markIndexWrite(as->unaryExpression);   // before anything reads the target (KR-579)
         const std::string wc = writeAccessC(as->unaryExpression, n->line);
         if (!wc.empty()) { indent(depth); *_out << wc << ";\n"; }
@@ -15083,7 +15083,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         CEmitter& e; const ASTNode* saved;
         ~WriteCheckedGuard() { e._writeChecked = saved; }
     } writeChecked{ *this, _writeChecked };
-    if (dynamic_cast<AssignmentNode*>(n)) _writeChecked = n;
+    if (nodeCast<AssignmentNode*>(n)) _writeChecked = n;
 
     struct StoreCheckedGuard { CEmitter& e; const ASTNode* saved; ~StoreCheckedGuard() { e._storeChecked = saved; } }
         storeGuard{ *this, _storeChecked };
@@ -15092,8 +15092,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         ~WriteTargetGuard() { e._writeTarget = saved; if (!key.empty()) e._moveState[key] = MoveState::NotMoved; }
     } writeGuard{ *this, _writeTarget, std::string() };
     // The store's holder, as the expression arm holds it (KR-644).
-    const std::unique_ptr<HeldScope> heldTarget(holdStoreTarget(dynamic_cast<AssignmentNode*>(n)));
-    if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
+    const std::unique_ptr<HeldScope> heldTarget(holdStoreTarget(nodeCast<AssignmentNode*>(n)));
+    if (auto* as = nodeCast<AssignmentNode*>(n)) {
 #if KAMA_INHERITANCE
         // A base install that reached here is a MISPLACED one — the well-formed one is lifted into the
         // ctor prologue and never becomes a statement. `checkBaseInstall` has already said what is wrong
@@ -15102,7 +15102,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (isThisBase(as->unaryExpression)) return;
 #endif
         // `this` is never assigned whole (KR-140): once refused, nothing else is said about the statement.
-        if (dynamic_cast<ThisAccessNode*>(as->unaryExpression.get())) { rejectThisAssign(as->expression, n->line); return; }
+        if (nodeCast<ThisAccessNode*>(as->unaryExpression.get())) { rejectThisAssign(as->expression, n->line); return; }
         if (rejectThisHandleWrite(as->unaryExpression, n->line)) return;   // a `shared fn`'s handle (KR-395)
         // A place whose type names a refused import, which said why (KR-530): the value is indexed, not lowered.
         if (namesRefusedImport(receiverTypeNode(as->unaryExpression))) { indexOnly([&] { emitExpression(as->expression); }); return; }
@@ -15117,7 +15117,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // the same map the ownership branch below already trusts.
         if (as->token == EQ) {
             SharedExpression rhs = as->expression;
-            if (auto* h = dynamic_cast<HandoffNode*>(rhs.get())) rhs = h->value;   // judge on the value
+            if (auto* h = nodeCast<HandoffNode*>(rhs.get())) rhs = h->value;   // judge on the value
             noteHandoffValue(rhs);   // a store consumes its value
             ConstCopyDest cd;   // KR-531: a field, an element or a local that is not `const`
             cd.what = "`" + unparseExpr(as->unaryExpression) + "`";
@@ -15140,7 +15140,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // after the right side), and the target is live once the store is done. A local moved on SOME paths is
         // refused: whether to drop its old value would be a run-time question, and kama keeps no drop flag.
         if (as->token == EQ)
-            if (auto* lid = dynamic_cast<IdentifierNode*>(as->unaryExpression.get()))
+            if (auto* lid = nodeCast<IdentifierNode*>(as->unaryExpression.get()))
                 if (lid->value && (!lid->qualifier || lid->qualifier->empty())) {
                     const std::string& nm = *lid->value;
                     auto ms = _moveState.find(nm);
@@ -15175,7 +15175,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // takes the left operand by value, and through 0.9.1295 `f += g` left `f` moved. The operand is still READ, so a
         // local given away before is refused there.
         if (as->token != EQ && compoundToBinary(as->token) && userOperandType(exprClass(as->unaryExpression), _classes))
-            if (auto* lid = dynamic_cast<IdentifierNode*>(as->unaryExpression.get()))
+            if (auto* lid = nodeCast<IdentifierNode*>(as->unaryExpression.get()))
                 if (lid->value && (!lid->qualifier || lid->qualifier->empty()) && _moveState.count(*lid->value))
                     writeGuard.key = *lid->value;
         // KR-261: a store into a consuming method's field refills it, as a store re-arms a local, and a field moved on
@@ -15210,10 +15210,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (!_slotLocals.empty()) {
             std::string sn;
             SharedExpression lhs = as->unaryExpression;
-            if (auto* id = dynamic_cast<IdentifierNode*>(lhs.get())) {
+            if (auto* id = nodeCast<IdentifierNode*>(lhs.get())) {
                 if (id->value && (!id->qualifier || id->qualifier->empty())) sn = *id->value;
-            } else if (auto* ma = dynamic_cast<MemberAccessNode*>(lhs.get())) {
-                if (auto* bid = dynamic_cast<IdentifierNode*>(ma->expression.get()))
+            } else if (auto* ma = nodeCast<MemberAccessNode*>(lhs.get())) {
+                if (auto* bid = nodeCast<IdentifierNode*>(ma->expression.get()))
                     if (bid->value && (!bid->qualifier || bid->qualifier->empty())) sn = *bid->value;
             }
             if (!sn.empty() && _slotLocals.count(sn)) {
@@ -15225,7 +15225,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // nothing is there: inside a loop it was declared outside of, the next pass would do the same over this value
         // (KR-495). Every loop around it re-checks it at its back edges.
         if (as->token == EQ)
-            if (auto* id = dynamic_cast<IdentifierNode*>(as->unaryExpression.get()))
+            if (auto* id = nodeCast<IdentifierNode*>(as->unaryExpression.get()))
                 if (id->value && (!id->qualifier || id->qualifier->empty())) {
                     auto ms = _moveState.find(*id->value);
                     if (ms != _moveState.end() && ms->second == MoveState::Moved) noteHoleFill(*id->value, n->line);
@@ -15255,7 +15255,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // never matches (not an InvocationNode), so the ownership paths below are untouched.
         if (as->token == EQ) {
             std::string lty = exprClass(as->unaryExpression);
-            if (auto* iv = dynamic_cast<InvocationNode*>(as->expression.get()))
+            if (auto* iv = nodeCast<InvocationNode*>(as->expression.get()))
                 if (iv->identifier && iv->identifier->value && isClass(lty)
                     && !isSmartPtrClass(lty)) {
                     std::string rn = resolveUserName(*iv->identifier->value, iv->identifier->qualifier);
@@ -15278,9 +15278,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // reaching the field would be read while the constructor overwrites it. A call that does not build into
         // storage is stored, which is all this assignment does for such a field.
         if (as->token == EQ && _inNamedCtorBody) {
-            auto* fma = dynamic_cast<MemberAccessNode*>(as->unaryExpression.get());
-            const bool shape = fma && dynamic_cast<ThisAccessNode*>(fma->expression.get())
-                            && dynamic_cast<InvocationNode*>(as->expression.get());
+            auto* fma = nodeCast<MemberAccessNode*>(as->unaryExpression.get());
+            const bool shape = fma && nodeCast<ThisAccessNode*>(fma->expression.get())
+                            && nodeCast<InvocationNode*>(as->expression.get());
             const std::string fty = shape ? exprClass(as->unaryExpression) : std::string();
             const std::string fkey = fty.empty() ? std::string() : lvalueMoveKey(as->unaryExpression);
             bool aliased = false;
@@ -15318,8 +15318,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // at its scope's end (use after free), and `give`/`copy` there were refused as a bare sub-expression.
         if (as->token == EQ) {
             std::string et;
-            auto* placeCall = dynamic_cast<InvocationNode*>(as->unaryExpression.get());
-            if (auto* ea = dynamic_cast<ElementAccessNode*>(as->unaryExpression.get())) {
+            auto* placeCall = nodeCast<InvocationNode*>(as->unaryExpression.get());
+            if (auto* ea = nodeCast<ElementAccessNode*>(as->unaryExpression.get())) {
                 // The element's class, read from the receiver's TYPE: collectionElemAccess would emit the
                 // receiver, and hold a value receiver in a temporary the assignment then holds a second time.
                 SharedExpression erecv = ea->expression ? ea->expression
@@ -15338,7 +15338,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (!et.empty() && _classes.count(et) && _classes[et].destructible) {
                     SharedExpression rhs = as->expression;
                     int handoff = 0;
-                    if (auto* h = dynamic_cast<HandoffNode*>(rhs.get())) { handoff = h->isGive ? 1 : 2; rhs = h->value; }
+                    if (auto* h = nodeCast<HandoffNode*>(rhs.get())) { handoff = h->isGive ? 1 : 2; rhs = h->value; }
                     checkConstWrite(as->unaryExpression, n->line);
                     bool named  = isNamedValue(rhs.get());
                     bool isColl = _classes[et].isIntrinsicColl && !isSmartPtrClass(et);   // List/Array/string element
@@ -15416,7 +15416,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (as->token == EQ && (!pfield.empty() || !plocal.empty())) {
             SharedExpression rhs = as->expression;
             bool give = false, marked = false;
-            if (auto* h = dynamic_cast<HandoffNode*>(rhs.get())) { give = h->isGive; rhs = h->value; marked = true; }
+            if (auto* h = nodeCast<HandoffNode*>(rhs.get())) { give = h->isGive; rhs = h->value; marked = true; }
             bool tgtField = !pfield.empty();
             std::string rc = exprClass(rhs);
             // A FIELD slot keeps the implicit-owned guard (an unmarked resource/smart RHS is a move); a
@@ -15457,7 +15457,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             CollKind    knd = smartKind(ty);
             SharedExpression rhs = as->expression;
             int handoff = 0;   // 0 none, 1 give, 2 copy
-            if (auto* h = dynamic_cast<HandoffNode*>(rhs.get())) { handoff = h->isGive ? 1 : 2; rhs = h->value; }
+            if (auto* h = nodeCast<HandoffNode*>(rhs.get())) { handoff = h->isGive ? 1 : 2; rhs = h->value; }
             bool rhsLval = isSmartPtrLValue(rhs);
             // A field, an element or a place a call hands back is a named source too, whose owner keeps its handle: a
             // `Shared`/`Weak` takes a count of its own, and an `Owned` may not leave it. Through 0.9.1354 it was taken for
@@ -15512,7 +15512,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (as->token == EQ && isMoveOnlyValue(exprClass(as->unaryExpression))) {
             SharedExpression rhs = as->expression;
             int handoff = 0;
-            if (auto* h = dynamic_cast<HandoffNode*>(rhs.get())) { handoff = h->isGive ? 1 : 2; rhs = h->value; }
+            if (auto* h = nodeCast<HandoffNode*>(rhs.get())) { handoff = h->isGive ? 1 : 2; rhs = h->value; }
             if (isNamedValue(rhs.get())) {
                 std::string lty = exprClass(as->unaryExpression);
                 checkConstWrite(as->unaryExpression, n->line);
@@ -15527,7 +15527,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // A move needs a movable local (reject moving out of a field/element); a copy reads any lvalue.
                 std::string mv = doCopy || handoff == 2 ? std::string() : moveOnlySource(rhs, n->line);   // a refused `copy` is not a move
                 std::string rname;
-                if (auto* rid = dynamic_cast<IdentifierNode*>(rhs.get()))
+                if (auto* rid = nodeCast<IdentifierNode*>(rhs.get()))
                     if (rid->value && (!rid->qualifier || rid->qualifier->empty())) rname = *rid->value;
                 if (!lname.empty() && doCopy && rname == lname) return;   // self-copy (retain onto self): no-op
                 if (!lname.empty() && !mv.empty() && mv == lname)
@@ -15566,7 +15566,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // iterations (tests/generic_reassign_drop.kama); tests/assign_owning_drop.kama holds every shape.
             ASTNode* rv0 = rhs.get();
             if (handoff == 0 && !needsTargetType(rv0) && !isVariantCtorExpr(rv0)
-                && !dynamic_cast<ArrayLiteralNode*>(rv0) && !isGenericDotCtorCall(rv0)) {
+                && !nodeCast<ArrayLiteralNode*>(rv0) && !isGenericDotCtorCall(rv0)) {
                 std::string lty = exprClass(as->unaryExpression);
                 auto ci = _classes.find(lty);
                 if (ci != _classes.end() && (ci->second.kind == TypeKind::Resource || ci->second.destructible)) {
@@ -15614,10 +15614,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             if (ownsByValue(lty) && _classes.count(lty) && _classes[lty].isIntrinsicColl) {
                 SharedExpression rhs = as->expression;
                 int handoff = 0;
-                if (auto* h = dynamic_cast<HandoffNode*>(rhs.get())) { handoff = h->isGive ? 1 : 2; rhs = h->value; }
+                if (auto* h = nodeCast<HandoffNode*>(rhs.get())) { handoff = h->isGive ? 1 : 2; rhs = h->value; }
                 checkConstWrite(as->unaryExpression, n->line);
                 std::string lname;
-                if (auto* lid = dynamic_cast<IdentifierNode*>(as->unaryExpression.get()))
+                if (auto* lid = nodeCast<IdentifierNode*>(as->unaryExpression.get()))
                     if (lid->value && (!lid->qualifier || lid->qualifier->empty())) lname = *lid->value;
                 // Whether the target holds a value to drop is asked by its MOVE KEY, as every other assignment asks:
                 // `this.f` in a constructor starts unfilled, and dropping its zeroed bytes runs element destructors
@@ -15636,7 +15636,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         unsupported("a collection/`string` hand-off must say `give` (move) or `copy` (deep) "
                                     "— write `… = give …` or `… = copy …`, or pass by `ref` to borrow", n);
                     std::string rname;
-                    if (auto* rid = dynamic_cast<IdentifierNode*>(rhs.get()))
+                    if (auto* rid = nodeCast<IdentifierNode*>(rhs.get()))
                         if (rid->value && (!rid->qualifier || rid->qualifier->empty())) rname = *rid->value;
                     if (handoff == 2) {                                   // copy = deep copy via __copy
                         auto ci = _collections.find(lty);
@@ -15715,26 +15715,26 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     // `match`, or a generic-variant construction that needs its instance from context) needs the LHS's
     // C type threaded. The assignment paths above don't handle these RHS kinds; this fires ONLY for
     // them (a match or a `Union::Variant` construction), so ordinary assignments are untouched.
-    if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
+    if (auto* as = nodeCast<AssignmentNode*>(n)) {
         if (as->token == EQ) {
             ASTNode* r = as->expression.get();
             bool isMatch = needsTargetType(r);   // a `match`, or a ternary yielding one — see needsTargetType
             // an array literal RHS (`v = [1,2,3]`) is value-producing too — it needs the LHS Fixed
             // type threaded so the compound literal / `__fill` names the right struct.
-            bool isArrayLit = dynamic_cast<ArrayLiteralNode*>(r) != nullptr;
+            bool isArrayLit = nodeCast<ArrayLiteralNode*>(r) != nullptr;
             bool isVariantCtor = false;
             // A dot-on-type ctor call on a GENERIC template (`x = Map.empty()`) is value-producing and needs
             // the LHS instance threaded so emitDotOnTypeCtorCall can resolve `Map` -> `Map<int32, int32>` by LHS
             // inference — the same channel a local-decl uses. (A concrete-type ctor needs no threading.) #M8d.2
             bool isDotCtor = false;
             if (!isMatch && !isArrayLit) {
-                isDotCtor = dynamic_cast<InvocationNode*>(r) && isGenericDotCtorCall(r);
+                isDotCtor = nodeCast<InvocationNode*>(r) && isGenericDotCtorCall(r);
                 isVariantCtor = isVariantCtorExpr(r);
             }
             if (isMatch || isVariantCtor || isArrayLit || isDotCtor) {
                 std::string lhsCType = exprClass(as->unaryExpression);      // class/union name
                 std::string lname;
-                if (auto* lid = dynamic_cast<IdentifierNode*>(as->unaryExpression.get()))
+                if (auto* lid = nodeCast<IdentifierNode*>(as->unaryExpression.get()))
                     if (lid->value && (!lid->qualifier || lid->qualifier->empty())) {
                         lname = *lid->value;
                         if (lhsCType.empty() && _localCTypes.count(lname)) lhsCType = _localCTypes[lname];   // primitive/Fixed LHS
@@ -15746,7 +15746,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // plain local as the only way to spell it. The owning-element store one branch up already
                 // reads the element type off `_collections` exactly this way.
                 if (lhsCType.empty())
-                    if (auto* lea = dynamic_cast<ElementAccessNode*>(as->unaryExpression.get())) {
+                    if (auto* lea = nodeCast<ElementAccessNode*>(as->unaryExpression.get())) {
                         SharedExpression recv = lea->expression
                                                     ? lea->expression
                                                     : std::static_pointer_cast<ExpressionNode>(lea->identifier);
@@ -15848,19 +15848,19 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     // Bare expression statement (e.g. an assignment or call used as a statement).
     // a statement-position `match` (value discarded) — emit the switch directly, not as an
     // expression (which would try to lift a result temp). Must precede the generic expr-statement path.
-    if (auto* mm = dynamic_cast<MatchNode*>(n)) { emitMatchStatement(mm, depth); return; }
+    if (auto* mm = nodeCast<MatchNode*>(n)) { emitMatchStatement(mm, depth); return; }
 
     // std::log v2 (M7): a recognized `logError/Warn/Info/Debug/Trace(tag:, msg:)` facade call lowers to a
     // compile-strip + runtime-guard with the message built inside (zero cost when off). Intercept before the
     // generic expression-statement path; an unrecognized call falls straight through unchanged.
-    if (auto* iv = dynamic_cast<InvocationNode*>(n)) {
+    if (auto* iv = nodeCast<InvocationNode*>(n)) {
         int lvl;
         if (logFacadeLevel(iv, lvl)) { emitLogFacade(iv, lvl, depth); return; }
     }
 
     if (dynamic_cast<ExpressionStatementNode*>(n)) {
         line(n->line);
-        if (emitAssertStatement(dynamic_cast<InvocationNode*>(n), depth)) return;
+        if (emitAssertStatement(nodeCast<InvocationNode*>(n), depth)) return;
         if (emitDiscardedValue(std::dynamic_pointer_cast<ExpressionNode>(stmt), depth)) return;
         bool ph = _hoistOK; _hoistOK = true;                       // allow inline-ctor hoisting
         std::string s = emitExpression(std::dynamic_pointer_cast<ExpressionNode>(stmt));
@@ -19170,24 +19170,24 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out, std::string* foldTyp
 {
     if (!e) return false;
     ASTNode* n = e.get();
-    auto* unary = dynamic_cast<SimpleUnaryExpressionNode*>(n);
-    auto* binary = dynamic_cast<BinaryExpressionNode*>(n);
+    auto* unary = nodeCast<SimpleUnaryExpressionNode*>(n);
+    auto* binary = nodeCast<BinaryExpressionNode*>(n);
     if (foldType && !unary && !binary) *foldType = constFoldCType(e);   // a leaf's, in one step; an operation's below
-    if (auto* v = dynamic_cast<Int8Node*>(n))   { out = v->value; return true; }
-    if (auto* v = dynamic_cast<Int16Node*>(n))  { out = v->value; return true; }
-    if (auto* v = dynamic_cast<Int32Node*>(n))  { out = v->value; return true; }
-    if (auto* v = dynamic_cast<Int64Node*>(n))  { out = (int64_t)v->value; return true; }
-    if (auto* v = dynamic_cast<UInt8Node*>(n))  { out = v->value; return true; }
-    if (auto* v = dynamic_cast<UInt16Node*>(n)) { out = v->value; return true; }
-    if (auto* v = dynamic_cast<UInt32Node*>(n)) { out = v->value; return true; }
-    if (auto* v = dynamic_cast<UInt64Node*>(n)) { out = (int64_t)v->value; return true; }
+    if (auto* v = nodeCast<Int8Node*>(n))   { out = v->value; return true; }
+    if (auto* v = nodeCast<Int16Node*>(n))  { out = v->value; return true; }
+    if (auto* v = nodeCast<Int32Node*>(n))  { out = v->value; return true; }
+    if (auto* v = nodeCast<Int64Node*>(n))  { out = (int64_t)v->value; return true; }
+    if (auto* v = nodeCast<UInt8Node*>(n))  { out = v->value; return true; }
+    if (auto* v = nodeCast<UInt16Node*>(n)) { out = v->value; return true; }
+    if (auto* v = nodeCast<UInt32Node*>(n)) { out = v->value; return true; }
+    if (auto* v = nodeCast<UInt64Node*>(n)) { out = (int64_t)v->value; return true; }
     // `bool` and `char` are admissible comptime VALUE types alongside the eight integers, and they fold
     // to their integer form: a `bool` param mangles as 0/1 and a `char` as its codepoint. No collision
     // follows from sharing the integer space, because a slot's declared type is fixed by its
     // declaration — `#(true)` and `#(1)` can never occupy the same one.
-    if (auto* v = dynamic_cast<BooleanNode*>(n)) { out = v->value ? 1 : 0; return true; }
-    if (auto* v = dynamic_cast<CharNode*>(n))    { out = (int64_t)v->value; return true; }
-    if (dynamic_cast<IdentifierNode*>(n)) return constArgN(std::static_pointer_cast<IdentifierNode>(e), out);
+    if (auto* v = nodeCast<BooleanNode*>(n)) { out = v->value ? 1 : 0; return true; }
+    if (auto* v = nodeCast<CharNode*>(n))    { out = (int64_t)v->value; return true; }
+    if (nodeCast<IdentifierNode*>(n)) return constArgN(std::static_pointer_cast<IdentifierNode>(e), out);
 
     // MCU 6b-1: fold const arithmetic when every operand resolves, so a const-generic param can drive a
     // computed size (`Fixed<T, N+1>`, `2*N`). Recurses through the same shape `isConstInitExpr` permits.
@@ -19196,7 +19196,7 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out, std::string* foldTyp
     // the same expression. Narrow the folded value the way the emitted C cast will, so they agree.
     // (The emit path rejects a provably out-of-range constant cast outright; this keeps the fold honest
     // on every path that never reaches it.)
-    if (auto* c = dynamic_cast<CastNode*>(n)) {
+    if (auto* c = nodeCast<CastNode*>(n)) {
         // A type that converts through `Castable`'s members (`cast<Fixed<int32>#(16)>(3)`, KR-504) is no integer: the
         // conversion is a call, and its value the member's, not the operand's.
         if (castsToType(c)) return false;
@@ -19227,7 +19227,7 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out, std::string* foldTyp
     // `sizeof(T)`/`alignof(T)` on this build's target (KR-94). One arm serves every consumer, because they all
     // route here — module/type/local `comptime`, a const-generic argument (via constArgN), an InlineArray size,
     // a `[v; N]` fill count — and the binary recursion below gives `sizeof(Header) * 8` for free.
-    if (auto* s = dynamic_cast<SizeofNode*>(n)) return foldLayout(s, out, nullptr);
+    if (auto* s = nodeCast<SizeofNode*>(n)) return foldLayout(s, out, nullptr);
     if (auto* u = unary) {
         int64_t v;
         std::string ft;
@@ -19322,7 +19322,7 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out, std::string* foldTyp
                 // out-of-range diagnostic is the clearer refusal of a shift that would trap; and an
                 // UNSUFFIXED literal on the left, which states no width (`isSmallLiteralShift`), so a
                 // `uint32 m = 0xFF << 24;` keeps the conversion refusal that says to write `0xFFu32`.
-                const auto* lit = dynamic_cast<const Int32Node*>(b->LHS.get());
+                const auto* lit = nodeCast<const Int32Node*>(b->LHS.get());
                 const std::string lt = (lit && lit->unsuffixed) ? std::string() : typeOfExpr(b->LHS);
                 // A target-width left operand (`usize`, `isize`) shifts at the target's width, as `sizeof` folds it.
                 // Unbounded, `(~cast<usize>(0)) >> 1` shifted an int64 -1 arithmetically and baked 2^64 - 1 into a
@@ -22615,55 +22615,55 @@ void CEmitter::scanExprForCollections(SharedExpression e)
 {
     if (!e) return;
     ASTNode* n = e.get();
-    if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
+    if (auto* oc = nodeCast<ObjectCreationNode*>(n)) {
         scanTypeForCollections(oc->type);
         if (oc->args) for (auto& a : *oc->args) if (a) scanExprForCollections(a->expression);
         scanExprForCollections(oc->value);   // `new give v` (KR-470)
-    } else if (auto* c = dynamic_cast<CastNode*>(n)) {
+    } else if (auto* c = nodeCast<CastNode*>(n)) {
         scanTypeForCollections(c->type);
         scanExprForCollections(c->unaryExpression);
-    } else if (auto* bc = dynamic_cast<BitcastNode*>(n)) {   // its target is a scalar: only the operand can name one
+    } else if (auto* bc = nodeCast<BitcastNode*>(n)) {   // its target is a scalar: only the operand can name one
         scanExprForCollections(bc->unaryExpression);
-    } else if (auto* sz = dynamic_cast<SizeofNode*>(n)) {
+    } else if (auto* sz = nodeCast<SizeofNode*>(n)) {
         // The operand is a TYPE, and the C is `sizeof(<its struct>)` — so an instance named nowhere else
         // (`sizeof(DynamicArray<int64>)`, `alignof(Simd<float32>#(4))`) must be registered here, or its
         // struct is never emitted and only clang notices (KR-62).
         scanTypeForCollections(sz->type);
-    } else if (auto* ad = dynamic_cast<AsDowncastNode*>(n)) {
+    } else if (auto* ad = nodeCast<AsDowncastNode*>(n)) {
         // Model C `.as<T>()` yields `Optional<T>` — register that instance so its struct + Some/None exist
         // for the result / enclosing match (mirrors string.find's Optional<usize> registration).
         scanExprForCollections(ad->operand);
         scanTypeForCollections(optionalTypeNode(ad->type));
-    } else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) {
+    } else if (auto* b = nodeCast<BinaryExpressionNode*>(n)) {
         scanExprForCollections(b->LHS); scanExprForCollections(b->RHS);
-    } else if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) {
+    } else if (auto* l = nodeCast<LogicalAndOrNode*>(n)) {
         scanExprForCollections(l->LHS); scanExprForCollections(l->RHS);
-    } else if (auto* iso = dynamic_cast<IsolateNode*>(n)) {   // `spawn f(…)`: a call like any other, in either position
+    } else if (auto* iso = nodeCast<IsolateNode*>(n)) {   // `spawn f(…)`: a call like any other, in either position
         scanExprForCollections(iso->call); scanExprForCollections(iso->stack);
-    } else if (auto* tn = dynamic_cast<TernaryExpressionNode*>(n)) {
+    } else if (auto* tn = nodeCast<TernaryExpressionNode*>(n)) {
         scanExprForCollections(tn->condition); scanExprForCollections(tn->LHS); scanExprForCollections(tn->RHS);
-    } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
+    } else if (auto* as = nodeCast<AssignmentNode*>(n)) {
         scanExprForCollections(as->unaryExpression); scanExprForCollections(as->expression);
-    } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+    } else if (auto* inv = nodeCast<InvocationNode*>(n)) {
         scanExprForCollections(inv->expression);
         if (inv->args) for (auto& a : *inv->args) if (a) scanExprForCollections(a->expression);
-    } else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+    } else if (auto* ea = nodeCast<ElementAccessNode*>(n)) {
         scanExprForCollections(ea->expression);
         if (ea->expressionlist) for (auto& x : *ea->expressionlist) scanExprForCollections(x);
-    } else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+    } else if (auto* ma = nodeCast<MemberAccessNode*>(n)) {
         scanExprForCollections(ma->expression);
-    } else if (auto* pe = dynamic_cast<PreIncrDecrNode*>(n)) {
+    } else if (auto* pe = nodeCast<PreIncrDecrNode*>(n)) {
         scanExprForCollections(pe->expression);
-    } else if (auto* po = dynamic_cast<PostIncrDecrNode*>(n)) {
+    } else if (auto* po = nodeCast<PostIncrDecrNode*>(n)) {
         scanExprForCollections(po->expression);
-    } else if (auto* su = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
+    } else if (auto* su = nodeCast<SimpleUnaryExpressionNode*>(n)) {
         scanExprForCollections(su->expression);
-    } else if (auto* h = dynamic_cast<HandoffNode*>(n)) {   // `copy xs[f(i: 0)]`: a place, whose index may call
+    } else if (auto* h = nodeCast<HandoffNode*>(n)) {   // `copy xs[f(i: 0)]`: a place, whose index may call
         scanExprForCollections(h->value);
-    } else if (auto* al = dynamic_cast<ArrayLiteralNode*>(n)) {
+    } else if (auto* al = nodeCast<ArrayLiteralNode*>(n)) {
         if (al->elements) for (auto& x : *al->elements) scanExprForCollections(x);
         scanExprForCollections(al->fillValue);
-    } else if (auto* mm = dynamic_cast<MatchNode*>(n)) {
+    } else if (auto* mm = nodeCast<MatchNode*>(n)) {
         // recurse into a `match` — the subject and each arm (a single expression OR a block),
         // so a type used ONLY inside an arm (e.g. a block-local `Shared<T>`) is still registered.
         scanExprForCollections(mm->subject);
@@ -22688,7 +22688,7 @@ void CEmitter::scanStmtForCollections(SharedStatement s)
 {
     if (!s) return;
     ASTNode* n = s.get();
-    if (auto* b = dynamic_cast<BlockNode*>(n)) {
+    if (auto* b = nodeCast<BlockNode*>(n)) {
         // A block's declarations end with the block. Both maps are flat and this pass has no scope stack,
         // so the block is the scope: restore what it inherited when it closes. Without this a sibling
         // block's `string m` typed a later `match (Optional::Some(value: m))` whose `m` was something else
@@ -22696,7 +22696,7 @@ void CEmitter::scanStmtForCollections(SharedStatement s)
         auto savedTys = _scanLocalTys; auto savedConsts = _constLocalVals; auto savedCtLocals = _comptimeLocalVals;
         if (b->statements) for (auto& st : *b->statements) scanStmtForCollections(st);
         _scanLocalTys = savedTys; _constLocalVals = savedConsts; _comptimeLocalVals = savedCtLocals;
-    } else if (auto* d = dynamic_cast<LocalVariableDeclaration*>(n)) {
+    } else if (auto* d = nodeCast<LocalVariableDeclaration*>(n)) {
         scanTypeForCollections(d->type);
         // A1: record each local's declared type (name->type node) so an inline variant-ctor `match` subject
         // later in this body can infer its instance from a locally-typed payload (`match (Some(x))`).
@@ -22704,7 +22704,7 @@ void CEmitter::scanStmtForCollections(SharedStatement s)
             for (auto& v : *d->variables) if (v && v->name && v->name->value)
                 _scanLocalTys[*v->name->value] = d->type;
         if (d->variables) for (auto& v : *d->variables) if (v) scanExprForCollections(v->initializer);
-    } else if (auto* cd = dynamic_cast<ConstLocalVariableDeclaration*>(n)) {
+    } else if (auto* cd = nodeCast<ConstLocalVariableDeclaration*>(n)) {
         scanTypeForCollections(cd->type);
         // 6b-2: gather a foldable integer const so a LATER const-generic size in this body resolves it
         // (`InlineArray<T,(CAP)>`). Statement-order walk = declared-before-use; runs in both the
@@ -22727,32 +22727,32 @@ void CEmitter::scanStmtForCollections(SharedStatement s)
                 }
                 scanExprForCollections(v->initializer);   // `comptime usize L = sizeof(Box<int32>)` (KR-62)
             }
-    } else if (auto* kd = dynamic_cast<ClassConstDeclarationNode*>(n)) {
+    } else if (auto* kd = nodeCast<ClassConstDeclarationNode*>(n)) {
         // A type-associated `comptime` — reached from a type's member sweep, not a body. Its initializer is
         // emitted as C when it does not fold, so an instance it names must exist (KR-62).
         scanTypeForCollections(kd->type);
         if (kd->declarators) for (auto& v : *kd->declarators) if (v) scanExprForCollections(v->initializer);
-    } else if (auto* ca = dynamic_cast<ComptimeAssertNode*>(n)) {
+    } else if (auto* ca = nodeCast<ComptimeAssertNode*>(n)) {
         // An aggregate `sizeof` predicate lowers to `_Static_assert(sizeof(<struct>) …)` (KR-62). Valid at
         // module, member and statement scope; all three sweeps route here.
         if (ca->args) for (auto& a : *ca->args) if (a) scanExprForCollections(a->expression);
-    } else if (auto* r = dynamic_cast<ReturnNode*>(n)) {
+    } else if (auto* r = nodeCast<ReturnNode*>(n)) {
         scanExprForCollections(r->expression);
-    } else if (auto* av = dynamic_cast<ArmValueNode*>(n)) {
+    } else if (auto* av = nodeCast<ArmValueNode*>(n)) {
         scanExprForCollections(av->value);
-    } else if (auto* f = dynamic_cast<IfNode*>(n)) {
+    } else if (auto* f = nodeCast<IfNode*>(n)) {
         scanExprForCollections(f->booleanExpression);
         scanStmtForCollections(f->ifStatement); scanStmtForCollections(f->elseStatement);
-    } else if (auto* w = dynamic_cast<WhileNode*>(n)) {
+    } else if (auto* w = nodeCast<WhileNode*>(n)) {
         scanExprForCollections(w->booleanExpression); scanStmtForCollections(w->whileStatement);
-    } else if (auto* dw = dynamic_cast<DoWhileNode*>(n)) {
+    } else if (auto* dw = nodeCast<DoWhileNode*>(n)) {
         scanExprForCollections(dw->booleanExpression); scanStmtForCollections(dw->doWhileStatement);
-    } else if (auto* fr = dynamic_cast<ForNode*>(n)) {
+    } else if (auto* fr = nodeCast<ForNode*>(n)) {
         if (fr->initializerStatements) for (auto& st : *fr->initializerStatements) scanStmtForCollections(st);
         scanExprForCollections(fr->booleanExpression);
         if (fr->iteratorStatements) for (auto& st : *fr->iteratorStatements) scanStmtForCollections(st);
         scanStmtForCollections(fr->body);
-    } else if (auto* fe = dynamic_cast<ForEachNode*>(n)) {
+    } else if (auto* fe = nodeCast<ForEachNode*>(n)) {
         scanTypeForCollections(fe->type);
         scanExprForCollections(fe->expression);
         // The binding is a locally-typed value for the body, like a declaration — and like the generics
@@ -22767,7 +22767,7 @@ void CEmitter::scanStmtForCollections(SharedStatement s)
             scanStmtForCollections(fe->body);
             _scanLocalTys = savedTys;
         }
-    } else if (auto* pf = dynamic_cast<ParallelForNode*>(n)) {
+    } else if (auto* pf = nodeCast<ParallelForNode*>(n)) {
         scanTypeForCollections(pf->type);
         if (!pf->bindsChunk) scanTypeForCollections(parforViewType(pf->type));   // M6.3: the synthesized View<T> the loop iterates
         scanExprForCollections(pf->expression);
@@ -22776,14 +22776,14 @@ void CEmitter::scanStmtForCollections(SharedStatement s)
         _scanTaskScopes.push_back(nullptr);
         scanStmtForCollections(pf->body);
         _scanTaskScopes.pop_back();
-    } else if (auto* bn = dynamic_cast<BorrowNode*>(n)) {
+    } else if (auto* bn = nodeCast<BorrowNode*>(n)) {
         if (bn->bindings) for (auto& b : *bn->bindings) if (b) scanExprForCollections(b->host);
         scanStmtForCollections(bn->body);
-    } else if (auto* sc = dynamic_cast<ScopeNode*>(n)) {   // a `scope { … }` is a block that joins at its brace
+    } else if (auto* sc = nodeCast<ScopeNode*>(n)) {   // a `scope { … }` is a block that joins at its brace
         _scanTaskScopes.push_back(sc);
         scanStmtForCollections(sc->body);
         _scanTaskScopes.pop_back();
-    } else if (auto* iso = dynamic_cast<IsolateNode*>(n)) {   // a bare `spawn`: a statement, where a held one is a value
+    } else if (auto* iso = nodeCast<IsolateNode*>(n)) {   // a bare `spawn`: a statement, where a held one is a value
         if (iso->fiber && !_scanTaskScopes.empty() && _scanTaskScopes.back()) _fiberScopes.insert(_scanTaskScopes.back());
         scanExprForCollections(std::dynamic_pointer_cast<ExpressionNode>(s));
     } else if (dynamic_cast<ExpressionStatementNode*>(n)) {
@@ -24016,24 +24016,24 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
 {
     if (!e) return;
     ASTNode* n = e.get();
-    if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
+    if (auto* oc = nodeCast<ObjectCreationNode*>(n)) {
         if (oc->args) for (auto& a : *oc->args) if (a) scanExprForGenerics(a->expression, localTys);
         if (oc->value) scanExprForGenerics(oc->value, localTys);   // `new give v` (KR-470)
-    } else if (auto* c = dynamic_cast<CastNode*>(n)) {
+    } else if (auto* c = nodeCast<CastNode*>(n)) {
         scanExprForGenerics(c->unaryExpression, localTys);
-    } else if (auto* bc = dynamic_cast<BitcastNode*>(n)) {
+    } else if (auto* bc = nodeCast<BitcastNode*>(n)) {
         scanExprForGenerics(bc->unaryExpression, localTys);
-    } else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) {
+    } else if (auto* b = nodeCast<BinaryExpressionNode*>(n)) {
         scanExprForGenerics(b->LHS, localTys); scanExprForGenerics(b->RHS, localTys);
-    } else if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) {
+    } else if (auto* l = nodeCast<LogicalAndOrNode*>(n)) {
         scanExprForGenerics(l->LHS, localTys); scanExprForGenerics(l->RHS, localTys);
-    } else if (auto* tn = dynamic_cast<TernaryExpressionNode*>(n)) {
+    } else if (auto* tn = nodeCast<TernaryExpressionNode*>(n)) {
         scanExprForGenerics(tn->condition, localTys); scanExprForGenerics(tn->LHS, localTys); scanExprForGenerics(tn->RHS, localTys);
-    } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
+    } else if (auto* as = nodeCast<AssignmentNode*>(n)) {
         scanExprForGenerics(as->unaryExpression, localTys); scanExprForGenerics(as->expression, localTys);
-    } else if (auto* iso = dynamic_cast<IsolateNode*>(n)) {   // `spawn f(…)`: a call like any other, in either position
+    } else if (auto* iso = nodeCast<IsolateNode*>(n)) {   // `spawn f(…)`: a call like any other, in either position
         scanExprForGenerics(iso->call, localTys); scanExprForGenerics(iso->stack, localTys);
-    } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+    } else if (auto* inv = nodeCast<InvocationNode*>(n)) {
         scanExprForGenerics(inv->expression, localTys);
         if (inv->args) for (auto& a : *inv->args) if (a) scanExprForGenerics(a->expression, localTys);
         if (inv->identifier && inv->identifier->value) {
@@ -24081,12 +24081,12 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
                     registerGenericTypeInst(tn, qArgs);
                 }
             }
-        } else if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
+        } else if (auto* ma = nodeCast<MemberAccessNode*>(inv->expression.get())) {
             // Dot-on-type ctor turbofish `Type.ctor::<T>(...)` on a GENERIC type — register the concrete
             // instance so its specialized struct + ctor body get emitted (the inferred form rides the LHS
             // annotation's scan instead; the turbofish is for sites where inference can't supply the args). #M7-E3
             if (ma->identifier && ma->identifier->genericArgs) {
-                if (auto* rid = dynamic_cast<IdentifierNode*>(ma->expression.get())) {
+                if (auto* rid = nodeCast<IdentifierNode*>(ma->expression.get())) {
                     if (rid->value) {
                         std::string tn = resolveUserName(*rid->value, rid->qualifier);
                         if (_genericTypeParams.count(tn)) {
@@ -24101,7 +24101,7 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
             // the method. Register the concrete instance so its specialized struct + ctor body emit (mirrors
             // the method-turbofish form above; the two are mutually exclusive — grammar puts genericArgs on
             // exactly one). #M8-PhaseE
-            if (auto* rid = dynamic_cast<IdentifierNode*>(ma->expression.get())) {
+            if (auto* rid = nodeCast<IdentifierNode*>(ma->expression.get())) {
                 if (rid->value && rid->genericArgs) {
                     std::string tn = resolveUserName(*rid->value, rid->qualifier);
                     if (_genericTypeParams.count(tn)) {
@@ -24111,20 +24111,20 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
                 }
             }
         }
-    } else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+    } else if (auto* ea = nodeCast<ElementAccessNode*>(n)) {
         scanExprForGenerics(ea->expression, localTys);
         if (ea->expressionlist) for (auto& x : *ea->expressionlist) scanExprForGenerics(x, localTys);
-    } else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+    } else if (auto* ma = nodeCast<MemberAccessNode*>(n)) {
         scanExprForGenerics(ma->expression, localTys);
-    } else if (auto* pe = dynamic_cast<PreIncrDecrNode*>(n)) {
+    } else if (auto* pe = nodeCast<PreIncrDecrNode*>(n)) {
         scanExprForGenerics(pe->expression, localTys);
-    } else if (auto* po = dynamic_cast<PostIncrDecrNode*>(n)) {
+    } else if (auto* po = nodeCast<PostIncrDecrNode*>(n)) {
         scanExprForGenerics(po->expression, localTys);
-    } else if (auto* su = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
+    } else if (auto* su = nodeCast<SimpleUnaryExpressionNode*>(n)) {
         scanExprForGenerics(su->expression, localTys);
-    } else if (auto* h = dynamic_cast<HandoffNode*>(n)) {
+    } else if (auto* h = nodeCast<HandoffNode*>(n)) {
         scanExprForGenerics(h->value, localTys);
-    } else if (auto* al = dynamic_cast<ArrayLiteralNode*>(n)) {
+    } else if (auto* al = nodeCast<ArrayLiteralNode*>(n)) {
         // The three arms below (array literal, `.as<T>()`, `match`) are the ones this walk was MISSING
         // while its sibling `scanExprForCollections` had them all along. The two functions answer the same
         // question — what must be registered before emission — over the same tree, so a shape one enters
@@ -24133,9 +24133,9 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
         // never discovered. `tools/check-scan-parity.sh` now holds the two at parity.
         if (al->elements) for (auto& x : *al->elements) scanExprForGenerics(x, localTys);
         scanExprForGenerics(al->fillValue, localTys);
-    } else if (auto* ad = dynamic_cast<AsDowncastNode*>(n)) {
+    } else if (auto* ad = nodeCast<AsDowncastNode*>(n)) {
         scanExprForGenerics(ad->operand, localTys);
-    } else if (auto* mm = dynamic_cast<MatchNode*>(n)) {
+    } else if (auto* mm = nodeCast<MatchNode*>(n)) {
         scanExprForGenerics(mm->subject, localTys);
         // A payload BINDING is a locally-typed value exactly like a declaration or a `foreach` element, and
         // this is the table `inferGenericInst` reads (through `exprTypeNode`, which consults `localTys` and
@@ -24196,7 +24196,7 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
             scanExprForGenerics(a->body, armTys);
             scanStmtForGenerics(a->block, armTys);
         }
-    } else if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
+    } else if (auto* id = nodeCast<IdentifierNode*>(n)) {
         // A function NAMED as a value — every name this walk meets as an expression is one, since a call's callee
         // is its InvocationNode's own `identifier` — wants one address (KR-420 decision 2). A local of that name is
         // no function; anything else marked wrongly only loses inlining in a debug build of several units.
@@ -24213,12 +24213,12 @@ void CEmitter::scanStmtForGenerics(SharedStatement s, std::map<std::string, Shar
 {
     if (!s) return;
     ASTNode* n = s.get();
-    if (auto* b = dynamic_cast<BlockNode*>(n)) {
+    if (auto* b = nodeCast<BlockNode*>(n)) {
         // Per-block COPY, the way the match arms below already do it: a block's declarations end with
         // the block, so they must not type a same-named binding in a later sibling block.
         std::map<std::string, SharedIdentifier> blockTys = localTys;
         if (b->statements) for (auto& st : *b->statements) scanStmtForGenerics(st, blockTys);
-    } else if (auto* d = dynamic_cast<LocalVariableDeclaration*>(n)) {
+    } else if (auto* d = nodeCast<LocalVariableDeclaration*>(n)) {
         if (d->variables) for (auto& v : *d->variables) if (v) {
             scanExprForGenerics(v->initializer, localTys);
             // Flat name->type map; scoping is the CALLER's (a block, a loop, an arm) — each recurses on a
@@ -24226,34 +24226,34 @@ void CEmitter::scanStmtForGenerics(SharedStatement s, std::map<std::string, Shar
             // error), but `foreach`/`match` bindings do, and those binders scope their own copy too.
             if (v->name && v->name->value && d->type) localTys[*v->name->value] = d->type;
         }
-    } else if (auto* cd = dynamic_cast<ConstLocalVariableDeclaration*>(n)) {
+    } else if (auto* cd = nodeCast<ConstLocalVariableDeclaration*>(n)) {
         if (cd->variables) for (auto& v : *cd->variables) if (v) {
             scanExprForGenerics(v->initializer, localTys);
             if (v->name && v->name->value && cd->type) localTys[*v->name->value] = cd->type;
         }
-    } else if (auto* kd = dynamic_cast<ClassConstDeclarationNode*>(n)) {
+    } else if (auto* kd = nodeCast<ClassConstDeclarationNode*>(n)) {
         if (kd->declarators) for (auto& v : *kd->declarators) if (v) scanExprForGenerics(v->initializer, localTys);
-    } else if (auto* ca = dynamic_cast<ComptimeAssertNode*>(n)) {
+    } else if (auto* ca = nodeCast<ComptimeAssertNode*>(n)) {
         if (ca->args) for (auto& a : *ca->args) if (a) scanExprForGenerics(a->expression, localTys);
-    } else if (auto* r = dynamic_cast<ReturnNode*>(n)) {
+    } else if (auto* r = nodeCast<ReturnNode*>(n)) {
         scanExprForGenerics(r->expression, localTys);
-    } else if (auto* av = dynamic_cast<ArmValueNode*>(n)) {
+    } else if (auto* av = nodeCast<ArmValueNode*>(n)) {
         scanExprForGenerics(av->value, localTys);
-    } else if (auto* f = dynamic_cast<IfNode*>(n)) {
+    } else if (auto* f = nodeCast<IfNode*>(n)) {
         scanExprForGenerics(f->booleanExpression, localTys);
         scanStmtForGenerics(f->ifStatement, localTys); scanStmtForGenerics(f->elseStatement, localTys);
-    } else if (auto* w = dynamic_cast<WhileNode*>(n)) {
+    } else if (auto* w = nodeCast<WhileNode*>(n)) {
         scanExprForGenerics(w->booleanExpression, localTys); scanStmtForGenerics(w->whileStatement, localTys);
-    } else if (auto* dw = dynamic_cast<DoWhileNode*>(n)) {
+    } else if (auto* dw = nodeCast<DoWhileNode*>(n)) {
         scanExprForGenerics(dw->booleanExpression, localTys); scanStmtForGenerics(dw->doWhileStatement, localTys);
-    } else if (auto* fr = dynamic_cast<ForNode*>(n)) {
+    } else if (auto* fr = nodeCast<ForNode*>(n)) {
         // The counter the init declares is the loop's, not the enclosing block's — a copy for the loop.
         std::map<std::string, SharedIdentifier> loopTys = localTys;
         if (fr->initializerStatements) for (auto& st : *fr->initializerStatements) scanStmtForGenerics(st, loopTys);
         scanExprForGenerics(fr->booleanExpression, loopTys);
         if (fr->iteratorStatements) for (auto& st : *fr->iteratorStatements) scanStmtForGenerics(st, loopTys);
         scanStmtForGenerics(fr->body, loopTys);
-    } else if (auto* fe = dynamic_cast<ForEachNode*>(n)) {
+    } else if (auto* fe = nodeCast<ForEachNode*>(n)) {
         scanExprForGenerics(fe->expression, localTys);
         // A foreach BINDING is a locally-typed value exactly like the declaration arm above, and this is
         // the table generic inference reads. Without it, passing a loop variable to ANY generic function
@@ -24265,14 +24265,14 @@ void CEmitter::scanStmtForGenerics(SharedStatement s, std::map<std::string, Shar
         std::map<std::string, SharedIdentifier> bodyTys = localTys;
         if (fe->type && fe->name && fe->name->value) bodyTys[*fe->name->value] = fe->type;
         scanStmtForGenerics(fe->body, bodyTys);
-    } else if (auto* pf = dynamic_cast<ParallelForNode*>(n)) {
+    } else if (auto* pf = nodeCast<ParallelForNode*>(n)) {
         scanExprForGenerics(pf->expression, localTys);
         scanExprForGenerics(pf->chunks, localTys);   // the clauses are expressions too
         scanExprForGenerics(pf->stack, localTys);
         std::map<std::string, SharedIdentifier> bodyTys = localTys;   // the binding lives in the body only, as a `foreach`'s
         if (pf->type && pf->name && pf->name->value) bodyTys[*pf->name->value] = pf->type;
         scanStmtForGenerics(pf->body, bodyTys);
-    } else if (auto* bn = dynamic_cast<BorrowNode*>(n)) {
+    } else if (auto* bn = nodeCast<BorrowNode*>(n)) {
         std::map<std::string, SharedIdentifier> bodyTys = localTys;   // the aliases live in the window only
         if (bn->bindings) for (auto& b : *bn->bindings) if (b) {
             scanExprForGenerics(b->host, localTys);
@@ -24286,9 +24286,9 @@ void CEmitter::scanStmtForGenerics(SharedStatement s, std::map<std::string, Shar
             }
         }
         scanStmtForGenerics(bn->body, bodyTys);
-    } else if (auto* sc = dynamic_cast<ScopeNode*>(n)) {   // a `scope { … }` is a block that joins at its brace
+    } else if (auto* sc = nodeCast<ScopeNode*>(n)) {   // a `scope { … }` is a block that joins at its brace
         scanStmtForGenerics(sc->body, localTys);
-    } else if (dynamic_cast<IsolateNode*>(n) || dynamic_cast<ExpressionStatementNode*>(n)) {   // as the other walk
+    } else if (nodeCast<IsolateNode*>(n) || dynamic_cast<ExpressionStatementNode*>(n)) {   // as the other walk
         scanExprForGenerics(std::dynamic_pointer_cast<ExpressionNode>(s), localTys);
     }
 }
@@ -37879,9 +37879,9 @@ void CEmitter::emitBagCtorBody(ClassInfo& ci, const std::string& which)
 static bool argIsConstant(const SharedExpression& e)
 {
     ASTNode* n = e.get();
-    if (dynamic_cast<TernaryExpressionNode*>(n)) return false;   // a literal ternary still reads its condition
-    return isLiteralExpr(n) || dynamic_cast<StringNode*>(n) || dynamic_cast<BooleanNode*>(n)
-        || dynamic_cast<NullNode*>(n) || dynamic_cast<CharNode*>(n);
+    if (nodeCast<TernaryExpressionNode*>(n)) return false;   // a literal ternary still reads its condition
+    return isLiteralExpr(n) || nodeCast<StringNode*>(n) || nodeCast<BooleanNode*>(n)
+        || nodeCast<NullNode*>(n) || nodeCast<CharNode*>(n);
 }
 // A READ of a name or a field chain off one: no call, no move, nothing that can trap.
 static bool argIsPlainRead(const SharedExpression& e)
@@ -40612,8 +40612,8 @@ std::vector<std::string> CEmitter::placePath(SharedExpression e)
 {
     ASTNode* n = e.get();
     if (!n) return {};
-    if (dynamic_cast<ThisAccessNode*>(n)) return { "this" };
-    if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
+    if (nodeCast<ThisAccessNode*>(n)) return { "this" };
+    if (auto* id = nodeCast<IdentifierNode*>(n)) {
         if (!id->value || (id->qualifier && !id->qualifier->empty())) return {};
         const std::string& nm = *id->value;
         // A bare name that is neither a local nor a param, but IS a field of the enclosing class,
@@ -40621,7 +40621,7 @@ std::vector<std::string> CEmitter::placePath(SharedExpression e)
         if (isImplicitField(id)) return { "this", nm };
         return { nm };
     }
-    if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+    if (auto* ma = nodeCast<MemberAccessNode*>(n)) {
         if (!ma->expression || !ma->identifier || !ma->identifier->value) return {};
         std::vector<std::string> base = placePath(ma->expression);
         if (base.empty()) return {};                 // rooted at a call/element — not a place
@@ -45892,14 +45892,14 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
 
     // `x.f` where x is a tracked resource local and f one of its owning fields -> key "x.f"; else "".
     auto fieldKey = [&](SharedExpression e) -> std::string {
-        auto* ma = dynamic_cast<MemberAccessNode*>(e.get());
+        auto* ma = nodeCast<MemberAccessNode*>(e.get());
         if (!ma || !ma->identifier || !ma->identifier->value) return "";
-        if (dynamic_cast<ThisAccessNode*>(ma->expression.get())) {
+        if (nodeCast<ThisAccessNode*>(ma->expression.get())) {
             auto ti = resFields.find("this");
             return (ti != resFields.end() && ti->second.count(thisStep(ma)))   // `base.f`: its place (KR-647)
                    ? "this." + thisStep(ma) : "";
         }
-        auto* id = dynamic_cast<IdentifierNode*>(ma->expression.get());
+        auto* id = nodeCast<IdentifierNode*>(ma->expression.get());
         if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return "";
         auto it = resFields.find(*id->value);
         if (it == resFields.end() || !it->second.count(*ma->identifier->value)) return "";
@@ -45911,11 +45911,11 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
     auto writeTargetKey = [&](SharedExpression e) -> std::string {
         std::string fk = fieldKey(e);
         if (!fk.empty()) return fk;
-        if (auto* id = dynamic_cast<IdentifierNode*>(e.get()))                     // whole `b = …`
+        if (auto* id = nodeCast<IdentifierNode*>(e.get()))                     // whole `b = …`
             if (id->value && (!id->qualifier || id->qualifier->empty()) && bareOwning.count(*id->value))
                 return *id->value;
-        if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get()))                   // field write `b.f = …`
-            if (auto* id = dynamic_cast<IdentifierNode*>(ma->expression.get()))
+        if (auto* ma = nodeCast<MemberAccessNode*>(e.get()))                   // field write `b.f = …`
+            if (auto* id = nodeCast<IdentifierNode*>(ma->expression.get()))
                 if (id->value && (!id->qualifier || id->qualifier->empty()) && bareOwning.count(*id->value))
                     return *id->value;
         return "";
@@ -45967,7 +45967,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
         if (!inv->identifier || !inv->identifier->value || *inv->identifier->value != "addr") return "";
         if (inv->identifier->qualifier && !inv->identifier->qualifier->empty()) return "";
         if (!inv->args || inv->args->size() != 1 || !(*inv->args)[0] || !(*inv->args)[0]->expression) return "";
-        auto* id = dynamic_cast<IdentifierNode*>((*inv->args)[0]->expression.get());
+        auto* id = nodeCast<IdentifierNode*>((*inv->args)[0]->expression.get());
         if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return "";
         return (bareOwning.count(*id->value) || resFields.count(*id->value)) ? *id->value : "";
     };
@@ -45978,7 +45978,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
     // vouch. Returns the tracked name, or "".
     auto outArgTarget = [&](ArgumentNode* a) -> std::string {
         if (!a || !a->modifier || !a->modifier->value || *a->modifier->value != "out") return "";
-        auto* id = dynamic_cast<IdentifierNode*>(a->expression.get());
+        auto* id = nodeCast<IdentifierNode*>(a->expression.get());
         if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return "";
         return (bareOwning.count(*id->value) || resFields.count(*id->value)) ? *id->value : "";
     };
@@ -46011,10 +46011,10 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
     // Rule 1 for an assignment — as a statement or nested in an expression (`z = (p.y = 3)`): not a fill.
     auto slotAssignFill = [&](AssignmentNode* as) {
         std::string an;                                    // the slot this assignment targets
-        if (auto* id = dynamic_cast<IdentifierNode*>(as->unaryExpression.get())) {
+        if (auto* id = nodeCast<IdentifierNode*>(as->unaryExpression.get())) {
             if (id->value && (!id->qualifier || id->qualifier->empty())) an = *id->value;
-        } else if (auto* ma = dynamic_cast<MemberAccessNode*>(as->unaryExpression.get())) {
-            if (auto* bid = dynamic_cast<IdentifierNode*>(ma->expression.get()))
+        } else if (auto* ma = nodeCast<MemberAccessNode*>(as->unaryExpression.get())) {
+            if (auto* bid = nodeCast<IdentifierNode*>(ma->expression.get()))
                 if (bid->value && (!bid->qualifier || bid->qualifier->empty())) an = *bid->value;
         }
         if (!an.empty())
@@ -46028,8 +46028,8 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
     // constructor's job, as in Rust, which refuses a partly assigned binding (E0381). Deeper writes (`s.a.b = …`,
     // `s[i] = …`) already read `s`, and are refused as reads.
     auto outFieldFill = [&](AssignmentNode* as) {
-        auto* ma = dynamic_cast<MemberAccessNode*>(as->unaryExpression.get());
-        auto* id = ma ? dynamic_cast<IdentifierNode*>(ma->expression.get()) : nullptr;
+        auto* ma = nodeCast<MemberAccessNode*>(as->unaryExpression.get());
+        auto* id = ma ? nodeCast<IdentifierNode*>(ma->expression.get()) : nullptr;
         if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return;
         const std::string& nm = *id->value;
         if (!outParams.count(nm) || !unassigned.count(nm)) return;
@@ -46040,9 +46040,9 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
     // The unfilled slot a member access or element access reads through, at any depth (`p.inner.z`,
     // `p.arr[1]`), or "". A read of any part of a slot is a read of the slot.
     std::function<std::string(ExpressionNode*)> unfilledSlotBase = [&](ExpressionNode* e) -> std::string {
-        if (auto* ma = dynamic_cast<MemberAccessNode*>(e)) return unfilledSlotBase(ma->expression.get());
-        if (auto* ea = dynamic_cast<ElementAccessNode*>(e)) return unfilledSlotBase(ea->expression.get());
-        if (auto* id = dynamic_cast<IdentifierNode*>(e))
+        if (auto* ma = nodeCast<MemberAccessNode*>(e)) return unfilledSlotBase(ma->expression.get());
+        if (auto* ea = nodeCast<ElementAccessNode*>(e)) return unfilledSlotBase(ea->expression.get());
+        if (auto* id = nodeCast<IdentifierNode*>(e))
             if (id->value && (!id->qualifier || id->qualifier->empty())
                 && slotDecls.count(*id->value) && unassigned.count(*id->value)) return *id->value;
         return "";
@@ -46056,7 +46056,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
     // (10,000 such arms took 15 s, KR-307).
     std::unordered_map<const IfNode*, bool> ifDiverges;
     std::function<bool(const SharedStatement&)> diverges = [&](const SharedStatement& s) -> bool {
-        auto* f = dynamic_cast<IfNode*>(s.get());
+        auto* f = nodeCast<IfNode*>(s.get());
         if (!f) return bodyDiverges(s);
         auto it = ifDiverges.find(f);
         if (it != ifDiverges.end()) return it->second;
@@ -46087,20 +46087,20 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             if (!sb.empty()) flag(sb, e->line); else if (unassigned.count(fk)) flag(fk, e->line);
             return;
         }
-        if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
+        if (auto* id = nodeCast<IdentifierNode*>(n)) {
             if (id->value && (!id->qualifier || id->qualifier->empty())
                 && bareOwning.count(*id->value) && unassigned.count(*id->value))
                 flag(*id->value, e->line);
             return;
         }
         auto rec = [&](SharedExpression x){ scan(x); };
-        if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
+        if (auto* oc = nodeCast<ObjectCreationNode*>(n)) {
             if (oc->args) for (auto& a : *oc->args) if (a) rec(a->expression);
             if (oc->value) rec(oc->value);   // `new give v` (KR-470)
-        } else if (auto* c = dynamic_cast<CastNode*>(n)) { rec(c->unaryExpression);
-        } else if (auto* h = dynamic_cast<HandoffNode*>(n)) { rec(h->value);   // give/copy x
-        } else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) { rec(b->LHS); rec(b->RHS);
-        } else if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) {
+        } else if (auto* c = nodeCast<CastNode*>(n)) { rec(c->unaryExpression);
+        } else if (auto* h = nodeCast<HandoffNode*>(n)) { rec(h->value);   // give/copy x
+        } else if (auto* b = nodeCast<BinaryExpressionNode*>(n)) { rec(b->LHS); rec(b->RHS);
+        } else if (auto* l = nodeCast<LogicalAndOrNode*>(n)) {
             // The right operand runs only when the left one did not decide, so it is a body a path may skip: a fill in
             // it is not definite after, and a `slot` filled there is off its declaration's path (KR-525: through
             // 0.9.1175 `c || put(x: out x)` counted as filling `x`, and its caller read bytes nobody wrote).
@@ -46108,7 +46108,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             std::set<std::string> before = unassigned;
             ++condDepth; rec(l->RHS); --condDepth;
             unassigned = before;
-        } else if (auto* tn = dynamic_cast<TernaryExpressionNode*>(n)) {
+        } else if (auto* tn = nodeCast<TernaryExpressionNode*>(n)) {
             // Exactly one arm runs: a join, as for `if`/`else` and `match` below (a hole after it if either arm leaves
             // one), and each arm off the path a `slot` was declared on.
             rec(tn->condition);
@@ -46120,7 +46120,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             rec(tn->RHS);
             --condDepth;
             for (auto& k : joined) unassigned.insert(k);
-        } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
+        } else if (auto* as = nodeCast<AssignmentNode*>(n)) {
             // `x += 1` reads `x` before it writes it, so on an unfilled `out` or `slot` it reads the hole (through
             // 0.9.1240 an `out int32` read whatever the caller left there).
             // A write-through place is reached before the right side; a variable's value is read after it (`n += next(n:
@@ -46131,7 +46131,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             if (plainTarget && as->token != EQ) rec(as->unaryExpression);
             slotAssignFill(as);
             outFieldFill(as);
-        } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+        } else if (auto* inv = nodeCast<InvocationNode*>(n)) {
             std::string ax = addrOfLocal(inv);
             if (!ax.empty()) {                               // addr(of: x) — manual control; x is now managed
                 slotBadFill(ax, "vouches for it with `addr(of: …)`",
@@ -46142,8 +46142,8 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             // A method call on an unfilled class slot — `r.allocBuffer(size: n)` meant to build it, or
             // `p.sum()` meant to read it. Neither is possible (rule 1: only an `out` argument fills), and the
             // message says so for both. Once the slot IS filled this is an ordinary call on a live value.
-            if (auto* rma = dynamic_cast<MemberAccessNode*>(inv->expression.get()))
-                if (auto* rid = dynamic_cast<IdentifierNode*>(rma->expression.get()))
+            if (auto* rma = nodeCast<MemberAccessNode*>(inv->expression.get()))
+                if (auto* rid = nodeCast<IdentifierNode*>(rma->expression.get()))
                     if (rid->value && (!rid->qualifier || rid->qualifier->empty())
                         && slotClassDecls.count(*rid->value)) {   // valid-empty only — NOT an Owned/Shared hole
                         slotBadFill(*rid->value, "calls a method on it before it has a value, which "
@@ -46165,7 +46165,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
                 // (`this.root.collectKeys(dest: acc)`), and the `ref` marker is optional at call sites so
                 // there is nothing syntactic to key off. Safe either way: by-ref the callee builds it, and
                 // by-value it copies a valid empty value.
-                if (auto* aid = dynamic_cast<IdentifierNode*>(a->expression.get()))
+                if (auto* aid = nodeCast<IdentifierNode*>(a->expression.get()))
                     if (aid->value && (!aid->qualifier || aid->qualifier->empty())
                         && slotClassDecls.count(*aid->value)) {
                         slotBadFill(*aid->value, "hands it to a callee as a `ref` destination",
@@ -46174,28 +46174,28 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
                     }
                 rec(a->expression);
             }
-        } else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+        } else if (auto* ea = nodeCast<ElementAccessNode*>(n)) {
             rec(ea->expression);
             if (ea->expressionlist) for (auto& x : *ea->expressionlist) rec(x);
-        } else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+        } else if (auto* ma = nodeCast<MemberAccessNode*>(n)) {
             // A field of an unfilled slot, at any depth (`p.y`, `p.inner.z`, `ref p.y`, `p.y++`): its bytes
             // are zero, a value no ctor made. Until KR-106 a class slot's non-owning
             // field read freely here, and `slot Pt p; int32 y = p.y;` returned the field's default.
             std::string sb = unfilledSlotBase(e.get());
             if (!sb.empty()) { flag(sb, e->line); return; }
             rec(ma->expression);
-        } else if (auto* is = dynamic_cast<InterpolatedStringNode*>(n)) {   // `"${x}"` reads each hole
+        } else if (auto* is = nodeCast<InterpolatedStringNode*>(n)) {   // `"${x}"` reads each hole
             for (auto& h : is->holes) rec(h);
-        } else if (auto* bc = dynamic_cast<BitcastNode*>(n)) { rec(bc->unaryExpression);
-        } else if (auto* ad = dynamic_cast<AsDowncastNode*>(n)) { rec(ad->operand);
-        } else if (auto* io = dynamic_cast<IsolateNode*>(n)) { rec(io->call); rec(io->stack);   // `spawn(stack: n) f(x: p)`
-        } else if (auto* pe = dynamic_cast<PreIncrDecrNode*>(n)) { rec(pe->expression);
-        } else if (auto* po = dynamic_cast<PostIncrDecrNode*>(n)) { rec(po->expression);
-        } else if (auto* su = dynamic_cast<SimpleUnaryExpressionNode*>(n)) { rec(su->expression);
-        } else if (auto* al = dynamic_cast<ArrayLiteralNode*>(n)) {
+        } else if (auto* bc = nodeCast<BitcastNode*>(n)) { rec(bc->unaryExpression);
+        } else if (auto* ad = nodeCast<AsDowncastNode*>(n)) { rec(ad->operand);
+        } else if (auto* io = nodeCast<IsolateNode*>(n)) { rec(io->call); rec(io->stack);   // `spawn(stack: n) f(x: p)`
+        } else if (auto* pe = nodeCast<PreIncrDecrNode*>(n)) { rec(pe->expression);
+        } else if (auto* po = nodeCast<PostIncrDecrNode*>(n)) { rec(po->expression);
+        } else if (auto* su = nodeCast<SimpleUnaryExpressionNode*>(n)) { rec(su->expression);
+        } else if (auto* al = nodeCast<ArrayLiteralNode*>(n)) {
             if (al->elements) for (auto& x : *al->elements) rec(x);
             rec(al->fillValue);
-        } else if (auto* mt = dynamic_cast<MatchNode*>(n)) {
+        } else if (auto* mt = nodeCast<MatchNode*>(n)) {
             rec(mt->subject);
             // A `match` IS a join, exactly like the `if`/`else` case below. It is exhaustive by
             // construction — the emitter rejects a non-exhaustive one, the same assumption `alwaysExits`
@@ -46236,7 +46236,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
     walk = [&](SharedStatement st, bool topLevel) {
         if (!st) return;
         ASTNode* n = st.get();
-        if (auto* lv = dynamic_cast<LocalVariableDeclaration*>(n)) {
+        if (auto* lv = nodeCast<LocalVariableDeclaration*>(n)) {
             std::string owned = (lv->type && lv->type->value) ? heapOwnerTarget(cType(lv->type)) : "";
             std::string cls   = (lv->type && lv->type->value)
                                 ? resolveUserName(*lv->type->value, lv->type->qualifier) : "";
@@ -46275,7 +46275,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
                     if (!v->initializer) for (auto& f : fs) unassigned.insert(nm + "." + f);
                 }
             }
-        } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
+        } else if (auto* as = nodeCast<AssignmentNode*>(n)) {
             std::string wk = writeTargetKey(as->unaryExpression);
             if (wk.empty()) scan(as->unaryExpression);   // a write-through LHS may itself read, before the right side
             scan(as->expression);
@@ -46287,11 +46287,11 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             outFieldFill(as);
             if (topLevel) {
                 if (!wk.empty()) unassigned.erase(wk);
-                else if (auto* id = dynamic_cast<IdentifierNode*>(as->unaryExpression.get()))  // `h = …` reassigns whole
+                else if (auto* id = nodeCast<IdentifierNode*>(as->unaryExpression.get()))  // `h = …` reassigns whole
                     if (id->value && (!id->qualifier || id->qualifier->empty()) && resFields.count(*id->value))
                         for (auto& f : resFields[*id->value]) unassigned.erase(*id->value + "." + f);
             }
-        } else if (auto* iff = dynamic_cast<IfNode*>(n)) {
+        } else if (auto* iff = nodeCast<IfNode*>(n)) {
             scan(iff->booleanExpression);
             if (!topLevel || !iff->elseStatement) {
                 // A lone `if` (no else) can be skipped entirely, so nothing it assigns is definite; the
@@ -46320,34 +46320,34 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
                     for (auto& k : afterElse) unassigned.insert(k);
                 }
             }
-        } else if (auto* wh = dynamic_cast<WhileNode*>(n)) {
+        } else if (auto* wh = nodeCast<WhileNode*>(n)) {
             scan(wh->booleanExpression); walkSkippable(wh->whileStatement);
-        } else if (auto* dw = dynamic_cast<DoWhileNode*>(n)) {
+        } else if (auto* dw = nodeCast<DoWhileNode*>(n)) {
             walkSkippable(dw->doWhileStatement); scan(dw->booleanExpression);
-        } else if (auto* fr = dynamic_cast<ForNode*>(n)) {
+        } else if (auto* fr = nodeCast<ForNode*>(n)) {
             if (fr->initializerStatements) for (auto& s : *fr->initializerStatements) walkSkippable(s);
             scan(fr->booleanExpression);
             if (fr->iteratorStatements) for (auto& s : *fr->iteratorStatements) walkSkippable(s);
             walkSkippable(fr->body);
-        } else if (auto* fe = dynamic_cast<ForEachNode*>(n)) {
+        } else if (auto* fe = nodeCast<ForEachNode*>(n)) {
             scan(fe->expression); walkSkippable(fe->body);
-        } else if (auto* pf = dynamic_cast<ParallelForNode*>(n)) {
+        } else if (auto* pf = nodeCast<ParallelForNode*>(n)) {
             scan(pf->expression); scan(pf->chunks); scan(pf->stack); walkSkippable(pf->body);
-        } else if (auto* cl = dynamic_cast<ConstLocalVariableDeclaration*>(n)) {
+        } else if (auto* cl = nodeCast<ConstLocalVariableDeclaration*>(n)) {
             // `const T x = …;` and `comptime T N = …;` read their initializers like any declaration.
             if (cl->variables) for (auto& v : *cl->variables) if (v) scan(v->initializer);
-        } else if (auto* sc = dynamic_cast<ScopeNode*>(n)) {
+        } else if (auto* sc = nodeCast<ScopeNode*>(n)) {
             // A `scope { … }` block always runs to its end (it joins its isolates there), so it is on the
             // unconditional path — an `out` fill inside it counts, exactly as for a `borrow` block.
             walk(sc->body, topLevel);
-        } else if (auto* av = dynamic_cast<ArmValueNode*>(n)) { scan(av->value);   // a match arm's value
-        } else if (auto* bn = dynamic_cast<BorrowNode*>(n)) {
+        } else if (auto* av = nodeCast<ArmValueNode*>(n)) { scan(av->value);   // a match arm's value
+        } else if (auto* bn = nodeCast<BorrowNode*>(n)) {
             // `walk`, not `walkSkippable`: a `borrow` block is UNCONDITIONAL, so an `out` fill inside it
             // is a definite assignment (SPEC's slot rule 3 — "a nested block that always runs"). Pass
             // `topLevel` through, exactly as the plain BlockNode arm does.
             if (bn->bindings) for (auto& b : *bn->bindings) if (b) scan(b->host);
             walk(bn->body, topLevel);
-        } else if (auto* ret = dynamic_cast<ReturnNode*>(n)) {
+        } else if (auto* ret = nodeCast<ReturnNode*>(n)) {
             // `ctor make() { slot Foo r; … return give r; }` — handing a slot OUT of a constructor is
             // governed by checkNamedCtorComplete, which proves every field is assigned (counting field
             // defaults and default-fillable fields). A type whose fields are ALL default-fillable — the
@@ -46363,8 +46363,8 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
                 // hand-off, and a fallible ctor's `Result::Ok(value: …)` wrapper.
                 std::function<ExpressionNode*(ExpressionNode*)> unwrap = [&](ExpressionNode* e) {
                     if (!e) return e;
-                    if (auto* h = dynamic_cast<HandoffNode*>(e)) return unwrap(h->value.get());
-                    if (auto* iv = dynamic_cast<InvocationNode*>(e))
+                    if (auto* h = nodeCast<HandoffNode*>(e)) return unwrap(h->value.get());
+                    if (auto* iv = nodeCast<InvocationNode*>(e))
                         if (iv->identifier && iv->identifier->value && iv->identifier->qualifier
                             && !iv->identifier->qualifier->empty()
                             && *iv->identifier->qualifier->back() == "Result"
@@ -46374,13 +46374,13 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
                                     return unwrap(a->expression.get());
                     return e;
                 };
-                if (auto* rid = dynamic_cast<IdentifierNode*>(unwrap(ret->expression.get())))
+                if (auto* rid = nodeCast<IdentifierNode*>(unwrap(ret->expression.get())))
                     ctorHandoff = rid->value && (!rid->qualifier || rid->qualifier->empty())
                                && slotDecls.count(*rid->value) > 0;
             }
             if (!ctorHandoff) scan(ret->expression);
             verifyOutsAssigned(ret->line);
-        } else if (auto* blk = dynamic_cast<BlockNode*>(n)) {
+        } else if (auto* blk = nodeCast<BlockNode*>(n)) {
             if (blk->statements) for (auto& s : *blk->statements) walk(s, topLevel);
         } else if (dynamic_cast<ExpressionStatementNode*>(n)) {
             scan(std::dynamic_pointer_cast<ExpressionNode>(st));   // invocation / match / incr — scan its reads
@@ -51901,6 +51901,15 @@ void CEmitter::noteThreadSpawn()
 //
 // Extracted from `buildCallGraph` for KR-75: the same parse answers "which body wrote this?" for a fact recorded
 // during emission, and two copies of this scanner would be two things to keep in step.
+const std::vector<CEmitter::CBody>& CEmitter::emittedBodies()
+{
+    if (_emittedBodiesOf != _emittedC.size()) {
+        _emittedBodies = parseCBodies(_emittedC, /*entryBodies=*/true);
+        _emittedBodiesOf = _emittedC.size();
+    }
+    return _emittedBodies;
+}
+
 std::vector<CEmitter::CBody> CEmitter::parseCBodies(const std::string& s, bool entryBodies)
 {
     const size_t n = s.size();
@@ -51928,13 +51937,21 @@ std::vector<CEmitter::CBody> CEmitter::parseCBodies(const std::string& s, bool e
     std::string seg;
     size_t segStart = 0;   // where the text `seg` collects began: one past the `;`/`}` that ended the last
     CBody cur;
+    bool blank = true;     // `seg` holds only spaces
+    bool counts[256] = {};   // inside a body, the characters that end a run of text there
+    for (const char* p = "\n#/\"'{}"; *p; ++p) counts[(unsigned char)*p] = true;
     for (size_t i = 0; i < n; ) {
         const char c = s[i];
         if (c == '\n') { lineStart = true; if (depth == 0) seg += ' '; ++i; continue; }
         if (c == ' ' || c == '\t' || c == '\r') { if (depth == 0) seg += ' '; ++i; continue; }
+        if (depth > 0 && !counts[(unsigned char)c]) {
+            lineStart = false;
+            while (++i < n && !counts[(unsigned char)s[i]]) {}
+            continue;
+        }
         // A directive or comment at depth 0 before any of a declaration's text is not part of it — the file's
         // `#include`s are not the first function's, and pruning that function must leave them.
-        const bool before = depth == 0 && seg.find_first_not_of(' ') == std::string::npos;
+        const bool before = depth == 0 && blank;
         // ...and a directive or a `//` comment ends WITH its newline, which `skip…` stops at: a declaration starts
         // one past it. Starting at it, pruning an unreached function cut the line break that ended an `#include`,
         // so the next text joined the directive (`#include "p.gen.h"static void* …`) and clang refused the file.
@@ -51947,7 +51964,7 @@ std::vector<CEmitter::CBody> CEmitter::parseCBodies(const std::string& s, bool e
             if (before) segStart = lineComment ? pastNewline(i) : i;
             continue;
         }
-        if (c == '"' || c == '\'') { size_t e = skipLiteral(i); if (depth == 0) seg.append(s, i, e - i); i = e; continue; }
+        if (c == '"' || c == '\'') { size_t e = skipLiteral(i); if (depth == 0) { seg.append(s, i, e - i); blank = false; } i = e; continue; }
         if (c == '{') {
             if (depth == 0) {
                 cur = CBody();
@@ -51976,12 +51993,12 @@ std::vector<CEmitter::CBody> CEmitter::parseCBodies(const std::string& s, bool e
         if (c == '}') {
             if (--depth == 0) {
                 if (!cur.name.empty()) { cur.close = i; bodies.push_back(cur); }
-                cur = CBody(); seg.clear(); segStart = i + 1;
+                cur = CBody(); seg.clear(); blank = true; segStart = i + 1;
             }
             if (depth < 0) depth = 0;
             ++i; continue;
         }
-        if (depth == 0) { if (c == ';') { seg.clear(); segStart = i + 1; } else seg += c; }
+        if (depth == 0) { if (c == ';') { seg.clear(); blank = true; segStart = i + 1; } else { seg += c; blank = false; } }
         ++i;
     }
     return bodies;
@@ -52004,7 +52021,7 @@ void CEmitter::computeUnreached()
 {
     _unreached.clear();
     if (!_pruneUnreached || _unsupported > 0) return;
-    const std::vector<CBody> bodies = parseCBodies(_emittedC, /*entryBodies=*/false);
+    const std::vector<CBody>& bodies = emittedBodies();
     std::set<std::string> defined;
     for (const CBody& b : bodies) defined.insert(b.name);
     std::set<std::string> roots;
@@ -52092,7 +52109,7 @@ void CEmitter::computeReentry()
 {
     _mayReenter.clear();
     _reentryKnown = true;
-    const std::vector<CBody> bodies = parseCBodies(_emittedC, /*entryBodies=*/false);
+    const std::vector<CBody>& bodies = emittedBodies();
     std::set<std::string> defined;
     for (const CBody& b : bodies) defined.insert(b.name);
     std::set<std::string> roots(_indirectCallers.begin(), _indirectCallers.end());
@@ -52222,7 +52239,9 @@ std::string CEmitter::elideCallAccesses(const std::string& input)
 void CEmitter::resolvePendingFacts(const void* sink, const std::string& text, bool last)
 {
     if (_pendingFacts.empty()) return;
-    std::vector<CBody> bodies = parseCBodies(text, /*entryBodies=*/false);
+    std::vector<CBody> own;
+    if (&text != &_emittedC) own = parseCBodies(text, /*entryBodies=*/false);
+    const std::vector<CBody>& bodies = &text == &_emittedC ? emittedBodies() : own;
     auto reg = sink ? _factSinks.find(sink) : _factSinks.end();
     const uint64_t id = !sink ? kEmittedCSink : reg != _factSinks.end() ? reg->second : 0;
     for (PendingFact& pf : _pendingFacts) {
@@ -52457,7 +52476,7 @@ void CEmitter::buildCallGraph()
     // kama source), so enlarging the region can only fail to suppress, never suppress wrongly.
     ensureRuntimeHeaders();
 
-    std::vector<CBody> bodies = parseCBodies(_emittedC, /*entryBodies=*/true);
+    const std::vector<CBody>& bodies = emittedBodies();
     // `defined` spans EVERY segment before any of them is scanned: a call from emitted C into a header body
     // has to be an edge, which is the whole point, and that cannot be known while parsing one text at a time.
     std::set<std::string> defined;
@@ -61694,7 +61713,7 @@ std::string CEmitter::lvalueCType(SharedExpression e)
 {
     if (!e) return "";
     ASTNode* n = e.get();
-    if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
+    if (auto* id = nodeCast<IdentifierNode*>(n)) {
         // A qualified name (`Views::world`, `Color::Red`) is never a local or a field, whatever its last part spells:
         // answering for the local named `world` typed the member as that local in every check (KR-450).
         if (!id->value || (id->qualifier && !id->qualifier->empty())) return "";
@@ -61715,7 +61734,7 @@ std::string CEmitter::lvalueCType(SharedExpression e)
         }
         return "";
     }
-    if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {             // `obj.field` — resolve the receiver's field
+    if (auto* ma = nodeCast<MemberAccessNode*>(n)) {             // `obj.field` — resolve the receiver's field
         // receiverClass: a field of a raw element (`c[0].world`) has its declared type too, which is what lets the
         // const-pointer rules see an `UnsafeConstPtr` field one hop down (chainThroughConstRawPtr, KR-138).
         std::string recv = receiverClass(ma->expression);
@@ -62157,8 +62176,8 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
     if (!e) return "";
     ASTNode* n = e.get();
 
-    if (dynamic_cast<StringNode*>(n)) return "kama_string";   // a string literal is the `string` primitive
-    if (auto* is = dynamic_cast<InterpolatedStringNode*>(n)) {
+    if (nodeCast<StringNode*>(n)) return "kama_string";   // a string literal is the `string` primitive
+    if (auto* is = nodeCast<InterpolatedStringNode*>(n)) {
         // A tagged string takes the tag function's return type; a plain interpolation lowers to a `string`.
         if (is->tag) {
             std::string key = resolveFunc(*is->tag, nullptr);
@@ -62167,24 +62186,24 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
         return "kama_string";
     }
 
-    if (auto* ad = dynamic_cast<AsDowncastNode*>(n)) {        // `.as<T>()` -> Optional<T>
+    if (auto* ad = nodeCast<AsDowncastNode*>(n)) {        // `.as<T>()` -> Optional<T>
         std::string oc = cType(optionalTypeNode(ad->type));
         return isClass(oc) ? oc : "";
     }
     // A conversion is its target, and `try cast` its `Optional`, as typeOfExpr answers. With no arm here, `cast<T>(0) - x`
     // under `<T: Arithmetic<T>>` read its left side as no class, so `-` was looked up only in its scalar forms and was
     // refused, telling the author to declare the bound the declaration already had.
-    if (auto* c = dynamic_cast<CastNode*>(n)) {
+    if (auto* c = nodeCast<CastNode*>(n)) {
         std::string k = cType(c->isTry ? optionalTypeNode(c->type) : c->type);
         return isClass(k) ? k : "";
     }
-    if (auto* bc = dynamic_cast<BitcastNode*>(n)) { std::string k = cType(bc->type); return isClass(k) ? k : ""; }
+    if (auto* bc = nodeCast<BitcastNode*>(n)) { std::string k = cType(bc->type); return isClass(k) ? k : ""; }
 
-    if (dynamic_cast<ThisAccessNode*>(n))
+    if (nodeCast<ThisAccessNode*>(n))
         { ClassInfo* v = thisView(n); return v ? v->name : ""; }   // `base`: the base (KR-647)
-    if (dynamic_cast<ThisHandleNode*>(n)) return _sharedThisC;   // a `shared fn`'s handle, rebuilt (KR-395)
+    if (nodeCast<ThisHandleNode*>(n)) return _sharedThisC;   // a `shared fn`'s handle, rebuilt (KR-395)
 
-    if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
+    if (auto* id = nodeCast<IdentifierNode*>(n)) {
         if (!id->value) return "";
         // `Type::NAME` — a type-associated `comptime` constant of a class type (a table; a value, KR-93). Asked
         // FIRST: a qualified name is never a local, and a local of the same bare name must not answer for it.
@@ -62220,10 +62239,10 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
         return "";
     }
 
-    if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) return memberFieldClass(exprClass(ma->expression), ma);
+    if (auto* ma = nodeCast<MemberAccessNode*>(n)) return memberFieldClass(exprClass(ma->expression), ma);
 
     // `list[i]` / `a[i]` resolves to the ELEMENT type, so `list[i].m()` finds the method.
-    if (dynamic_cast<ElementAccessNode*>(n)) {
+    if (nodeCast<ElementAccessNode*>(n)) {
         std::string et = indexElemTypeRaw(e);
         return isClass(et) ? et : "";
     }
@@ -62231,7 +62250,7 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
     // a CALL RESULT's static class (pure resolution — no emission), so a call can be a
     // `match` subject / value site (`match(w.tryUpgrade())`). A class return maps to its name; a
     // primitive/void return stays "".
-    if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+    if (auto* inv = nodeCast<InvocationNode*>(n)) {
         std::string rc = callReturnTypeRaw(inv);
         // ...or a contract value, which only a view's place-returning method can hand back (`t.hole(at: i)` on a
         // `Template<C>`): a call on it dispatches through the vtable, as on a contract-typed local.
@@ -62240,21 +62259,21 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
 
     // a user-operator result carries the operator's return type, so a NESTED operator
     // (`a + b + c`, `-a + b`, `(a + b) * s`) resolves and the enclosing operator can be found.
-    if (auto* be = dynamic_cast<BinaryExpressionNode*>(n))
+    if (auto* be = nodeCast<BinaryExpressionNode*>(n))
         return operatorResultClass(be->token, /*binary*/1, be->LHS, be->RHS);
-    if (auto* su = dynamic_cast<SimpleUnaryExpressionNode*>(n))
+    if (auto* su = nodeCast<SimpleUnaryExpressionNode*>(n))
         return operatorResultClass(su->token, /*unary*/0, su->expression, nullptr);
-    if (auto* pr = dynamic_cast<PreIncrDecrNode*>(n))
+    if (auto* pr = nodeCast<PreIncrDecrNode*>(n))
         return operatorResultClass(pr->token, 0, pr->expression, nullptr);
-    if (auto* po = dynamic_cast<PostIncrDecrNode*>(n))
+    if (auto* po = nodeCast<PostIncrDecrNode*>(n))
         return operatorResultClass(po->token, 0, po->expression, nullptr);
 
     // A value-producing `match`/ternary used directly as a value site (notably as another `match`'s
     // SUBJECT, `match (inner_match) { … }` / `match (c ? A(x) : B())`): resolve to the common class of
     // its result branches, so subject inference finds the tagged union without a bind-to-a-local first.
     // Both branches/arms share a type; the first that resolves is representative.
-    if (auto* tx = dynamic_cast<TernaryExpressionNode*>(n)) return ternaryClass(tx);   // an arm may carry `copy`
-    if (auto* mx = dynamic_cast<MatchNode*>(n)) {
+    if (auto* tx = nodeCast<TernaryExpressionNode*>(n)) return ternaryClass(tx);   // an arm may carry `copy`
+    if (auto* mx = nodeCast<MatchNode*>(n)) {
         const auto operand = _operandMatch.find(mx);
         if (operand != _operandMatch.end()) return isClass(operand->second) ? operand->second : std::string();
         if (mx->arms)
@@ -62262,7 +62281,7 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
                 SharedExpression v = a->body;                        // single-expression arm
                 if (!v && a->block && a->block->statements)          // block arm: its terminal `:= expr;`
                     for (auto& st : *a->block->statements)
-                        if (auto* av = dynamic_cast<ArmValueNode*>(st.get())) v = av->value;
+                        if (auto* av = nodeCast<ArmValueNode*>(st.get())) v = av->value;
                 if (!v) continue;                                    // diverging arm (return/break) — no value
                 std::string ac = exprClass(v);
                 if (!ac.empty()) return ac;

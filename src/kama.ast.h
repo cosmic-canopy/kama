@@ -4,6 +4,8 @@
 #include <iostream>
 #include <cstdint>      // int8_t … uint64_t (not transitively available on all libcs, e.g. Windows UCRT)
 #include <set>          // CompilationUnit::prunedNames
+#include <type_traits>  // nodeCast
+#include <typeinfo>
 #include "kama.forward.h"
 #include "kama.query.h"  // SrcRange — the per-segment spans of the `::`-separated name lists (M6 B3f)
 
@@ -1480,6 +1482,41 @@ inline void harvestUnitFacts(const SharedCompilationUnit& unit)
             if (inc->header && *inc->header == "kama_isolate.h") unit->unprunable = true;
         }
     }
+}
+
+// `dynamic_cast<T>(n)`, for a chain that asks a node class after class what it is. Nearly every answer is no, and a no is
+// a pointer compare here. `dynamic_cast` walks the hierarchy to say it, a virtual one since ASTNode is, and compares
+// names: that was 40% of `kama check` on a program of 30 generic instances. (Marking the classes `final` has clang do
+// this at every cast, and more than doubled the time and memory that compiling the emitter takes.)
+//
+// NodeSubclass<T> is the one class derived from `T`, `T` itself where none is, and `void` for a base of many, which only
+// `dynamic_cast` can ask for. A class it misses fails the ASan suite, below.
+template <class T> struct NodeSubclass { using type = T; };
+template <> struct NodeSubclass<ThisAccessNode> { using type = BaseThisNode; };
+template <> struct NodeSubclass<ASTNode> { using type = void; };
+template <> struct NodeSubclass<ExpressionNode> { using type = void; };
+template <> struct NodeSubclass<StatementNode> { using type = void; };
+template <> struct NodeSubclass<ExpressionStatementNode> { using type = void; };
+template <> struct NodeSubclass<ClassMemberDeclarationNode> { using type = void; };
+#if defined(__SANITIZE_ADDRESS__)
+#define KAMA_CHECK_NODE_CAST 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define KAMA_CHECK_NODE_CAST 1
+#endif
+#endif
+template <class T, class N> T nodeCast(N* n)
+{
+    using C = typename std::remove_cv<typename std::remove_pointer<T>::type>::type;
+    using Sub = typename NodeSubclass<C>::type;
+    static_assert(!std::is_void<Sub>::value, "a base of many classes is asked for with dynamic_cast");
+    if (!n) return nullptr;
+    const std::type_info* is = &typeid(*n);
+    if (is == &typeid(C) || is == &typeid(Sub)) return dynamic_cast<T>(n);
+#ifdef KAMA_CHECK_NODE_CAST
+    if (dynamic_cast<T>(n)) { std::cerr << "nodeCast: NodeSubclass misses " << is->name() << "\n"; abort(); }
+#endif
+    return nullptr;
 }
 
 #endif //__KAMA_AST_H__

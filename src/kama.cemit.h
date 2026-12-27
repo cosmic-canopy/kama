@@ -2202,6 +2202,9 @@ private:
     // host reaches it by symbol or the toolchain does (`KAMA_EXPORT`, `__attribute__`) — a root no call shows.
     struct CBody { std::string name; size_t open = 0, close = 0, start = 0; std::string params; bool entry = false; };
     std::vector<CBody> parseCBodies(const std::string& s, bool entryBodies);
+    const std::vector<CBody>& emittedBodies();     // `_emittedC`'s, parsed once for the walks that share the finished text
+    std::vector<CBody> _emittedBodies;
+    size_t             _emittedBodiesOf = (size_t)-1;   // the length of the text they were read from
     // KR-74: one runtime header, ready to scan — its text, and the name a body in it is attributed to.
     struct CHeader { std::string file, text; };
     // Read and parse `_runtimeHeaders` ONCE per emitter, with the ALLOCATION FUNNEL's own block blanked out of
