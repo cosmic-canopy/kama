@@ -774,6 +774,7 @@ deref_missing	deref_missing.kama:16:11
 deref_pointee_method_write	deref_pointee_method_write.kama:21:4
 deref_private_method	deref_private_method.kama:13:23
 deref_readonly_call	deref_readonly_call.kama:17:4
+deref_readonly_contract	deref_readonly_contract.kama:20:4 deref_readonly_contract.kama:22:4
 deref_readonly_write	deref_readonly_write.kama:14:4
 derived_implements_contract	derived_implements_contract.kama:17:0 derived_implements_contract.kama:21:0
 derived_shadows_base_method	derived_shadows_base_method.kama:34:0 derived_shadows_base_method.kama:35:0
@@ -2083,6 +2084,8 @@ reach_user_generic_arg_unknown	reach_user_generic_arg_unknown.kama:3:15
 reach_variant_expr_private	main.kama:2:77
 reach_variant_expr_unimported	main.kama:2:79
 reach_variant_expr_unknown	reach_variant_expr_unknown.kama:2:75
+readonly_handle_as_base	readonly_handle_as_base.kama:14:40 readonly_handle_as_base.kama:15:38 readonly_handle_as_base.kama:16:39
+readonly_handle_as_contract	readonly_handle_as_contract.kama:15:37 readonly_handle_as_contract.kama:16:105 readonly_handle_as_contract.kama:17:46 readonly_handle_as_contract.kama:18:36 readonly_handle_as_contract.kama:19:40 readonly_handle_as_contract.kama:20:39 readonly_handle_as_contract.kama:21:49 readonly_handle_as_contract.kama:22:69 readonly_handle_as_contract.kama:23:40 readonly_handle_as_contract.kama:24:40
 readonly_view_type_writer	readonly_view_type_writer.kama:19:14 readonly_view_type_writer.kama:20:12
 recover_multi_error	recover_multi_error.kama:16:17 recover_multi_error.kama:22:4 recover_multi_error.kama:27:4
 ref_arg_const_fn_receiver	ref_arg_const_fn_receiver.kama:13:57

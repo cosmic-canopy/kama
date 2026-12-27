@@ -1,0 +1,24 @@
+// A type with `deref()` and no `derefMut()` hands its object out to be read, so it lends it to no contract that writes, as it
+// lends it to no `ref` (deref_chain_readonly_borrow). Through 0.9.1465 `raise(s: g)` built and wrote the object that
+// `g.raise()` is refused.
+type contract Src for resource { fn void raise(); }
+type resource Leaf implements Src { int32 n; public ctor make() { this.n = 0; } public fn void raise() { this.n = this.n + 1; } }
+type resource Guarded implements Deref<Leaf> {
+    Leaf l;
+    public ctor make() { this.l = Leaf.make(); }
+    public const fn const ref Leaf deref() { return this.l; }
+}
+type resource Twice implements DerefMut<Guarded> {
+    Guarded g;
+    public ctor make() { this.g = Guarded.make(); }
+    public const fn const ref Guarded deref() { return this.g; }
+    public fn ref Guarded derefMut() { return this.g; }
+}
+fn void lift(Src s) { s.raise(); }
+fn uint8 main() {
+    Guarded g = Guarded.make();
+    lift(s: g);                 // -> REJECT
+    Twice t = Twice.make();
+    lift(s: t);                 // -> REJECT: the read-only step is the second
+    return 0;
+}

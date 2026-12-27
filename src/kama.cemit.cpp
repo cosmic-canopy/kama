@@ -15247,6 +15247,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     // conversion every by-value position makes (emitIntoHandle). `nm` was zero-declared above.
                     line(n->line);
                     bool ph = _hoistOK; _hoistOK = true;
+                    ScopedBool sink(_constSink, isConstDecl);
                     std::string e = emitIntoHandle(ty, d->initializer, 0, n->line);
                     _hoistOK = ph;
                     flushHoisted(depth);
@@ -29921,6 +29922,17 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
     if (auto* h = dynamic_cast<HandoffNode*>(src.get())) { handoff = h->isGive ? 1 : 2; src = h->value; }
     const IntoHandle kind = intoHandleKind(dstC, src);
     const bool named = isNamedValue(src.get());
+    // A handle over another type of the same object, a contract or a base class: a read-only one makes no writable one of
+    // it, unless what holds that is `const` itself (KR-532)
+    if (!_constSink && !isReadOnlyHandle(dstC)
+        && (kind == IntoHandle::ContractUpcast || kind == IntoHandle::RefineUpcast || kind == IntoHandle::BaseUpcast)) {
+        const std::string d = demangleForDisplay(dstC), as = demangleForDisplay(ownerElem(dstC));
+        std::string ro = d;
+        const size_t at = ro.find("<" + as);
+        if (at != std::string::npos) ro.insert(at + 1, "const ");
+        rejectReadOnlyStep(ownerElem(dstC), { exprClass(src) }, aOrAn(d), "Declare it " + aOrAn(ro) + " if it only reads", line);
+    }
+    ScopedBool sink(_constSink, _constSink && kind == IntoHandle::Ternary);   // each arm lands where the `?:` does
     if (handoff && !named && kind != IntoHandle::Ternary) {
         unsupported("`give`/`copy` apply to a named value — a fresh `new`/constructor/call result needs no marker", line);
         handoff = 0;
@@ -30049,7 +30061,10 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
             const std::string baseT = heapOwnerTarget(dstC), srcT = heapOwnerTarget(sc);
             std::string bp = basePathTo(&_classes[srcT], &_classes[baseT]);
             if (!bp.empty()) bp.pop_back();
-            const std::string basePtr = "&((" + derefFnName(sc, true) + "(&(" + se + ")))->" + bp + ")";
+            // The cast states the ABI where the source hands out a read-only place, as a contract's `(void*)` does: through
+            // 0.9.1465 a `Shared<const Square>` into a `Shared<const Shape>` was refused by the C compiler alone.
+            const std::string cast = findMethod(&_classes[sc], "derefMut", nullptr) ? "" : "(" + baseT + "*)";
+            const std::string basePtr = cast + "&((" + derefFnName(sc, true) + "(&(" + se + ")))->" + bp + ")";
             if (copyable) {
                 const std::string allocArg = boxAllocatorArg(dstC).empty() ? "" : (", (" + se + ").k_alloc");
                 st += t + " = " + dstC + "__make(" + basePtr + ", (" + se + ").k_c" + allocArg + ");";
@@ -38404,6 +38419,7 @@ std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpressio
     // A value `match` yields into its destination's type (`_matchTargetCType`), so here it is the contract value already,
     // each arm borrowed as one: wrapped again, `finish(k: match (o) { … tx; … ty; })` committed the wrapper (KR-590).
     if (dynamic_cast<MatchNode*>(e.get())) return val;
+    const long said = _diagAttempts;
     if (!readOnly)
         judgeContractBorrow(e, " — " + what + " borrows it for writing; declare it `const "
                                + demangleForDisplay(iface) + "` if it only reads", line);
@@ -38420,6 +38436,10 @@ std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpressio
     // `&(rvalue)` — illegal C that `kama check` never saw. Materialize it into a scope-dtor'd temp,
     // the borrow the callee reads, exactly as a `const ref` class rvalue is.
     const std::string hc = handleContractOf(c, iface);   // `Owned<Reader>` to a `Reader`
+    // ...and by what it reaches the object through: a step that is read-only lends nothing to write (KR-532)
+    if (!readOnly && _diagAttempts == said)
+        rejectReadOnlyStep(iface, hc.empty() ? dchain : std::vector<std::string>{ c }, what,
+                           "Declare it `const " + demangleForDisplay(iface) + "` if it only reads", line);
     if ((dtImpl || !hc.empty() || (isClass(c) && !dynamic_cast<ThisAccessNode*>(e.get())))
         && !hoisted && (!isNamedValue(e.get()) || !constantTempCType(e).empty())) {
         if (_hoistOK) {
@@ -43085,6 +43105,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // widened, the conversion every by-value position makes (emitIntoHandle), which settles the hand-off itself.
         const bool intoHandle = !p.byRef && !p.isOut && intoHandleKind(p.className, argExpr) != IntoHandle::None;
         if (intoHandle) {
+            ScopedBool sink(_constSink, p.isConst);
             val = emitIntoHandle(p.className, argExpr, handoff, srcLine);
             valHoisted = true;
         } else if (_hoistOK && handoff == 0 && !ctorCls.empty() && ctorCls == p.className
@@ -68112,6 +68133,31 @@ std::vector<std::string> CEmitter::derefCoercion(const std::string& cls, const s
         c = t;
     }
     return {};
+}
+
+// The object `chain` reaches, wanted as `as`, a contract or a base class of it, by `what`, which can write it: refused where
+// a step hands it out by `deref()` alone, or is a read-only handle over a contract, as a `ref` parameter refuses it. A
+// contract whose members are all `const fn`s writes nothing, and nothing of an `immutable` object is ever written.
+bool CEmitter::rejectReadOnlyStep(const std::string& as, const std::vector<std::string>& chain, const std::string& what,
+                                  const std::string& declare, int line)
+{
+    std::string ro;
+    for (auto& h : chain)
+        if (ro.empty() && _classes.count(h)
+            && (isSmartPtrClass(h) ? isReadOnlyHandle(h) : !findMethod(&_classes[h], "derefMut", nullptr))) ro = h;
+    if (ro.empty()) return false;
+    auto obj = _classes.find(derefTarget(chain.back()));
+    if (obj != _classes.end() && isImmutableType(obj->second)) return false;
+    std::string writer;
+    if (isInterface(as) && contractAllConst(as, &writer)) return false;
+    const std::string a = demangleForDisplay(as), r = demangleForDisplay(ro);
+    unsupported((what + " can write the object as " + aOrAn(a)
+                 + (writer.empty() ? "" : ", whose `" + writer + "` is not a `const fn`") + ", and " + aOrAn(r)
+                 + (isReadOnlyHandle(ro) ? " is read-only: what it points at is read through it and never written. " + declare
+                                           + ", or take the writable handle where it was made"
+                                         : " hands it out by `deref()` alone, a read-only place. " + declare
+                                           + ", or implement `DerefMut<…>` on `" + r + "`")).c_str(), line);
+    return true;
 }
 
 // The C of a coercion down `chain`: `p`, a pointer to the first handle, through each handle's accessor, the writable

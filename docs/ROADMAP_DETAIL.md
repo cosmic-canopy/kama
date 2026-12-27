@@ -6456,6 +6456,26 @@ values, a loop that only reads frames out of a `const` container cannot be writt
 It is refused on origin as well. Whether `foreach` takes the `const` a local takes is a question of the language surface,
 to put with step 5's iterators.
 
+**Found building commit 1: a read-only handle's object as another type (2026-12-27, `0.9.1466`, its own commit).** A cell
+for a form lent as a contract was accepted, and so was the plain case under it, on `0.9.1465`:
+- With `Shared<const Leaf> h`, `lift(s: h)` over a contract that writes, `Shared<Src> s = h;`, and a `Shared<const Square>`
+  into a `Shared<Shape>` each built and wrote. So did a program's own type with `deref()` alone, lent as a contract, on
+  origin too (it has no `Shared<const T>`, and so none of the rest).
+- *Why.* `rejectConstWiden` compares two handles over one type. A conversion to a contract, a parent contract or a base is
+  between two types, and nothing asked. SPEC had the rule for the lend already: "a writable borrow through a read-only step
+  is refused", which a `ref` argument asked and a contract did not.
+- *The rule,* one question at the two places every such conversion passes (`contractBorrowOf`, `emitIntoHandle`;
+  `rejectReadOnlyStep`): is a step to the object read-only, and can what it becomes write it. A contract of `const fn`s cannot,
+  as E has it for a bound, and nothing of an `immutable` object is ever written. The destinations let through are those the
+  same-type rule lets through: a `const` local, a `const` parameter, and a `?:` into either; a `const` field or payload is not.
+- *Prior art.* C++ refuses each (`shared_ptr<const D>` to `shared_ptr<B>`, `const D&` to `B&`), as `static_assert`s under g++
+  and clang. It refuses a base whose members are all `const` too, which kama takes.
+- *A second defect, found by building the accepted fixture and not by `kama check`:* a `Shared<const Square>` into a
+  `Shared<const Shape>` (or `Owned`) was accepted and its C refused, for a qualifier the upcast dropped. It is cast now.
+- *Why no instrument saw it.* The matrix and the generator had no contract and no base class as a destination: an axis, not
+  a cell. The matrix has it now (group `as`, 29 cells, its 23 writes accepted by `0.9.1465`); the generator does not.
+- *Instruments:* no fixture verdict, package error, chain or line of the corpus's C moved.
+
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
 `head.kama` with each `pNN.body` and runs it; `headx.kama` and `heady.kama` add an iterator and a container).
@@ -7498,26 +7518,6 @@ Found 2026-12-26 on the Linux box; measured on `0.9.1359`. Two causes, one subje
 
 A fixture with both, and an xfail that a mutable argument is still refused. **Size:** S.
 
-<a id="s2-deref-only-contract"></a>
-
-### A type with `deref()` alone, lent as a contract, is written through it (KR-762)
-
-Found 2026-12-27 on the Linux box. `Guarded` implements `Deref<Leaf>` and has no `derefMut()`, so it hands its `Leaf` out as a
-`const ref`; `Leaf` implements `Src`, whose `raise()` is a plain `fn`. Built and run on `0.9.1360`:
-
-| program | answer |
-|---|---|
-| `lift(s: g)`, with `fn void lift(Src s) { s.raise(); }` | builds; the `Leaf` is changed |
-| `lift(s: t)`, `t` a handle with `derefMut()` over a `Guarded` | builds; the `Leaf` is changed |
-| `g.raise()` | refused: "through `deref()` — a read-only place" |
-| `liftRef(s: ref g)`, with `fn void liftRef(ref Leaf s)` | refused: "a read-only place, so `ref s` cannot borrow it for writing" |
-
-**Why.** SPEC (*Auto-deref*) has one rule for a `ref` argument and a contract value: a writable borrow through a read-only step
-is refused. `derefCoercionC` reports the read-only step, the `ref` argument asks for it, and `contractBorrowOf` does not.
-
-**Fix:** `contractBorrowOf` asks too, and refuses where the contract has a member that is not a `const fn`. An `immutable`
-object is lent as before, since nothing of it is ever written: a `Shared` over one has no `derefMut()` either. It is written
-with KR-532's arc, where the same question is asked of a read-only handle. **Size:** S.
 
 <a id="s2-handle-field-infer"></a>
 

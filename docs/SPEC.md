@@ -1992,7 +1992,8 @@ write or a non-const call through it. Resolution is recursive, so deref chains: 
 `B: Deref<Counter>` is `Counter`'s `n`, one place per step, and a step through `deref()` makes every step after <!-- test: deref_chain -->
 it read-only, a `DerefMut<T>` further down notwithstanding. A handle handed where an object down its chain is <!-- xfail: deref_chain_readonly_call, deref_chain_readonly_write -->
 wanted (a `ref T` or `const ref T` argument, a contract value) is dereferenced the same way, and a writable
-borrow through a read-only step is refused. The places `deref()` and `derefMut()` hand out root at <!-- xfail: deref_chain_readonly_borrow -->
+borrow through a read-only step is refused: a `ref T`, or a contract with a member that is not a `const fn` (unless what <!-- xfail: deref_chain_readonly_borrow, deref_readonly_contract -->
+it borrows is `immutable`, of which nothing is ever written). The places `deref()` and `derefMut()` hand out root at <!-- test: readonly_handle_as_ok -->
 `this`, so they are bound by the same second-class-borrow rules as `ref T operator[]` (no lifetimes
 needed). This is how a smart pointer is written as an ordinary `resource` (RAII + move-only come free)
 rather than a compiler intrinsic; `Owned`/`Shared` implement both halves. A field or method of the wrapper <!-- test: handle_pointee_field_name, deref_pointee_method_name -->
@@ -2404,6 +2405,12 @@ is made, narrowed to, copied, downgraded and upgraded as any handle is, by `Shar
 widens back. It meets a bound naming `Src` exactly when every member of `Src` is a `const fn`, so an <!-- xfail: const_contract_handle_widen -->
 `Owned<const Error>` is a `Result`'s error, and a body bound by a contract that writes is never handed one. <!-- test: const_contract_bound_ok -->
 <!-- xfail: const_contract_bound_mixed -->
+
+**As another type of the same object.** A read-only handle's object is read-only as its contract and as its base class
+too. The handle is lent to a contract parameter, or converted to a handle over a contract or a base class, where nothing
+can write the object through what it becomes: every member of the contract is a `const fn`, the parameter is `const`, or <!-- test: readonly_handle_as_ok -->
+the new handle is itself read-only (`Shared<const Src>`) or held `const`. Anywhere else it is refused, since <!-- xfail: readonly_handle_as_contract -->
+`Shared<Src> s = h;` would write what `h` may only read. <!-- xfail: readonly_handle_as_base -->
 
 ### Handing out what a place holds — `replace` and `swap` ✅
 

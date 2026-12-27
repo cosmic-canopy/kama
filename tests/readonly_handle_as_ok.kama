@@ -1,0 +1,67 @@
+// A read-only handle's object as another type, where nothing can write it (KR-532; the refusals are xfail
+// readonly_handle_as_contract, readonly_handle_as_base and deref_readonly_contract): lent to a contract whose members are all
+// `const fn`s, boxed into a handle over one, converted to a read-only handle over a contract, a parent contract or a base
+// class, and held `const` as the writable one. An `immutable` object is lent to any contract: nothing of it is ever
+// written. A writable handle, and a wrapper with `derefMut()`, lend and convert as before. Exit 42.
+type contract Src for value, resource { fn int32 raise(); }
+type contract Named for resource implements Src { const fn int32 id(); }
+type contract Seen for value, resource { const fn int32 look(); }
+type resource Leaf implements Named, Seen {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn int32 raise() { this.n = this.n + 1; return this.n; }
+    public const fn int32 id() { return this.n; }
+    public const fn int32 look() { return this.n; }
+}
+type immutable value Fixed implements Src, Seen {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 raise() { return this.n; }
+    public const fn int32 look() { return this.n; }
+}
+type virtual(maxDepth: 1) resource Shape {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 size() { return this.n + this.sides(); }
+    protected virtual const fn int32 sides() { return 0; }
+}
+type final resource Square extends Shape {
+    public ctor make() { this.base = Shape.make(n: 1); }
+    protected override const fn int32 sides() { return 4; }
+}
+type resource Wrap implements DerefMut<Leaf> {
+    Leaf l;
+    public ctor make() { this.l = Leaf.make(n: 0); }
+    public const fn const ref Leaf deref() { return this.l; }
+    public fn ref Leaf derefMut() { return this.l; }
+}
+fn int32 lift(Src s) { return s.raise(); }
+fn int32 see(Seen s) { return s.look(); }
+fn int32 seeConst(const Seen s) { return s.look(); }
+fn int32 heldConst(const Shared<Named> s) { return s.id(); }
+fn uint8 main() {
+    Shared<Leaf> l = new Leaf.make(n: 5);
+    Shared<const Leaf> h = l;
+    if (see(s: h) != 5 || seeConst(s: h) != 5) { return 1; }
+    Shared<Seen> s = h;                             // every member of `Seen` is a `const fn`
+    Shared<const Named> k = h;
+    Shared<const Src> p = k;                        // the parent contract, read-only still
+    if (s.look() + k.id() != 10) { return 2; }
+    const Shared<Named> c = h;                      // held `const`, so read-only through it
+    const Shared<Named> d = l.id() == 5 ? h : h;
+    if (c.id() + d.id() + heldConst(s: h) != 15) { return 3; }
+    Shared<Square> sq = new Square.make();
+    Shared<const Square> rs = sq;
+    Shared<const Shape> b = rs;
+    Owned<const Square> os = new Square.make();
+    Owned<const Shape> ob = give os;                // a read-only place's pointer: refused by the C compiler alone, once
+    if (b.size() + ob.size() != 10) { return 4; }
+    Shared<Fixed> f = new Fixed.make(n: 7);
+    if (lift(s: f) + see(s: f) != 14) { return 5; }
+    if (lift(s: l) != 6 || h.id() != 6) { return 6; }   // the writable handle lends to write
+    Shared<Src> w = l;
+    if (w.raise() != 7) { return 7; }
+    Wrap m = Wrap.make();
+    if (lift(s: m) != 1) { return 8; }
+    return 42;
+}

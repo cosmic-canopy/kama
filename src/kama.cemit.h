@@ -5237,6 +5237,8 @@ private:
                              std::vector<std::string>* chain = nullptr);   // the type on `cls`'s deref chain whose member is named (KR-664)
     std::vector<MethodInfo*> derefAccessors(const std::vector<std::string>& chain, SharedExpression recv, bool* readOnly);
     std::vector<std::string> derefCoercion(const std::string& cls, const std::function<bool(const std::string&)>& fits);   // KR-664
+    bool rejectReadOnlyStep(const std::string& as, const std::vector<std::string>& chain, const std::string& what,
+                            const std::string& declare, int line);
     std::string derefCoercionC(const std::vector<std::string>& chain, std::string p, bool wantMut, SharedExpression from,
                                std::string* readOnlyAt = nullptr);
     std::string receiverClass(SharedExpression e);      // exprClass, widened for a place reached THROUGH a raw element — see the definition

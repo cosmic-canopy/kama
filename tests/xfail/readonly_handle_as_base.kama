@@ -1,0 +1,17 @@
+// A read-only handle over a derived class makes no writable handle over its base (KR-532): they are one object, and through
+// 0.9.1465 `Shared<Shape> b = h;` built over a `Shared<const Square>` and wrote it.
+type virtual(maxDepth: 1) resource Shape {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void grow() { this.n = this.n + 1; }
+    protected virtual fn int32 sides() { return 0; }
+}
+type final resource Square extends Shape {
+    public ctor make() { this.base = Shape.make(); }
+    protected override fn int32 sides() { return 4; }
+}
+fn void growIt(Shared<Shape> s) { s.grow(); }
+fn void local(Shared<const Square> h) { Shared<Shape> b = h; b.grow(); }       // -> REJECT
+fn void arg(Shared<const Square> h) { growIt(s: h); }                          // -> REJECT
+fn void owned(Owned<const Square> h) { Owned<Shape> b = give h; b.grow(); }    // -> REJECT
+fn uint8 main() { return 0; }

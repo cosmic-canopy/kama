@@ -1,0 +1,25 @@
+// A read-only handle's object is read-only as its contract too (KR-532): lent to a contract that writes, or boxed into a
+// writable handle over one, it was written. Only a handle over the same type was asked whether it widens, so through
+// 0.9.1465 each of these built and answered one more than was read, `Shared<const Leaf>` and `Shared<const Src>` alike.
+import { std::collections::DynamicArray };
+type contract Src for resource { fn void raise(); }
+type contract Named for resource implements Src { const fn int32 id(); }
+type resource Leaf implements Named {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void raise() { this.n = this.n + 1; }
+    public const fn int32 id() { return this.n; }
+}
+fn void lift(Src s) { s.raise(); }
+fn void liftHandle(Shared<Src> s) { s.raise(); }
+fn void lend(Shared<const Leaf> h) { lift(s: h); }                                                    // -> REJECT
+fn void lendElem(const ref DynamicArray<Shared<const Leaf>> xs) { foreach (Shared<const Leaf> h in xs) { lift(s: h); } }   // -> REJECT
+fn void lendContract(Shared<const Named> h) { lift(s: h); }                                           // -> REJECT
+fn void box(Shared<const Leaf> h) { Shared<Src> s = h; s.raise(); }                                   // -> REJECT
+fn void boxCopy(Shared<const Leaf> h) { Shared<Src> s = copy h; s.raise(); }                          // -> REJECT
+fn void boxArg(Shared<const Leaf> h) { liftHandle(s: h); }                                            // -> REJECT
+fn Shared<Src> boxReturn(Shared<const Leaf> h) { return h; }                                          // -> REJECT
+fn void boxPayload(Shared<const Leaf> h) { Optional<Shared<Src>> o = Optional::Some(value: h); }      // -> REJECT
+fn void boxOwned(Owned<const Leaf> h) { Owned<Src> s = give h; s.raise(); }                           // -> REJECT
+fn void refine(Shared<const Named> h) { Shared<Src> s = h; s.raise(); }                               // -> REJECT
+fn uint8 main() { return 0; }
