@@ -221,8 +221,6 @@ own-raw.sh.give none a `give` out of a field or an element is refused with or wi
 own-raw.sh.derefMut none a `Shared` reached through a call is named first, with or without `const`
 own-loop.ow.give none a `give` out of a field or an element is refused with or without `const`
 own-loop.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
-# KR-532 (*S4-6, prepared*, its third commit): the copy rule refuses a generic body that is right, where typing alone would judge it, for
-#   both callers. The rule refuses `own.opt` too, at a handle: an `Optional<T>` a `const fn` of `this` handed back
 # KR-746: std's own bodies are refused at such a key, the two key iterators' (four lookups were too, through `0.9.1469`)
 sortedkey.ceil.write none KR-746 std's `SortedMap` does not build at this key
 sortedkey.ceil.read none KR-746 std's `SortedMap` does not build at this key
