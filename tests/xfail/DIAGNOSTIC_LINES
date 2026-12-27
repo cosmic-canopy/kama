@@ -133,7 +133,7 @@ base_read_not_write	base_read_not_write.kama:12:47
 base_without_base_class	base_without_base_class.kama:9:36
 bind_foreach_narrow	bind_foreach_narrow.kama:3:85
 bind_foreach_operand	bind_foreach_operand.kama:3:100
-bind_match_narrow	bind_match_narrow.kama:4:18 bind_match_narrow.kama:4:27
+bind_match_narrow	bind_match_narrow.kama:4:27
 bind_match_operand	bind_match_operand.kama:3:74
 bindable_bare_move_needs_give	bindable_bare_move_needs_give.kama:16:33
 bindable_bind_const_handle	bindable_bind_const_handle.kama:13:4
@@ -1224,7 +1224,7 @@ kind_clause_param	kind_clause_param.kama:3:49
 kind_clause_resource_instance_in_value	kind_clause_resource_instance_in_value.kama:7:0
 kind_clause_sealed	kind_clause_sealed.kama:2:30
 kind_clause_word	kind_clause_word.kama:2:22
-kind_match_arm	kind_match_arm.kama:7:14 kind_match_arm.kama:7:4
+kind_match_arm	kind_match_arm.kama:7:14
 kind_return	kind_return.kama:4:4
 kind_variant_payload	kind_variant_payload.kama:6:12
 kind_word_contract_name	kind_word_contract_name.kama:2:14
@@ -1331,8 +1331,8 @@ match_arm_bare_binding	match_arm_bare_binding.kama:4:15
 match_arm_bare_named	match_arm_bare_named.kama:8:15
 match_arm_break_no_loop	match_arm_break_no_loop.kama:8:20
 match_arm_handle_view_temp	match_arm_handle_view_temp.kama:16:23
-match_arm_member_type_mismatch	match_arm_member_type_mismatch.kama:17:26 match_arm_member_type_mismatch.kama:17:4
-match_arm_stale_target	match_arm_stale_target.kama:10:35 match_arm_stale_target.kama:9:24 match_arm_stale_target.kama:9:35
+match_arm_member_type_mismatch	match_arm_member_type_mismatch.kama:17:26
+match_arm_stale_target	match_arm_stale_target.kama:10:35 match_arm_stale_target.kama:9:35
 match_arm_view_of_local	match_arm_view_of_local.kama:12:0
 match_bad_variant	match_bad_variant.kama:7:13
 match_block_no_value	match_block_no_value.kama:6:13
@@ -1370,8 +1370,8 @@ match_receiver_untyped	match_receiver_untyped.kama:8:43
 match_replace_element_in_arm	match_replace_element_in_arm.kama:9:161
 match_statement_no_semicolon	match_statement_no_semicolon.kama:5:0
 match_subject_not_enum	match_subject_not_enum.kama:11:14
-match_ternary_arg_kind	match_ternary_arg_kind.kama:6:14 match_ternary_arg_kind.kama:6:26 match_ternary_arg_kind.kama:7:26
-match_ternary_arg_narrow	match_ternary_arg_narrow.kama:10:26 match_ternary_arg_narrow.kama:9:14 match_ternary_arg_narrow.kama:9:26
+match_ternary_arg_kind	match_ternary_arg_kind.kama:6:26 match_ternary_arg_kind.kama:7:26
+match_ternary_arg_narrow	match_ternary_arg_narrow.kama:10:26 match_ternary_arg_narrow.kama:9:26
 match_unmarked_ref_in_loop	match_unmarked_ref_in_loop.kama:9:4
 match_window_binding_mint	match_window_binding_mint.kama:14:88 match_window_binding_mint.kama:23:84 match_window_binding_mint.kama:31:84 match_window_binding_mint.kama:39:87 match_window_binding_mint.kama:48:88
 match_window_frozen_write	match_window_frozen_write.kama:17:50
@@ -1466,7 +1466,7 @@ narrow_argument	narrow_argument.kama:1:53
 narrow_assign	narrow_assign.kama:1:45
 narrow_field	narrow_field.kama:1:58
 narrow_local	narrow_local.kama:1:31
-narrow_match_arm	narrow_match_arm.kama:2:30 narrow_match_arm.kama:2:37
+narrow_match_arm	narrow_match_arm.kama:2:37
 narrow_return	narrow_return.kama:1:27
 narrow_variant_payload	narrow_variant_payload.kama:1:63
 new_abstract	new_abstract.kama:2:0 new_abstract.kama:3:18

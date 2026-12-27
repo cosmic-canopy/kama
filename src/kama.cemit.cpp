@@ -2634,23 +2634,21 @@ void CEmitter::claimFloatLiterals(SharedExpression e, const std::string& ctype, 
     }
 }
 
-void CEmitter::rejectConstOutOfRange(const std::string& dstCType, SharedExpression value,
+bool CEmitter::rejectConstOutOfRange(const std::string& dstCType, SharedExpression value,
                                      const char* what, bool isInit, int line)
 {
     // A ternary yields one of its arms, so the destination is each arm's, and an arm that does not fit is refused as
     // a lone literal is. Through 0.9.1147 only a ternary that folded was checked, so `int8 a = c ? 1 : 200;` built
     // and held -56 when `c` was false. Its condition is not the destination's.
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(value.get())) {
-        // Arms that are not one type say so here, once: the destination would name one of the two mistakes, or both.
-        if ((idFamilyOf(dstCType) != IdFamily::None || dstCType == "bool") && refuseMixedArms(t)) return;
-        rejectConstOutOfRange(dstCType, t->LHS, what, isInit, line);
-        rejectConstOutOfRange(dstCType, t->RHS, what, isInit, line);
-        return;
+        if (mixedArmsRefused(dstCType, t)) return true;
+        const bool l = rejectConstOutOfRange(dstCType, t->LHS, what, isInit, line);
+        return rejectConstOutOfRange(dstCType, t->RHS, what, isInit, line) || l;
     }
     int64_t v;
-    if (dstCType.empty() || !value || !constValue(value, v)) return;
+    if (dstCType.empty() || !value || !constValue(value, v)) return false;
     const std::string srcCType = typeOfExpr(value);
-    if (!constOutOfRange(dstCType, v, srcCType)) return;
+    if (!constOutOfRange(dstCType, v, srcCType)) return false;
     // A negative fold from a 64-bit unsigned source is a magnitude above INT64_MAX, so the diagnostic
     // must print the magnitude rather than the reinterpretation.
     const bool srcUnsignedWide = v < 0 && (srcCType == "uint64_t" || srcCType == "size_t");
@@ -2673,6 +2671,7 @@ void CEmitter::rejectConstOutOfRange(const std::string& dstCType, SharedExpressi
     unsupported((std::string(what) + (isInit ? " is declared `" : " expects `") + name + head
                  + (isInit ? ", so it cannot be initialized with " : ", so it cannot be given ")
                  + shown + tail).c_str(), line);
+    return true;
 }
 
 // Milestone 6, the hand-off half: a value must ALREADY have its destination's type. No implicit numeric
@@ -3367,6 +3366,14 @@ bool CEmitter::rejectStrongToWeak(const std::string& dstCType, SharedExpression 
     return true;
 }
 
+// A `match` hands each arm to the destination as it is emitted, and that is where an arm is judged (kMatchArm). Judged as
+// a whole as well, one wrong arm was refused twice (KR-757). Under a `?:` too, whose other arm is then judged alone.
+static bool holdsMatch(ASTNode* n)
+{
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return holdsMatch(t->LHS.get()) || holdsMatch(t->RHS.get());
+    return dynamic_cast<MatchNode*>(n) != nullptr;
+}
+
 void CEmitter::rejectValueKindMismatch(const std::string& dstCType, SharedExpression value,
                                        const char* what, int line)
 {
@@ -3378,8 +3385,14 @@ void CEmitter::rejectValueKindMismatch(const std::string& dstCType, SharedExpres
     // They cannot both fire: a folded integer constant is `Num`, so its kind never mismatches.
     if (!dstCType.empty()) governWideLiterals(value);   // 5b-B, and BEFORE the value is emitted
     if (value && isLiteralExpr(value.get())) claimFloatLiterals(value, dstCType, what, false, line);   // the same
-    rejectConstOutOfRange(dstCType, value, what, false, line);
-    rejectNumericConversion(dstCType, value, what, /*isInit*/false, line);   // milestone 6
+    if (holdsMatch(value.get())) {
+        auto* t = dynamic_cast<TernaryExpressionNode*>(value.get());
+        if (t && !mixedArmsRefused(dstCType, t))
+            for (auto& arm : { t->LHS, t->RHS }) rejectValueKindMismatch(dstCType, arm, what, line);
+        return;
+    }
+    if (!rejectConstOutOfRange(dstCType, value, what, false, line))
+        rejectNumericConversion(dstCType, value, what, /*isInit*/false, line);   // milestone 6
     rejectTypeIdentityMismatch(dstCType, value, what, /*isInit*/false, line);
     // Binding a FUNCTION NAME to a `fnptr` destination. The identity rule above cannot see this one:
     // `typeOfExpr` has no arm for a bare function name, so it answers "" and the rule takes its
@@ -3436,9 +3449,15 @@ void CEmitter::rejectInitKindMismatch(SharedIdentifier declType, SharedExpressio
     governWideLiterals(init);                           // 5b-B — a declared type is always a destination
     if (init && isLiteralExpr(init.get()) && hasUnsuffixedFloat(init.get()))   // gated as the comment below asks
         claimFloatLiterals(init, classifierCType(declType), what, true, line);
+    if (holdsMatch(init.get())) {
+        auto* t = dynamic_cast<TernaryExpressionNode*>(init.get());
+        if (t && !mixedArmsRefused(classifierCType(declType), t))
+            for (auto& arm : { t->LHS, t->RHS }) rejectInitKindMismatch(declType, arm, what, line);
+        return;
+    }
     int64_t folded;   // a ternary too, whose arms each meet the declared type (rejectConstOutOfRange)
-    if (init && (constValue(init, folded) || dynamic_cast<TernaryExpressionNode*>(init.get())))
-        rejectConstOutOfRange(classifierCType(declType), init, what, true, line);
+    const bool rangeRefused = init && (constValue(init, folded) || dynamic_cast<TernaryExpressionNode*>(init.get()))
+        && rejectConstOutOfRange(classifierCType(declType), init, what, true, line);
     // Milestone 6. Unlike the range check above this is NOT gated on the initializer folding — a
     // conversion needs no constant, and `int8 a = big;` is the shape the whole rule is named for.
     //
@@ -3482,7 +3501,7 @@ void CEmitter::rejectInitKindMismatch(SharedIdentifier declType, SharedExpressio
             }
         }
         const std::string srcT = typeOfExpr(init);
-        if (!srcT.empty() && (cNumBits(srcT) || cNumTargetWidth(srcT)))
+        if (!rangeRefused && !srcT.empty() && (cNumBits(srcT) || cNumTargetWidth(srcT)))
             rejectNumericConversion(classifierCType(declType), init, what, /*isInit*/true, line);
         if (idFamilyOf(srcT) != IdFamily::None)
             rejectTypeIdentityMismatch(classifierCType(declType), init, what, /*isInit*/true, line);
@@ -4855,9 +4874,11 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
                 // `static` nor a `comptime` was checked, so `static int32 G = 1 + sizeof(int32);` built.
                 ScopedBool judge(_ctJudgeInit, mv->isComptime);
                 if (mv->variables) for (auto& d : *mv->variables)
-                    if (d) { rejectNullInit(mv->type, d->initializer, mv->isComptime ? "a constant" : "a static", mv->line);
+                    if (d) { const auto attempts = _diagAttempts;
+                             rejectNullInit(mv->type, d->initializer, mv->isComptime ? "a constant" : "a static", mv->line);
                              rejectInitKindMismatch(mv->type, d->initializer, mv->isComptime ? "a constant" : "a static",
-                                                    mv->line); }
+                                                    mv->line);
+                             if (_diagAttempts != attempts) _staticInitRefused.insert(d.get()); }
             }
         }
     }
@@ -13329,8 +13350,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // FunctionPtr<Sig> binding: a signature-typed local — track the
                 // sig (drives invoke), bind a free function (resolve + signature-check)
                 // or another FunctionPtr; must be initialized (non-null).
-                if (isSigType(ty)) {
-                    _localTypes[nm] = ty;
+                // A `match` that chooses one is a value like any other, lowered below, each arm a bind (KR-757).
+                if (isSigType(ty)) _localTypes[nm] = ty;
+                if (isSigType(ty) && !dynamic_cast<MatchNode*>(d->initializer.get())) {
                     line(n->line); indent(depth);
                     *_out << ty << " " << kName(nm);
                     if (!d->initializer && lvd && lvd->isSlot) {
@@ -24134,7 +24156,9 @@ void CEmitter::walkComptimeCode(const std::vector<SharedCompilationUnit>& units)
                 // never walked, so `static int32 g = true ? 1 : nosuchname;` built (through 0.9.1009).
                 if (mv->variables)
                     for (auto& v : *mv->variables)
-                        if (v) checkComptimeInit(nullptr, mv->type, v->initializer, _staticTypeRefused.count(mv) > 0, mv->line);
+                        if (v) { const auto attempts = _diagAttempts;
+                                 checkComptimeInit(nullptr, mv->type, v->initializer, _staticTypeRefused.count(mv) > 0, mv->line);
+                                 if (_diagAttempts != attempts) _staticInitRefused.insert(v.get()); }
             } else if (auto* cd = dynamic_cast<ClassDeclarationNode*>(d)) {
                 if (!cd->name || !cd->name->value || generic(cd->typeParams)) continue;
                 auto c = _classes.find(qualify(*cd->name->value));
@@ -26938,6 +26962,12 @@ CEmitter::ArmClash CEmitter::armClash(TernaryExpressionNode* t, std::string& lt,
     for (const std::string& c : { lt, rt })   // a contract's borrow, a raw pointer (KR-604) and an unbound `T` are judged elsewhere
         if (!scalar(c) && (isInterface(c) || !isClass(c) || opaqueScalarUnknown(c))) return ArmClash::None;
     return ArmClash::Types;
+}
+
+// Arms that are not one type say so ahead of a scalar destination, once: it would name one of the two mistakes, or both.
+bool CEmitter::mixedArmsRefused(const std::string& dstCType, TernaryExpressionNode* t)
+{
+    return (idFamilyOf(dstCType) != IdFamily::None || dstCType == "bool") && refuseMixedArms(t);
 }
 
 // Says what armClash found, once however many sites ask (`unsupported` drops a repeat); true when it refused.
@@ -67805,16 +67835,13 @@ void CEmitter::emitModuleStaticDecl(ModuleVariableDeclaration* mv, bool declOnly
             // A cast through a type's members (`cast<Fixed<int32>#(16)>(3)`, KR-504) is a call, which C takes in no
             // file-scope initializer, so the interpreter bakes it as it bakes any other initializer past a scalar.
             const bool scalarInit = isConstInitExpr(d->initializer.get()) && !castsThroughMembers(d->initializer.get());
-            if (!scalarInit && _staticTypeRefused.count(mv)) {
-                *_out << " = {0}";   // its type was refused: an initializer built for no type would only say so again
+            if (_staticInitRefused.count(d.get()) || (!scalarInit && _staticTypeRefused.count(mv))) {
+                *_out << " = {0}";   // it or its type was refused, where it was declared: evaluated, it would only say so again
             } else if (!scalarInit) {
                 // Anything past a scalar constant is evaluated as a `comptime` initializer is, and baked: an enum's
                 // variant, a value type built from constants, an array literal (`[0; 256]`), another `comptime`, a
                 // `comptime fn` call, a function's name for an `fnptr` (2026-11-15: every static states its start).
                 // A call, `new` or `spawn` is still refused, by the interpreter's own sentence.
-                if (!isSigType(ty))   // an `fnptr`'s bind is judged by ctEvalConstInit, once
-                    rejectValueKindMismatch(ty, d->initializer,
-                                            ("the initializer of `" + *d->name->value + "`").c_str(), mv->line);
                 long savedSteps = _ctSteps; int savedDepth = _ctDepth; bool savedFailed = _ctFailed;
                 std::string savedOwner = _ctCurrentOwner;
                 _ctSteps = 0; _ctDepth = 0; _ctFailed = false; _ctCurrentOwner.clear();

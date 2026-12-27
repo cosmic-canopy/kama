@@ -2740,6 +2740,7 @@ private:
     // skips a declaration listed here. See noteHeaderConst.
     std::set<ModuleVariableDeclaration*>            _headerConstDecls;
     std::set<ModuleVariableDeclaration*>            _staticTypeRefused;   // a static's or comptime's declared type was refused
+    std::set<const void*>                           _staticInitRefused;   // a declarator whose initializer was: it is not evaluated
     std::set<ClassConstDeclarationNode*>            _constTypeRefused;    // ...and a type's or an enum's constant's (KR-427)
     std::string                                     _headerConstsText;
     std::string                                     _derefContract;        // resolved name of the prelude `Deref` contract ("" if none in scope) — gates auto-deref
@@ -3599,7 +3600,8 @@ private:
     // genuinely negative value apart from `constValue`'s int64 reinterpretation of a magnitude above
     // INT64_MAX, and "" means neither can be ruled out, so nothing is reported.
     bool constOutOfRange(const std::string& dstCType, int64_t v, const std::string& srcCType);
-    void rejectConstOutOfRange(const std::string& dstCType, SharedExpression value,
+    // True when it refused, which is the value's one refusal: the conversion rule then says nothing (KR-757).
+    bool rejectConstOutOfRange(const std::string& dstCType, SharedExpression value,
                                const char* what, bool isInit, int line);
     // 5b-B. A hand-off position has a destination, so every `wideUnsuffixed` literal reachable from the
     // value it is about to emit is CLAIMED — the fits-check above judges whether it actually fits. One
@@ -3970,6 +3972,7 @@ private:
     enum class ArmClash { None, Types, Literal, Range };      // why two arms are not one type (KR-724)
     ArmClash    armClash(TernaryExpressionNode* t, std::string& lt, std::string& rt);
     bool        refuseMixedArms(TernaryExpressionNode* t);
+    bool        mixedArmsRefused(const std::string& dstCType, TernaryExpressionNode* t);
     std::string ternaryJoin(const std::string& c, const std::string& d);   // the one type two arms yield, or ""
     std::string ternaryArmHandoff(const SharedExpression& arm, const std::string& cls, int line);
     std::string ternaryArmPlace(const SharedExpression& arm, const std::string& cls, int line);
