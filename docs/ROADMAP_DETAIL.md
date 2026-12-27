@@ -4594,8 +4594,8 @@ Built and run on `0.9.1344`: the pane reads 2 where it read 1, by a window's by-
 arguments do not name: a plain type, a generic with a handle field, a wrapper over `Shared<T>`, an enum with a handle
 payload, a type holding one of those, and a `Weak`'s holder too.
 
-Patching the rule adds an arm for each road a copy can take, and the next one stays open. The answer being ruled inside
-KR-532 is to give such a type a read-only form, as a handle has: read through `const`, a `Frame` is a `const Frame`, which
+Patching the rule adds an arm for each road a copy can take, and the next one stays open. The answer, ruled 2026-12-26
+inside KR-532, is to give such a type a read-only form, as a handle has: read through `const`, a `Frame` is a `const Frame`, which
 never becomes a `Frame` again, so every road closes by ordinary typing. It was built on a spike and closes all of these.
 **Size:** M, inside KR-532.
 
@@ -4681,6 +4681,30 @@ program that uses `DynamicArray<uint8>` alone passes. Without the call the adapt
 same adapter over a `Deque`, or over a program's own generic type with two instances, made in either module. **Where to
 look:** an adapter's share is walked for its generic calls when the instance is walked (`applyTemplateAdapter`), and this
 instance's walk does not reach it. A fixture over `DynamicArray` with a generic call. **Size:** S.
+
+<a id="s2-sorted-holder-key"></a>
+
+### A sorted map whose key holds a handle does not build (KR-746)
+
+Found 2026-12-26 on the Linux box, by a probe of KR-532's arc.
+
+```kama fragment
+type resource Name implements Copyable<This>(bare: copy), Comparable<This> {
+    Shared<Leaf> s;                      // an `int32 s` here, and it builds
+    …
+}
+SortedMap<Name, int32> m = SortedMap.empty();
+```
+
+`0.9.1345` refuses two lines of `BTreeNode`, in `floor` and in `ceil`: `Optional<K> cc = this.kidsConst()[i].ceil(key:
+key);` keeps a copy a `const fn` handed back through a `const` place, and the copy rule says a key that holds a handle
+may not be kept so. The program cannot avoid it: the two are members of every such map, and `SortedSet` is made of one.
+As a `Map`'s key the same type builds and runs. Declaring `cc` `const` moves the refusal to the `return cc`, and refuses
+the maps that build today, whose `return` gives the local away.
+
+**The fix** is in KR-532's arc: the type has a read-only form (KR-741), a `const fn` of a generic type is checked as each
+caller sees it, and `floor` and `ceil` reach the child as `get` does there, through a `const fn` of the edge box, so each
+caller gets the key it may have. The key iterators need the same of the arc's typed iterators. **Size:** S, inside KR-532.
 
 <a id="s2-increment-value"></a>
 
