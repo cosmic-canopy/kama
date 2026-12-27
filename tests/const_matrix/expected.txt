@@ -30,6 +30,33 @@ plain.list.iter accepted KR-532 a copy of a plain type that holds a handle, whos
 plain.list.rawptr accepted KR-532 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
 plain.constfield.get accepted KR-532 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
 plain.constfield.generic accepted KR-532 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
+# ...and any type that holds one its type arguments do not name (found 2026-12-26)
+plain.over.foreach accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.over.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.over.addall accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.over.helper accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.over.boxed accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.gen.foreach accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.gen.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.gen.addall accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.gen.helper accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.gen.boxed accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.genh.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.mark.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.enum.foreach accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.enum.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.enum.addall accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.enum.helper accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.nest.foreach accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.nest.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.nest.addall accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.nest.helper accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.nest.boxed accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.weak.foreach accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.weak.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.weak.addall accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.weak.helper accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.weak.boxed accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
 # KR-727: a copy constructor's source reads as `const` in its body, and a handle copied out of it is read as its source
 #   holds it, since the copy must hold what its source holds. So every copy out of the source is writable there, as on
 #   origin, where the copy rule lets it through; a write, a non-`const fn` call and a `ref` argument are refused

@@ -4941,10 +4941,10 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   - *Bite-tested on the prototype branch, five compilers built wrong on purpose, each red in both instruments.* Every new
     chain is refused today because the route is not built, so none had shown it would catch it built wrong. (1) A `const
     fn` hands out its own pointer writable whoever calls: 26 writes accepted, at `int32` and a plain value. (2) That, and a
-    program's own container held through `const` as its plain instance: 57, the handles too; 49 new minimal chains, by
-    `ownloop`, `ownnext`, `ownfirst` and `ownraw`. (3) A program's own marked type held so: 91, and 30 chains by `markraw`
-    and `markagain`. (4) A shallow form's own read of a slot yields `T`: one, `ptrown.shallow.build`, and 20 chains by
-    `reform`. (5) The deep form widens to the shallow one: 64, none of them the route's, and 43 chains by `addall` and
+    program's own container held through `const` as its plain instance: 57, the handles too; 48 new minimal chains, by
+    `ownloop`, `ownnext`, `ownfirst` and `ownraw`. (3) A program's own marked type held so: 91, and 29 chains by `markraw`
+    and `markagain`. (4) A shallow form's own read of a slot yields `T`: one, `ptrown.shallow.build`, and 19 chains by
+    `reform`. (5) The deep form widens to the shallow one: 64, none of them the route's, and 42 chains by `addall` and
     `vaddall`.
   - *What it found was in the instrument.* On the first wrong compiler the generator found 42 more holes and **passed**:
     one line of `holes.txt`, `ptr.* hole KR-543`, explained every hole through a raw pointer, whatever let it go. It is
@@ -4965,6 +4965,38 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     on `0.9.1451` and here. Not looked into; its last phase now stops at a step's first control that builds.
 - **Origin's two new `const` rows, run here:** of KR-733's four accepted writes one is refused (through a `Shared` of an
   immutable type) and three still build; KR-739 answers as filed. Neither is claimed.
+- **The whole gate on step 3's head ran green** (`0.9.1459` and the instruments): native 4,609, the
+  sanitizers 4,610, wasm 4,455, 139 guards.
+- **The order's step 4, the directions no probe had tried, run** (`.scratch/kr532/probes/s28`). Four defects fixed,
+  one class put to the maintainer (*Plain types that hold a handle*, below), and what stayed shut:
+  - *Several marked parameters:* one hole, `0.9.1460`. A pair of forms that narrows at one parameter and widens at the
+    other (`Mi<int32, const int32>` for a `Mi<const int32, int32>`) was neither a narrowing nor a widening to the rule,
+    fell to a comparison of C types, and wrote through the read-only parameter at any plain type. It converts now only
+    if it narrows at every one. 22 cells (`twomark`), `const_two_marks_ok`, `xfail/const_two_marks_crossed`.
+  - *What a marked type holds beside its pointer* (an unmarked parameter, as `SortedMap`'s iterators carry `K`, or a
+    field that is a handle): two, `0.9.1461`. A copy of the form out of a `const` place passed whatever else was in it;
+    the copy rule asks now (`handleFormReach`). And what a `const fn` hands back through a `const` place was judged only
+    where it was *kept*, so `s.get().raise()` wrote where `Frame f = s.get()` was refused; a contract's `const fn` called
+    through a handle was not judged at all. Both in safe code, **on origin's `0.9.1344` too, not filed yet**. 47 cells
+    (`beside`, `handed`), two carriers in the generator, a fixture each way; 32 of KR-543's listed chains closed with it.
+  - *What a generic call infers* from an argument read through `const`: one, `0.9.1462`, and **the arc's own**. A
+    generic function that only reads could not be lent a `const` list's window: discovery bound `T` to the writable
+    handle, and the call was then refused at the argument it was inferred from. A by-value argument is typed as its
+    parameter will find it now; a `const ref T` still binds the plain type. 27 cells (`infer`), `const_infer_read_only`.
+    Origin accepts the `borrow` spelling. Nothing in the corpus, the matrix or a package had one such program.
+  - *Nothing open:* a marked type that holds `T` by value; a marked iterator boxed behind `Iterator<T>` (its contract's
+    argument says what it yields); base classes (a type that derives is never `Copyable`); function pointers; fibers;
+    isolates (a handle is not `Sendable`, so nothing crosses).
+  - *`p68e`, for step 5:* point h leaves a borrow type out, and lifting that alone is not enough. A field of a *marked*
+    type over the parameter (`Win<T> { View<T> v; }`) must be walked as an `UnsafePtr<T>` field is, in E2 and in the
+    pointer-level walk, or the writable caller's `const fn` still hands out nothing but the read-only form.
+- **Each instrument run on `0.9.1462`:** the matrix (2,142 cells), the generator at 2 moves (27,433 chains, 348 minimal),
+  every fixture's `kama check`, the twelve packages, the native suite (4,616). Not on it: the sanitizers, wasm, the
+  whole gate, macOS, Windows.
+- **What the probing says about method.** The generator had 27,000 chains and none with a type that merely *holds* a
+  handle, so it was green over the largest class found since step 1: a carrier is what an instrument is blind to, not
+  a step. And probing the *answer's* edges before writing the brief found half the class outside the first answer, and
+  the arc's own regression in `0.9.1462`.
 
 **Done in a twenty-fifth session (2026-12-25).**
 - **Replayed onto origin's `2fab453c`, renumbered by six.** Origin moved 9 commits, six of them emitter changes (an
@@ -5845,7 +5877,9 @@ chains, 354 minimal) and at 3 (270,367 chains, 776 minimal) ran, none failing; n
 `f261c9d2` and `4359d16e` after them changed no compiler, std or test file; on the last the matrix and the generator
 at 2 moves ran again, and the whole gate ran green on 2026-12-26 (native 4,557, the sanitizers 4,558, wasm 4,408,
 139 guards; 2 h 05 min). Then, in session 26, onto
-`44a4739d`, renumbered by five (four emitter hunks by hand), with the fix that replay needed (`0.9.1457`).
+`44a4739d`, renumbered by five (four emitter hunks by hand), with the fix that replay needed (`0.9.1457`), then the two
+it hid (`0.9.1458`, `0.9.1459`) and step 4's three (`0.9.1460` to `0.9.1462`). The whole gate ran green on the head under
+those three. Origin has moved since (`a9f31d1c`, `0.9.1345`, when last fetched): the next replay renumbers again.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5854,15 +5888,15 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    tree-sitter-kama`, committed on top; `check-editors` fails until then.
    Then origin's new and changed fixtures before anything else (`git diff --name-only --diff-filter=AM <old base>
    origin/dev -- tests`, through `./dev fixture`): a clean textual replay failed 20 of 22 of them in session 25 and 30
-   of 152 in session 26.
+   of 152 in session 26. Then the whole native suite: origin's std broke an old fixture there, which those did not show.
 2. `./dev build`, and `kama --version` names the new head. A gate worktree gets `tree-sitter-kama/node_modules` copied
    from the main tree (a copy, not a link: the ignore rule matches a directory), or `check-treesitter` passes unrun.
-3. `sh tools/check-const-matrix.sh` (50 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (100 s;
-   5 min 19 s at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
+3. `sh tools/check-const-matrix.sh` (90 s) and `KAMA_CONST_CHAINS_JOBS=12 sh tools/check-const-chains.sh` (3 min 15 s;
+   far longer at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
 
-**Nothing in the order waits on the maintainer.** Point h was ruled on 2026-12-19. The rest is put when the step it
+**One thing in the order waits on the maintainer: S4-6** (*Plain types that hold a handle*), which step 5 builds on. Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
 decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-const-audit) 2 and 3 (the call-result defect closes
 with step 2, KR-543's first half with step 1).
@@ -5892,7 +5926,8 @@ waiting programs, its whole gate green.
    and kept only as the fallback. Its step 1's probe found E2 unsound as prototyped (*Done in a twenty-fifth
    session*); *E2, corrected* was ruled the same day and is built (`0.9.1455`), and the order's step 2, the typed
    route's argument, is written (*The typed route's argument*), and its step 3's instruments are written and bite-tested
-   (*Done in a twenty-sixth session*). **What comes next is the order's step 4**, the directions no probe has tried.
+   (*Done in a twenty-sixth session*), and its step 4's directions run. **What comes next** waits on S4-6 (*Plain types that
+   hold a handle*): that, then the order's step 5, the prototype.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -6023,7 +6058,8 @@ rule is `romaybe` restricted to the types that have both sides.
 **The order, amended.** Step 1 became: S4-5 on the prototype; the path cells into the matrix; the bite test again;
 then E2 corrected on `dev` with the native suite and the sanitizers. **Done (`0.9.1455`):** the native suite on it,
 and both legs on `0.9.1456`, the head it sits under, in the gate started there. Steps 2 to 6 stand. Step 2, the argument, is written (*The typed route's argument*, below), and step 3's
-instruments are written and bite-tested (*Done in a twenty-sixth session*): **what comes next is step 4**, then step 5.
+instruments are written and bite-tested, and step 4's directions run (*Done in a twenty-sixth session*). **What comes
+next is S4-6,** which step 4 found (*Plain types that hold a handle*, below), then step 5.
 
 **The typed route's argument (2026-12-25), the order's step 2.** Written before any of its code. Each claim that names
 a probe was run on `0.9.1456` (`.scratch/kr532/probes/s25c/`, and step 4's 35 probes again, of which only `r02b` and
@@ -6142,7 +6178,7 @@ deep form back to the shallow one, and do not need S3's sentence to hold.
    leaf, so every operation runs through them; `r11`'s construction; the gated `const fn`. Generator: steps for a
    program's own marked iterator, for a form built from a raw pointer, and for a resource at `int32` (it has std's
    loops, `each`, `feach`, `veach`, `iter`, and none of these). Bite-test each against a deliberately wrong rule.
-4. *The untried directions.* A marked type that holds `T` by value (today's misuse check takes it); several
+4. *The untried directions* (**run**, *Done in a twenty-sixth session*). A marked type that holds `T` by value (today's misuse check takes it); several
    parameters (`SortedMap`'s iterators carry `K`, `V` and `A`); a marked iterator boxed behind `Iterator<T>`; a marked
    `type value` sent to an isolate; `p68e`. Read each probe's first error.
 5. *The prototype,* on `View` and `DynamicArray`, then all eight collections; measured against the head before it:
@@ -6156,6 +6192,108 @@ deep form back to the shallow one, and do not need S3's sentence to hold.
 *Not taken, and why:* by-value mints as plain `fn`s (finding 6, (L): 184 fixtures, and `values()` gone from a `const`
 map); no by-value container iterators ((L'): containers stop being `Iterable<T>` to generic code, a change to the
 language surface); the loop read-only through a shallow form (finding 3: it reverses decision 7's second part).
+
+<a id="s2-const-plain-holders"></a>
+**Plain types that hold a handle (2026-12-26), to rule.** Found by the order's step 4 and by the generator's `frame`
+carrier. Every claim that names a program was run on `0.9.1462` and on a spike of the recommended answer
+(`proto/kr532-plain`, never merged); the programs are in `.scratch/kr532/probes/s28`, and the matrix's `plain.*` cells
+hold them.
+
+*The problem.* A handle carries `const` in its type: read through `const`, a `Shared<Leaf>` is a `Shared<const Leaf>`
+wherever it goes next (R3). A type that merely holds one has nothing to say it with:
+
+    type resource Frame implements Copyable<This>(bare: copy) { Shared<Leaf> s; …  public fn void bump() { this.s.bump(); } }
+
+    fn void a(const ref DynamicArray<Shared<Leaf>> c) { borrow c.view() as v { foreach (Shared<Leaf> x in v) { x.bump(); } } }  // refused
+    fn void b(const ref DynamicArray<Frame> c)        { borrow c.view() as v { foreach (Frame x in v)        { x.bump(); } } }  // builds, and writes
+
+R6 stands in for the missing type: a copy out of a `const` place goes only into a `const` binding. It follows the *place*
+a copy is read from, so it ends where a value arrives by another road. Each of these writes through `const` today, in
+safe code but for the fourth, and each is refused for a handle:
+- a by-value `foreach` over a `const` window, and the iterator's own `next()`;
+- `mine.addAll(items: v)`, and a program's own generic that copies a window's elements out;
+- `Shared<Frame> h = new copy c[0]; h.bump();`
+- a generic helper handed the read-only pointer in a local (`unsafe`);
+- a `const` field handed out by its type's own `const fn`, generic or not.
+And one program is refused that should build: a `const` list of frames lending `c.view()` to a `View<const Frame>`
+parameter.
+
+*It is not only plain types.* Any type that holds a handle its type arguments do not name leaks at the same steps:
+`Pr<T> { Shared<T> s; }`, `Gf<T> { Shared<Leaf> s; T v; }`, a generic enum with a `Shared<Leaf>` payload, a type that
+holds one of these, a `Weak`, and, at `next()` alone, a type that has a form already (`Gf<Shared<Leaf>>`) or a mark
+(`@handleFor(T)` with a handle beside its pointer). Seven shapes by six steps: 26 of 41 writes accepted. Origin's
+`0.9.1344` accepts them too.
+
+*Two answers.*
+
+(A) *Teach the copy rule those roads.* What a member of `H<const X>` hands back naming the marked parameter becomes
+`const`-derived, `addAll` and generic helpers need a rule for where their elements came from, a `const` field one for who
+reads it, a pointer in a local another. Each road found is a new arm, and one nobody has thought of stays open. Not built.
+
+(B) *Such a type has a read-only form, as a handle does.* `const Frame` is a type of its own: what a `Frame` is when read
+through `const`. A `Frame` narrows to it and it never widens; it has `Frame`'s `const fn`s, and what it holds reads as it
+does in a `const Frame`; a `const` binding takes either. One sentence says who has one:
+
+    a type that can be copied has a read-only form if anything it holds by value has one
+
+and it is one form, whether what it holds is named by a type argument (`Optional<Shared<Leaf>>`, point b) or by a field
+(this). Every road above then closes for the reason it is closed for a handle: ordinary type checking. **Recommended.**
+
+*B, built on the spike and measured* (about 210 lines; a form is a name for the type's own C, so it emits nothing):
+
+| Instrument | Result |
+|---|---|
+| matrix (2,211 cells) | all 35 `plain.*` lines close (34 writes, one read); no other cell moves |
+| generator (27,433 chains) | the 51 `frame` holes close; no other chain moves |
+| every fixture's `kama check` | the verdict moves on none |
+| native suite | 4,611 passed, 5 failed: five refused programs whose message is worded otherwise |
+| the twelve packages | the same, error for error; two of them have nine such types |
+| emitted C | the same but for prototypes the spike declares twice |
+| `kama check`, user time | a graphics package 44.50 s to 44.97 s, a GPU one 13.79 s to 13.93 s (measured on the spike's first version) |
+
+Weak evidence, said plainly: three fixtures have such a type, so the corpus says little; the packages' nine are the real
+programs. Not run on the spike: the sanitizers, wasm, macOS, Windows.
+
+*What the spike met, so what the real one owes:*
+- A form is every such type's, not the plain types' alone: the first spike took only those and left half the class open.
+- An adapter declared in another module gives a type its members after the form is made; the form must have them too.
+- What a marked type holds *beside* its pointer has its form as well (`Hb<const int32, Shared<const Leaf>>`).
+- A mistake is said once. `Held h = Held::Of(items: copy ro);` is reported at the payload and again at the binding.
+- `kama query --search Frame` lists the form as a second `Frame`. It must not.
+
+*What B does to R6.* It may leave it nothing. With the copy rule switched off, 28 of the matrix's writes that are refused
+today are accepted without B, and one with it, `ptr.constlist.foreach`. In the generator, with B, 158 chains need the
+rule. **Every one of them, and that cell, is a raw pointer inside a copied value** (`ptr.list.*`, `ptr.fixed.*`: KR-543,
+which step 5 is to close). If it does, **R6 is deleted, not kept beside the types**: one rule for `const` where there are
+two. Not promised; it is measured there.
+
+*Pros and cons.*
+- For: one rule for every type that can be copied; soundness is the type checker's, so a road nobody has probed is closed
+  too; a program writes nothing; `foreach (Frame x in v)` over a writable window keeps yielding writable frames; and step
+  5's typed iterators cover these types with no arm of their own.
+- Against: another set of types in the compiler (none in the language: `const Frame` as a type argument is refused today,
+  R1, and nothing here needs it); a message names a type the program did not write (`const Frame`); a copy of a `const`
+  frame into a local that is not `const` is refused, as R6 refuses it already.
+
+*Prior art, read again on 2026-12-26.*
+- **D:** a qualifier applies to every type and "applies transitively to: All fields of an aggregate type"; "Values that
+  have no mutable indirections (including structs that don't contain any field with mutable indirections) can be implicitly
+  converted across mutable, const, immutable" (dlang.org/spec/const3.html). `const(Frame)` is a type, and it converts back
+  only where nothing mutable is reached: B's rule, both halves.
+- **Pony:** a field is read through its origin's capability, and a `ref` field through a `box` origin is `box`, whatever
+  type holds it (the tutorial's *Combining capabilities*).
+- **C++:** `propagate_const` treats "the wrapped pointer as a pointer to `const` when accessed through a `const` access
+  path", and is "neither CopyConstructible nor CopyAssignable": it answers a copy by having none. A kama frame is copied in
+  every list, so that answer is not open here.
+- **Rust** has no such question: an `Rc` hands out only shared references, and what is written through one says so
+  (`RefCell`).
+
+**Decisions.**
+- **S4-6: B, a read-only form for every type that can be copied and holds one,** built on `dev` before the typed route
+  (step 5), whose iterators then have one rule for every element. *Recommended.*
+- **S4-7: its name in a message is `const Frame`,** as `Shared<const Leaf>` is a handle's, though a program still cannot
+  write `const Frame` as a type argument (R1). *Recommended;* opening R1 is its own question, and nothing here needs it.
+- **S4-8: R6 is measured again after step 5, and deleted if the types refuse all it refuses.** *Recommended.*
 
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
@@ -6544,7 +6682,9 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   alone does not close, a brief of its own within step 5. **Again at its end:** the ruling came the same day and E2
   as corrected is built, with S4-5. Four to five more: the typed route two (its argument and instruments; its
   prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, the push one, and one for what the next
-  probe finds, as every session of this arc has found something.
+  probe finds, as every session of this arc has found something. **Again on 2026-12-26, session 26:** that one was this
+  session (four defects, and S4-6). Five to six more: S4-6 on `dev` one, the typed route two, steps 5 and 6
+  one, KR-727's brief and the push one to two.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
