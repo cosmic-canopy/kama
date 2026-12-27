@@ -5017,19 +5017,21 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     `const fn` has just made builds and runs on origin and here, `probes/s28/fresh`). What tells the two apart is the
     arc's typing. Those are the call-result and contract-result defects, whose rows on origin already say that today's
     rule is not patched first.
-- **What a function value's bind did not ask, fixed here (`0.9.1463`), and none of it about `const`.** Found beside KR-739, all on
-  origin too (`.scratch/kr532/probes/s30/k739`). In safe code: a function that returns a place bound to a `fnptr` that
+- **What a function value's bind did not ask, fixed on origin (`0.9.1360`), and none of it about `const`.** Found beside KR-739, all on
+  origin then (`.scratch/kr532/probes/s30/k739`). In safe code: a function that returns a place bound to a `fnptr` that
   returns a value, whose call read the address as the value; a `give fn` bound over `ref`, or with its object, dropped the
   object twice; an `out` parameter stood in for a `ref` one and the other way round (a list leaked, an unfilled `slot`
   read); a `static fn` bound with an object was handed it as its first argument; a private or protected method was called
   from outside its type. And refused for nothing: any method of a generic type whose result names the parameter. A bind
   now resolves a method one way for both kinds and asks what a call asks. **The privacy half refuses programs that built:**
-  six fixtures and SPEC's own example bound a method with no `public`; none of the twelve packages does. Origin has the
-  defects still: the commit goes there without its `const fnptr` lines, if the maintainer says so.
-  - Rebased on origin's `45dd81db` as one commit (`fix/origin-bind`, `42880bc7`, local to the Linux box): native 4,507 and the sanitizers
-    4,508 pass; on wasm 4,347 pass, and three network fixtures failed beside another gate's wasm leg, whose servers take the same
-    fixed ports, and pass alone. Of the guards one of 137 failed, `check-release-fold`, whose own program bound a method with no
-    `public`; it is marked there and here and the guard passes.
+  six fixtures, a guard's program and SPEC's own example bound a method with no `public`; none of the twelve packages does.
+  The arc keeps the part a `const fnptr` needs (`0.9.1463`): a generic's method hands back its read-only form's result.
+  - *Found by probing it against origin's new rule for a `?:`:* a function named in one arm, beside a function value in the
+    other, was asked nothing at all, its signature and `@noheap` included. It is judged where the `?:` is emitted
+    (`xfail/fnptr_ternary_arm`, `fnptr_ternary_arm_ok`; `probes/s30/tern`).
+  - Pushed on 2026-12-27 as origin's `638ede54`, its whole gate green (native 4,654 with 135 of
+    the guards in it, the sanitizers 4,520, wasm 4,362, 137 guards).
+    `cast` to a `fnptr` was the neighbour left: KR-761, filed.
   - *Not changed, a question:* `Base::area` over a `virtual` method calls `Base`'s own, whatever the object is (C++'s
     pointer to a virtual member dispatches). Only the type family can name one, virtual methods being protected.
 - **KR-739 waits for S4-6's forms.** Over a `const ref` receiver a `const fn` must bind as a read-only caller calls it. For
@@ -5045,12 +5047,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   Mac the same evening is `0.9.1465`: a plain `fn` on an immutable type is refused, an adapter's too, and says `const fn`
   (two fixtures; two more, and nothing in std or the twelve packages, had one). `0.9.1464` refuses programs that built: one that
   writes such a field from a constructor's helper method, as a `const` field's has been since `0.9.1176`.
-  - *Beside it, not `const` and not filed:* `type immutable value G<T: Immutable> { public T v; … }` over `int32` is refused as
-    holding "a mutable member `v` of type `int32_t`", on origin too: `fieldTypeDeeplyImmutable` reads the parameter's node.
-  - *Two more of that kind, from the contract handle's fix, on origin's head too* (`probes/s30/unfiled`): `Owned<Eat> k = copy
-    d[0];`, `Eat` a contract, passes `kama check` and clang refuses the C (no such `copy` is declared); and out of a
-    `DynamicArray<Shared<Eat>>`, `t[0] = copy d[0]` is refused as not `Copyable` and a bare `Shared<Eat> v = d[0];` asks for a
-    marker, where a `Shared` over a class builds and runs. Filing them is the maintainer's to say.
+  - *Beside it, and beside the contract handle's fix, three defects that are not about `const`:* filed on 2026-12-27, unclaimed, as
+    KR-758 to KR-760.
 - **What the probing says about method.** The generator had 27,000 chains and none with a type that merely *holds* a
   handle, so it was green over the largest class found since step 1: a carrier is what an instrument is blind to, not
   a step. And probing the *answer's* edges before writing the brief found half the class outside the first answer, and
@@ -5951,7 +5949,11 @@ arc both changed how a `borrow` and a `parallel_for` take their operand's addres
 origin's new tag test, and five in docs and lists; origin's new `groupAt` and nine files that named a retired type
 respelled). On that head the native suite (4,651), the matrix (2,253 cells), the generator at 2 moves (27,433 chains, 348
 minimal, as before) and the twelve packages (the same, error for error) ran, none failing. The whole gate then ran green on
-2026-12-27 on `0.9.1465` as it stands (native 4,651, the sanitizers 4,652, wasm 4,494, 139 guards; 1 h 15 min, alone).
+2026-12-27 on that head (native 4,651, the sanitizers 4,652, wasm 4,494, 139 guards; 1 h 15 min, alone). Then the same day,
+with the function-pointer fix pushed ahead of it, onto origin's `638ede54`, renumbered by four (three stops by hand: SPEC's and
+`exprTypeNode`'s words on a `?:`, which both sides added to, twice, and the bind fix folded to its `const fnptr` part). On that
+head, but for three docs commits of origin's under it, the native suite (4,663), the matrix (2,253 cells), the generator at 2 moves (27,433 chains, 348 minimal) and the twelve
+packages ran, none failing and nothing moved; no whole gate.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -6843,7 +6845,8 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   probe finds, as every session of this arc has found something. **Again on 2026-12-26, session 26:** that one was this
   session (four defects, and S4-6). Five to six more: S4-6 on `dev` one, the typed route two, steps 5 and 6
   one, KR-727's brief and the push one to two. **Again at its end:** S4-6 ruled, spiked to its last finding and mapped,
-  with KR-746 found on the way. The count stands: five to six.
+  with KR-746 found on the way. The count stands: five to six. **Again on 2026-12-27:** the read-only field defect closed, two
+  replays, and one fix held back that cannot go ahead of the arc. S4-6 is not started, so it stands: five to six.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
