@@ -452,6 +452,7 @@ const_ptr_launder_cstr	const_ptr_launder_cstr.kama:6:4
 const_ptr_ref_arg	const_ptr_ref_arg.kama:8:4
 const_ptr_store	const_ptr_store.kama:6:4
 const_ptr_store_field	const_ptr_store_field.kama:11:4
+const_ptr_store_give	const_ptr_store_give.kama:10:54 const_ptr_store_give.kama:11:66 const_ptr_store_give.kama:12:56 const_ptr_store_give.kama:8:43
 const_ptr_to_mut_arg	const_ptr_to_mut_arg.kama:9:4
 const_ptr_to_mut_local	const_ptr_to_mut_local.kama:6:4
 const_ref_addr_widen	const_ref_addr_widen.kama:6:4

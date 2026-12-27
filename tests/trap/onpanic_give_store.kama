@@ -1,0 +1,21 @@
+// A value moved into a raw slot is a write to the region that recovers around it. `put` stores `q[0]`, faults, and would
+// store `q[1]`, so `setTwo` writes its cell in two steps, runs with recovery off, and the process ends at the fault.
+// Through `0.9.1354` a `give` store counted as none: the region recovered and left the pair torn, while the same two
+// stores without `give` ended it.
+import { std::collections::DynamicArray };
+unsafe fn void put(UnsafePtr<int32> q, int32 v, int32 d) { q[0] = give v; int32 x = 10 / d; q[1] = give x; }
+type resource Pair {
+    UnsafePtr<int32> p;
+    public unsafe ctor over(UnsafePtr<int32> at) { this.p = at; }
+    public unsafe const fn void setTwo(int32 d) { UnsafePtr<int32> q = cast<UnsafePtr<int32>>(this.p); put(q: q, v: 5, d: d); }
+    public unsafe const fn int32 torn() { return this.p[0] - this.p[1]; }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Pair p, int32 d) { p.setTwo(d: d); return 0; }
+unsafe fn uint8 run() {
+    DynamicArray<int32> v = DynamicArray.empty(); v.add(item: 1); v.add(item: 1);
+    Pair p = Pair.over(at: v.dataPtrMut());
+    int32 r = region(p: p, d: 0);
+    return cast<uint8>(40 + r + p.torn());
+}
+fn uint8 main() { return run(); }

@@ -14986,6 +14986,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // untracked raw-relocate (`nd[i] = od[j]`) and falls through to the generic C store below.
             bool ownedRhs = marked || (tgtField && !rc.empty() && (isMoveOnlyValue(rc) || isSmartPtrClass(rc)));
             if (ownedRhs) {
+                // The one write path that skipped this through 0.9.1354: `this.d[0] = give v` stored from a `const fn`.
+                checkConstWrite(as->unaryExpression, n->line);
                 std::string b = emitExpression(as->unaryExpression);
                 bool ph = _hoistOK; _hoistOK = true;                    // the source's own temporaries (KR-152)
                 std::string src = (marked && !give) ? emitPlace(rhs) : emitExpression(rhs);   // a `copy` reads a place

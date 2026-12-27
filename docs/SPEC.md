@@ -5214,7 +5214,7 @@ type IS or CONTAINS `UnsafePtr<T>` or `UnsafeConstPtr<T>` may only occur inside 
 east-const as `T const*` so that `UnsafeConstPtr<UnsafePtr<uint8>>` is `uint8_t* const*` — a pointer to a
 const pointer, which is what it says. It obeys the containment rule above exactly as `UnsafePtr<T>` does,
 reading through it is the same `unsafe` read, and it differs in three ways: a
-**store** through it — `q[i] = x`, `q[i].f = x`, a `ref`/`out` borrow of `q[i]` — is rejected; <!-- xfail: const_ptr_store, const_ptr_store_field, const_ptr_ref_arg -->
+**store** through it — `q[i] = x`, `q[i] = give x`, `q[i].f = x`, a `ref`/`out` borrow of `q[i]` — is rejected; <!-- xfail: const_ptr_store, const_ptr_store_give, const_ptr_store_field, const_ptr_ref_arg -->
 a **non-`const fn` call** on `q[i]` is rejected as a call on a const receiver; and it <!-- xfail: const_ptr_call_nonconst -->
 **does not convert to `UnsafePtr<T>`** — at a local's initializer, an assignment, an argument, a `return` — <!-- xfail: const_ptr_to_mut_local, const_ptr_to_mut_arg, const_addr -->
 while `UnsafePtr<T>` → `UnsafeConstPtr<T>` is implicit, as in C, and `cast<UnsafePtr<T>>(q)` inside an

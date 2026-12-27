@@ -1,0 +1,23 @@
+// A value moved or copied into a raw slot (`d[0] = give v`) is a store like any other: through `0.9.1354` it was the one
+// assignment that skipped the const rules, so a `const fn` wrote through its own pointer, and a store through a
+// read-only pointer or a `const` binding got as far as the C compiler.
+type resource Item { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } }
+type resource Cell<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
+    public unsafe const fn void put(T v) { this.d[0] = give v; }              // -> REJECT: `this` is const
+}
+unsafe fn void through<T>(UnsafeConstPtr<T> p, T v) { p[0] = give v; }       // -> REJECT: a read-only pointer
+unsafe fn void copied<T: Copyable<T>>(UnsafeConstPtr<T> p, T v) { p[0] = copy v; }   // -> REJECT
+unsafe fn void bound(const UnsafePtr<Item> p, Item v) { p[0] = give v; }      // -> REJECT: a `const` binding
+unsafe fn int32 run() {
+    Item a = Item.make(n: 1);
+    int32 k = 1;
+    Cell<Item> c = Cell::<Item>.over(at: addr(of: a));
+    c.put(v: Item.make(n: 2));
+    through(p: addr(of: k), v: 2);
+    copied(p: addr(of: k), v: 3);
+    bound(p: addr(of: a), v: Item.make(n: 4));
+    return a.get() + k;
+}
+fn uint8 main() { return cast<uint8>(run()); }
