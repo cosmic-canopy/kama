@@ -4865,6 +4865,28 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a twenty-seventh session (2026-12-27).**
+S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What each commit added to the map is in its
+*Built:* record (*S4-6, prepared*); here is what holds for the next step.
+- **Seven commits, `0.9.1466` to `0.9.1471` and the pin.** A read-only handle's object taken as a contract or a base class
+  (`0.9.1466`, below); the forms (`0.9.1467`, closing the row S4-6 was filed as); a `const fn` bound over a `const ref`
+  receiver (`0.9.1468`, closing that row); the copy rule cut to what no form says (`0.9.1469`); a sorted map's four
+  lookups (`0.9.1470`); and a completion's label, which spelled a `const` type argument `const<X>` (`0.9.1471`).
+- **The hole met first** (`0.9.1466`): the object behind a `Shared<const Leaf>` could be written, in safe code, once the handle was
+  lent to a contract that writes, or taken as one, or as its base class. The rule that nothing widens a read-only handle
+  compared two handles over one type, and nothing asked it between two. Put to the maintainer, who took it as a commit of
+  its own ahead of the forms; the part origin shares, a program's own type with `deref()` alone, was filed there and closes
+  with it. The matrix had no such axis (group `as`, 29 cells).
+- **What the matrix still lists as a write accepted,** 23 cells in three families, each with its step: a raw pointer copied out
+  of a `const` place (KR-543, step 5), what a copy constructor keeps of its source (KR-727, its own brief), and a shallow
+  form made by its constructor's name (`route.shallow.ctor.*`, S4-3). The other nine are right and say why.
+- **For step 5:** the copy rule is one question (`writesPastForm`), and it is where the general half of KR-543 is asked. The
+  two key iterators' casts are all that refuses a `SortedMap` keyed by a holder. `.scratch/kr532/probes/b24/gen.py` builds every
+  generic container of std over a holder (18 programs): run it on the typed route before the matrix.
+- **What building it says about method.** A generator that starts from the corpus's shapes does not build std's own
+  containers over a new kind of element; doing that by hand found a false refusal the matrix, the generator, 4,046
+  fixtures and twelve packages had all passed (`0.9.1469`'s last item).
+
 **Done in a twenty-sixth session (2026-12-26).**
 - **Replayed onto origin's `44a4739d`, renumbered by five** (`0.9.1421`..`0.9.1456`), the largest replay since `2fab453c`:
   9 commits, 815 emitter lines, on `const fn` itself. The synchronized cells' operations became `const fn`s that write
@@ -5954,7 +5976,12 @@ with the function-pointer fix pushed ahead of it, onto origin's `638ede54`, renu
 `exprTypeNode`'s words on a `?:`, which both sides added to, twice, and the bind fix folded to its `const fnptr` part). On that
 head, but for three docs commits of origin's under it, the native suite (4,663), the matrix (2,253 cells), the generator at 2 moves (27,433 chains, 348 minimal) and the twelve
 packages ran, none failing and nothing moved. The whole gate then ran green on 2026-12-27 on that head itself (native
-4,663, the sanitizers 4,664, wasm 4,506, 139 guards; split over two worktrees). The next session starts from it.
+4,663, the sanitizers 4,664, wasm 4,506, 139 guards; split over two worktrees). S4-6's six commits (`0.9.1466` to
+`0.9.1471`) are on top of it, over docs commits of origin's (`cb876289d`), and the whole gate ran green on the
+last of them the same day (native 4,679, the sanitizers 4,680, wasm 4,522, 139 guards; split the same way), with the
+matrix (2,357 cells) and the generator at 2 moves (27,433 chains, 322 minimal).
+**Origin has moved since,** by five commits to `f6e4237a2`, three of them in the emitter (a value given to a destination of another type, a refusal said once, the `onpanic` walk's writes through a pointer): the next
+session replays onto it first. A trial merge conflicts in `kama.cemit.cpp`, `VERSION` and the two roadmap files alone.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5970,10 +5997,10 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    far longer at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
-   that is none: KR-746 is S4-6's commit 4.
+   that is none: what is left of KR-746 is step 5's.
 
-**Nothing next in the order waits on the maintainer.** S4-6 was ruled on 2026-12-26 (*S4-6, prepared* is its build map),
-and so was its commit 2's timing, most of R6 cut with the forms and not after step 5. Point h was ruled on 2026-12-19. The rest is put when the step it
+**Nothing next in the order waits on the maintainer.** S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
+*Built:* records under it). Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
 decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-const-audit) 2 and 3 (the call-result defect closes
 with step 2, KR-543's first half with step 1).
@@ -6003,8 +6030,9 @@ waiting programs, its whole gate green.
    and kept only as the fallback. Its step 1's probe found E2 unsound as prototyped (*Done in a twenty-fifth
    session*); *E2, corrected* was ruled the same day and is built (`0.9.1455`), and the order's step 2, the typed
    route's argument, is written (*The typed route's argument*), and its step 3's instruments are written and bite-tested
-   (*Done in a twenty-sixth session*), and its step 4's directions run. **What comes next** is S4-6, ruled 2026-12-26
-   (*Plain types that hold a handle*), built by *S4-6, prepared*, then the order's step 5, the prototype.
+   (*Done in a twenty-sixth session*), and its step 4's directions run. S4-6, ruled 2026-12-26
+   (*Plain types that hold a handle*), is built (*Done in a twenty-seventh session*). **What comes next** is the order's
+   step 5, the prototype.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -6135,8 +6163,8 @@ rule is `romaybe` restricted to the types that have both sides.
 **The order, amended.** Step 1 became: S4-5 on the prototype; the path cells into the matrix; the bite test again;
 then E2 corrected on `dev` with the native suite and the sanitizers. **Done (`0.9.1455`):** the native suite on it,
 and both legs on `0.9.1456`, the head it sits under, in the gate started there. Steps 2 to 6 stand. Step 2, the argument, is written (*The typed route's argument*, below), and step 3's
-instruments are written and bite-tested, and step 4's directions run (*Done in a twenty-sixth session*). **What comes
-next is S4-6,** which step 4 found (*Plain types that hold a handle*, below, ruled), by *S4-6, prepared*, then step 5.
+instruments are written and bite-tested, and step 4's directions run (*Done in a twenty-sixth session*). S4-6,
+which step 4 found (*Plain types that hold a handle*, below), is built. **What comes next is step 5.**
 
 **The typed route's argument (2026-12-25), the order's step 2.** Written before any of its code. Each claim that names
 a probe was run on `0.9.1456` (`.scratch/kr532/probes/s25c/`, and step 4's 35 probes again, of which only `r02b` and
@@ -6921,6 +6949,9 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   one, KR-727's brief and the push one to two. **Again at its end:** S4-6 ruled, spiked to its last finding and mapped,
   with KR-746 found on the way. The count stands: five to six. **Again on 2026-12-27:** the read-only field defect closed, two
   replays, and one fix held back that cannot go ahead of the arc. S4-6 is not started, so it stands: five to six.
+  **Again the same day, session 27:** S4-6 built whole, with the two defects that waited on it. Four to five more: the typed
+  route two (a replay, its prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, KR-727's brief and the
+  push one to two.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
