@@ -1,0 +1,21 @@
+// `copy` and `give` mark how a value is handed off, not what it is, so a marked scalar converts no more than a bare one.
+// An assignment, an argument and a `return` looked past the marker; an initializer, an index and `+=` did not, so through
+// 0.9.1356 `x` held 705033002, the low half of `a`, `ia[copy f]` read element 1 for 1.7, and a `Color` took a `Shape`.
+type enum Color { Red, Green } type enum Shape { Dot, Line }
+fnptr int32 F(int32 a); fnptr int32 G(int32 a);
+fn int32 inc(int32 a) { return a + 1; }
+fn uint8 main() {
+    int64 a = 5000000298i64; int64 b = 2; int32 i = 1; float32 f = 1.7f32; bool t = true; char h = 'k'; Shape s = Shape::Line;
+    G g = inc; InlineArray<int32>#(3) ia = [1, 2, 3];
+    int32 x = copy a;
+    const int32 y = give a;
+    x = 1; x += copy b;
+    x = ia[copy f];
+    int32 n = copy t;
+    int32 m = copy h;
+    Color k = copy s;
+    F p = copy g;
+    int32 z = t ? copy a : copy b;
+    int8 w = t ? copy i : 1;
+    return cast<uint8>(x);
+}

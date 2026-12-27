@@ -1044,6 +1044,7 @@ handle_field_give	handle_field_give.kama:16:36 handle_field_give.kama:17:72 hand
 handle_private_field	handle_private_field.kama:7:24
 handoff_cross_allocator	handoff_cross_allocator.kama:9:4
 handoff_fresh	handoff_fresh.kama:4:18
+handoff_marker_scalar	handoff_marker_scalar.kama:10:4 handoff_marker_scalar.kama:11:4 handoff_marker_scalar.kama:12:11 handoff_marker_scalar.kama:13:8 handoff_marker_scalar.kama:14:4 handoff_marker_scalar.kama:15:4 handoff_marker_scalar.kama:16:4 handoff_marker_scalar.kama:17:4 handoff_marker_scalar.kama:18:4 handoff_marker_scalar.kama:19:4
 handoff_owned_to_shared	handoff_owned_to_shared.kama:9:4
 handoff_owned_to_shared_iface	handoff_owned_to_shared_iface.kama:10:4
 handoff_shared_to_owned	handoff_shared_to_owned.kama:8:4

@@ -2865,6 +2865,8 @@ predict which lines need a cast. The emitted C carries an explicit narrowing so 
   `cast<int8>(big)`. Every declaration's initializer is such a crossing — a `const` or `comptime` local, a
   module `static` or `comptime`, a type's `const` field or `comptime` constant — so `comptime int32 W = <!-- xfail: decl_init_every_kind -->
   sizeof(int64);` wants `cast<int32>(…)` exactly as `int32 w = sizeof(int64);` does.
+  A `copy` or `give` in front says how the value is handed off and changes no type: `int32 x = copy a;` over an
+  `int64 a` is refused as `int32 x = a;` is. <!-- xfail: handoff_marker_scalar -->
 - **Between an operator's two operands.** `int32 + uint8` does not compile, and neither does <!-- xfail: op_mixed_width, op_mixed_sign, op_compare_usize -->
   `int32 < usize`. That second one is the point: C answers `-1 < 1u32` with *false*, and a rule that
   covered assignments but not comparisons would leave the sharpest edge in place.

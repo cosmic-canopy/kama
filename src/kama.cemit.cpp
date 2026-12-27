@@ -2123,6 +2123,14 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
         return !oc.empty() ? oc : typeOfExpr(po->expression);
     }
 
+    // A marked scalar is the value it marks. An owning value's marker is judged by its class, where it is handed off.
+    // Untyped through 0.9.1356, so a position that did not strip the marker converted: `int32 x = copy a;` over an
+    // `int64 a` kept its low 32 bits, and a `Color` took a `Shape`.
+    if (auto* h = dynamic_cast<HandoffNode*>(n)) {
+        const std::string t = typeOfExpr(h->value);
+        return t == "bool" || idFamilyOf(t) != IdFamily::None ? t : "";
+    }
+
     // --- value-producing branches -------------------------------------------------------------------
     // Every arm shares a type, so the first that resolves is representative — the same walk `exprClass`
     // makes, including a block arm's terminal `:= expr;`.
