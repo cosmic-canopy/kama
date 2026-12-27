@@ -26,7 +26,7 @@
 #
 # THREE PASSES, because three different halves of the compiler are reachable only by three entry points:
 #   1. `check --each`  parse + resolve + type-check + ownership/serde over ALL fixtures, positive and
-#                      negative — every rejection path. Batched 32 per process (`--each` reuses the parsed
+#                      negative — every rejection path. Batched 8 per process (`--each` reuses the parsed
 #                      prelude and the std:: closure across a chunk; see run_tests.sh's "analysis agreement"
 #                      leg, which batches the same way and for the same reason).
 #   2. `transpile`     the C-EMISSION walk over the positives. `check` runs CEmitter::analyze() with no
@@ -138,25 +138,34 @@ report() {    # report <label> <errfile>
 # assert nothing — run_tests.sh's analysis leg skips them for the same reason, and they are covered there.
 ls tests/*.kama tests/xfail/*.kama >"$tmp/all.list" 2>/dev/null || true
 total=$(wc -l <"$tmp/all.list" | tr -d ' ')
-split -l 32 "$tmp/all.list" "$tmp/chunk."
+split -a 4 -l 8 "$tmp/all.list" "$tmp/chunk."
 echo "check-compiler-asan: pass 1/3 — analysis + rejection over $total fixtures ..."
 
-# The batch is a PRE-FILTER only. ASan aborts the whole process, so a chunk that dies takes its 32
+# Fanned out like pass 2: one chunk after another, the guard took 85 minutes where it now takes 12. Eight to a chunk, not 32,
+# because a process keeps what it has checked: 0.8 GB at 8, 2.2 GB at 32 (measured 2026-12-26; the heaviest single
+# fixture takes 2 GB alone).
+cat >"$tmp/check_chunk.sh" <<'EOF'
+rc=0; "$ASAN" check --each $(cat "$1") >/dev/null 2>"$1.err" || rc=$?
+if [ "$rc" -eq 86 ] || [ "$rc" -ge 128 ] || grep -q AddressSanitizer "$1.err"; then echo "$1" >>"$BAD_CHUNKS"; fi
+exit 0
+EOF
+BAD_CHUNKS="$tmp/bad.chunks"
+export ASAN BAD_CHUNKS
+ls "$tmp"/chunk.* | xargs -P "$JOBS" -n 1 sh "$tmp/check_chunk.sh"
+
+# The batch is a PRE-FILTER only. ASan aborts the whole process, so a chunk that dies takes its
 # verdicts with it and cannot name the culprit; on a bad chunk, re-run its files SOLO so the failure
 # names one fixture. The green path re-runs nothing, so the fidelity costs nothing.
-for c in "$tmp"/chunk.*; do
-    [ -e "$c" ] || continue
-    rc=0; "$ASAN" check --each $(cat "$c") >/dev/null 2>"$c.err" || rc=$?
-    if bad_run "$rc" "$c.err"; then
-        while read -r f; do
-            [ -n "$f" ] || continue
-            src=0; "$ASAN" check "$f" >/dev/null 2>"$tmp/solo.err" || src=$?
-            if bad_run "$src" "$tmp/solo.err"; then report "kama check $f" "$tmp/solo.err"; exit 1; fi
-        done <"$c"
-        # The chunk died but no single file reproduces it: still a real failure, just not isolatable.
-        report "kama check --each (chunk $(basename "$c"), not reproducible solo)" "$c.err"; exit 1
-    fi
-done
+if [ -f "$BAD_CHUNKS" ]; then
+    c=$(head -1 "$BAD_CHUNKS")
+    while read -r f; do
+        [ -n "$f" ] || continue
+        src=0; "$ASAN" check "$f" >/dev/null 2>"$tmp/solo.err" || src=$?
+        if bad_run "$src" "$tmp/solo.err"; then report "kama check $f" "$tmp/solo.err"; exit 1; fi
+    done <"$c"
+    # The chunk died but no single file reproduces it: still a real failure, just not isolatable.
+    report "kama check --each (chunk $(basename "$c"), not reproducible solo)" "$c.err"; exit 1
+fi
 
 # --- 3. EMISSION ------------------------------------------------------------------------------------
 # The positives only — a rejected program never reaches the emit walk. Fanned out; the per-file body is
@@ -172,7 +181,7 @@ fi
 exit 0
 EOF
 OUT="$tmp/emit"; mkdir -p "$OUT"
-export ASAN OUT
+export OUT
 ls tests/*.kama | xargs -P "$JOBS" -n 1 sh "$tmp/emit_one.sh"
 if [ -f "$OUT/BAD" ]; then
     n=$(head -1 "$OUT/BAD")
