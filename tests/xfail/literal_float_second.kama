@@ -1,0 +1,9 @@
+// Two literals are typed by where they go, and one of them a float makes the value one, whichever is written first: an
+// integer refuses it, as it refuses `2.5`. The first alone spoke, so through 0.9.1356 `x` held 3 and `y` 2, where
+// `2.5 + 1` and `c ? 2.5 : 1` were refused.
+fn uint8 main() {
+    bool c = false;
+    int32 x = 1 + 2.5;
+    int32 y = c ? 1 : 2.5;
+    return cast<uint8>(x + y);
+}

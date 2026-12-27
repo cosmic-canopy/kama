@@ -1,0 +1,25 @@
+// The same rule between kinds: a number, a `bool`, a `char`, an enum, a function pointer and a class are each a type of
+// their own, a literal included. C holds all but the class as integers or pointers, so through 0.9.1356 `Color k` took a
+// `Shape`'s member, `bool t` took a 5, and `F p` called a function through another signature.
+type enum Color { Red, Green } type enum Shape { Dot, Line }
+type value V { public int32 f; public ctor make(int32 f) { this.f = f; } }
+fnptr int32 F(int32 a); fnptr int32 G(int32 a);
+fn int32 inc(int32 a) { return a + 1; }
+fn uint8 main() {
+    bool c = false; int32 a = 1; uint32 u = 66ui32; char h = 'k'; bool yes = true; V v = V.make(f: 1); F p = inc; G q = inc;
+    string s = "x";
+    int32 x = c ? a : yes;
+    bool t = c ? yes : a;
+    t = c ? yes : 5;
+    x = c ? a : true;
+    char d = c ? h : u;
+    d = c ? h : 65;
+    d = c ? 'a' : 66;
+    Color k = c ? Color::Red : Shape::Line;
+    k = c ? k : 1;
+    x = c ? a : Color::Green;
+    p = c ? p : q;
+    x = c ? a : v;
+    string r = c ? copy s : a;
+    return cast<uint8>(x);
+}

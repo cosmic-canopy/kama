@@ -1840,6 +1840,10 @@ two value structs. A fresh arm there is held in a temporary, which is dropped on
 marker there is refused as on any other sub-expression. <!-- xfail: ternary_arm_copy_borrow -->
 A ternary yields one of its arms, handed off or as a place, so its arms are one type; a class and a class derived <!-- xfail: ternary_place_mixed_types, ternary_handoff_mixed_types, ternary_borrow_arm_types -->
 from it are the base, and two handles over them the base's handle. <!-- test: ternary_base_derived_arms -->
+Nothing converts an arm either: a `?:` over an `int32` and an `int64` is refused wherever its value goes, and `cast` <!-- xfail: ternary_numeric_arms -->
+says which one is meant; so is a number beside a `bool`, a `char`, an enum or a class, and one enum beside another. <!-- xfail: ternary_scalar_arms -->
+A literal arm takes the other arm's type, as an operand's literal does the other operand's, and must be a number of <!-- test: ternary_arms_one_type -->
+it: `c ? n : 300` over an `int8 n` and `c ? i : 2.5` over an `int32 i` are refused. <!-- xfail: ternary_literal_arm -->
 **A ternary place is read and never written.** It is one of two places, and each check kama makes on a write names
 one: a view freezing its host, two arguments of one call, `const`, a `match` subject an arm still reads. So a write
 through it is refused, wherever it is: a call that is not `const`, a `ref` argument, an assignment to it or into a <!-- xfail: ternary_write_receiver, ternary_write_ref_argument, ternary_write_assign -->
@@ -2888,6 +2892,8 @@ are all conversions. What is **not** a conversion, and needs no cast:
 A literal takes the other operand's type only when it is a number of that kind: a float literal is no integer, so
 `n + 1.5`, `n == 1.0` and `n += 2.5` on an `int32` are refused, as `int32 z = 1.5;` is. <!-- xfail: op_float_literal_int -->
 An integer literal is a float's (`f + 1`). <!-- test: primitive_operator_kinds -->
+Of two literals a float one speaks for both, whichever is first: `int32 x = 1 + 2.5;` is refused as `int32 x = 3.5;` <!-- xfail: literal_float_second -->
+is, and so is `int32 x = c ? 1 : 2.5;`.
 
 **`bool` is a truth value, not a number.** It keeps its logic (`!`, `&&`, `||`, `&`, `|`, `^`) and its equality,
 and has no arithmetic: `b + 1`, `-b`, `~b`, `b++` and `b += true` are refused, and so is an operator between a <!-- xfail: op_bool_arith -->

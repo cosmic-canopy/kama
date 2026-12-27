@@ -1,0 +1,11 @@
+// A literal arm is typed by the other arm, as an operand's is by the other operand, so it must be a number of that type.
+// Through 0.9.1356 `x` held 2, and `(c ? n : 300) == n` compared 300 with an `int8`. The range is said once, for the arm,
+// where a declared `int8` and the arm would both have said it.
+fn uint8 main() {
+    bool c = false; int32 a = 1; int8 n = 44i8;
+    int32 x = c ? a : 2.5;
+    bool e = (c ? n : 300) == n;
+    e = (c ? n : (e ? 1 : 300)) == n;
+    int8 m = c ? 300 : n;
+    return cast<uint8>(x);
+}

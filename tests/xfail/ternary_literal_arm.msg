@@ -1,0 +1,2 @@
+the arms of this `?:` are an `int32` and a `float64`, and it yields one of them, so they are one type — a literal takes the other arm's type only when it is a number of that kind
+a branch of `?:` expects `int8` (-128 to 127), so it cannot be given 300

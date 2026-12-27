@@ -4335,32 +4335,6 @@ a field's is.
 
 **Fix:** type the element as a field's element is typed; the cause is not yet traced. **Size:** S?.
 
-<a id="s2-ternary-first-arm"></a>
-
-### A ternary is typed by its first arm (KR-724)
-
-Found 2026-12-25 on the Mac by the adversarial review of `0.9.1335`'s index rule; reproduced on `0.9.1337` and `0.9.1331`.
-
-```kama fragment
-fn uint8 main() {
-    bool flag = false;
-    int32 a = 1;
-    int64 b = 5000000298;
-    int32 x = flag ? a : b;
-    return cast<uint8>(x);
-}
-```
-
-`kama check` answers OK, and the program built holds 705033002 in `x`: the `int64` arm truncated to 32 bits, which
-the narrowing cast to `uint8` then traps on. With the arms' types the other way round, `int64 x = flag ? a : b` is
-refused, "a local is declared `int64`, so it cannot be initialized with an `int32`", so the conditional's type is its
-first arm's, and C's usual conversions decide its value. The same reaches an index (since `0.9.1335`): `ia[flag ? i : f]`, with
-an `isize i` and a `float32 f` holding 1.7, builds and reads element 1, the index rule reading the first arm's type.
-
-**Fix:** two arms of different types are refused, as any implicit numeric conversion is (SPEC: kama has none), a
-literal arm being typed by the other arm as by any destination. No ruling: the rule exists, the conditional escapes
-it. **Size:** S?.
-
 <a id="s2-shared-contract-index"></a>
 
 ### Indexing a `Shared` or an `Owned` over a contract passes `kama check` and stops at clang (KR-725)

@@ -1,0 +1,27 @@
+// A `?:` yields one of its arms, so they are one type, and kama converts no number by itself. The expression was typed by
+// its first arm and C converted the other: through 0.9.1356 `x` held 705033002, the low half of `b`, and `ia[…]` read
+// element 1 for 1.7. One error each, wherever the value goes; `int64 y`, which the second arm fits, included.
+type value Holder { public int64 h; public ctor make(int64 h) { this.h = h; } }
+fn int32 take(int32 n) { return n; }
+fn int32 look(const ref int32 n) { return n; }
+fn T id<T>(T n) { return n; }
+fn int32 back(bool c, int32 a, int64 b) { return c ? a : b; }
+fn uint8 main() {
+    bool c = false; int32 a = 1; int64 b = 5000000298i64; uint32 u = 4000000000ui32; float32 f = 1.7f32; float64 d = 2.5;
+    isize i = 1; Holder w = Holder.make(h: 9i64); InlineArray<int32>#(3) ia = [1, 2, 3];
+    int32 x = c ? a : b;
+    int64 y = c ? a : b;
+    x = c ? a : u;
+    x += c ? a : f;
+    float32 g = c ? f : d;
+    x = take(n: c ? a : b);
+    x = look(n: c ? a : b);
+    x = id(n: c ? a : b);
+    x = ia[c ? i : f];
+    x = cast<int32>(c ? a : b);
+    bool e = (c ? a : b) == a;
+    x = c ? a : (e ? a : b);
+    x = c ? a : w.h;
+    InlineArray<int32>#(2) ib = [c ? a : b, 1];
+    return cast<uint8>(x);
+}

@@ -1,0 +1,35 @@
+// What a `?:` over scalars takes (KR-724): two arms of one type, a literal arm typed by the other arm, two literals typed
+// by where they go, and an arm converted by name. Refused pairs: xfail/ternary_numeric_arms, ternary_scalar_arms,
+// ternary_literal_arm.
+type enum Color { Red, Green }
+fnptr int32 F(int32 a);
+fn int32 inc(int32 a) { return a + 1; }
+fn int32 dec(int32 a) { return a - 1; }
+fn bool same64(float64 a, float64 b) { return a == b; }
+fn T id<T>(T n) { return n; }
+fn T pick<T: Copyable<T>>(bool c, const ref T a, const ref T b) { return c ? copy a : copy b; }
+fn uint8 main() {
+    bool c = false; bool t = true; int32 a = 5; int64 b = 5000000298i64; int8 n = 7i8; float32 f = 1.5f32; isize cap = 6;
+    char h = 'k'; F up = inc; F down = dec;
+    int32 r = 0;
+    int64 wide = c ? cast<int64>(a) : b;                      if (wide == 5000000298) { r += 1; }
+    isize grown = cap == 0 ? 4 : cap * 2;                     if (grown == 12) { r += 1; }
+    int8 small = c ? n : 100;                                 if (small == 100) { r += 1; }
+    float32 fl = c ? f : 0.1;                                 if (fl == 0.1f32) { r += 1; }
+    float32 whole = c ? f : 3;                                if (whole == 3.0) { r += 1; }
+    float64 both = c ? 1 : 2.5;                               if (both == 2.5) { r += 1; }
+    if (same64(a: id(n: c ? 1 : 2.5), b: 2.5)) { r += 1; }    // inferred `float64`, whichever literal is first
+    if (same64(a: id(n: 1 + 2.5), b: 3.5)) { r += 1; }
+    isize one = c ? 1 : 0;                                    if (one == 0) { r += 1; }
+    int64 big = c ? b : 5000000000;                           if (big > 4294967296) { r += 1; }
+    if ((c ? b : 5000000000) == 5000000000i64) { r += 1; }
+    int64 deep = c ? b : (t ? 1 : b);                         if (deep == 1) { r += 1; }
+    int64 kept = c ? copy b : 7;                              if (kept == 7) { r += 1; }
+    if ((c ? copy f : 0.1) == 0.1f32) { r += 1; }             // a marked arm types the literal as a bare one does
+    char ch = c ? h : 'z';                                    if (ch == 'z') { r += 1; }
+    Color k = c ? Color::Red : Color::Green;                  if (k == Color::Green) { r += 1; }
+    bool q = c ? t : false;                                   if (!q) { r += 1; }
+    F go = c ? up : down;                                     if (go(a: 1) == 0) { r += 1; }
+    if (pick(c: c, a: 1i64, b: 9i64) == 9) { r += 1; }
+    return cast<uint8>(r);                                    // 19
+}

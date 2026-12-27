@@ -1,0 +1,1 @@
+the arms of this `?:` are an `int32` and an `int64`, and it yields one of them, so they are one type — kama has no implicit numeric conversion. Convert one arm (`cast<int32>(…)` or `cast<int64>(…)`)

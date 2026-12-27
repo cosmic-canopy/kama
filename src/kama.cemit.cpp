@@ -2104,6 +2104,9 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
                 const std::string& ot = lLit ? rt : lt;
                 if (!ot.empty() && (cNumBits(ot) || cNumTargetWidth(ot))) return ot;
             }
+            // Two literals, one of them a float: the value is a float whichever is written first, so an integer
+            // destination refuses it. `int32 x = 1 + 2.5;` built and held 3 through 0.9.1356.
+            if (lLit && rLit && cNumBits(lt) && cNumBits(rt) && cNumFloat(lt) != cNumFloat(rt)) return cNumFloat(lt) ? lt : rt;
         }
         return "";
     }
@@ -2140,7 +2143,10 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
         // so `cap == 0 ? 4 : cap * 2` is an `isize` expression with a literal in one arm — not an `int32`
         // one. Taking the first arm that resolved made the literal win by position, which rejected
         // `isize nc = this.cap == 0 ? 4 : this.cap * 2;` in every collection that grows a buffer.
+        std::string at, bt;
+        if (armClash(tx, at, bt) != ArmClash::None) return "";   // refused where it is judged (refuseMixedArms)
         const bool lLit = isLiteralExpr(tx->LHS.get()), rLit = isLiteralExpr(tx->RHS.get());
+        if (lLit && rLit && cNumBits(at) && cNumBits(bt) && cNumFloat(at) != cNumFloat(bt)) return cNumFloat(at) ? at : bt;   // as `1 + 2.5`
         if (lLit != rLit) {                                  // exactly one arm is a literal — ask the other
             std::string oc = typeOfExpr(lLit ? tx->RHS : tx->LHS);
             if (!oc.empty()) return oc;
@@ -2635,6 +2641,8 @@ void CEmitter::rejectConstOutOfRange(const std::string& dstCType, SharedExpressi
     // a lone literal is. Through 0.9.1147 only a ternary that folded was checked, so `int8 a = c ? 1 : 200;` built
     // and held -56 when `c` was false. Its condition is not the destination's.
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(value.get())) {
+        // Arms that are not one type say so here, once: the destination would name one of the two mistakes, or both.
+        if ((idFamilyOf(dstCType) != IdFamily::None || dstCType == "bool") && refuseMixedArms(t)) return;
         rejectConstOutOfRange(dstCType, t->LHS, what, isInit, line);
         rejectConstOutOfRange(dstCType, t->RHS, what, isInit, line);
         return;
@@ -7514,11 +7522,15 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     if (auto* v = dynamic_cast<TernaryExpressionNode*>(n)) {
         requireBoolCondition(v->condition, "a `?:` condition", v->line);
         // A literal arm is typed by the other arm, as `typeOfExpr` types the ternary: `c ? 0.1 : x` on a
-        // `float32 x` is a float32 expression, and C would otherwise make it a `double` one.
+        // `float32 x` is a float32 expression, and C would otherwise make it a `double` one. A wide one is claimed as an
+        // operand's is: `if ((c ? n : 5000000000) == m)` over `int64`s was told nothing said its width through 0.9.1356.
         const bool lLit = isLiteralExpr(v->LHS.get()), rLit = isLiteralExpr(v->RHS.get());
-        if (lLit != rLit)
-            claimFloatLiterals(lLit ? v->LHS : v->RHS, typeOfExpr(lLit ? v->RHS : v->LHS), "a branch of `?:`", false,
-                               v->line);
+        if (lLit != rLit) {
+            const SharedExpression& lit = lLit ? v->LHS : v->RHS;
+            const std::string otherT = typeOfExpr(lLit ? v->RHS : v->LHS);
+            claimFloatLiterals(lit, otherT, "a branch of `?:`", false, v->line);
+            if (cNumBits(otherT) || cNumTargetWidth(otherT)) governWideLiterals(lit);
+        }
         // An owning ternary is a hand-off per arm where a hand-off consumes it, and a place where an arm names a
         // value and nothing consumes it (`_handoffTernaries`). Otherwise both arms are fresh, and so is it.
         // A `?:` landing in a handle its arms are not (`Owned<Error> e = c ? DeError.make(…) : IoError.make(…)`) is that
@@ -7527,7 +7539,8 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         const std::string intoDst = _intoHandleDst;
         _intoHandleDst.clear();
         const std::string tcls = intoDst.empty() ? ternaryClass(v) : intoDst;
-        const bool owns = ternaryOwns(tcls);
+        const bool mixed = intoDst.empty() && refuseMixedArms(v);
+        const bool owns = !mixed && ternaryOwns(tcls);
         const bool handoff = owns && _handoffTernaries.count(v);
         // A view that closes its window is never copied, so its `?:` is a place even with no named arm, where each arm
         // that names no alias is refused (ternaryArmPlace): `(c ? copy tx : copy ty).commit()` committed a copy.
@@ -7549,6 +7562,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // An arm of a type that owns nothing is a value: `this` the object it points at, and an object beside a contract
         // value the contract's borrow of it, as an argument of that contract is (KR-590).
         auto arm = [&](const SharedExpression& e) {
+            if (mixed) { auto* h = dynamic_cast<HandoffNode*>(e.get()); return emitExpression(h ? h->value : e); }   // refused
             if (!intoDst.empty() && intoHandleKind(intoDst, e) != IntoHandle::None) return intoHandleArm(intoDst, e, v->line);
             if (handoff) return ternaryArmHandoff(e, tcls, v->line);
             if (place) return ternaryArmPlace(e, tcls, v->line);
@@ -22605,6 +22619,7 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
         // first bound `T` to the literal's own `float64`, and then refused both the argument and the return,
         // while `sqrt(x: a + 1.0)` inferred — the same expression, its operands swapped.
         if (rt && !isUnsuffixedLiteralExpr(b->RHS.get()) && isUnsuffixedLiteralExpr(b->LHS.get())) return rt;
+        if (lt && rt && isUnsuffixedLiteralExpr(b->LHS.get()) && cNumFloat(rc) && !cNumFloat(lc)) return rt;   // `1 + 2.5`
         return lt ? lt : rt;
     }
     // `-5.0` is a unary minus over a literal, not a literal, so without this a NEGATED constant could not
@@ -22634,6 +22649,8 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
         if (isUnsuffixedLiteralExpr(t->LHS.get()) && !isUnsuffixedLiteralExpr(t->RHS.get()))   // as for `+` above
             if (SharedIdentifier r = exprTypeNode(t->RHS, localTys)) return r;
         SharedIdentifier l = exprTypeNode(t->LHS, localTys);
+        if (l && isUnsuffixedLiteralExpr(t->LHS.get()) && isUnsuffixedLiteralExpr(t->RHS.get()) && !cNumFloat(cType(l)))   // as `1 + 2.5`
+            if (SharedIdentifier r = exprTypeNode(t->RHS, localTys)) if (cNumFloat(cType(r))) return r;
         return l ? l : exprTypeNode(t->RHS, localTys);
     }
     // A `match` whose every value arm is a literal is a literal written once per arm (isLiteralMatch), so its first
@@ -26881,6 +26898,62 @@ bool CEmitter::ternaryOwns(const std::string& cls)
     if (isSmartPtrClass(cls) || ownsByValue(cls)) return true;
     auto it = _classes.find(cls);
     return it != _classes.end() && (it->second.destructible || it->second.closesWindow);
+}
+
+// Two arms of a `?:` that are not one type, at least one of them a number, a `bool`, a `char`, an enum or a function
+// pointer (two classes are judged by ternaryJoin). C converts such arms to a common type and the expression was typed by
+// its first, so through 0.9.1356 `int32 x = c ? a : b` over an `int64 b` stored its low 32 bits, `c ? i : 1.7` indexed
+// element 1, and a `Color` took another enum's member (KR-724). A lone literal arm is typed by the other arm, as an
+// operand's is by the other operand; two literals are typed by the destination.
+CEmitter::ArmClash CEmitter::armClash(TernaryExpressionNode* t, std::string& lt, std::string& rt)
+{
+    auto bare = [](const SharedExpression& e) { auto* h = dynamic_cast<HandoffNode*>(e.get()); return h ? h->value : e; };
+    lt = typeOfExpr(bare(t->LHS)); rt = typeOfExpr(bare(t->RHS));
+    if (lt.empty() || rt.empty()) return ArmClash::None;   // unknown is silent, as in every numeric rule
+    auto num = [&](const std::string& c) { return idFamilyOf(c) == IdFamily::Num; };
+    const bool lLit = isLiteralExpr(t->LHS.get()), rLit = isLiteralExpr(t->RHS.get());
+    if ((lLit || rLit) && num(lt) && num(rt)) {
+        if (lLit && rLit) return ArmClash::None;
+        const std::string& litT = lLit ? lt : rt; const std::string& other = lLit ? rt : lt;
+        if (cNumFloat(litT) && !cNumFloat(other)) return ArmClash::Literal;
+        std::function<bool(const SharedExpression&)> outside = [&](const SharedExpression& e) {   // each arm of a nested one
+            if (auto* n = dynamic_cast<TernaryExpressionNode*>(e.get())) return outside(n->LHS) || outside(n->RHS);
+            int64_t v;
+            return constValue(e, v) && constOutOfRange(other, v, typeOfExpr(e));
+        };
+        return outside(lLit ? t->LHS : t->RHS) ? ArmClash::Range : ArmClash::None;
+    }
+    if (lt == rt) return ArmClash::None;
+    auto scalar = [&](const std::string& c) { return c == "bool" || idFamilyOf(c) != IdFamily::None; };
+    if (!scalar(lt) && !scalar(rt)) return ArmClash::None;
+    for (const std::string& c : { lt, rt })   // a contract's borrow, a raw pointer (KR-604) and an unbound `T` are judged elsewhere
+        if (!scalar(c) && (isInterface(c) || !isClass(c) || opaqueScalarUnknown(c))) return ArmClash::None;
+    return ArmClash::Types;
+}
+
+// Says what armClash found, once however many sites ask (`unsupported` drops a repeat); true when it refused.
+bool CEmitter::refuseMixedArms(TernaryExpressionNode* t)
+{
+    std::string lt, rt;
+    const ArmClash clash = armClash(t, lt, rt);
+    if (clash == ArmClash::None) return false;
+    const bool lLit = isLiteralExpr(t->LHS.get());
+    if (clash == ArmClash::Range) {
+        PosGuard pg(*this, t);   // one position for every site that asks, so the repeat is dropped
+        rejectConstOutOfRange(lLit ? rt : lt, lLit ? t->LHS : t->RHS, "a branch of `?:`", false, t->line);
+        return true;
+    }
+    auto shown = [&](const std::string& c) { const std::string k = primKeyOfCType(c); return k.empty() ? demangleForDisplay(c) : k; };
+    const std::string l = shown(lt), r = shown(rt);
+    std::string how = "; choose with `if`/`else`";
+    if (clash == ArmClash::Literal)
+        how = " — a literal takes the other arm's type only when it is a number of that kind. Write an integer, or convert "
+              "the other arm (`cast<" + (lLit ? l : r) + ">(…)`)";
+    else if ((cNumBits(lt) || cNumTargetWidth(lt)) && (cNumBits(rt) || cNumTargetWidth(rt)))
+        how = " — kama has no implicit numeric conversion. Convert one arm (`cast<" + l + ">(…)` or `cast<" + r + ">(…)`)";
+    unsupported(("the arms of this `?:` are " + aOrAn(l) + " and " + aOrAn(r) + ", and it yields one of them, so they are "
+                 "one type" + how).c_str(), t);
+    return true;
 }
 
 std::string CEmitter::ternaryClass(TernaryExpressionNode* t)

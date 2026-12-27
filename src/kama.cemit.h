@@ -3966,6 +3966,9 @@ private:
     void noteHandoffValue(const SharedExpression& e);
     bool ternaryOwns(const std::string& cls);
     std::string ternaryClass(TernaryExpressionNode* t);
+    enum class ArmClash { None, Types, Literal, Range };      // why two arms are not one type (KR-724)
+    ArmClash    armClash(TernaryExpressionNode* t, std::string& lt, std::string& rt);
+    bool        refuseMixedArms(TernaryExpressionNode* t);
     std::string ternaryJoin(const std::string& c, const std::string& d);   // the one type two arms yield, or ""
     std::string ternaryArmHandoff(const SharedExpression& arm, const std::string& cls, int line);
     std::string ternaryArmPlace(const SharedExpression& arm, const std::string& cls, int line);

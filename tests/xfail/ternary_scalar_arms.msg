@@ -1,0 +1,1 @@
+the arms of this `?:` are a `Color` and a `Shape`, and it yields one of them, so they are one type; choose with `if`/`else`

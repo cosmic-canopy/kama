@@ -1,1 +1,1 @@
-`this.l`, one arm of this `?:`, is an `int64`, and this `?:` yields an `int32`
+the arms of this `?:` are an `int32` and an `int64`, and it yields one of them, so they are one type
