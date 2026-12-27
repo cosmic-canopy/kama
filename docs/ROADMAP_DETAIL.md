@@ -5953,7 +5953,8 @@ minimal, as before) and the twelve packages (the same, error for error) ran, non
 with the function-pointer fix pushed ahead of it, onto origin's `638ede54`, renumbered by four (three stops by hand: SPEC's and
 `exprTypeNode`'s words on a `?:`, which both sides added to, twice, and the bind fix folded to its `const fnptr` part). On that
 head, but for three docs commits of origin's under it, the native suite (4,663), the matrix (2,253 cells), the generator at 2 moves (27,433 chains, 348 minimal) and the twelve
-packages ran, none failing and nothing moved; no whole gate.
+packages ran, none failing and nothing moved. The whole gate then ran green on 2026-12-27 on that head itself (native
+4,663, the sanitizers 4,664, wasm 4,506, 139 guards; split over two worktrees). The next session starts from it.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
