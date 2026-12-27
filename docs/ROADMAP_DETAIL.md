@@ -13784,24 +13784,33 @@ are never checked, so a signed-heavy program has to be measured before the check
 is, with only the checks kept: a third build beside debug and release, or a key under `release`. `debug.optimize` stays what it is, a debug
 build one can step through. SPEC's `usize` paragraph says "kama traps signed overflow in every build", which a release build does not do; correct it with this row.
 
-<a id="s9-map-group-probe"></a>
+<a id="s9-map-hash"></a>
 
-### A map that probes a group of slots at once (KR-749)
+### `Map`'s default hash is most of its time on small keys (KR-749)
 
-**Measured 2026-12-26** in the bench container (arm64 Linux, kama `0.9.1344`, Blood 0.0.24, two sets of 40 interleaved
-rounds): on `map`, Blood runs in 0.87 of kama's time, 0.81 with its overflow checks off. It is the only workload but
-`bulk` (0.93) where it is ahead. On `map_kernel`, where every language runs one hand-written table, the two are level (1.01).
+**Measured 2026-12-26** in the bench container (arm64 Linux, kama `0.9.1345`, Blood 0.0.24), the `map` workload (100,000
+inserts into a pre-sized map, then ten lookup passes), median of 80 interleaved rounds:
 
-Four things differ between the two maps, and which of them pays is not measured:
-- **probing:** Blood compares 16 tag bytes with one SIMD instruction; kama reads one tag at a time;
-- **layout:** Blood keeps its entries dense beside an index; kama's keys and values sit in the table;
-- **kept hashes:** Blood stores each entry's hash, so a rehash computes none;
-- **the hash:** Blood's default is one multiply; kama's `DefaultHasher` is splitmix64's two. Neither resists chosen keys,
-  and Blood has a second map type for those (kama's answer is KR-22's).
+| map | time | against kama's default |
+|---|---|---|
+| kama `Map<int32, int64>` (`DefaultHasher`, splitmix64: two dependent multiplies) | 4.67 ms | 1.00 |
+| kama `Map<int32, int64, FastHasher>` (one Fibonacci multiply) | 3.12 ms | 0.67 |
+| Blood `Map` (one multiply, unseeded; 16 tags compared at once, dense entries, kept hashes) | 4.25 ms | 0.91 |
+| C++ `unordered_map` | 4.90 ms | 1.05 |
+| Rust `HashMap` (SipHash, seeded) | 6.93 ms | 1.48 |
 
-**The prototype.** Run the workload with `FastHasher` first, which needs no new code and prices the hash alone. Then group
-probing over today's one-block table, then the kept hash. Measure misses, inserts and removals as well as hits, a string
-key as well as an integer one, and x86-64 and wasm beside arm64. Keep what pays; `Map`'s contract does not change.
+So on this workload kama's one-block table is already ahead of Blood's grouped one, and the default hash is what puts the
+row behind. On `map_kernel`, where every language runs one hand-written table and hash, kama and Blood are level (1.01).
+
+**The limit of that number.** The keys are the integers from 0 up, `FastHasher`'s best case: its avalanche is weak, so
+strided or shifted keys can cluster, which is why it is not the default. The bench keeps `DefaultHasher` for that reason.
+
+**First:** a default hash as strong as splitmix64 that costs one multiply. The candidate is a 64×64→128-bit multiply with its halves
+folded together, the family wyhash belongs to. To measure: the avalanche against today's, strided, shifted and pointer-like keys, strings, and wasm,
+which has no 128-bit multiply and may keep today's hash. Neither resists chosen keys; that is KR-22.
+
+**Then, if a gap is left:** a table that compares a group of tags with one SIMD instruction, measured where it should
+pay, which this workload does not show: misses, removals, a map near its load limit, and string keys.
 
 <a id="s9-unused-functions"></a>
 
