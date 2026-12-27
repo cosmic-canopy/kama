@@ -13655,6 +13655,22 @@ The question for the design pass is the general one: analyse only what a program
 the analysis of a module nothing in the program changes. The vectors' conversions are the first case that made it
 visible, not its cause; `std::collections`' fourteen files are another.
 
+**The trend, measured 2026-12-26 on an M-series host.** `kama check` of four bench programs, minimum of five interleaved
+runs, and the release build of all ten (minimum of four):
+
+| | `0.9.577` | `0.9.841` | `0.9.1073` | `0.9.1344` |
+|---|---|---|---|---|
+| `kama check`, `fib` (imports nothing) | 28 ms | | 48 ms | 58 ms |
+| `kama check`, `alloc` | 66 ms | | 115 ms | 155 ms |
+| `kama check`, `map` | 63 ms | | 173 ms | 233 ms |
+| `kama check`, `math` | 85 ms | | 119 ms | 338 ms |
+| release build, all ten | 1,405 ms | 1,862 ms | | 3,175 ms |
+| lines of C emitted, all ten | 35,307 | 52,700 | | 90,812 |
+
+So a release build takes 2.3 times what it did, and outside `math` most of the growth is analysis: clang's share of `map` went from 58 ms
+to 88 while kama's went from 63 to 233. `fib` imports nothing and doubled too, so the floor itself has grown, which no import explains.
+Clang's share of `math` is KR-750.
+
 <a id="s9-set-unit-slot"></a>
 
 ### A `Set` pays 4 bytes a slot for values that carry nothing (KR-503)
@@ -13747,6 +13763,83 @@ package cites Rust's `chunks_exact` with `i16::from_le_bytes`, and bytemuck's `c
 the per-byte checks of a strided index (`3 * i + k` under `i < b.length() / 3`) hoisted as unit-stride checks already
 are. A slow safe path is a feature, not a defect. **A brief is owed:** the two directions, the comparison read and
 cited, 24-bit (which has no primitive) and the wasm numbers, measured on the brief's own day.
+
+<a id="s9-checked-release"></a>
+
+### An optimised build that keeps its checks (KR-748)
+
+A signed overflow traps in a debug build and wraps in a release one (SPEC, *No undefined behavior in arithmetic*). A
+program that wants release's speed and the checks has `debug.optimize: ["*"]`, or `--debug-optimize '*'`
+([targets.md](targets.md) § *`debug.optimize`*), which is what Zig's `ReleaseSafe` is. Blood 0.0.24 keeps its overflow
+checks in every build, with an attribute that makes one function wrap.
+
+**The cost, measured 2026-12-26 on `0.9.1344`, M-series host, median of 31 interleaved rounds, against `--release`:** within 1% on
+`fib`, `pi`, `collatz`, `dispatch`, `alloc`, `fnptr`, `map_kernel` and `bulk`; 1.11 times on `map` (5.55 ms against 5.01);
+**4.24 times on `math`** (26.7 ms against 6.3), whose binary is 207 KB against 49. The checks are the smaller part of that:
+release's own folded C, compiled at `-O3` without `-DNDEBUG`, runs `math` in 1.26 times. The rest is most likely the fold, which a debug build does not
+do, so a small function in another module stays a call. These programs count mostly in unsigned types, which
+are never checked, so a signed-heavy program has to be measured before the checks themselves are called free.
+
+**The question:** whether a program built this way to ship should be folded, stripped and section-collected as a release
+is, with only the checks kept: a third build beside debug and release, or a key under `release`. `debug.optimize` stays what it is, a debug
+build one can step through. SPEC's `usize` paragraph says "kama traps signed overflow in every build", which a release build does not do; correct it with this row.
+
+<a id="s9-map-group-probe"></a>
+
+### A map that probes a group of slots at once (KR-749)
+
+**Measured 2026-12-26** in the bench container (arm64 Linux, kama `0.9.1344`, Blood 0.0.24, two sets of 40 interleaved
+rounds): on `map`, Blood runs in 0.87 of kama's time, 0.81 with its overflow checks off. It is the only workload but
+`bulk` (0.93) where it is ahead. On `map_kernel`, where every language runs one hand-written table, the two are level (1.01).
+
+Four things differ between the two maps, and which of them pays is not measured:
+- **probing:** Blood compares 16 tag bytes with one SIMD instruction; kama reads one tag at a time;
+- **layout:** Blood keeps its entries dense beside an index; kama's keys and values sit in the table;
+- **kept hashes:** Blood stores each entry's hash, so a rehash computes none;
+- **the hash:** Blood's default is one multiply; kama's `DefaultHasher` is splitmix64's two. Neither resists chosen keys,
+  and Blood has a second map type for those (kama's answer is KR-22's).
+
+**The prototype.** Run the workload with `FastHasher` first, which needs no new code and prices the hash alone. Then group
+probing over today's one-block table, then the kept hash. Measure misses, inserts and removals as well as hits, a string
+key as well as an integer one, and x86-64 and wasm beside arm64. Keep what pays; `Map`'s contract does not change.
+
+<a id="s9-unused-functions"></a>
+
+### A release build optimises functions the program never calls (KR-750)
+
+A native `--release` build folds the program into one C file, and the functions in it that came from a module are
+external, so clang must optimise each one, called or not, and only the linker drops them. **Measured 2026-12-26 on `0.9.1344`,
+M-series host:**
+
+| workload | lines of C | functions given to the optimiser (external) | left after the stripped link |
+|---|---|---|---|
+| `fib` | 2,968 | 23 (5) | 4 |
+| `map` | 12,471 | 69 (6) | 15 |
+| `math` | 14,352 | 206 (144) | 7 |
+
+`math`'s 144 are nearly all vector types it does not use: one `std::math` vector loads the other five families for its
+conversions (KR-501), and closure pruning keeps or drops a whole file, so it reports nothing to drop.
+
+**What it is worth.** The same C compiled so that unused functions go before the optimiser runs (link-time optimisation over
+unoptimised bitcode) took clang and the link from 1,388 ms to 852 over the ten workloads, with the same exit codes.
+Nearly all of it is `math`, 610 ms to 105. The binary does not change, since the linker already drops them.
+
+**To try first:** in the folded file nothing outside can call a module's function, so it can be declared `static`, and
+clang never emits an unused `static` function. Untested. What must stay external: `main`, whatever a `csources` file
+or an exported C symbol names. The larger answer, emitting only what a program reaches, is the lever this section's analysis bullet names, and it would shorten KR-501's half too.
+
+<a id="s9-fnptr-indirect"></a>
+
+### The `fnptr` benchmark makes no indirect call (KR-751)
+
+The workload picks between two functions by `i % 2` and calls through `apply(op, x)`, and
+[RESULTS.md](benchmarks/RESULTS.md) says that keeps the call "genuinely indirect". Disassembled 2026-12-26: clang and
+rustc inline `apply` and resolve both functions, so the C, Rust and kama loops hold no indirect branch (no `blr`), and
+Go's and Blood's loops are inlined too. The row compares loops, not calls. `dispatch` does measure one: its virtual call is still there.
+
+**The fix:** choose the function from data the compiler cannot see, such as a table indexed by the workload's own running
+value, in every language at once, with one checksum. Then `report.py`'s sentence is true, and a check that the C and kama
+binaries hold an indirect branch keeps it so. The numbers in older results do not compare with the new ones.
 
 <a id="s10"></a>
 
@@ -14657,3 +14750,29 @@ since it answers from what the compiler resolved and a renderer outside the comp
 `kama doc` renderer, whose shape, and whether the registry hosts its output, wants its own brief. Beside KR-40.
 Whether a symbol is exported shipped in `0.9.897` (`exported` on every query result); the doc comment stays here.
 
+<a id="s10-test-command"></a>
+
+### `kama test` (KR-747)
+
+kama has no test command: `kama test` is an unknown subcommand. **This is not about coverage.** Seventeen projects built on kama were read on
+2026-12-26. Every one has a real suite, up to 78 files, and a scan found no test function that nothing calls. Each also
+wrote the same parts again:
+- a `check` function and its tally of passes and failures;
+- a `main` that calls every group by name, 25 of them in one project, where a forgotten line drops a group in silence;
+- in several, a filter that runs one group, and a script that builds and runs the suite in debug and in release.
+
+Most of these suites are one program, so a panic in one test ends the run and the tests after it are not reported.
+Rust (`cargo test`), Go (`go test`), Zig (`zig test`) and Blood (`blood test`) ship the command.
+
+**What it is:** a test is marked in the source, `kama test` finds them, builds the program that runs them, runs each
+behind its own boundary, prints what failed and where, and exits non-zero. `--filter` runs some; `--release` runs them in
+release. `kama query` then knows a test, and an editor can run one.
+
+**To decide in the brief:**
+- the marker, an attribute on a `fn` or a contract, and whether a test may live beside the private code it tests;
+- the boundary: a panic is contained by an isolate or by a process each. A process also survives a crash and a hang, and
+  costs a start; an isolate is not there in every target;
+- whether tests run in parallel by default;
+- what an assertion prints, since `assert` prints its condition and not the two values;
+- how a wasm, device or board build runs its tests, which `kama run --target` already half answers;
+- property tests with shrinking, which Blood builds in: a library on this, and a later row if it earns one. Fuzzing is KR-205.
