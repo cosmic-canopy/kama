@@ -5026,9 +5026,10 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   now resolves a method one way for both kinds and asks what a call asks. **The privacy half refuses programs that built:**
   six fixtures and SPEC's own example bound a method with no `public`; none of the twelve packages does. Origin has the
   defects still: the commit goes there without its `const fnptr` lines, if the maintainer says so.
-  - Rebased on origin's `45dd81db` as one commit (`fix/origin-bind`, `24d2a584`, local to the Linux box): native 4,507 and the sanitizers
+  - Rebased on origin's `45dd81db` as one commit (`fix/origin-bind`, `42880bc7`, local to the Linux box): native 4,507 and the sanitizers
     4,508 pass; on wasm 4,347 pass, and three network fixtures failed beside another gate's wasm leg, whose servers take the same
-    fixed ports, and pass alone.
+    fixed ports, and pass alone. Of the guards one of 137 failed, `check-release-fold`, whose own program bound a method with no
+    `public`; it is marked there and here and the guard passes.
   - *Not changed, a question:* `Base::area` over a `virtual` method calls `Base`'s own, whatever the object is (C++'s
     pointer to a virtual member dispatches). Only the type family can name one, virtual methods being protected.
 - **KR-739 waits for S4-6's forms.** Over a `const ref` receiver a `const fn` must bind as a read-only caller calls it. For
