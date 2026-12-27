@@ -1,0 +1,6 @@
+// An `extern fn`'s callback takes `null` where it is written: a kama binding on the way there is a `fnptr`, never null.
+extern "stdlib.h";
+@callerThread fnptr int32 Cb(int32 x);
+extern fn void c_set(Cb cb);
+unsafe fn void clear() { Cb k = null; c_set(cb: k); }
+fn uint8 main() { return 0; }

@@ -1,0 +1,39 @@
+// A `fnptr` is never null, wherever one is given. Through 0.9.1365 only a local and a plain store refused `null`: handed to
+// a parameter, returned, chosen by a `?:` or a `match`, or given to a field, an element, a payload or a `static`, it built,
+// and `run(f: null)` called address 0. (An `extern fn`'s own callback takes one: tests/fnptr_null_extern.d.)
+type enum E { A, B }
+fnptr int32 Fn(int32 x);
+fn int32 one(int32 x) { return 1; }
+fn int32 run(Fn f) { return f(x: 1); }
+fn void both<T>(T a, T b) { }
+static Fn g = null;
+static InlineArray<Fn>#(2) table = [one, null];
+type value V {
+    public Fn f = null;
+    public ctor of(Fn f) { this.f = f; }
+    public ctor make() { this.f = null; }
+    public fn void on(Fn f) { }
+}
+fn Fn pick() { return null; }
+fn Fn pickOne(bool c) { return c ? one : null; }
+fn Fn pickArm(E e) { return match (e) { case A: one; case B: null; }; }
+fn void fill(out Fn f) { f = null; }
+fn void body(bool c, E e) {
+    run(f: null);
+    run(f: c ? one : null);
+    run(f: match (e) { case A: null; case B: one; });
+    both::<Fn>(a: one, b: null);
+    V v = V.of(f: null);
+    v.on(f: null);
+    v.f = c ? null : one;
+    Fn l = null;
+    Fn m = c ? null : one;
+    Fn n = match (e) { case A: null; case B: one; };
+    l = null;
+    l = match (e) { case A: null; case B: one; };
+    InlineArray<Fn>#(2) a = [null; 2];
+    InlineArray<Fn>#(1) b = [null];
+    b[0] = null;
+    Optional<Fn> o = Optional::Some(value: null);
+}
+fn uint8 main() { return 0; }

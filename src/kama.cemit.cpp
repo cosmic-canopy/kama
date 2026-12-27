@@ -1318,27 +1318,35 @@ void CEmitter::rejectNullInit(SharedIdentifier declType, SharedExpression init, 
     if (!init || !dynamic_cast<NullNode*>(init.get())) return;
     if (!declType || !declType->value) return;
     const std::string ty = cType(declType);
-    const bool safe = declType->builtInVal != 0 || isClass(ty) || isInterface(ty) || isEnum(ty);
+    const bool safe = declType->builtInVal != 0 || isClass(ty) || isInterface(ty) || isEnum(ty) || isSigType(ty);
     if (!safe) return;
     unsupported(("`" + *declType->value + "` is never null in safe code, so " + what
-                 + " cannot be `null` — `null` is only for `UnsafePtr<T>` at the FFI boundary. Use a "
-                 "zero value, or `Optional<T>` to model absence").c_str(), line);
+                 + " cannot be `null`" + nullRepair(ty)).c_str(), line);
+}
+
+std::string CEmitter::nullRepair(const std::string& ctype)
+{
+    if (isSigType(ctype))
+        return " — calling it would call address 0. Bind a function, or use `Optional<" + demangleForDisplay(ctype)
+             + ">` to model absence";
+    return " — `null` is only for `UnsafePtr<T>` at the FFI boundary. Use a zero value, or `Optional<T>` to model absence";
 }
 
 // `null` handed to a parameter or returned as a safe type. Through 0.9.1363 only a declaration and a store were asked, and
-// `take(x: null)` passed `kama check` for a number, a `string` or a class, which clang refused. A `fnptr` still takes one (KR-764).
+// `take(x: null)` passed `kama check` for a number, a `string` or a class, which clang refused. A `fnptr` took one through
+// 0.9.1365, and `run(f: null)` called address 0. An `extern fn`'s own callback is C's, which reads `null` as "none":
+// that one is let through (allowNullCallback), and there alone.
 bool CEmitter::rejectNullValue(const std::string& dstCType, SharedExpression value, const char* what, int line)
 {
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(value.get()))
         return rejectNullValue(dstCType, t->LHS, what, line) || rejectNullValue(dstCType, t->RHS, what, line);
-    if (!value || !dynamic_cast<NullNode*>(value.get()) || isSigType(dstCType)) return false;
+    if (!value || !dynamic_cast<NullNode*>(value.get()) || _callbackNulls.count(value.get())) return false;
     const TKind k = kindOfCType(dstCType);
     const bool scalar = k == TKind::Num || k == TKind::Bool || k == TKind::Str;
-    if (!scalar && !isClass(dstCType) && !isInterface(dstCType) && !isEnum(dstCType)) return false;
+    if (!scalar && !isClass(dstCType) && !isInterface(dstCType) && !isEnum(dstCType) && !isSigType(dstCType)) return false;
     const std::string prim = primKeyOfCType(dstCType);
     unsupported(("`" + demangleForDisplay(prim.empty() ? dstCType : prim) + "` is never null in safe code, so " + what
-                 + " cannot be `null` — `null` is only for `UnsafePtr<T>` at the FFI boundary. Use a "
-                 "zero value, or `Optional<T>` to model absence").c_str(), line);
+                 + " cannot be `null`" + nullRepair(dstCType)).c_str(), line);
     return true;
 }
 
@@ -1677,6 +1685,16 @@ static bool isLiteralMatch(const ASTNode* n, bool (*isLit)(const ASTNode*) = isL
     return anyValue;
 }
 
+// A literal as an operand or an arm of a `?:`: `isLiteralExpr`, or a `match` or a `?:` whose every value is one, which
+// the other operand types as it types `2`. Not arithmetic over such a `match`: `isLiteralExpr`'s answer exempts a value
+// from the conversion rule because the folder judges it, and the folder does not see through a `match`.
+static bool isLiteralOperand(const ASTNode* n)
+{
+    if (auto* t = dynamic_cast<const TernaryExpressionNode*>(n))
+        return isLiteralOperand(t->LHS.get()) && isLiteralOperand(t->RHS.get());
+    return isLiteralExpr(n) || isLiteralMatch(n, isLiteralOperand);
+}
+
 // An expression made only of UNSUFFIXED literals, in every shape SPEC's table says a destination types: a literal,
 // possibly negated (isDeferrableLiteral); arithmetic over such, a small shift included (isSmallLiteralShift); a ternary
 // whose two arms are; a `match` whose every value arm is. It is what generic inference defers until the typed
@@ -1911,6 +1929,24 @@ std::vector<CEmitter::SavedLocalType> CEmitter::bindArmPayloadTypes(const ClassI
     return saved;
 }
 
+// ...and what its block declares, which its `:=` may name: `case A: { int64 q = s + 1; := q; }` is an `int64` arm.
+void CEmitter::bindArmBlockLocals(const SharedMatchArm& a, std::vector<SavedLocalType>& bound)
+{
+    if (!a || a->body || !a->block || !a->block->statements) return;
+    for (auto& st : *a->block->statements)
+        if (auto* d = dynamic_cast<LocalVariableDeclaration*>(st.get()))
+            for (size_t i = 0; d->variables && i < d->variables->size(); ++i) {
+                const SharedVariableDeclarator& v = (*d->variables)[i];
+                if (!v || !v->name || !v->name->value) continue;
+                const std::string& n = *v->name->value;
+                bound.push_back(saveLocalBinding(n));
+                hideShadowedLocal(n, /*refBinder=*/false);
+                const std::string ct = classifierCType(d->type);
+                _localTypes[n]     = (isClass(ct) || isInterface(ct) || isSigType(ct)) ? ct : "";
+                _localTypeNodes[n] = d->type;
+            }
+}
+
 // ---------------------------------------------------------------------------------------------------
 // `typeOfExpr` — the total expression classifier.
 //
@@ -2118,7 +2154,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
             // operand (the D2a exemption the operand rule already carves out), so `cap * 2` on an `isize`
             // is an `isize` — answering "" here made it merely SILENT rather than typed, which is why
             // `isize nc = cap == 0 ? 4 : cap * 2;` was rejected while `isize d = cap * 2;` passed.
-            const bool lLit = isLiteralExpr(be->LHS.get()), rLit = isLiteralExpr(be->RHS.get());
+            const bool lLit = isLiteralOperand(be->LHS.get()), rLit = isLiteralOperand(be->RHS.get());
             if (lLit != rLit) {
                 const std::string& ot = lLit ? rt : lt;
                 if (!ot.empty() && (cNumBits(ot) || cNumTargetWidth(ot))) return ot;
@@ -2164,7 +2200,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
         // `isize nc = this.cap == 0 ? 4 : this.cap * 2;` in every collection that grows a buffer.
         std::string at, bt;
         if (armClash(tx, at, bt) != ArmClash::None) return "";   // refused where it is judged (refuseMixedArms)
-        const bool lLit = isLiteralExpr(tx->LHS.get()), rLit = isLiteralExpr(tx->RHS.get());
+        const bool lLit = isLiteralOperand(tx->LHS.get()), rLit = isLiteralOperand(tx->RHS.get());
         if (lLit && rLit && cNumBits(at) && cNumBits(bt) && cNumFloat(at) != cNumFloat(bt)) return cNumFloat(at) ? at : bt;   // as `1 + 2.5`
         if (lLit != rLit) {                                  // exactly one arm is a literal — ask the other
             std::string oc = typeOfExpr(lLit ? tx->RHS : tx->LHS);
@@ -2210,6 +2246,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
                 anyValueArm = true;
                 std::vector<SavedLocalType> bound;
                 if (mci) bound = bindArmPayloadTypes(*mci, a);
+                bindArmBlockLocals(a, bound);
                 std::string ac = typeOfExpr(v);
                 restoreLocalBindings(bound);
                 if (!ac.empty()) { answer = ac; break; }
@@ -2934,7 +2971,7 @@ void CEmitter::rejectMixedOperands(int opToken, SharedExpression lhs, SharedExpr
 
     if (opToken == LTLT || opToken == GTGT) return;          // a shift count is not a co-operand
 
-    const bool lLit = isLiteralExpr(lhs.get()), rLit = isLiteralExpr(rhs.get());
+    const bool lLit = isLiteralOperand(lhs.get()), rLit = isLiteralOperand(rhs.get());
     if (lLit && rLit) return;                                // the hand-off types the whole expression
 
     // ENUM OPERANDS, ahead of everything below — including the literal branch, which would otherwise
@@ -6038,11 +6075,13 @@ std::string CEmitter::addrOfOperand(SharedExpression e, const std::string& cls, 
     // A FRESH value that owns something — a by-value call's result, or a user operator's (`(x + y) + z`'s `x + y`), a
     // method form's left operand the operator only borrows — is a named local the scope drops, as a `const ref`
     // argument's temporary is (emitReorderedCall). As a compound literal it was never dropped: one leaked object for
-    // every such operand. Only those two: every other non-place here is a BORROW of storage its owner still drops —
+    // every such operand. A `match` too, since each arm hands its value over. Only those: every other non-place here is a
+    // BORROW of storage its owner still drops —
     // `a[i]` hands back an element the container keeps (hoistStringTemp's comment has that double free, which
     // tests/dynarr_string_index_compare pins), and dropping it here freed the array's buffer twice (0.9.961 on CI).
     auto* iv = dynamic_cast<InvocationNode*>(n);
     const bool fresh = (iv && !invocationReturnsPlace(iv)) || dynamic_cast<BinaryExpressionNode*>(n) || unaryOperatorValue(n)
+                    || dynamic_cast<MatchNode*>(n)
                     || dynamic_cast<CastNode*>(n);   // into a type, a cast is its member's fresh result (KR-504)
     auto ci = _classes.find(cls);
     if (fresh && _hoistOK && ci != _classes.end() && ci->second.destructible) {
@@ -6540,7 +6579,7 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
         // silent -56 where it traps, while the classifier already called both a `uint8`/`int8` expression.
         std::string resT;
         if (!isComparisonToken(token)) {
-            const bool lLit = isLiteralExpr(lhs.get()), rLit = isLiteralExpr(rhs.get());
+            const bool lLit = isLiteralOperand(lhs.get()), rLit = isLiteralOperand(rhs.get());
             if (token == LTLT || token == GTGT) resT = lt;
             else if (!lt.empty() && lt == rt) resT = lt;
             else if (lLit != rLit) resT = lLit ? rt : lt;
@@ -7630,6 +7669,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         const bool isAnd = v->token == ANDAND;
         requireBoolCondition(v->LHS, isAnd ? "`&&`'s operand" : "`||`'s operand", v->line);
         requireBoolCondition(v->RHS, isAnd ? "`&&`'s operand" : "`||`'s operand", v->line);
+        typeOperandMatch(v->LHS); typeOperandMatch(v->RHS);
         std::string l = emitExpression(v->LHS);
         const size_t h0 = _hoisted.size(), l0 = scopeLocalCount();
         // The right side runs on one path only, so a move in it (`f && take(s: give a)`) moves `a` on that
@@ -7654,10 +7694,11 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
 
     if (auto* v = dynamic_cast<TernaryExpressionNode*>(n)) {
         requireBoolCondition(v->condition, "a `?:` condition", v->line);
+        typeOperandMatch(v->condition);
         // A literal arm is typed by the other arm, as `typeOfExpr` types the ternary: `c ? 0.1 : x` on a
         // `float32 x` is a float32 expression, and C would otherwise make it a `double` one. A wide one is claimed as an
         // operand's is: `if ((c ? n : 5000000000) == m)` over `int64`s was told nothing said its width through 0.9.1356.
-        const bool lLit = isLiteralExpr(v->LHS.get()), rLit = isLiteralExpr(v->RHS.get());
+        const bool lLit = isLiteralOperand(v->LHS.get()), rLit = isLiteralOperand(v->RHS.get());
         if (lLit != rLit) {
             const SharedExpression& lit = lLit ? v->LHS : v->RHS;
             const std::string otherT = typeOfExpr(lLit ? v->RHS : v->LHS);
@@ -7873,6 +7914,8 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // `s += t` on a `string` appends in place: compound assignment is its operator (`s = s + t`), and string's `+`
         // concatenates. Through 0.9.1236 it reached `KAMA_ADDEQ`, whose `_Generic` has no `kama_string`, and clang
         // refused what `kama check` passed. The place is reached once, and `kama_str_push` grows it amortized.
+        if (v->token != EQ && compoundToBinary(v->token))
+            typeOperandMatches(compoundToBinary(v->token), v->unaryExpression, v->expression);
         if (v->token != EQ && v->token != PLUSEQ && compoundToBinary(v->token) && exprIsString(v->unaryExpression)) {
             unsupported(("operator '" + assignmentOperator(v->token) + "' is not defined for `string` (only `+=`)").c_str(), v->line);
             return "0";
@@ -8271,6 +8314,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
+        typeOperandMatch(v->expression);
         if (rejectFunctionAsValue(v->expression, "an operator's operand", v->line)) return "0";
         std::string uop = emitUnaryUserOp(v->token, v->expression, v->line);   // kama_op_neg/kama_op_not/kama_op_bnot/kama_op_pos
         if (!uop.empty()) return uop;
@@ -8347,10 +8391,9 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // The target is a literal operand's destination, as it is for `cast<int8>(300)`: `cast<float32>(0.1)` is the
         // float32 literal, not a double rounded again.
         if (isLiteralExpr(v->unaryExpression.get())) claimFloatLiterals(v->unaryExpression, target, "a cast", false, v->line);
-        // ...and a value-producing `match`'s, by the same rule. It used to inherit whatever destination the ENCLOSING
-        // statement had set: `int8 s = cast<int8>(cast<int32>(match (o) { case Some(value: v): v; … }) - 290);` judged
-        // the arms against `int8` and refused `v`, though the match stands in a `cast<int32>`.
-        ScopedStr castMatchTarget(_matchTargetCType, needsTargetType(v->unaryExpression.get()) ? target : _matchTargetCType);
+        // ...and a literal `match`'s, by the same rule. Any other `match` is converted from the type it has, as `cast<int32>(s)`
+        // converts an `int64 s`, and `truncate` keeps the low bits of what is written, so there a literal one keeps its own.
+        typeOperandMatch(v->unaryExpression, v->isTruncate ? std::string() : target);
         if (rejectBareCChar(v->type, "a cast target", v->line)) return "0";
         checkBodyType(v->type, "a cast target", v->line);
         std::string nm = (v->type && v->type->value) ? *v->type->value : target;
@@ -8474,11 +8517,11 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         //
         int64_t lo, hi, cv;
         if (!v->isTruncate && primIntRange(v->type, lo, hi) && constValue(v->unaryExpression, cv) && (cv < lo || cv > hi)) {
-            rejectConstCastOverflow(v->type, cv, lo, hi, v->line);   // a `truncate` keeps the low bits by design
+            rejectConstCastOverflow(v->type, cv, lo, hi, v);   // a `truncate` keeps the low bits by design
             return "0";
         }
         if (!v->isTruncate && target == "kama_char" && constValue(v->unaryExpression, cv) && isSurrogate(cv)) {
-            rejectConstSurrogate(cv, v->line);
+            rejectConstSurrogate(cv, v);
             return "0";
         }
         if (!v->isTruncate && rejectConstCastByValue(v, target)) return "0";   // a float, a 64-bit target (KR-506)
@@ -9679,13 +9722,19 @@ static std::vector<ASTNode*> cellArmValues(MatchNode* m)
     return out;
 }
 
-// Does `n` choose `null`, in an arm of a `?:` or of a `match`?
-static bool yieldsNull(ASTNode* n)
+// C clears a callback with a null pointer (`signal`, `qsort_r`'s kin, any `set_handler`), and only C knows which of its
+// functions take one, so the `null` an `extern fn`'s `fnptr` argument yields, itself or in an arm, is C's to judge.
+void CEmitter::allowNullCallback(const std::string& calleeCName, const ParamSig& p, ASTNode* value)
 {
-    if (dynamic_cast<NullNode*>(n)) return true;
-    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return yieldsNull(t->LHS.get()) || yieldsNull(t->RHS.get());
-    if (auto* m = dynamic_cast<MatchNode*>(n)) for (ASTNode* v : cellArmValues(m)) if (yieldsNull(v)) return true;
-    return false;
+    if (!isSigType(p.className)) return;
+    auto it = _funcs.find(calleeCName);
+    if (it == _funcs.end() || !isExtern(it->second.node)) return;
+    std::function<void(ASTNode*)> walk = [&](ASTNode* n) {
+        if (dynamic_cast<NullNode*>(n)) _callbackNulls.insert(n);
+        else if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) { walk(t->LHS.get()); walk(t->RHS.get()); }
+        else if (auto* m = dynamic_cast<MatchNode*>(n)) for (ASTNode* v : cellArmValues(m)) walk(v);
+    };
+    walk(value);
 }
 
 // Is `n` a place of a read-only input: `this` in a `const fn`, a `const ref` parameter, or a value no body owns
@@ -12615,6 +12664,7 @@ std::string CEmitter::emitCondition(SharedExpression cond, const char* what, int
     requireBoolCondition(cond, what, line > 0 ? line : cond->line);
     const int pcs = _condScope; _condScope = (int)_scopes.size();   // its C statement is a block of its own
     bool ph = _hoistOK; _hoistOK = true;
+    typeOperandMatch(cond);
     std::string pmt = _matchTargetCType;
     if (dynamic_cast<MatchNode*>(cond.get())) _matchTargetCType = "bool";
     std::string s = emitExpression(cond);
@@ -13605,8 +13655,6 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     line(n->line);
                     std::string initStr;
                     if (d->initializer) {
-                        if (isSigType(ty) && yieldsNull(d->initializer.get()))
-                            unsupported("a FunctionPtr binds a free function name or another FunctionPtr (and may not be null)", n);
                         checkFnPtrValueBind(ty, d->initializer, n->line);
                         bool ph = _hoistOK; _hoistOK = true;               // inline-ctor hoisting
                         std::string pmt = _matchTargetCType; _matchTargetCType = ty;   // value-producing match result type
@@ -18786,16 +18834,18 @@ void CEmitter::noteAtomicCell(const std::string& ct, const std::string& what)
 // INT64_MAX for it to hand us, and claiming the range is [0, INT64_MAX] would be a lie about the type
 // rather than about the fold. Both cases answer "not checkable", which is the safe answer.
 // One message for both paths that can see an out-of-range constant cast — the emit walk, and the const
-// folder (which is where a `comptime` constant is resolved, and it never reaches the emit walk).
-void CEmitter::rejectConstCastOverflow(SharedIdentifier target, int64_t v, int64_t lo, int64_t hi, int line)
+// folder (which is where a `comptime` constant is resolved, and it never reaches the emit walk). Both name the `cast`,
+// so where both see one it is said once: through 0.9.1365 the folder's stood at whatever was being checked, and
+// `int8 x = cast<int8>(300);` was refused at the declaration and again at the `cast`.
+void CEmitter::rejectConstCastOverflow(SharedIdentifier target, int64_t v, int64_t lo, int64_t hi, const ASTNode* at)
 {
     const std::string nm = (target && target->value) ? *target->value : std::string("?");
-    unsupported(constCastOverflowText(nm, std::to_string(v), std::to_string(lo), std::to_string(hi)).c_str(), line);
+    unsupported(constCastOverflowText(nm, std::to_string(v), std::to_string(lo), std::to_string(hi)).c_str(), at);
 }
 
-void CEmitter::rejectConstSurrogate(int64_t v, int line)
+void CEmitter::rejectConstSurrogate(int64_t v, const ASTNode* at)
 {
-    unsupported(constSurrogateText(v).c_str(), line);
+    unsupported(constSurrogateText(v).c_str(), at);
 }
 
 std::string CEmitter::constCastOverflowText(const std::string& nm, const std::string& v, const std::string& lo,
@@ -18850,7 +18900,7 @@ bool CEmitter::rejectConstCastByValue(CastNode* v, const std::string& target)
     const std::string nm = (v->type && v->type->value) ? *v->type->value : std::string("?");
     switch (ctCastJudge(to, target == "kama_char", val, lo, hi)) {
         case CtCast::Fits:       return false;
-        case CtCast::Surrogate:  rejectConstSurrogate((int64_t)val.f, v->line); return true;
+        case CtCast::Surrogate:  rejectConstSurrogate((int64_t)val.f, v); return true;
         case CtCast::OutOfRange:
             unsupported((val.kind == CTValue::Float
                 ? constFloatCastText(nm, val.f, std::to_string(lo), std::to_string(hi))
@@ -19046,13 +19096,13 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out, std::string* foldTyp
             // `truncate<T>` keeps the low bits ON PURPOSE, so it is folded, never refused: through 0.9.679
             // `truncate<uint8>(300)` was reported as "`cast<uint8>(300)` does not fit", which left the one
             // spelling SPEC names for wrapping unusable on a constant.
-            if (!c->isTruncate) rejectConstCastOverflow(c->type, out, lo, hi, c->line);
+            if (!c->isTruncate) rejectConstCastOverflow(c->type, out, lo, hi, c);
             const uint64_t span = (uint64_t)(hi - lo) + 1;             // 2^width, exactly
             out = lo + (int64_t)(((uint64_t)(out - lo)) % span);       // wrap, as C does
         }
         if (!c->isTruncate && isSurrogate(out)) {                      // inside `char`'s range, and no scalar value
             SharedIdentifier t = deepSubstType(c->type);
-            if (t && !t->genericArg && t->builtInVal == IDENTIFIER_CHAR_VAL) rejectConstSurrogate(out, c->line);
+            if (t && !t->genericArg && t->builtInVal == IDENTIFIER_CHAR_VAL) rejectConstSurrogate(out, c);
         }
         return true;
     }
@@ -25854,7 +25904,8 @@ bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll, st
                                    ? (*ea->expressionlist)[0] : SharedExpression();
     if (isFixedColl(cls) && idxExpr && !_probingTemplate) {   // a probe's sizes are placeholders: each instance checks
         int64_t iv;
-        if (constValue(idxExpr, iv) && (iv < 0 || iv >= _collections[cls].constValue))
+        const long attempts = _diagAttempts;   // `a[cast<int8>(300)]` was refused at the `cast`: 44 is no index anyone wrote
+        if (constValue(idxExpr, iv) && _diagAttempts == attempts && (iv < 0 || iv >= _collections[cls].constValue))
             unsupported(("index " + std::to_string(iv) + " is out of bounds for `" + cls + "` (length "
                          + std::to_string(_collections[cls].constValue) + ")").c_str(), ea);
     }
@@ -26175,6 +26226,7 @@ bool CEmitter::intFits(const std::string& dst, const std::string& src) const
 bool CEmitter::indexValueC(SharedExpression ix, const std::string& dst, int line, std::string& c)
 {
     c.clear();
+    typeOperandMatch(ix);
     if (!ix || _probingTemplate) return true;
     const std::string src = typeOfExpr(ix);
     const bool integer = cNumBits(src) ? !cNumFloat(src) && src != "kama_char" : cNumTargetWidth(src);
@@ -27166,7 +27218,7 @@ CEmitter::ArmClash CEmitter::armClash(TernaryExpressionNode* t, std::string& lt,
     lt = typeOfExpr(bare(t->LHS)); rt = typeOfExpr(bare(t->RHS));
     if (lt.empty() || rt.empty()) return ArmClash::None;   // unknown is silent, as in every numeric rule
     auto num = [&](const std::string& c) { return idFamilyOf(c) == IdFamily::Num; };
-    const bool lLit = isLiteralExpr(t->LHS.get()), rLit = isLiteralExpr(t->RHS.get());
+    const bool lLit = isLiteralOperand(t->LHS.get()), rLit = isLiteralOperand(t->RHS.get());
     if ((lLit || rLit) && num(lt) && num(rt)) {
         if (lLit && rLit) return ArmClash::None;
         const std::string& litT = lLit ? lt : rt; const std::string& other = lLit ? rt : lt;
@@ -27198,7 +27250,7 @@ bool CEmitter::refuseMixedArms(TernaryExpressionNode* t)
     std::string lt, rt;
     const ArmClash clash = armClash(t, lt, rt);
     if (clash == ArmClash::None) return false;
-    const bool lLit = isLiteralExpr(t->LHS.get());
+    const bool lLit = isLiteralOperand(t->LHS.get());
     if (clash == ArmClash::Range) {
         PosGuard pg(*this, t);   // one position for every site that asks, so the repeat is dropped
         rejectConstOutOfRange(lLit ? rt : lt, lLit ? t->LHS : t->RHS, "a branch of `?:`", false, t->line);
@@ -38330,6 +38382,7 @@ bool CEmitter::userOperatorCall(int token, const SharedExpression& lhs, const Sh
 
 std::string CEmitter::emitBinaryInOrder(int token, SharedExpression lhs, SharedExpression rhs, int line)
 {
+    typeOperandMatches(token, lhs, rhs);
     // The call rule for two: the left operand goes first when the right one may act, and also when it acts itself and
     // the right one reads something it may have changed (`s.put(a: ref w) + w`). A link already held in a C temporary
     // (emitLongChain), file scope and compile-time code take none, and are told in one step: the walks below are as deep
@@ -39033,6 +39086,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // is the one funnel every resolved call passes through, and a check spread over the sites that
         // reach it fails open the moment one is missed.
         checkForeignCrossing(cName, p, argExpr, srcLine);
+        allowNullCallback(cName, p, argExpr.get());
         // The kind rule in ARGUMENT position. `className` already IS the C type for every DECLARED
         // parameter (`paramSigsOf` fills it with `cType`, primitives included), so the only signatures
         // it could not answer for were the SYNTHESIZED intrinsics, which name no type at all. Those
@@ -48939,6 +48993,56 @@ void CEmitter::emitMatchDefaultArm(bool hasWildcard, const std::string& what, in
     *_out << "default: kama_panic(kama_string_lit(\"" << msg << "\", " << msg.size() << "));\n";
 }
 
+// A value `match` that is an OPERAND (of an operator, a `cast`, an index, a condition) yields what any operand there is:
+// its own type, or `literalType` when its every value is a literal, which the other operand types. A `?:` hands it to
+// each arm. It is recorded as the operator is reached, before anything of it is emitted, and `emitMatch` asks here first.
+// Through 0.9.1365 the operand took whatever the statement around it was typed by, so `bool b = match (e) { case A: s;
+// case B: 0; } > 3;` over an `int64 s` was refused as a `match` of `bool`s, and in an `if` or an assignment, which
+// hand no type down, as standing nowhere typed.
+void CEmitter::typeOperandMatch(const SharedExpression& operand, const std::string& literalType)
+{
+    if (!untypedMatchIn(operand.get())) return;
+    std::function<void(ASTNode*)> forget = [&](ASTNode* n) {   // what another instance of a generic body had it yield
+        if (auto* c = dynamic_cast<TernaryExpressionNode*>(n)) { forget(c->LHS.get()); forget(c->RHS.get()); }
+        else _operandMatch.erase(n);
+    };
+    forget(operand.get());
+    const bool literal = isLiteralOperand(operand.get());
+    std::string t = typeOfExpr(operand);
+    if (t.empty()) t = exprClass(operand);
+    auto* m = dynamic_cast<MatchNode*>(operand.get());
+    if (t.empty() && m && m->arms) {   // an owning value, marked in each arm (`copy s`), or one an arm's pattern or block names
+        auto subject = _classes.find(matchSubjectClassQuiet(m));
+        for (auto& a : *m->arms) {
+            SharedExpression v = a ? matchArmValue(*a) : SharedExpression();
+            if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
+            if (!v || !t.empty()) continue;
+            std::vector<SavedLocalType> bound;
+            if (subject != _classes.end() && subject->second.isVariant) bound = bindArmPayloadTypes(subject->second, a);
+            bindArmBlockLocals(a, bound);
+            t = exprClass(v);
+            restoreLocalBindings(bound);
+        }
+    }
+    if (literal && idFamilyOf(literalType) == IdFamily::Num && (cNumFloat(literalType) || !cNumFloat(t))) t = literalType;
+    if (auto* c = dynamic_cast<TernaryExpressionNode*>(operand.get())) {
+        for (const SharedExpression& arm : { c->LHS, c->RHS }) typeOperandMatch(arm, t);
+        return;
+    }
+    if (!t.empty()) _operandMatch[operand.get()] = t;   // unknown: typed by where the statement stands
+}
+
+// ...and both operands of a binary operator, each literal one typed by the other. A shift's count is not a co-operand.
+void CEmitter::typeOperandMatches(int token, const SharedExpression& lhs, const SharedExpression& rhs)
+{
+    if (!untypedMatchIn(lhs.get()) && !untypedMatchIn(rhs.get())) return;
+    auto other = [&](const SharedExpression& e) {
+        return token == LTLT || token == GTGT || isLiteralOperand(e.get()) ? std::string() : typeOfExpr(e);
+    };
+    typeOperandMatch(lhs, other(rhs));
+    typeOperandMatch(rhs, other(lhs));
+}
+
 // a value-producing `match` in expression position. Lifts to a result temp + a switch, hoisted
 // before the enclosing statement — strict ISO C11, no GNU statement-expression.
 std::string CEmitter::emitMatch(MatchNode* m)
@@ -48947,6 +49051,9 @@ std::string CEmitter::emitMatch(MatchNode* m)
         unsupported("a value-producing `match` here needs a statement slot — bind it to a local first", m);
         return "0";
     }
+    const auto operand = _operandMatch.find(m);
+    ScopedStr operandTarget(_matchTargetCType, operand != _operandMatch.end() ? operand->second : _matchTargetCType);
+    ScopedStr operandVariant(_variantTargetType, operand != _operandMatch.end() ? operand->second : _variantTargetType);
     if (_matchTargetCType.empty()) {
         unsupported("a value-producing `match` must appear in a typed position "
                     "(a local-variable initializer or a `return`)", m);
@@ -62030,6 +62137,8 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
     // Both branches/arms share a type; the first that resolves is representative.
     if (auto* tx = dynamic_cast<TernaryExpressionNode*>(n)) return ternaryClass(tx);   // an arm may carry `copy`
     if (auto* mx = dynamic_cast<MatchNode*>(n)) {
+        const auto operand = _operandMatch.find(mx);
+        if (operand != _operandMatch.end()) return isClass(operand->second) ? operand->second : std::string();
         if (mx->arms)
             for (auto& a : *mx->arms) {
                 SharedExpression v = a->body;                        // single-expression arm
@@ -64058,6 +64167,7 @@ std::string CEmitter::emitTryCast(const std::string& target, const std::string& 
 {
     const std::string dst = cType(cst->type);
     const std::string disp = (cst->type && cst->type->value) ? *cst->type->value : dst;
+    typeOperandMatch(cst->unaryExpression, dst);
     {   // through a `Castable` bound or a type's members (KR-504), before the number rules
         const std::string src = typeOfExpr(cst->unaryExpression);
         switch (judgeBoundConversion(cst, dst, src)) {
@@ -64258,6 +64368,7 @@ std::string CEmitter::emitBitcast(BitcastNode* v)
             if (scalar(tok).second == ct) return scalar(tok);
         return {0, ""};
     };
+    typeOperandMatch(v->unaryExpression);
     int toTok = (v->type && !v->type->genericArg) ? v->type->builtInVal : 0;
     auto to   = scalar(toTok);
     auto fr   = scalar(holeBuiltinType(v->unaryExpression));

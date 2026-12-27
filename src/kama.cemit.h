@@ -3217,6 +3217,9 @@ private:
     std::string        _placeRetCType, _placeElemCType;  // …its C result `T*`/`T const*`, and the `T` it points at (KR-584)
     bool               _operatorReadsThisBody = false; // an operator's body that reads `this` as `const` (KR-579)
     std::string        _matchTargetCType;              // result C type of a value-producing `match` (set by the liftable site)
+    std::unordered_map<const ASTNode*, std::string> _operandMatch;   // ...of one that is an operand (typeOperandMatch)
+    void typeOperandMatch(const SharedExpression& operand, const std::string& literalType = std::string());
+    void typeOperandMatches(int token, const SharedExpression& lhs, const SharedExpression& rhs);
     bool               _matchTargetConst = false;      // ...a `const` contract parameter, which its arms borrow to read (KR-590)
     std::string        _variantTargetType;             // target union instance for a generic-variant construction (Optional<int32>)
     // A1 — a value-producing variant ctor as a `match` SUBJECT (`match (Optional::Some(x))`). The instance
@@ -3597,8 +3600,8 @@ private:
     bool primIntRangeC(const std::string& cType, int64_t& lo, int64_t& hi);
     // The one message for a constant that provably does not fit its cast target. Two paths reach it:
     // the emit walk, and the const folder — a `comptime` constant is resolved only in the folder.
-    void rejectConstCastOverflow(SharedIdentifier target, int64_t v, int64_t lo, int64_t hi, int line);
-    void rejectConstSurrogate(int64_t v, int line);   // `cast<char>` of a constant surrogate (KR-441)
+    void rejectConstCastOverflow(SharedIdentifier target, int64_t v, int64_t lo, int64_t hi, const ASTNode* at);
+    void rejectConstSurrogate(int64_t v, const ASTNode* at);   // `cast<char>` of a constant surrogate (KR-441)
     // Their words, shared with the interpreter, which reports through ctFail (KR-506); and a float's.
     static std::string constCastOverflowText(const std::string& nm, const std::string& v, const std::string& lo,
                                              const std::string& hi);
@@ -4732,6 +4735,9 @@ private:
     // rule, for the STORE direction. `whereClause` completes "so ___ cannot be `null`".
     void rejectNullInit(SharedIdentifier declType, SharedExpression init, const char* what, int line);
     bool rejectNullValue(const std::string& dstCType, SharedExpression value, const char* what, int line);
+    std::string nullRepair(const std::string& ctype);
+    std::set<const ASTNode*> _callbackNulls;   // each `null` an `extern fn`'s callback argument may yield
+    void allowNullCallback(const std::string& calleeCName, const ParamSig& p, ASTNode* value);
     // The first expression type check kama has ever had. KINDS only — the four families a value can
     // belong to, not its width. `Unknown` is the whole design: it is what everything the classifier
     // cannot answer becomes, and it never diagnoses. Widening/narrowing WITHIN a kind is milestone 6.
@@ -4772,6 +4778,7 @@ private:
     // Install one arm's payload bindings for the duration of classifying that arm's value. Binds the
     // subject instance's type args itself, per resolution — the caller must NOT hold them open.
     std::vector<SavedLocalType> bindArmPayloadTypes(const ClassInfo& ci, const SharedMatchArm& a);
+    void bindArmBlockLocals(const SharedMatchArm& a, std::vector<SavedLocalType>& bound);
     void noteNumericHandoff(const std::string& dstCType, SharedExpression value,
                             const char* what, int line);   // M5a measurement; silent unless the flag is on
     void noteNumericOperands(int opToken, SharedExpression lhs, SharedExpression rhs,

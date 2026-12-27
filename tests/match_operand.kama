@@ -1,0 +1,98 @@
+// A `match` that is an operand is typed as any operand is: by its own arms, or, when every arm is a literal, by the other
+// operand. Through 0.9.1365 it took the type of the statement around it, so `bool b = match (e) { … int64 … } > 3;` was
+// refused as a `match` of `bool`s, and in an `if` or an assignment it "must appear in a typed position".
+type enum E { A, B }
+type value P implements Equatable<This> {
+    public int32 a;
+    public ctor of(int32 a) { this.a = a; }
+    public const fn bool equals(const ref P other) { return this.a == other.a; }
+}
+static int32 fails = 0;
+static int32 live = 0;
+type resource R implements Equatable<This> {
+    int32 a;
+    public ctor of(int32 a) { this.a = a; live = live + 1; }
+    ~R() { live = live - 1; }
+    public const fn bool equals(const ref R other) { return this.a == other.a; }
+}
+fn void hold(int32 at, bool ok) { if (!ok && fails == 0) { fails = at; } }
+fn E ea() { return E::A; }
+fn E eb() { return E::B; }
+fn int64 same(int64 x) { return x; }
+fn bool above(E e, int64 s) { return match (e) { case A: s; case B: 0; } > 3; }
+fn bool big<T: Comparable<T>>(T a, T b, E e) { return match (e) { case A: give a; case B: give a; } > b; }
+
+fn void compared(E a, E b, int64 s) {
+    bool l = match (a) { case A: s; case B: 0; } > 3;
+    bool r = 3 < match (a) { case A: s; case B: 0; };
+    bool lit = match (b) { case A: 1; case B: 2; } < s;                // the literals are `int64`s, as `2 < s`'s is
+    bool wide = match (a) { case A: 5000000000; case B: 0; } > s;
+    float32 f = 2.5;
+    bool real = match (b) { case A: 1.0; case B: 2.0; } < f;
+    bool two = match (a) { case A: s; case B: 0; } == match (a) { case A: 5; case B: 1; };
+    bool p = match (a) { case A: P.of(a: 5); case B: P.of(a: 1); } == P.of(a: 5);
+    string t = "ab";
+    bool str = match (a) { case A: copy t; case B: "x"; } == "ab";
+    hold(at: 1, ok: l && r && lit && wide && real && two && p && str);
+    hold(at: 2, ok: above(e: a, s: s) && big(a: 5, b: 3, e: a));
+    if (match (a) { case A: s; case B: 0; } > 3) { } else { hold(at: 3, ok: false); }
+    Optional<int64> o = Optional::Some(value: s);
+    bool some = match (o) { case Some(value: v): v; case None: 0; } > 3;
+    bool block = match (a) { case A: { int64 q = s + 1; := q; } case B: 0; } > 5;
+    hold(at: 4, ok: some && block);
+}
+
+fn void computed(E a, E b, int64 s) {
+    int64 t = 0;
+    t = 1 + match (a) { case A: s; case B: 0; };
+    hold(at: 5, ok: t == 6);
+    t += match (b) { case A: 1; case B: 2; };
+    t <<= match (b) { case A: 2; case B: 1; };
+    hold(at: 6, ok: t == 16);
+    uint8 u = 200;
+    hold(at: 7, ok: cast<int32>(u + match (b) { case A: 1; case B: 100; }) == 44);   // at `uint8`'s width, as `u + 100` is
+    hold(at: 8, ok: -match (a) { case A: s; case B: 0; } == -5 && same(x: 1 + match (a) { case A: s; case B: 0; }) == 6);
+    int64 y = s > 0 ? match (b) { case A: 1; case B: 2; } : s;        // a literal arm takes the other arm's type
+    bool z = (s > 0 ? match (b) { case A: 1; case B: 2; } : s) < s;
+    hold(at: 9, ok: y == 2 && z);
+}
+
+fn void converted(E a, E b, int64 s) {
+    int32 n = cast<int32>(match (a) { case A: s; case B: 0; });       // from the `int64` it is
+    char c = cast<char>(match (b) { case A: 65; case B: 66; });
+    uint8 low = truncate<uint8>(match (a) { case A: 300; case B: 1; });
+    Optional<int32> o = try cast<int32>(match (a) { case A: s; case B: 0; });
+    float64 d = 1.0;
+    uint64 bits = bitcast<uint64>(match (a) { case A: d; case B: 0.0; });
+    hold(at: 10, ok: n == 5 && c == 'B' && low == 44 && bits == 4607182418800017408);
+    hold(at: 11, ok: match (o) { case Some(value: v): v == 5; case None: false; });
+}
+
+fn void chosen(E a, E b, int64 s) {
+    int32 m = match (a) { case A: true; case B: false; } ? 1 : 2;
+    int32 k = match (a) { case A: true; case B: false; } && s > 0 ? 1 : 2;
+    int32 g = !match (b) { case A: true; case B: false; } ? 1 : 2;
+    InlineArray<int8>#(300) xs = [0; 300];
+    xs[match (b) { case A: 0; case B: 256; }] = 9;
+    int8 x = xs[match (b) { case A: 0; case B: 256; }];              // an index, not an `int8`
+    int32 i = 0;
+    while (i + match (a) { case A: 1; case B: 2; } < 5) { i = i + 1; }
+    int32 r = match (a) { case A: match (a) { case A: s; case B: 0; } > 3 ? 7 : 8; case B: 0; };
+    hold(at: 12, ok: m == 1 && k == 1 && g == 1 && x == 9 && i == 4 && r == 7);
+}
+
+fn void owned(E a) {
+    R r = R.of(a: 5);
+    bool eq = match (a) { case A: R.of(a: 5); case B: R.of(a: 1); } == r;
+    hold(at: 13, ok: eq);
+}
+
+fn uint8 main() {
+    compared(a: ea(), b: eb(), s: 5);
+    computed(a: ea(), b: eb(), s: 5);
+    converted(a: ea(), b: eb(), s: 5);
+    chosen(a: ea(), b: eb(), s: 5);
+    owned(a: ea());
+    hold(at: 14, ok: live == 0);                                       // the operand it made is dropped
+    return cast<uint8>(fails == 0 ? 42 : fails);
+}

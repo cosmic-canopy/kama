@@ -2506,8 +2506,12 @@ bool CEmitter::ctEvalConstInit(SharedExpression init, SharedIdentifier type, con
     // them all (`@noparks`, a region's reach, an isolate's boundary). A twin it reports is dropped (dropUnlocatedTwins).
     if (isArrayConst && isSigType(aelem) && !_ctQuiet && !_indexWalk)
         if (auto* al = dynamic_cast<ArrayLiteralNode*>(init.get())) {
-            if (al->elements) for (auto& el : *al->elements) if (el) checkFnPtrValueBind(aelem, el, el->line > 0 ? el->line : line);
-            if (al->fillValue) checkFnPtrValueBind(aelem, al->fillValue, al->fillValue->line > 0 ? al->fillValue->line : line);
+            auto bind = [&](const SharedExpression& el) {
+                const int at = el->line > 0 ? el->line : line;
+                if (!rejectNullValue(aelem, el, "an element", at)) checkFnPtrValueBind(aelem, el, at);
+            };
+            if (al->elements) for (auto& el : *al->elements) if (el) bind(el);
+            if (al->fillValue) bind(al->fillValue);
         }
     bool ok;
     if (isArrayConst && dynamic_cast<ArrayLiteralNode*>(init.get())) {

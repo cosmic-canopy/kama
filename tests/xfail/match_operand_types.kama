@@ -1,0 +1,12 @@
+// A `match` that is an operand yields its arms' type, so it is judged there as any operand of that type is, and once.
+type enum E { A, B }
+fn void f(E e, int64 s, int32 k, uint8 u) {
+    bool a = match (e) { case A: s; case B: 0; } > k;                   // an `int64` beside an `int32`
+    int32 b = 1 + match (e) { case A: s; case B: 0; };                  // an `int64` into an `int32`
+    bool c = match (e) { case A: s; case B: 0; } && k > 0;              // no `bool`
+    int32 d = match (e) { case A: s; case B: 0; } ? 1 : 2;              // no `bool`
+    bool g = u == match (e) { case A: 300; case B: 1; };                // 300 is no `uint8`
+    int32 h = cast<int32>(match (e) { case A: s; case B: "b"; });       // one arm is no `int64`
+    if (match (e) { case A: s; case B: 0; }) { }                        // no `bool`
+}
+fn uint8 main() { return 0; }

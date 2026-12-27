@@ -1,0 +1,20 @@
+// `null` for an `extern fn`'s own callback parameter, itself or in an arm: C reads it as "none", and C calls it. Every
+// other `fnptr` refuses one (tests/xfail/fnptr_null.kama).
+extern "hook.h";
+type enum E { A, B }
+@callerThread fnptr int32 Hook(int32 x);
+extern fn void hook_set(Hook cb);
+extern fn int32 hook_fire(int32 x);
+fn int32 twice(int32 x) { return x * 2; }
+unsafe fn int32 run(E e, bool on) {
+    int32 n = hook_fire(x: 1);                                   // none yet: 100
+    hook_set(cb: twice);
+    n = n + hook_fire(x: 5);                                     // 10
+    hook_set(cb: null);
+    n = n + hook_fire(x: 5);                                     // 100
+    hook_set(cb: on ? twice : null);
+    n = n + hook_fire(x: 1);                                     // 2
+    hook_set(cb: match (e) { case A: null; case B: twice; });
+    return n + hook_fire(x: 5) - 270;                            // 100
+}
+fn uint8 main() { return cast<uint8>(run(e: E::A, on: true)); }

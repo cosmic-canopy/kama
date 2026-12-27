@@ -4695,32 +4695,6 @@ the maps that build today, whose `return` gives the local away.
 caller sees it, and `floor` and `ceil` reach the child as `get` does there, through a `const fn` of the edge box, so each
 caller gets the key it may have. The key iterators need the same of the arc's typed iterators. **Size:** S, inside KR-532.
 
-<a id="s2-match-operand-target"></a>
-
-### A `match` that is an operand is judged against the declaration's type (KR-766)
-
-Found 2026-12-27 on the Windows box, probing which positions judge a `match` by its arms.
-
-```kama fragment
-type enum E { A, B }
-fn uint8 main() {
-    E e = E::A; int64 s = 1i64;
-    bool b = match (e) { case A: s; case B: 0; } > 3;                       // "a `match` arm expects a `bool`"
-    int32 n = cast<int32>(match (e) { case A: s; case B: 0; });             // "expects `int32` … an `int64`"
-    int32 m = match (e) { case A: true; case B: false; } ? 1 : 2;           // "expects a number … a `bool`"
-    return 0;
-}
-```
-
-All three are refused on `0.9.1359`, and `return match (e) { … } > 3;` from a `fn bool` is too. `int64 x = 1 + match (e) { … }`
-builds, because the operand's type and the local's are the same one. In an assignment (`t = 1 + match …;`) or an `if`'s
-condition the same operand is refused as a `match` that "must appear in a typed position". **Cause:** `_matchTargetCType`
-is set for a whole initializer or `return`, and `emitMatch` takes it however deep the `match` sits. An index and an
-argument set their own. **Fix:** an operand's `match` yields the type its arms have, which `typeOfExpr` already answers at
-check time: the target reaches a `match` only where the `match` is the value (itself, a `?:`'s arm, another `match`'s arm),
-and anywhere else the target is that type. A `match` whose arms are all literals takes the other operand's type, as a
-literal does. **Size:** S.
-
 <a id="s2-region-kept-pointer"></a>
 
 ### Two writes through a pointer kept in another object recover half-written (KR-763)
@@ -4764,45 +4738,6 @@ pointee's type and its author overrides it by hand (`impl UnwindSafe`). C++, Go 
 3. **Leave it to the `unsafe` author,** as SPEC says today, with no row.
 
 **Size:** M for 2, S for 1.
-
-<a id="s2-null-fnptr"></a>
-
-### `null` reaches a `fnptr` in safe code (KR-764)
-
-Found 2026-12-27 on the Windows box, beside which positions ask a function value's bind.
-
-```kama fragment
-fnptr int32 F(int32 a);
-fn int32 run(F f) { return f(a: 1); }
-fn uint8 main() { return cast<uint8>(run(f: null)); }     // builds, and calls address 0
-```
-
-SPEC says a `fnptr` is non-null, and two sinks hold to it: a local (`F k = null;`, and through an arm of a `?:` or a
-`match`) and a store (`k = null;`). An argument, a `return`, an arm of a `?:` or a `match` there or in a store, a field's
-initializer, a `static`, an element (`[null]`) and a payload (`Optional::Some(value: null)`) take it without a word
-(`0.9.1359`, `0.9.1364`). KR-761 is the same hole through a `cast`.
-
-**Fix:** `checkFnPtrValueBind` is the check all of them pass through, so a `null` is refused there. **To rule on first:** an
-`extern fn`'s callback, where `c_set(cb: null)` is how C is told to clear one. Either that parameter alone still takes
-`null`, since C calls it and not kama, or a program declares it `UnsafePtr`. The first is recommended: a C API's own `null`
-crosses where every other one does, at the FFI boundary. **Size:** S.
-
-<a id="s2-const-cast-twice"></a>
-
-### A constant `cast` that does not fit is refused twice (KR-765)
-
-Found 2026-12-27 on the Windows box, counting the errors each refused value reports.
-
-```kama fragment
-int8 x = cast<int8>(300);     // the same sentence at the declaration and at the `cast`
-```
-
-Both messages read "300 does not fit `int8` (-128 to 127), so this is not a conversion but a different number", one at the
-statement and one at the `cast` (`0.9.1364`, `0.9.1359` too); an argument and a `return` do the same. **Cause:** the
-constant folder and the emit walk each call `rejectConstCastOverflow`, and a repeat is dropped only at one position. The
-folder is given its caller's line and not the `cast`'s. **Fix:** hand the folder's refusal the `cast` node, so the two are
-one position and the second is the repeat it is. `check-diag-once` takes a case; `cast_const_oob`, `cast_const_oob_unsigned`,
-`char_cast_const_*`, `comptime_fn_narrow_cast` and `shadow_module_const_local` each lose a row. **Size:** S.
 
 <a id="s2-increment-value"></a>
 

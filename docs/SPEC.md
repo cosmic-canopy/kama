@@ -1880,7 +1880,9 @@ So is a store whose right side gives its own target away on some paths only (`x 
 question. Given on every path or none, the store knows. <!-- test: store_target_every_path -->
 A value-producing `match` may also be assigned to an existing binding or field of any type, `string` included.
 It takes its type from where it stands, so as a receiver or an indexed operand, which name none, it is refused: <!-- xfail: match_receiver_untyped -->
-bind it to a typed local first. Handed to a contract parameter, each arm is borrowed as that contract, for <!-- test: contract_arm_choice -->
+bind it to a typed local first. As an operand (of an operator, a `cast`, an index, a condition) it has the type its <!-- test: match_operand -->
+arms have, whatever the statement around it wants: `bool b = match (e) { case A: s; case B: 0; } > 3;` compares two <!-- xfail: match_operand_types -->
+`int64`s when `s` is one. Handed to a contract parameter, each arm is borrowed as that contract, for <!-- test: contract_arm_choice -->
 writing unless the parameter is `const`, so a `const` object is an arm only of a `const` one. <!-- xfail: match_contract_arm_const -->
 
 **Move-only `resource` values + the `Copyable` contract.** A **`type resource`** value (it owns something, or
@@ -2889,7 +2891,7 @@ are all conversions. What is **not** a conversion, and needs no cast:
 | a shift, whose count is a count and not a co-operand | `x << someInt32` on an `int64` |
 | a literal handed to a generic `T`, or arithmetic, a ternary or a `match` made only of literals, which takes the width its typed siblings bind | `pick(a: 0, b: n)` on an `isize n` · `clamp(x: x, lo: 0.0 - 100.0, hi: limit)` on a `float32 limit` <!-- test: generic_infer_literal_arith --> |
 | a literal OPERAND of a generic argument, typed by the other operand | `sqrt(x: 1.0 + a)` on a `float32 a` is `sqrt<float32>` |
-| a `match` whose every arm is a literal, typed by its destination | `return match (k) { case A: 0; case B: 1; };` from an `isize` function |
+| a `match` whose every arm is a literal, typed by its destination — or by the other operand | `return match (k) { case A: 0; case B: 1; };` from an `isize` function · `match (k) { case A: 0; case B: 1; } < n` on an `isize n` <!-- test: match_operand --> |
 | a `bitcast` literal, typed by the target's width | `bitcast<uint64>(1.0)` reads `1.0` as a `float64` |
 
 A literal takes the other operand's type only when it is a number of that kind: a float literal is no integer, so
@@ -6035,6 +6037,10 @@ kama has no naked function pointers. **`fnptr`** declares an explicit, named fun
 (independent of any user type) — **zero-cost** (a bare C function pointer, no wrapper). It is **non-null**
 (must be bound; no `null`, no null-check at the call, and `cb == null` is refused), and binding a free function is <!-- xfail: fnptr_null_check -->
 **signature-checked**.
+So `null` is refused wherever a `fnptr` is given: a binding, an argument, a `return`, a field, an element, a payload, a <!-- xfail: fnptr_null -->
+`static`, and an arm of a `?:` or a `match` in any of them. `Optional<Comparator>` models one that may be absent.
+**One place takes it, an `extern fn`'s own callback parameter**, written there or in an arm there: C reads a null callback <!-- test: fnptr_null_extern -->
+as "none" (`signal`, a `set_handler`), and C is what calls it. A `fnptr` binding on the way there is never null. <!-- xfail: fnptr_null_extern_local -->
 (A bodiless `fn` is *not* a function pointer — a forgotten body is a clear error, never a silent type.)
 
 ```kama

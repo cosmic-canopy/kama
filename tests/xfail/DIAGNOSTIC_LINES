@@ -76,7 +76,7 @@ array_literal_element_kind	array_literal_element_kind.kama:4:31
 array_literal_element_out_of_range	array_literal_element_out_of_range.kama:4:31
 array_literal_fill_out_of_range	array_literal_fill_out_of_range.kama:4:4
 array_literal_nested_out_of_range	array_literal_nested_out_of_range.kama:3:39
-as_downcast_uncopyable	as_downcast_uncopyable.kama:11:23 as_downcast_uncopyable.kama:11:86
+as_downcast_uncopyable	as_downcast_uncopyable.kama:11:86
 asm_outside_unsafe	asm_outside_unsafe.kama:4:4
 asset_select_both	-
 assign_call_result	assign_call_result.kama:4:18
@@ -246,9 +246,9 @@ cast_const_float_name	cast_const_float_name.kama:5:13
 cast_const_float_oob	cast_const_float_oob.kama:4:13
 cast_const_float_surrogate	cast_const_float_surrogate.kama:3:13
 cast_const_i64_past_max	cast_const_i64_past_max.kama:3:14
-cast_const_oob	cast_const_oob.kama:5:13 cast_const_oob.kama:5:4
+cast_const_oob	cast_const_oob.kama:5:13
 cast_const_oob_comptime	cast_const_oob_comptime.kama:4:0 cast_const_oob_comptime.kama:4:19
-cast_const_oob_unsigned	cast_const_oob_unsigned.kama:3:14 cast_const_oob_unsigned.kama:3:4
+cast_const_oob_unsigned	cast_const_oob_unsigned.kama:3:14
 cast_const_u64_negative	cast_const_u64_negative.kama:4:15
 cast_enum_rejected	cast_enum_rejected.kama:16:14
 cast_to_contract	cast_to_contract.kama:19:34
@@ -274,8 +274,8 @@ chain_through_refused_call	chain_through_refused_call.kama:5:47
 channel_send_shared	channel_send_shared.kama:12:0
 channel_send_shared_collection	channel_send_shared_collection.kama:17:0
 channel_send_shared_variant	channel_send_shared_variant.kama:17:0
-char_cast_const_past_max	char_cast_const_past_max.kama:3:13 char_cast_const_past_max.kama:3:4
-char_cast_const_surrogate	char_cast_const_surrogate.kama:4:13 char_cast_const_surrogate.kama:4:4
+char_cast_const_past_max	char_cast_const_past_max.kama:3:13
+char_cast_const_surrogate	char_cast_const_surrogate.kama:4:13
 chars_extra_label	chars_extra_label.kama:7:23
 class_identity_generic_fn	class_identity_generic_fn.kama:7:24
 class_identity_generic_type	class_identity_generic_type.kama:8:28
@@ -355,7 +355,7 @@ comptime_fn_duplicate	comptime_fn_duplicate.kama:4:0
 comptime_fn_import_unexported	main.kama:2:9 main.kama:4:21
 comptime_fn_imported_runtime_call	main.kama:7:11 main.kama:7:4
 comptime_fn_impure	comptime_fn_impure.kama:6:36
-comptime_fn_narrow_cast	comptime_fn_narrow_cast.kama:3:27 comptime_fn_narrow_cast.kama:3:34
+comptime_fn_narrow_cast	comptime_fn_narrow_cast.kama:3:34
 comptime_fn_numeric_conversion	comptime_fn_numeric_conversion.kama:3:28
 comptime_fn_own_const_bare	comptime_fn_own_const_bare.kama:5:58
 comptime_fn_runtime_call	comptime_fn_runtime_call.kama:6:23
@@ -884,7 +884,9 @@ fnptr_give_fn	fnptr_give_fn.kama:7:4 fnptr_give_fn.kama:9:4
 fnptr_hash_direct	fnptr_hash_direct.kama:9:23
 fnptr_infer_bare_name	fnptr_infer_bare_name.kama:10:11
 fnptr_name_to_ref	fnptr_name_to_ref.kama:9:4
+fnptr_null	fnptr_null.kama:10:35 fnptr_null.kama:12:0 fnptr_null.kama:14:25 fnptr_null.kama:17:15 fnptr_null.kama:18:24 fnptr_null.kama:19:28 fnptr_null.kama:20:25 fnptr_null.kama:22:4 fnptr_null.kama:23:4 fnptr_null.kama:24:11 fnptr_null.kama:25:4 fnptr_null.kama:26:10 fnptr_null.kama:27:4 fnptr_null.kama:28:4 fnptr_null.kama:29:4 fnptr_null.kama:30:4 fnptr_null.kama:31:11 fnptr_null.kama:32:4 fnptr_null.kama:33:8 fnptr_null.kama:34:4 fnptr_null.kama:35:28 fnptr_null.kama:36:4 fnptr_null.kama:37:21 fnptr_null.kama:9:0
 fnptr_null_check	fnptr_null_check.kama:4:8
+fnptr_null_extern_local	fnptr_null_extern_local.kama:5:25
 fnptr_out_for_ref	fnptr_out_for_ref.kama:10:4 fnptr_out_for_ref.kama:11:4
 fnptr_place_return	fnptr_place_return.kama:10:4 fnptr_place_return.kama:12:4 fnptr_place_return.kama:9:4
 fnptr_private_method	fnptr_private_method.kama:10:27 fnptr_private_method.kama:12:4 fnptr_private_method.kama:9:4
@@ -1361,11 +1363,12 @@ match_handle_give	match_handle_give.kama:7:14
 match_handle_weak	match_handle_weak.kama:7:14
 match_integer_pattern	match_integer_pattern.kama:6:31
 match_integer_subject	match_integer_subject.kama:6:14
-match_label_duplicate	match_label_duplicate.kama:5:23 match_label_duplicate.kama:5:40
-match_label_missing	match_label_missing.kama:5:23 match_label_missing.kama:5:40
-match_label_unknown	match_label_unknown.kama:6:23 match_label_unknown.kama:6:40
+match_label_duplicate	match_label_duplicate.kama:5:40
+match_label_missing	match_label_missing.kama:5:40
+match_label_unknown	match_label_unknown.kama:6:40
 match_nested_payload_write	match_nested_payload_write.kama:13:136
 match_nonexhaustive	match_nonexhaustive.kama:5:19
+match_operand_types	match_operand_types.kama:10:4 match_operand_types.kama:4:13 match_operand_types.kama:5:4 match_operand_types.kama:6:13 match_operand_types.kama:7:14 match_operand_types.kama:8:18 match_operand_types.kama:9:26
 match_owned_receiver_in_arm	match_owned_receiver_in_arm.kama:12:71
 match_partial_move	match_partial_move.kama:15:4
 match_place_call_give_payload	match_place_call_give_payload.kama:20:33
@@ -2078,7 +2081,7 @@ shadow_function_field	shadow_function_field.kama:4:0
 shadow_function_local	shadow_function_local.kama:4:18
 shadow_function_param	shadow_function_param.kama:3:0
 shadow_module_const_imported	main.kama:4:0
-shadow_module_const_local	shadow_module_const_local.kama:4:18 shadow_module_const_local.kama:4:35 shadow_module_const_local.kama:4:42
+shadow_module_const_local	shadow_module_const_local.kama:4:18 shadow_module_const_local.kama:4:42
 shadow_module_static_field	shadow_module_static_field.kama:5:0
 shadow_param	shadow_param.kama:3:4
 shadow_sibling_imported	b.kama:6:0
