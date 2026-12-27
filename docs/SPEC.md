@@ -1536,7 +1536,7 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
     only when it declares `Sendable` (which each class extending it is then held to), and a `BindableFunctionPtr` <!-- xfail: onpanic_extensible_input -->
     never does;
   - a write to a module `static` in any body the region reaches with recovery on, named with the chain, however it <!-- xfail: onpanic_static_write -->
-    is reached: a mutating method or a `ref` loop on it, a function or method that hands out its place, a `borrow` <!-- xfail: onpanic_static_ref_fn, onpanic_static_ref_method, onpanic_pool_write -->
+    is reached: a mutating method or a `ref` loop on it, a function or method that hands out its place, a `borrow` <!-- xfail: onpanic_static_ref_fn, onpanic_static_ref_method, onpanic_static_ref_dispatch, onpanic_pool_write -->
     of one of its elements or fields, a constructor the region runs, and `global::<T>()`, the program's one pool or <!-- xfail: onpanic_static_borrow_alias, onpanic_static_ctor_write -->
     board clock, which is a static by another spelling. That place is read-only, so it is written only through its
     cells, by its own methods, and a method that writes them runs with recovery off (below). A destructor and a body C
@@ -9672,6 +9672,9 @@ A module `static` a child holds is held through calls too. A call the statements
 that runs there, and a fiber of this isolate, which may run while the child holds it (at the `scope`'s join, which
 waits, at the latest), may not reach a write of a `static` a `const ref` child holds, or any use of one a `ref` child
 or a `parallel_spawn`'s workers hold: such a call is refused, and the chain that reaches the `static` is named. <!-- xfail: scope_static_lend_call, scope_static_lend_ref, scope_static_lend_fiber -->
+Nor may those statements write through a place a call hands out, `p.grab() = 1` or `borrow p.grab() as e { e = 1; }`,
+where any `return` of what the call may run hands out the `static`: an implementer behind a contract, an override, a <!-- xfail: scope_static_lend_place -->
+generic's instance, an `operator[]` or another `fn ref`. Reading through one is a read. <!-- test: scope_static_lend_place_ok -->
 One that reaches only a disjoint sibling field stays legal, and so does what the `spawn`'s own arguments call, which
 runs before the child holds anything, and what another isolate runs, since its statics are its own. <!-- test: scope_static_lend_ok -->
 A `scope`'s fiber is live from that `scope`'s brace to its closing one, loops included, and in what is called from

@@ -1,0 +1,44 @@
+// A module `static` a `scope` child reads by `const ref`, written beside it through a place a CALL hands out (KR-735):
+// through 0.9.1348 each of these built, and ThreadSanitizer reported the race. One `scope` per route, so each is its own
+// error; the positions are pinned in DIAGNOSTIC_LINES. tests/scope_static_lend_place_ok.kama holds what stays legal. Must fail.
+import { std::concurrent::Isolate };
+type contract Grab for value, resource { fn ref int32 grab(); }
+type value P implements Grab {
+    int32 x;
+    public ctor make() { this.x = 0; }
+    public fn ref int32 grab() { return g; }
+    public ref int32 operator[](int32 i) { return g; }
+}
+type value Outer { P p; public ctor make() { this.p = P.make(); } public fn ref int32 through() { return this.p.grab(); } }
+type virtual(maxDepth: 1) resource Base {
+    int32 a;
+    public ctor make() { this.a = 0; }
+    public fn void bump() { this.at() = 1; }
+    protected virtual fn ref int32 at() { return this.a; }
+}
+type final resource Derived extends Base {
+    public ctor make() { this.base = Base.make(); }
+    protected override fn ref int32 at() { return g; }
+}
+static int32 g = 0;
+static int32 h = 0;
+fn ref int32 pick(bool first) { if (first) { return g; } return h; }
+fn ref int32 any<T>(T v) { return g; }
+fn void inc(ref int32 v) { v = v + 1; }
+fn void child(const ref int32 c) { int32 v = c; }
+fn void aliased() { P p = P.make(); scope { spawn child(c: ref g); borrow p.grab() as e { e = e + 1; } } }
+fn void assigned() { P p = P.make(); scope { spawn child(c: ref g); p.grab() = 1; } }
+fn void argument() { P p = P.make(); scope { spawn child(c: ref g); inc(v: ref p.grab()); } }
+fn void chained() { Outer o = Outer.make(); scope { spawn child(c: ref g); o.through() = 1; } }
+fn void indexed() { P p = P.make(); scope { spawn child(c: ref g); p[0] = 1; } }
+fn void contracted() { P p = P.make(); Grab c = p; scope { spawn child(c: ref g); c.grab() = 1; } }
+fn void handled() { Owned<P> p = new P.make(); scope { spawn child(c: ref g); p.grab() = 1; } }
+fn void handledContract() { Owned<Grab> p = new P.make(); scope { spawn child(c: ref g); p.grab() = 1; } }
+fn void either() { scope { spawn child(c: ref g); pick(first: true) = 1; } }
+fn void generic() { scope { spawn child(c: ref g); any(v: 1i64) = 1; } }
+fn void overridden() { Derived d = Derived.make(); scope { spawn child(c: ref g); d.bump(); } }
+fn uint8 main() {
+    aliased(); assigned(); argument(); chained(); indexed(); contracted(); handled(); handledContract(); either(); generic();
+    overridden();
+    return 0;
+}

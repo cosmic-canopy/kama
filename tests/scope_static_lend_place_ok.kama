@@ -1,0 +1,30 @@
+// What stays legal beside a `scope` child that reads a module `static` (KR-735): a place a call hands out of another
+// static, of the receiver, or of a disjoint field, a read through one, and any write before the `spawn` or after the
+// `scope`. xfail/scope_static_lend_place holds what does not.
+import { std::concurrent::Isolate };
+type contract Grab for value { fn ref int32 grab(); }
+type value P implements Grab { int32 x; public ctor make() { this.x = 0; } public fn ref int32 grab() { return this.x; } }
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+static int32 g = 0;
+static int32 h = 0;
+static Two t = Two.make();
+fn ref int32 ofG() { return g; }
+fn ref int32 ofH() { return h; }
+fn ref int32 ofB() { return t.b; }
+fn void child(const ref int32 c) { int32 v = c; }
+fn uint8 main() {
+    P p = P.make();
+    Grab c = p;
+    ofG() = 1;
+    scope {
+        spawn child(c: ref g);
+        spawn child(c: ref t.a);
+        ofH() = 20;
+        ofB() = 3;
+        c.grab() = 4;
+        int32 seen = ofG();
+        ofH() = ofH() + seen;
+    }
+    ofG() = ofG() + 5;
+    return cast<uint8>(g + h + t.b + c.grab());   // 6 + 21 + 3 + 4
+}

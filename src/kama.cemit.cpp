@@ -13889,31 +13889,25 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 unsupported("a `ref T` result must borrow `this`, a `ref` parameter, or static storage — "
                             "returning a place into a local would dangle", n);
             // A place into static storage is handed out: a write through this function's result is a write to that
-            // static (resolvePlaceWrites). A place returned from another `fn ref`'s call is chained to it.
-            if (retExpr && !_probingTemplate && !factOwner().empty()) {
-                ASTNode* rn = retExpr.get();
-                for (;;) {
-                    if (auto* ma = dynamic_cast<MemberAccessNode*>(rn)) { rn = ma->expression.get(); continue; }
-                    if (auto* ea = dynamic_cast<ElementAccessNode*>(rn)) { if (ea->expression) { rn = ea->expression.get(); continue; } }
-                    break;
-                }
-                auto* ri = dynamic_cast<InvocationNode*>(rn);
-                if (ri && !isGlobalCall(rn)) {
-                    const std::string callee = placeCallee(ri);
-                    if (!callee.empty()) _placeFnChain[factOwner()] = callee;
-                } else if (rootHasStaticStorage(retExpr)) {
-                    std::string key, name;
-                    if (rn && isGlobalCall(rn)) {
-                        auto* gi = dynamic_cast<InvocationNode*>(rn);
-                        const auto& ga = (*gi->identifier->genericArgs)[0];
-                        key = "global::<" + std::string(ga && ga->value ? *ga->value : "?") + ">"; name = key + "()";
-                    } else {
-                        name = rootBinding(retExpr);
-                        key = name.empty() ? std::string() : resolveModuleVar(name, nullptr);
+            // static (resolvePlaceWrites). A place returned from another `fn ref`'s call is chained to it. Every `return`
+            // counts: through 0.9.1348 the last one written did, so a write into the other static went unseen (KR-735).
+            if (!_probingTemplate && !factOwner().empty())
+                for (SharedExpression arm : retArms)
+                    for (std::set<std::string> seen; arm; ) {   // and what a `ref` loop's or `borrow`'s binding names
+                        placeCallees(arm, _placeFnChain[factOwner()]);
+                        const std::string name = rootBinding(arm);
+                        if (isGlobalCall(placeBase(arm).get())) {
+                            auto* gi = dynamic_cast<InvocationNode*>(placeBase(arm).get());
+                            const auto& ga = (*gi->identifier->genericArgs)[0];
+                            const std::string key = "global::<" + std::string(ga && ga->value ? *ga->value : "?") + ">";
+                            _staticPlaceFns[factOwner()][{ key }] = key + "()";
+                        } else if (rootHasStaticStorage(arm)) {
+                            const std::string key = name.empty() ? std::string() : resolveModuleVar(name, nullptr);
+                            if (!key.empty()) for (auto& q : staticPlacesOf(arm, name, key)) _staticPlaceFns[factOwner()][q] = name;
+                        }
+                        auto ro = _refBindingOperand.find(name);
+                        arm = !name.empty() && ro != _refBindingOperand.end() && seen.insert(name).second ? ro->second : nullptr;
                     }
-                    if (!key.empty()) _staticPlaceFns[factOwner()] = { key, name };
-                }
-            }
             // The mirror of checkConstPlaceReturn, one step later: a WRITABLE place may not be minted from
             // a read-only one. `fn ref T f(const ref X x) { return x.n; }` would hand the caller a
             // writable alias into a const parameter, and `return this.m.getRef(k)` one into a `const ref`
@@ -52511,23 +52505,57 @@ std::string CEmitter::staticKeyOf(const std::string& root)
 // order, so they meet here, after the last body: each call-rooted write whose callee hands out a static's place, directly
 // or through a chain of `fn ref` calls, joins the static-write record. Through 0.9.1145 such a write went unrecorded, and
 // a region half-wrote the static and recovered.
-// The C name of the function or method a call names: a free function, `Type::m()`, or `recv.m()` through its receiver's
-// class ("" when it cannot be told here).
-std::string CEmitter::placeCallee(InvocationNode* ci)
+// The expression a place is reached from: `x` of `x.f[i].g`.
+SharedExpression CEmitter::placeBase(SharedExpression e)
 {
-    if (auto* ma = dynamic_cast<MemberAccessNode*>(ci->expression.get())) {
-        if (!ma->identifier || !ma->identifier->value) return "";
-        auto c = _classes.find(exprClass(ma->expression));
-        if (c == _classes.end() || methodPastWrapper(c->first, *ma->identifier->value)) return "";
-        ClassInfo* owner = nullptr;
-        MethodInfo* mi = findMethod(&c->second, *ma->identifier->value, &owner);
-        return mi ? mi->cName : std::string();
+    for (;;) {
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get())) { if (ma->expression) { e = ma->expression; continue; } }
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(e.get())) { if (ea->expression) { e = ea->expression; continue; } }
+        return e;
     }
-    if (ci->expression || !ci->identifier || !ci->identifier->value) return "";
+}
+
+// Every body whose result `place` is reached through, by C name: the call it starts at, a free function's, `Type::m()`'s
+// or `recv.m()`'s past a handle, and each program `operator[]` on the way. A call that dispatches is named by its vtable
+// slot too (`V\x01field`), whose targets are known once every body is written. Through 0.9.1348 only the call was named,
+// and never one through a handle or a contract (KR-735).
+void CEmitter::placeCallees(SharedExpression place, std::set<std::string>& out)
+{
+    auto method = [&](const std::string& holder, const std::string& m, MethodInfo* mi) {
+        if (!mi) return;
+        out.insert(mi->cName);
+        if (mi->isVirtual) out.insert(kamaMember(_classes[holder].vtableRoot, "vtbl") + "\x01" + kName(m));
+    };
+    for (ASTNode* n = place.get(); n; ) {
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) { n = ma->expression.get(); continue; }
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+            if (indexesProgramOp(ea)) {
+                const std::string on = receiverClass(ea->expression ? ea->expression
+                                                                    : std::static_pointer_cast<ExpressionNode>(ea->identifier));
+                method(on, "kama_op_index", userIndexOp(on));
+            }
+            n = ea->expression.get();
+            continue;
+        }
+        break;
+    }
+    SharedExpression base = placeBase(place);
+    auto* ci = dynamic_cast<InvocationNode*>(base.get());
+    if (!ci || isGlobalCall(ci)) return;
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(ci->expression.get())) {
+        if (!ma->identifier || !ma->identifier->value) return;
+        const std::string& m = *ma->identifier->value;
+        std::string on = exprClass(ma->expression);
+        const std::string holder = memberHolder(on, m, /*field=*/false);
+        if (!holder.empty() && !isInterface(holder)) { method(holder, m, findMethod(&_classes[holder], m, nullptr)); return; }
+        for (int k = 0; k < 8 && !on.empty() && !isInterface(on); ++k) on = derefStep(on);
+        if (isInterface(on)) out.insert(kamaMember(on, "vtbl") + "\x01" + kName(m));
+        return;
+    }
+    if (ci->expression || !ci->identifier || !ci->identifier->value) return;
     const std::string f = resolveFuncImpl(*ci->identifier->value, ci->identifier->qualifier);
-    if (_funcs.count(f)) return f;   // a free function (resolveFuncImpl answers a name it did not find unchanged)
-    MethodInfo* mi = staticMethodCalled(ci);
-    return mi ? mi->cName : std::string();
+    if (_funcs.count(f)) { out.insert(f); return; }   // a free function (resolveFuncImpl answers a name it did not find unchanged)
+    if (MethodInfo* mi = staticMethodCalled(ci)) out.insert(mi->cName);
 }
 
 // `Type::m()`: the method a qualified bare call names, the qualifier naming its type (nullptr for anything else).
@@ -52547,26 +52575,59 @@ MethodInfo* CEmitter::staticMethodCalled(InvocationNode* ci)
     return findMethod(&c->second, *ci->identifier->value, &owner);
 }
 
+// The parts of the static `root` that `target` names, at their widest nameable extent (an element is its container's, as
+// forEachPlaceUse reads it), rooted at the static's `key`: a lend of `g.a` is not written by a write of `g.b` (KR-564).
+std::vector<std::vector<std::string>> CEmitter::staticPlacesOf(SharedExpression target, const std::string& root, const std::string& key)
+{
+    std::vector<std::vector<std::string>> ps, out;
+    std::vector<std::string> p = placePath(target);
+    if (!p.empty()) ps.push_back(p); else elemPlaces(target, ps);
+    for (auto& q : ps) if (!q.empty() && q[0] == root) { q[0] = key; out.push_back(q); }
+    if (out.empty()) out.push_back({ key });
+    return out;
+}
+
+// Every place in a static that a write through `callee`'s result may write: those it hands out, and those each `fn ref`
+// it returns the result of does. Place -> the static's name.
+std::map<std::vector<std::string>, std::string> CEmitter::staticsHandedOut(const std::string& callee)
+{
+    std::map<std::vector<std::string>, std::string> out;
+    std::set<std::string> seen{ callee };
+    std::vector<std::string> q{ callee };
+    for (size_t qi = 0; qi < q.size(); ++qi) {
+        const std::string f = q[qi];   // a copy: the pushes below may move `q`
+        auto next = [&](const std::string& c) { if (seen.insert(c).second) q.push_back(c); };
+        const size_t slot = f.find('\x01');
+        if (slot != std::string::npos) {
+            auto v = _vtblSlots.find(f.substr(0, slot));
+            if (v == _vtblSlots.end()) continue;
+            auto fl = v->second.find(f.substr(slot + 1));
+            if (fl != v->second.end()) for (const SlotTarget& t : fl->second) next(t.fn);
+            continue;
+        }
+        if (_generics.count(f))   // a call names the template: whichever instance it runs
+            for (auto& gi : _genericInsts) if (gi.second.templateKey == f) next(gi.first);
+        auto sp = _staticPlaceFns.find(f);
+        if (sp != _staticPlaceFns.end()) out.insert(sp->second.begin(), sp->second.end());
+        auto ch = _placeFnChain.find(f);
+        if (ch != _placeFnChain.end()) for (const std::string& c : ch->second) next(c);
+    }
+    return out;
+}
+
 void CEmitter::resolvePlaceWrites()
 {
     for (auto& fw : _placeCallWrites)
-        for (auto& cw : fw.second) {
-            std::string f = cw.first;
-            std::set<std::string> seen;
-            while (!_staticPlaceFns.count(f) && _placeFnChain.count(f) && seen.insert(f).second) f = _placeFnChain[f];
-            auto sp = _staticPlaceFns.find(f);
-            if (sp == _staticPlaceFns.end()) continue;
-            _staticWriters[sp->second.first].insert(fw.first);
-            auto& m = _staticWrites[fw.first];
-            if (!m.count(sp->second.first))
-                m[sp->second.first] = StaticRead{ sp->second.second, cw.second.line, cw.second.file };   // at the write
-            noteStaticPlace(_staticWritePlaces[fw.first], { sp->second.first },   // which part, the call does not say
-                            StaticRead{ sp->second.second, cw.second.line, cw.second.file });
-            for (auto& so : _fiberSpanOwner)   // ...nor where: a fiber span of the body may hold it (KR-564)
-                if (so.second == fw.first)
-                    noteStaticPlace(_staticWritePlaces[spanFacts(so.first)], { sp->second.first },
-                                    StaticRead{ sp->second.second, cw.second.line, cw.second.file });
-        }
+        for (auto& cw : fw.second)
+            for (auto& st : staticsHandedOut(cw.first)) {
+                const StaticRead at{ st.second, cw.second.line, cw.second.file };   // at the write
+                _staticWriters[st.first[0]].insert(fw.first);
+                _staticWrites[fw.first].emplace(st.first[0], at);
+                noteStaticPlace(_staticWritePlaces[fw.first], st.first, at);
+                for (auto& so : _fiberSpanOwner)   // where in the body is not kept: a fiber span of it may hold it (KR-564)
+                    if (so.second == fw.first)
+                        noteStaticPlace(_staticWritePlaces[spanFacts(so.first)], st.first, at);
+            }
 }
 
 void CEmitter::recordStaticWrite(SharedExpression target, int atLine)
@@ -52582,16 +52643,17 @@ void CEmitter::recordStaticWrite(SharedExpression target, int atLine)
             if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) { if (ea->expression) { n = ea->expression.get(); continue; } }
             break;
         }
-        // A write through a call's result: a `fn ref` that may hand out a static's place (resolvePlaceWrites decides,
-        // once every body is written).
-        if (auto* ci = dynamic_cast<InvocationNode*>(n))
-            if (!isGlobalCall(n)) {
-                const std::string callee = placeCallee(ci);
-                if (callee.empty()) return;
-                auto& pw = _placeCallWrites[factOwner()];
-                if (!pw.count(callee)) pw[callee] = StaticRead{ demangleForDisplay(callee) + "()", ln, diagFile() };
-                return;
-            }
+        // A write through a call's result, or an element a program's `operator[]` hands back: it may be a static's place
+        // (resolvePlaceWrites decides, once every body is written). The windows open here are the write's own to judge,
+        // for no body the window's text calls makes it (KR-735).
+        std::set<std::string> through;
+        placeCallees(target, through);
+        for (const std::string& callee : through) {
+            const StaticRead at{ std::string(), ln, diagFile() };
+            _placeCallWrites[factOwner()].emplace(callee, at);
+            for (int w : _lendOpen) _lendPlaceWrites[w].emplace(callee, at);
+        }
+        if (dynamic_cast<InvocationNode*>(n) && !isGlobalCall(n)) return;
         if (n && isGlobalCall(n)) {
             auto* inv = dynamic_cast<InvocationNode*>(n);
             const auto& ga = (*inv->identifier->genericArgs)[0];
@@ -52619,15 +52681,7 @@ void CEmitter::recordStaticWrite(SharedExpression target, int atLine)
     _staticWriters[key].insert(factOwner());
     auto& m = _staticWrites[factOwner()];   // the job walk refuses a write as it does a read (KR-3 decision 7)
     if (!m.count(key)) m[key] = StaticRead{ root, ln, diagFile() };
-    // KR-564: and the part it writes, at its widest nameable extent (an element is its container's, as forEachPlaceUse
-    // reads it), rooted at the key: a lend of `g.a` is not written by a write of `g.b`.
-    std::vector<std::vector<std::string>> ps;
-    std::vector<std::string> p = placePath(target);
-    if (!p.empty()) ps.push_back(p); else elemPlaces(target, ps);
-    bool kept = false;
-    for (auto& q : ps)
-        if (!q.empty() && q[0] == root) { q[0] = key; noteStaticFact(true, q, StaticRead{ root, ln, diagFile() }); kept = true; }
-    if (!kept) noteStaticFact(true, { key }, StaticRead{ root, ln, diagFile() });
+    for (auto& q : staticPlacesOf(target, root, key)) noteStaticFact(true, q, StaticRead{ root, ln, diagFile() });   // KR-564
 }
 
 void CEmitter::noteStaticFact(bool write, const std::vector<std::string>& place, const StaticRead& at)
@@ -52966,6 +53020,22 @@ void CEmitter::checkStaticLends()
                 if (r.second.count(lb->second))
                     for (const std::string& h : held) if (r.second.count(h)) seed(h, l.line, true);
         }
+        // The window's own text, writing the static through a place a call hands back (KR-735).
+        auto lw = _lendPlaceWrites.find(id);
+        if (lw != _lendPlaceWrites.end())
+            for (auto& cw : lw->second) {
+                const auto handed = staticsHandedOut(cw.first);
+                auto st = handed.begin();
+                while (st != handed.end() && !placesConflict(l.place, st->first)) ++st;
+                if (st == handed.end() || !said.insert(l.file + "\x01" + std::to_string(cw.second.line) + "\x01" + l.place[0]).second) continue;
+                std::vector<std::string> part = st->first;   // rooted as the program names it
+                part[0] = st->second;
+                ScopedStr _f(_emitDeclFile, cw.second.file);
+                unsupported(("`" + l.shown + "` is lent to " + l.who + " at line " + std::to_string(l.line) + " until this "
+                             "`scope` joins it, and this writes through a call that may hand out `" + placeText(part) + "` — "
+                             "the write races with the child. Write it before the `spawn` or after the `scope`, or lend the "
+                             "child a value of its own; a DISJOINT sibling field written by name stays legal").c_str(), cw.second.line);
+            }
         std::set<std::string> seen(q.begin(), q.end());
         const StaticPlace* hit = nullptr;
         bool wrote = false;

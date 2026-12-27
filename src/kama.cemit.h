@@ -2437,13 +2437,18 @@ private:
     void noteStaticFact(bool write, const std::vector<std::string>& place, const StaticRead& at);   // the body's, and its open spans'
     void recordStaticRead(const std::string& key, const std::string& name, int line);
     void recordStaticWrite(SharedExpression target, int atLine = 0);
-    // A `fn ref` that hands out a place into a static -> (that static's key, its name); one that returns another's call ->
-    // that callee; a body -> each `fn ref` callee it writes through (the call's name, first site). See resolvePlaceWrites.
-    std::map<std::string, std::pair<std::string, std::string>>  _staticPlaceFns;
-    std::map<std::string, std::string>                          _placeFnChain;
+    // A `fn ref` that hands out places into statics -> each place, rooted at its key, and the static's name; one that
+    // returns another's call -> those callees; a body, or a lend's window, -> each callee it writes a place of (first
+    // site). See resolvePlaceWrites.
+    std::map<std::string, std::map<std::vector<std::string>, std::string>> _staticPlaceFns;
+    std::map<std::string, std::set<std::string>>                _placeFnChain;
     std::map<std::string, std::map<std::string, StaticRead>>    _placeCallWrites;
+    std::map<int, std::map<std::string, StaticRead>>            _lendPlaceWrites;
     void resolvePlaceWrites();
-    std::string placeCallee(InvocationNode* ci);
+    std::vector<std::vector<std::string>> staticPlacesOf(SharedExpression target, const std::string& root, const std::string& key);
+    std::map<std::vector<std::string>, std::string> staticsHandedOut(const std::string& callee);
+    void placeCallees(SharedExpression place, std::set<std::string>& out);
+    static SharedExpression placeBase(SharedExpression e);
     MethodInfo* staticMethodCalled(InvocationNode* ci);
     void checkForeignEntryStatics();
     // ROADMAP row 2 — `@onPanic(recover: <literal>)`: a `@noheap` body whose panics (bounds, arithmetic,

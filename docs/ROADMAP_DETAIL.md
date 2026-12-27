@@ -4437,33 +4437,6 @@ constructor writes its base's `const` field), both with KR-532's arc.
 write takes (a member write through a handle's auto-deref included), with the constructor's own writes the one
 exception. An xfail per form. **Size:** S–M.
 
-<a id="s2-static-ref-method-child"></a>
-
-### A method that hands out a module `static`'s place writes it beside a child that reads it (KR-735)
-
-Found 2026-12-25 on the Mac by the second adversarial review of the synchronized cells' `const fn` change. Reproduced on
-`0.9.1342` under TSan (`--release`, `--cc "clang -fsanitize=thread -fno-omit-frame-pointer -g"`: "data race … in
-`look`"). `0.9.1338` builds the same program with `ref Atomic<int64> out`.
-
-```kama fragment
-static int32 G = 0;
-type value P { public int32 x; public ctor make() { this.x = 0; } public fn ref int32 grab() { return G; } }
-fn void look(const ref int32 g, const ref Atomic<int64> out) { /* reads g in a loop */ }
-fn uint8 main() {
-    P p = P.make(); Atomic<int64> o = Atomic.make(value: 0i64);
-    scope {
-        spawn look(g: ref G, out: ref o);
-        for (int32 i = 0; i < 100000; i = i + 1) { borrow p.grab() as e { e = e + 1; } }   // builds: writes G
-    }
-    return 0;
-}
-```
-
-`G = G + 1` in that loop is refused (the child holds `G`). The region rule follows a method that hands out a static's
-place (`xfail/onpanic_static_ref_method`). The child-borrow rule does not: the `borrow` is judged as a place in `p`. Cause not
-yet read. **Fix:** the child rule asks the same question the region rule does of a `fn ref` result's root. An xfail.
-**Size:** S?
-
 <a id="s2-guard-alias-child"></a>
 
 ### A lock guard named by a `borrow` is refused beside a child holding the lock (KR-736)
