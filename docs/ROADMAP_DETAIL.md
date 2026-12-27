@@ -4145,22 +4145,31 @@ nothing for `v`. The view is in the `Box` the callee chose. "A view local whose 
 run-time borrow a window takes", the fix written here on 2026-12-24, cannot be built as it stands, since where only the callee
 picks the object (`v[row2()]`) the caller has no place to hold.
 
-**Decisions, none ruled.**
+**What other languages do (read 2026-12-27).** Swift, SE-0176: "Class properties and global variables will have to enforce
+the rule dynamically." SE-0456, of a `Span`: "As long as the returned value exists (including local copies,) then the
+callee's binding remains borrowed"; it says nothing of storage a class holds. Rust's `RefCell`: "The borrow lasts until the
+returned `Ref` exits scope", so to the scope's end and not to the last use. Across a wait, SE-0306: it is "ill-formed to pass
+[actor-isolated state] to asynchronous functions via `inout` parameters", and clippy's `await_holding_refcell_ref`: "Holding
+a `RefCell` ref across an await suspension point risks panics".
 
-1. **How the caller learns the object.** KR-634 was ruled a summary per `ref`-returning method, read from its `return`s. It
-   extends to a view as it is for `this.h`, and not for an element whose index the callee computes. (a) The summary, and a
-   `return` it cannot name is refused at the method. (b) *Leaning to, unmeasured:* the callee hands the object back at run
-   time, as Swift's accessor does by keeping its own access open: before the `return` it writes the object to an
-   isolate-local, and the caller begins the access from it. It covers a computed index, a virtual method and a recursive
-   chain with no case refused, and costs a store per such call. It would replace KR-634's ruling, so it needs one.
-2. **How long a view local holds.** For the scope, as a window does, or to its last use. *Recommended: the last use.* The
-   compile-time rule ends such a view at a write and refuses the later *use*, never the write, so a hold for the scope would
-   panic in the last program of the table, which is sound. The cost is that the last use must be known before the view is
-   emitted, and in a loop it is the loop's end. `kama_hold_drop` already ends an access out of order.
-3. **On an isolate that runs fibers**, such a view open across a park is a compile error, as a window is. A source break.
-4. **What it may cost.** Measure before building: a loop whose body is one call-made view and one read, over a `Shared`
-   object and over a plain one, interleaved against the last commit. `0.9.708` paid 13% and 19% on loops whose whole body is one trivial
-   call, and nothing where no `Shared` is held.
+**Ruled 2026-12-27 (the user).**
+
+1. **The callee hands the object back at run time.** As it returns, it records each object behind a `Shared` that its place
+   or view is in, and the caller begins its access on those. A computed index, a contract's method and a `fnptr` are covered
+   with nothing refused. This replaces KR-634's compile-time summary (2026-12-23). A chain that recurses through a `Shared`
+   stays refused, since the number of objects it hands back is not known; one through an `Owned` (`SortedMap.getRef`) is not.
+2. **A view local is refused, and a window is its remedy.** `View<int32> q = firstItems(v: v);` names `borrow
+   firstItems(v: v) as q { … }`, which `borrow` now accepts. The last use, recommended here until then, would freeze "a region
+   nobody wrote", which SPEC refuses for a `ref` local (*Why a window and not a `ref` local*).
+3. **On an isolate that runs fibers**, such a window across a park is a compile error, as every window over a `Shared`'s
+   storage is.
+
+**A second hole, the same rule** (probed 2026-12-27 on `0.9.1359`): a window holds the first object on its path alone, so
+`borrow this.h.items().viewMut() as q { o.reset(); r = q[2]; }`, in a method of a `W` some `Shared` holds, holds `W` and
+not the `Box`, and reads the freed buffer; so does a `foreach` there. A hold already takes every object on the path.
+
+**What it may cost** is measured before the rest is built: a loop whose body is one facade call and one read, interleaved
+against the last commit, and programs that hand nothing back.
 
 **Where:** `accessTargetOf` (the object a place is in), `enterAccess`/`beginAccess` (a window's hold), `viewRootPlaces` (a view's
 places), and `kama_access_begin`, `kama_hold_drop` in `kama_runtime.h`. KR-690 and KR-691 are the same hold missing at two
@@ -4200,11 +4209,14 @@ when `grow` runs during the `sleep`.
    `scope`'s own: each must be a direct statement of its `scope`, and one in an `if`, a loop or a window is refused already. (This
    section said otherwise until 2026-12-27.) On an isolate that runs fibers the join is a park, so the lend is a compile
    error there, as a `parallel_for`'s is since `0.9.1350`.
-2. A `spawn fiber` cannot be answered at run time, because its lend always spans a park: handing it a place a `Shared` may
-   hold is a compile error. It may stand in a nested block or a loop, which a compile-time rule does not mind. The way out
-   is the one that message names, `replace` the container out of the object and put it back, or hand the fiber a handle.
+2. A `spawn fiber` cannot be answered at run time, because its lend spans a park.
 
-Both compile errors are source breaks. **Size:** M.
+**Ruled 2026-12-27 (the user): a fiber's lend is refused only where it is unsafe.** Refused when the fiber can wait, or when
+what it is lent can move (an element, a returned place, a field behind a second handle); a field that owns nothing stays
+legal, and so does the fiber that never waits. The way out is a handle of its own, or `replace` the container out of the
+object and put it back.
+
+The compile errors are source breaks. **Size:** M.
 
 <a id="s2-static-lend-renamed"></a>
 
@@ -5420,8 +5432,8 @@ names `a`'s object where the place is in `a.inner`'s. `0.9.1306` armed a contrac
    Recommended: a virtual method's summary is the union of its overrides, which kama can list because the hierarchy is
    bounded (`maxDepth`). A recursive chain is refused at the method, naming it, as kama refuses what it cannot judge.
 
-**Ruled 2026-12-23: 1(a) and 2, as recommended.** A place summary per `ref`-returning method arms the run-time access
-on the object the place is in; a virtual method's summary is the union of its overrides; a recursive chain is refused.
+**Ruled 2026-12-23: 1(a) and 2**, a place summary per `ref`-returning method. **Replaced 2026-12-27:** the callee hands the
+object back at run time (KR-714's ruling 1); a chain that recurses through a `Shared` stays refused.
 
 
 <a id="s2-trackcaller-local-variant"></a>
