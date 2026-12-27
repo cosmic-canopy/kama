@@ -510,9 +510,9 @@ A host is a **place** or a **mint**, and nothing else:
   index changed inside the block does not move it. An argument's temporary (a `"key"` literal for a `const ref
   string` parameter) lives for the window, since a `const ref` result may point into it.
 - **A mint** — a nullary member of a `@viewable` contract the receiver's type implements; the alias is the view it
-  makes. The grant names its own member, so nothing is hardcoded: a container alone would not say which view to
-  open (`DynamicArray` grants three), and a mint takes no arguments — narrow by deriving off the alias with <!-- xfail: borrow_mint_takes_args -->
-  `.slice(…)` inside the window, which is free.
+  makes. Its receiver is reached once, as the window opens. The grant names its own member, so nothing is hardcoded: <!-- test: borrow_mint_receiver_once -->
+  a container alone would not say which view to open (`DynamicArray` grants three), and a mint takes no arguments — <!-- xfail: borrow_mint_takes_args -->
+  narrow by deriving off the alias with `.slice(…)` inside the window, which is free.
 
 - **A place reached through a view that closes its window** — `borrow hits.lock().value() as m` — is one window: the <!-- test: borrow_closing_chain -->
   window makes the view once, holds it, and closes it when the window closes (*A view that closes its window*,

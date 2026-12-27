@@ -11664,7 +11664,12 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 // C and the mint takes `T*` (a `const fn` is ABI-neutral), so it is cast, as addrOfOperand casts it.
                 // `this` is `self`, its address already: `borrow this.view() as w` emitted `H__view(&(self))` through 0.9.1348,
                 // an `H**` that clang refused (KR-715).
+                // What it reads through is reached once, before the window opens, as a lock group's receiver is. Through
+                // 0.9.1370 a contract handle a call hands out was read twice in the C, and the call ran twice.
+                const bool ph = _hoistOK; _hoistOK = true;
                 const std::string place = receiverObject(emitPlace(recvExpr));
+                _hoistOK = ph;
+                flushHoisted(depth + 1);
                 indent(depth + 1);
                 *_out << viewCType << " " << kName(alias) << " = " << vmi->cName << "("
                       << (chainThroughConstPlace(recvExpr) ? "(" + hostCls + "*)" : std::string()) << "&(" << place << "));\n";

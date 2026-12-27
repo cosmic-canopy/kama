@@ -1,0 +1,21 @@
+// A window's mint reaches its receiver once: `borrow r.get().list().viewMut() as v` runs `get` once, though what it hands
+// out is a handle to a contract, which a call through it reads twice. Through 0.9.1370 `get` ran twice (2).
+import { std::collections::DynamicArray, std::memory::Owned };
+type contract Lists for resource { fn ref DynamicArray<int32> list(); }
+type resource Row implements Lists {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 40); }
+    public fn ref DynamicArray<int32> list() { return this.xs; }
+}
+type resource Reg {
+    Owned<Lists> row; int32 asked;
+    public ctor make(Owned<Lists> row) { this.row = give row; this.asked = 0; }
+    public fn ref Owned<Lists> get() { this.asked = this.asked + 1; return this.row; }
+    public const fn int32 times() { return this.asked; }
+}
+fn uint8 main() {
+    Owned<Lists> row = new Row.make(); Reg r = Reg.make(row: give row);
+    int32 n = 0;
+    borrow r.get().list().viewMut() as v { v[0] = v[0] + 1; n = v[0]; }
+    return cast<uint8>(n + r.times());   // 41 + 1
+}
