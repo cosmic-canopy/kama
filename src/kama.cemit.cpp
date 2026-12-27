@@ -23717,6 +23717,10 @@ void CEmitter::scanInstanceBodies(const ClassInfo& ci, const std::string& mangle
 
 void CEmitter::visitBody(ASTNode* m, const BodyFn& f)
 {
+    auto* cm = dynamic_cast<ClassMethodDeclarationNode*>(m);
+    auto* co = dynamic_cast<ClassOperatorDeclarationNode*>(m);
+    ScopedBool _vc(_scanThisConst, cm ? cm->isConst : co && co->operatorDeclarator && !(co->operatorDeclarator->refReturn
+                       && !co->operatorDeclarator->constRefReturn) && operatorReadsThis(co->operatorDeclarator.get(), nullptr));
     if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m)) f(md->params, md->returnType, md->body);
     else if (auto* cc = dynamic_cast<ClassConstructorDeclarationNode*>(m))
         f(cc->declarator ? cc->declarator->params : SharedParameterList(), SharedIdentifier(), cc->body);
@@ -23763,7 +23767,8 @@ void CEmitter::walkAdapterShare(const ImplEmit& e)
             visitBody(m.get(), [&](SharedParameterList params, SharedIdentifier ret, SharedStatement body) {
                 std::map<std::string, SharedIdentifier> lt;
                 if (params) for (auto& p : *params)
-                    if (p && p->type && p->identifier && p->identifier->value) lt[*p->identifier->value] = p->type;
+                    if (p && p->type && p->identifier && p->identifier->value)
+                        bindScanName(lt, *p->identifier->value, p->type, p->isConst);
                 scanTypeForCollections(ret);
                 if (params) for (auto& p : *params) if (p) scanTypeForCollections(p->type);
                 _scanLocalTys = lt;
@@ -24676,10 +24681,79 @@ SharedIdentifier CEmitter::primTypeNode(int builtInVal)
     return node;
 }
 
+// Discovery's names, each with the type it was declared with; one bound `const` is marked, under a key no name spells.
+void CEmitter::bindScanName(std::map<std::string, SharedIdentifier>& tys, const std::string& name, SharedIdentifier type,
+                            bool isConst)
+{
+    tys[name] = type;
+    if (isConst) tys[name + kConstMark] = type;
+    else tys.erase(name + kConstMark);
+}
+
+// Is the place `e` names read through something `const`, as emission will answer (readThroughConst)? A `const` name, a
+// `const fn`'s own `this`, a read-only handle, a `const` field, a place a call hands back `const ref`, and whatever is
+// reached through one. In the walk a writable caller sees a generic body in (point h), what a field spells with the
+// type's own parameter is read as that parameter is bound, so `this.item` of a `T item` is no such place.
+bool CEmitter::scanPlaceIsConst(SharedExpression e, std::map<std::string, SharedIdentifier>& localTys)
+{
+    if (!e) return false;
+    ASTNode* n = e.get();
+    // The receivers are typed as declared: this walk finds the `const` itself, and asking exprTypeNode to would walk the
+    // rest of the chain again at every step.
+    ScopedBool _decl(_scanByValue, false);
+    auto through = [&](const SharedExpression& recv) {
+        if (scanPlaceIsConst(recv, localTys)) return true;
+        SharedIdentifier rt = exprTypeNode(recv, localTys);
+        return rt && isReadOnlyHandle(cType(rt));
+    };
+    if (auto* h = dynamic_cast<HandoffNode*>(n)) return scanPlaceIsConst(h->value, localTys);
+    if (auto* id = dynamic_cast<IdentifierNode*>(n))
+        return id->value && (!id->qualifier || id->qualifier->empty()) && localTys.count(*id->value + kConstMark);
+    if (dynamic_cast<ThisAccessNode*>(n)) return _scanThisConst;
+    if (auto* ea = dynamic_cast<ElementAccessNode*>(n))
+        return through(ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier));
+    auto* iv = dynamic_cast<InvocationNode*>(n);
+    auto* ma = dynamic_cast<MemberAccessNode*>(iv ? iv->expression.get() : n);
+    if (!ma || !ma->identifier || !ma->identifier->value || !ma->expression) return false;
+    const std::string& name = *ma->identifier->value;
+    SharedIdentifier rt = exprTypeNode(ma->expression, localTys);
+    std::string rc = rt ? cType(rt) : std::string();
+    if (rc.empty() || !_classes.count(rc)) return false;
+    if (iv) {
+        ClassInfo* owner = nullptr;
+        const std::string h = memberHolder(rc, name, /*field=*/false);
+        MethodInfo* mi = h.empty() || !_classes.count(h) ? nullptr : findMethod(&_classes[h], name, &owner);
+        return mi && mi->isConstPlace;
+    }
+    if (!fieldOnWrapper(rc, name)) rc = memberHolder(rc, name, /*field=*/true);
+    ClassInfo* owner = rc.empty() || !_classes.count(rc) ? nullptr : findFieldOwner(&_classes[rc], name);
+    if (dynamic_cast<ThisAccessNode*>(ma->expression.get())) {
+        auto gi = owner ? _genericTypeInstOf.find(eraseConstMark(owner->name)) : _genericTypeInstOf.end();
+        auto ps = gi == _genericTypeInstOf.end() ? _genericTypeParams.end() : _genericTypeParams.find(gi->second);
+        bool own = false;
+        if (ps != _genericTypeParams.end())
+            for (auto& f : owner->fields) if (f.name == name) own = namesTypeParamIn(f.type, ps->second);
+        return _scanThisConst && !own;
+    }
+    return through(ma->expression) || (owner && owner->constFields.count(name));
+}
+
+// The type of an expression for inference, or null. `_scanByValue`: of the VALUE it hands over, so what is read through
+// `const` has its read-only form (R3, KR-532), as the parameter that takes it will find: `c[0]` and `c.view()` of a
+// `const ref DynamicArray<Shared<Leaf>> c` are a `Shared<const Leaf>` and the window over them. Without it they bound `T`
+// to the writable handle, and the call was refused at the argument it had just been inferred from.
+SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string, SharedIdentifier>& localTys)
+{
+    SharedIdentifier t = exprTypeNodeImpl(e, localTys);
+    if (!t || !_scanByValue || dynamic_cast<ThisAccessNode*>(e.get()) || !scanPlaceIsConst(e, localTys)) return t;
+    SharedIdentifier plain = deepSubstType(t), f = constFormType(plain);
+    return f != plain && _classes.count(cType(f)) ? f : t;
+}
+
 // The concrete type node of an argument expression (null if undeterminable). Inputs:
 // literals -> their builtin kind; a bare identifier -> its declared type via `localTys`; an
 // explicit new/cast -> its own type; an arithmetic expr -> an operand's type.
-SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string, SharedIdentifier>& localTys)
+SharedIdentifier CEmitter::exprTypeNodeImpl(SharedExpression e, std::map<std::string, SharedIdentifier>& localTys)
 {
     if (!e) return nullptr;
     ASTNode* n = e.get();
@@ -25203,6 +25277,7 @@ SharedIdentifier CEmitter::inferDotCtorInstance(InvocationNode* inv, std::map<st
         if (std::find(params.begin(), params.end(), *p->type->value) == params.end()) continue;
         auto ai = byName.find(*p->identifier->value);
         if (ai == byName.end()) return nullptr;
+        ScopedBool _bv(_scanByValue, !paramByRef(p.get()));
         SharedIdentifier at = exprTypeNode(ai->second, localTys);
         if (!isConcreteTypeArg(at)) {
             if (isVariantCtorExpr(ai->second.get())) continue;   // typed by its destination: another argument may bind it (KR-195)
@@ -25269,6 +25344,15 @@ bool CEmitter::isConcreteTypeArg(SharedIdentifier t)
     return _classes.count(m) || _enums.count(m) || _interfaces.count(m) || _sigs.count(m);
 }
 
+// Two arguments that bind one parameter to a type and to its read-only form bind the form, to which the other narrows
+// (KR-532's A). Null where they differ in anything else.
+SharedIdentifier CEmitter::readOnlyOfTwo(const SharedIdentifier& a, const SharedIdentifier& b)
+{
+    const std::string ac = cType(a), bc = cType(b);
+    auto formOf = [&](const std::string& c) { auto f = _constFormOf.find(c); return f == _constFormOf.end() ? std::string() : f->second; };
+    return formOf(ac) == bc ? b : formOf(bc) == ac ? a : SharedIdentifier();
+}
+
 // Unify a generic call's arguments against the template's parameters -> a deduped instantiation.
 // Each parameter whose declared type is a bare type-param binds it to the argument's concrete
 // type; a second, conflicting binding, an unresolvable argument, or a return-only (unbound)
@@ -25309,10 +25393,11 @@ bool CEmitter::bindGenericArg(const std::string& pty, const std::string& pname, 
         unsupported(("cannot infer generic type parameter '" + pty + "' — argument '" + pname + "' " + why).c_str(), line);
         return false;
     }
+    const std::string was = mangleElem(at);
     auto b = bind.find(pty);
-    if (b != bind.end() && mangleElem(b->second) != mangleElem(at)) {
+    if (b != bind.end() && mangleElem(b->second) != was && !(at = readOnlyOfTwo(b->second, at))) {
         unsupported(("cannot unify type parameter '" + pty + "' (" + mangleElem(b->second) +
-                     " vs " + mangleElem(at) + ")").c_str(), line);
+                     " vs " + was + ")").c_str(), line);
         return false;
     }
     bind[pty] = at;
@@ -25411,12 +25496,13 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
         if (!pt->genericArg && tps.count(*pt->value)) {          // a bare type-param position — bind it
             if (!isConcreteTypeArg(at)) { if (argCarriesUnboundParam(at)) _inferSawOpenArg = true; return true; }
             auto b = bind.find(*pt->value);
-            if (b != bind.end() && mangleElem(b->second) != mangleElem(at)) {
+            SharedIdentifier to = at;
+            if (b != bind.end() && mangleElem(b->second) != mangleElem(at) && !(to = readOnlyOfTwo(b->second, at))) {
                 unsupported(("cannot unify type parameter '" + *pt->value + "' (" + mangleElem(b->second) +
                              " vs " + mangleElem(at) + ")").c_str(), line);
                 return false;
             }
-            bind[*pt->value] = at;
+            bind[*pt->value] = to;
             return true;
         }
         // The same template, spelled two ways: an argument typed by a generic call's return is ABSOLUTE
@@ -25452,6 +25538,7 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
     if (tmpl->parameters) for (auto& p : *tmpl->parameters) {
         if (!p || !p->type || !p->type->value) continue;
         const std::string& pty = *p->type->value;
+        ScopedBool _bv(_scanByValue, !paramByRef(p.get()));   // what a place is lent as, its own type names; a value, what is read
         // An `InlineArray<ElemT, K>` or `Simd<ElemT, K>` parameter — infer any type-param element AND the
         // comptime size K from the argument's concrete type. This is the comptime half of inference, and
         // the two intrinsics share it because they share the shape: two arguments, the second a value.
@@ -25904,6 +25991,7 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
         // declared `T` does. Through 0.9.1057 they were left untyped there, and the call was refused as "not a literal or a
         // locally-typed value", which only a turbofish got past (KR-465).
         std::map<std::string, SharedIdentifier> openArgs;
+        const bool subjConst = scanPlaceIsConst(mm->subject, localTys);
         if (SharedIdentifier subjTy = exprTypeNode(mm->subject, localTys)) {
             subjCls = cType(subjTy);
             auto cit = _classes.find(subjCls);
@@ -25931,11 +26019,11 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
                     if (!(*a->bindings)[i] || !(*a->labels)[i]) continue;
                     for (auto& pf : vc->payload)
                         if (pf.name == *(*a->labels)[i]) {
-                            if (openArgs.empty()) armTys[*(*a->bindings)[i]] = deepSubstInInstance(subjCls, pf.type);
+                            if (openArgs.empty()) bindScanName(armTys, *(*a->bindings)[i], deepSubstInInstance(subjCls, pf.type), subjConst);
                             else {   // the template's payload type, its parameters read as the subject's arguments
                                 std::map<std::string, SharedIdentifier> outer = _typeSubst;
                                 _typeSubst = openArgs;
-                                armTys[*(*a->bindings)[i]] = deepSubstType(pf.type);
+                                bindScanName(armTys, *(*a->bindings)[i], deepSubstType(pf.type), subjConst);
                                 _typeSubst = outer;
                             }
                             break;      // an unknown/duplicate label is emitMatchSwitch's to report
@@ -25972,12 +26060,12 @@ void CEmitter::scanStmtForGenerics(SharedStatement s, std::map<std::string, Shar
             // Flat name->type map; scoping is the CALLER's (a block, a loop, an arm) — each recurses on a
             // copy, so a name declared inside ends with its scope. Declarations do not shadow (a compile
             // error), but `foreach`/`match` bindings do, and those binders scope their own copy too.
-            if (v->name && v->name->value && d->type) localTys[*v->name->value] = d->type;
+            if (v->name && v->name->value && d->type) bindScanName(localTys, *v->name->value, d->type, false);
         }
     } else if (auto* cd = nodeCast<ConstLocalVariableDeclaration*>(n)) {
         if (cd->variables) for (auto& v : *cd->variables) if (v) {
             scanExprForGenerics(v->initializer, localTys);
-            if (v->name && v->name->value && cd->type) localTys[*v->name->value] = cd->type;
+            if (v->name && v->name->value && cd->type) bindScanName(localTys, *v->name->value, cd->type, true);
         }
     } else if (auto* kd = nodeCast<ClassConstDeclarationNode*>(n)) {
         if (kd->declarators) for (auto& v : *kd->declarators) if (v) scanExprForGenerics(v->initializer, localTys);
@@ -26011,7 +26099,7 @@ void CEmitter::scanStmtForGenerics(SharedStatement s, std::map<std::string, Shar
         // loop. Bound in the shared map, `string m; foreach (int32 m in xs) {…} ident(x: m)` inferred
         // `T = int32` for a `string` argument after the loop.
         std::map<std::string, SharedIdentifier> bodyTys = localTys;
-        if (fe->type && fe->name && fe->name->value) bodyTys[*fe->name->value] = fe->type;
+        if (fe->type && fe->name && fe->name->value) bindScanName(bodyTys, *fe->name->value, fe->type, fe->isConstRef);
         scanStmtForGenerics(fe->body, bodyTys);
     } else if (auto* pf = nodeCast<ParallelForNode*>(n)) {
         scanExprForGenerics(pf->expression, localTys);
@@ -26027,10 +26115,11 @@ void CEmitter::scanStmtForGenerics(SharedStatement s, std::map<std::string, Shar
             // A `borrow` ALIAS is a locally-typed value like the declaration and `foreach` arms above —
             // and the only one whose type is never written, so it has to be resolved from the mint.
             if (b->alias && b->alias->value) {
+                ScopedBool _hv(_scanByValue, true);   // a window over a `const` container is the read-only one
                 if (SharedIdentifier at = mintReturnTypeNode(b->host, localTys))
-                    bodyTys[*b->alias->value] = at;
+                    bindScanName(bodyTys, *b->alias->value, at, false);
                 else if (SharedIdentifier pt = exprTypeNode(b->host, localTys))   // a PLACE host: the alias IS it (KR-123)
-                    bodyTys[*b->alias->value] = pt;
+                    bindScanName(bodyTys, *b->alias->value, pt, scanPlaceIsConst(b->host, localTys));
             }
         }
         scanStmtForGenerics(bn->body, bodyTys);
@@ -26054,7 +26143,8 @@ void CEmitter::collectGenericInsts(SharedCompilationUnit unit)
     if (_generics.empty() && _genericTypes.empty()) return;   // nothing generic in the program
     auto seed = [&](SharedParameterList params, std::map<std::string, SharedIdentifier>& lt) {
         if (params) for (auto& p : *params)
-            if (p && p->identifier && p->identifier->value && p->type) lt[*p->identifier->value] = p->type;
+            if (p && p->identifier && p->identifier->value && p->type)
+                bindScanName(lt, *p->identifier->value, p->type, p->isConst);
     };
     auto scanBody = [&](SharedParameterList params, SharedIdentifier, SharedStatement body) {   // see visitBody
         std::map<std::string, SharedIdentifier> lt; seed(params, lt);
@@ -27228,10 +27318,11 @@ std::string CEmitter::callInstOf(const InvocationNode* call)
 }
 
 // A signature's parameters as the locals a body's walk starts from.
-static void seedParamTypes(const SharedParameterList& params, std::map<std::string, SharedIdentifier>& lt)
+void CEmitter::seedParamTypes(const SharedParameterList& params, std::map<std::string, SharedIdentifier>& lt)
 {
     if (params) for (auto& p : *params)
-        if (p && p->identifier && p->identifier->value && p->type) lt[*p->identifier->value] = p->type;
+        if (p && p->identifier && p->identifier->value && p->type)
+            bindScanName(lt, *p->identifier->value, p->type, p->isConst);
 }
 
 // One generic function's body, under the binding in force: an instantiation's arguments (registerInstGenerics) or the
@@ -27308,7 +27399,7 @@ void CEmitter::scanReadViews(const ClassInfo& ci, const std::set<const ASTNode*>
             std::map<std::string, SharedIdentifier> lt;
             if (params) for (auto& p : *params)
                 if (p && p->type && p->identifier && p->identifier->value)
-                    lt[*p->identifier->value] = paramIsOut(p.get()) ? p->type : deepSubstType(p->type);
+                    bindScanName(lt, *p->identifier->value, paramIsOut(p.get()) ? p->type : deepSubstType(p->type), p->isConst);
             ScopedSubst _vs(_typeSubst, _typeSubst);
             ScopedBool _rv(_readView, bindReadView(ci));
             scanStmtForGenerics(body, lt);

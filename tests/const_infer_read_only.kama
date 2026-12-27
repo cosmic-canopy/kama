@@ -1,0 +1,50 @@
+// What a generic call infers from an argument read through `const` is what the argument is there: a read-only handle, or
+// the window over them. So a function that only reads takes a `const` list's window with nothing written out, two
+// arguments that differ only by `const` agree on the read-only one, and a `const ref T` still binds the place's own type,
+// whose bound may have a member that writes. A writable caller's `T` stays writable. 29 + 3 + 3 + 7 = 42.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Pane {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 rank() { return this.n; }
+    public fn void raise() { this.n = this.n + 1; }
+}
+type contract Ranked for resource { const fn int32 rank(); fn void raise(); }
+type resource Frame implements Ranked {
+    Shared<Pane> pane;
+    public ctor make(Shared<Pane> pane) { this.pane = give pane; }
+    public const fn int32 rank() { return this.pane.rank(); }
+    public fn void raise() { this.pane.raise(); }
+}
+fn int32 count<T: Copyable<T>>(View<const T> v) { int32 n = 0; foreach (T x in v) { n = n + 1; } return n; }
+fn T last<T: Copyable<T>>(View<const T> v, T none) { T at = give none; foreach (T x in v) { at = give x; } return give at; }
+fn T same<T>(T x) { return give x; }
+fn int32 rankOf<T: Ranked>(const ref T x) { return x.rank(); }
+type resource Stack {
+    DynamicArray<Shared<Pane>> panes;
+    public ctor make(DynamicArray<Shared<Pane>> panes) { this.panes = give panes; }
+    public const fn int32 size() { borrow this.panes.view() as v { return count(v: v); } }
+    public const fn int32 top() { return same(x: this.panes[2]).rank(); }
+}
+fn int32 reads(const ref DynamicArray<Shared<Pane>> c, const ref Frame f, const Shared<Pane> h) {
+    int32 r = count(v: c.view());                                        // 3: the window, handed straight on
+    r = r + same(x: c[2]).rank();                                        // 6: an element
+    borrow c.view() as v {
+        r = r + count(v: v);                                             // 3: the window, opened first
+        r = r + last(v: v, none: h).rank();                              // 6: a `const` handle beside it
+        Shared<Pane> mine = new Pane.make(n: 0);
+        r = r + last(v: v.slice(from: 1, count: 2), none: mine).rank();  // 6: a writable one narrows to it
+    }
+    return r + rankOf(x: f);                                             // 5, below: `Ranked` has a member that writes
+}
+fn uint8 main() {
+    DynamicArray<Shared<Pane>> a = DynamicArray.empty();
+    int32 n = 4;
+    while (n < 7) { a.add(item: new Pane.make(n: n)); n = n + 1; }
+    Frame f = Frame.make(pane: new Pane.make(n: 5));
+    int32 r = reads(c: a, f: f, h: a[0]);                                // 3 + 6 + 3 + 6 + 6 + 5
+    r = r + count(v: a.view());                                          // 3: held writable, `T` is the writable handle
+    last(v: a.view(), none: a[0]).raise();                               // ...and what it hands back writes: 6 to 7
+    Stack s = Stack.make(panes: give a);
+    return cast<uint8>(r + s.size() + s.top());                          // 3 + 7: a type's own `const fn` lends its own
+}

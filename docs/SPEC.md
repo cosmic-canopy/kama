@@ -9104,6 +9104,9 @@ fn uint8 main() {
   argument typed by the enclosing `T` infers per instantiation (`fn T outer<T>(T v) { return ident(x: v); }`). <!-- test: generic_infer_in_generic -->
   What the argument names there may be a parameter's field or element, `this.field`, a `comptime` parameter or another <!-- test: generic_infer_in_place -->
   call's result, as outside one.
+  An argument read through `const` infers what it is there, its type's read-only form: over a `const ref <!-- test: const_infer_read_only -->
+  DynamicArray<Shared<Pane>> c`, `count(v: c.view())` binds `T` to `Shared<const Pane>`, and beside a writable
+  `Shared<Pane>` for the same `T` the read-only one is taken. A `const ref T` binds the type of the place it is lent.
 - **A parameter named only in another's bound is read off that parameter's conformance.** In <!-- test: generic_infer_through_bound -->
   `fn A pull<S: Source<A>, A>(ref S s)` the argument binds `S`, and the one `Source<…>` its type implements binds
   `A` — the conformance is declared, so nothing is guessed (Rust infers the same from a single applicable impl).

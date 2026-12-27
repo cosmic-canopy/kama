@@ -4149,6 +4149,13 @@ private:
     // The concrete type node of an argument expression ("" cases return null): literals map to
     // their builtin kind; identifiers resolve through `localTys` (declared types in scope).
     SharedIdentifier exprTypeNode(SharedExpression e, std::map<std::string, SharedIdentifier>& localTys);
+    SharedIdentifier exprTypeNodeImpl(SharedExpression e, std::map<std::string, SharedIdentifier>& localTys);
+    bool scanPlaceIsConst(SharedExpression e, std::map<std::string, SharedIdentifier>& localTys);
+    void bindScanName(std::map<std::string, SharedIdentifier>& tys, const std::string& name, SharedIdentifier type, bool isConst);
+    void seedParamTypes(const SharedParameterList& params, std::map<std::string, SharedIdentifier>& lt);
+    SharedIdentifier readOnlyOfTwo(const SharedIdentifier& a, const SharedIdentifier& b);
+    bool _scanByValue = false;     // the expression typed for inference is handed over by value (exprTypeNode)
+    bool _scanThisConst = false;   // the body discovery walks is a `const fn`'s (visitBody)
     // The type `this` is while discovery walks a member body (a class's `_classes` key, an instance's
     // mangled name); "" in a free function. `localTys` cannot carry it — `this` is not a name.
     std::string _scanThisCls;
