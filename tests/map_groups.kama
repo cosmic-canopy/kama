@@ -87,7 +87,8 @@ fn int32 oneHash() {
     for (int32 i = 59; i >= 0; i--) { m.put(key: Same.make(id: i), value: i + 100); }
     if (m.length() != 60) { return 23; }
     for (int32 i = 0; i < 60; i++) { if (value(m: m, id: i) != i + 100) { return 24; } }
-    // The drain leaves tombstones while a lookup runs inside it, so what it has not taken is still found.
+    // A lookup runs inside the drain, whose taken slots are EMPTY but still counted as passed, so what it has not taken
+    // is still found.
     int32 left = 60;
     foreach (Entry<Same, int32> e in m.drain()) { left = left - 1; }
     return left == 0 && m.length() == 0 && value(m: m, id: 5) == -1 ? 0 : 25;

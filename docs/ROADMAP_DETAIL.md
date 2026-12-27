@@ -13784,26 +13784,6 @@ are never checked, so a signed-heavy program has to be measured before the check
 is, with only the checks kept: a third build beside debug and release, or a key under `release`. `debug.optimize` stays what it is, a debug
 build one can step through. SPEC's `usize` paragraph says "kama traps signed overflow in every build", which a release build does not do; correct it with this row.
 
-<a id="s9-map-fill"></a>
-
-### `Map` could fill to 7/8 (KR-752)
-
-A `Map` doubles once it is 3/4 full, a limit chosen when a lookup walked slot by slot and a fuller table meant long runs.
-Since `0.9.1346` it reads eight tags at a time, as Go's map does with a limit of 7/8. **Measured 2026-12-26** in the bench container,
-the `map` workload (100,000 entries in a map made for 200,000), median of 90 interleaved rounds:
-
-| map | slots | time |
-|---|---|---|
-| kama `0.9.1346`, made for 200,000 | 524,288 | 4.54 ms |
-| kama `0.9.1346`, made for 190,000 | 262,144 | 3.99 ms |
-| kama `0.9.1345`, made for 190,000 | 262,144 | 5.91 ms |
-| Blood `Map`, made for 200,000 | not known: its library ships compiled | 4.22 ms |
-
-A limit of 7/8 gives the 200,000 the smaller table. **The price to measure** is the last eighth: at 72% full a miss
-already costs two to three times one at 45% (8.0 ns against 3.2 on 262,144 slots), and it rises steeply from there, as does a
-`put` that finds its group full. Memory falls by up to half for the sizes between the two limits. **What moves:** `hasRoom`, the
-growth and `reserve` arithmetic beside it, SPEC's "grows at 0.75 load", and `tests/map_one_table.kama`, which pins the counts.
-
 <a id="s9-unused-functions"></a>
 
 ### A release build optimises functions the program never calls (KR-750)

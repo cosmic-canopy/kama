@@ -1,6 +1,6 @@
-// Tombstones: removing an entry must NOT break the probe run of other keys that collided into the same
-// chain, and a later insert should be able to reuse the tombstoned slot. Build a batch, remove every
-// even key (leaving tombstones), verify the odds still resolve, then re-insert to reclaim tombstones.
+// Removing an entry must NOT break the probe run of other keys that collided into the same chain, and a
+// later insert must be able to reuse the slot it left. Build a batch, remove every even key, verify the
+// odds still resolve, then re-insert into the slots that were freed.
 import { std::collections::Map };
 
 fn string keyN(int32 n) {
@@ -15,19 +15,19 @@ fn uint8 main() {
     int32 i = 0;
     while (i < 30) { m.put(key: keyN(n: i), value: i); i = i + 1; }
 
-    i = 0; while (i < 30) { if (i % 2 == 0) { m.remove(key: keyN(n: i)); } i = i + 1; }  // 15 tombstones
+    i = 0; while (i < 30) { if (i % 2 == 0) { m.remove(key: keyN(n: i)); } i = i + 1; }  // 15 slots freed
 
     int32 r = 0;
     r = r + cast<int32>(m.length());                               // 15 (odds remain)
     int32 ok = 0;
-    i = 1; while (i < 30) {                            // every odd key still probes correctly past tombstones
+    i = 1; while (i < 30) {                            // every odd key still resolves past the freed slots
         int32 v = match (m.get(key: keyN(n: i))) { case Some(value: x): x; case None: 0 - 1; };
         if (v == i) { ok = ok + 1; }
         i = i + 2;
     }
     r = r + ok;                                       // +15 -> 30
     if (!m.contains(key: keyN(n: 4))) { r = r + 5; }  // an even key is gone -> 35
-    m.put(key: keyN(n: 4), value: 400);               // reuse a tombstone
+    m.put(key: keyN(n: 4), value: 400);               // reuse a freed slot
     if (m.contains(key: keyN(n: 4))) { r = r + 5; }   // -> 40
     r = r + cast<int32>(m.length());                               // +16 -> 56
     return cast<uint8>(r);   // 56

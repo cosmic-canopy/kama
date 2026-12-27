@@ -268,11 +268,11 @@ def seq_summary(valobj, internal_dict):
 # ---------------------------------------------------------------------------------------------------
 
 class MapSynth:
-    """`{K* k_keys; V* k_vals; uint8* k_state; isize k_len, k_cap, k_tombs; uint32 k_mods; A k_alloc;}`.
+    """`{K* k_keys; V* k_vals; uint8* k_state; isize k_len, k_cap; uint32 k_mods; bool k_emptied; A k_alloc;}`.
 
     Driven by `k_cap`, not `k_len`: the live entries are scattered across the slots, so the only way to
-    find them is to walk every slot and keep the live ones. `k_state[i]` is 0 EMPTY, 2 TOMB, or a live
-    entry's tag, which has its top bit set (lib/std/collections/map.kama)."""
+    find them is to walk every slot and keep the live ones. `k_state[i]` is 0 where the slot is EMPTY, or a
+    live entry's tag, which has its top bit set (lib/std/collections/map.kama)."""
 
     _LIVE = 0x80
 

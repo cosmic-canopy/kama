@@ -1,7 +1,8 @@
 // `Map.drain()` and `Set.drain()` (KR-263): every pair moved out once, as an owned `Entry` — neither key nor value needs
 // `Copyable` — and the map empty after the loop however the loop ends: run dry, `break`, `return`. What the loop did not
 // take is dropped once when it is left, and the table is kept for reuse. A read inside the loop is legal and sees
-// exactly the pairs not yet taken: a taken slot becomes a tombstone, so a key further down a probe chain is still found.
+// exactly the pairs not yet taken: a taken slot is EMPTY but still counted as passed, so a key further down a probe chain
+// is still found.
 // Each `Session` counts its own drop. Returns 42.
 import { std::collections::Map, std::collections::Set, std::collections::Entry, std::collections::DynamicArray };
 
@@ -28,7 +29,7 @@ unsafe fn uint8 run() {
     InlineArray<int32>#(1) cell = [0; 1];
     UnsafePtr<int32> drops = addr(of: cell[0]);
 
-    // Run dry, with a tombstone before the drain and 40 keys so probe chains form: every pair reaches `archived`, none
+    // Run dry, with a removal before the drain and 40 keys so probe chains form: every pair reaches `archived`, none
     // is dropped, and at every step each key not yet taken is still found.
     Map<string, Session> live = filled(n: 40, drops: drops);
     Optional<Session> gone = live.remove(key: "k7");

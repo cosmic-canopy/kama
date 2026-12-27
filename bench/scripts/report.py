@@ -267,7 +267,7 @@ diverged:
   slots at a time. A `Hasher` of the program's own could be `map_kernel`'s bare Fibonacci multiply, which suits these
   keys (0, 1, 2, …) and few others, but tuning one language's hash while the others stay idiomatic would tilt the
   row. That is what `map_kernel` is for.
-  kama fills a table to 75%, so room for 200,000 is 524,288 slots here, 19% full (KR-752 asks about filling it further).
+  kama fills a table to 75%, so room for 200,000 is 524,288 slots here, 19% full.
 - **math** — 2×10⁶ iterations of the `std::math` hot ops an engine leans on: `F32Vec4` add/sub/scale, `dot`,
   `F32Mat4*F32Vec4`, `F32Mat4*F32Mat4`, and the `F32Quat` Hamilton product. Every input is a small integer-valued
   float32 so all intermediates are **exactly representable** (`|v| < 2^24`) — the checksum is therefore

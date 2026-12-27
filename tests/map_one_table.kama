@@ -2,7 +2,7 @@
 // `allocate` a growth, and a growth records it before its first `hash()` runs. Over an allocator that counts blocks:
 // every growth asks once and leaves one block live; every value sits at its type's alignment, an `@align(64)` value
 // behind one-byte keys too, where 8 slots of keys need 56 bytes of padding; a set (`V` is `Unit`, 4 bytes today, KR-503) and a
-// `string`-keyed map grow and drop whole; a reserve at the same size sheds tombstones in one ask; a copy draws a table
+// `string`-keyed map grow and drop whole; a map kept within its reserve never asks again; a copy draws a table
 // of its own. A `hash()` that faults mid-growth inside an `@onPanic` region leaves the new table owned (two blocks live),
 // and the next growth or the drop hands it back. The arena's reset at the end traps if any block is still live.
 import { std::collections::Arena, std::collections::BumpAllocator, std::collections::DefaultHasher, std::collections::Map,
@@ -92,27 +92,30 @@ unsafe fn int32 members(Counting c, ref Tally t) {
     match (named.get(key: "key-41")) { case Some(value: v): { if (v != 41) { return 22; } } case None: { return 23; } };
     return 0;
 }
-unsafe fn int32 tombstones(Counting c, ref Tally t) {
+// What a map reserved it keeps, whatever is removed and put back: no put within it asks the allocator again.
+unsafe fn int32 steady(Counting c, ref Tally t) {
     Map<int32, int32, DefaultHasher, Counting> m = Map.withAllocator(allocator: c);
-    m.reserve(n: 767);                                    // 1024 slots, the most they hold
-    int32 k = 1;
-    while (k <= 767) { m.put(key: k, value: k * k); k = k + 1; }
-    k = 2;
-    while (k <= 767) { Optional<int32> gone = m.remove(key: k); k = k + 1; }   // 1 live; a full group leaves tombstones
+    m.reserve(n: 768);                                    // 1024 slots, the most they hold
     isize asks = t.asks;
-    m.reserve(n: 767);                                    // the same 1024 slots, tombstones shed
-    if (t.asks != asks + 1 || t.blocks != 1) { return 30; }
+    int32 k = 1;
+    while (k <= 768) { m.put(key: k, value: k * k); k = k + 1; }
+    m.put(key: 1, value: 7);                              // a present key in a full table needs no room
+    k = 2;
+    while (k <= 768) { Optional<int32> gone = m.remove(key: k); k = k + 1; }
+    m.reserve(n: 768);
     k = 2000;
-    while (k < 2766) { m.put(key: k, value: k); k = k + 1; }
-    if (t.asks != asks + 1 || m.length() != 767) { return 31; }   // no growth: the shed room held them
-    match (m.get(key: 1)) { case Some(value: v): { if (v != 1) { return 32; } } case None: { return 33; } };
-    // A removal from a group with room leaves no tombstone, so churn in a small map never rehashes it.
+    while (k < 2767) { m.put(key: k, value: k); k = k + 1; }
+    if (t.asks != asks || t.blocks != 1 || m.length() != 768) { return 31; }
+    match (m.get(key: 1)) { case Some(value: v): { if (v != 7) { return 32; } } case None: { return 33; } };
+    m.put(key: 0, value: 0);                              // one more than it holds
+    if (t.asks != asks + 1 || t.blocks != 1) { return 30; }
+    // Eight slots hold eight, and churn at eight stays there.
     Map<int32, int32, DefaultHasher, Counting> few = Map.withAllocator(allocator: c);
-    few.reserve(n: 5);                                    // 8 slots, one group
+    few.reserve(n: 8);
     asks = t.asks;
     k = 0;
-    while (k < 500) { few.put(key: k, value: k); Optional<int32> gone = few.remove(key: k - 4); k = k + 1; }
-    if (t.asks != asks || few.length() != 4) { return 35; }
+    while (k < 500) { few.put(key: k, value: k); if (k >= 7) { Optional<int32> gone = few.remove(key: k - 7); } k = k + 1; }
+    if (t.asks != asks || few.length() != 7) { return 35; }
     return 0;
 }
 // A recovered growth fault leaves two blocks: the old table, whole, and the new one, recorded.
@@ -120,20 +123,20 @@ unsafe fn int32 recovered(Counting c, ref Tally t) {
     {
         Map<K, int32, DefaultHasher, Counting> m = Map.withAllocator(allocator: c);
         int32 i = 0;
-        while (i < 5) { if (put(m: addr(of: m), id: i) != 0) { return 50; } i = i + 1; }   // 8 slots hold 5
+        while (i < 8) { if (put(m: addr(of: m), id: i) != 0) { return 50; } i = i + 1; }   // 8 slots hold 8
         faultHash = 0;
-        if (put(m: addr(of: m), id: 5) != 1) { return 51; }   // the 6th grows, and hashing key 0 faults
+        if (put(m: addr(of: m), id: 8) != 1) { return 51; }   // the 9th grows, and hashing key 0 faults
         faultHash = -1;
-        if (t.blocks != 2 || m.length() != 5) { return 52; }
-        if (put(m: addr(of: m), id: 5) != 0) { return 53; }   // grows again: the recorded block goes back first
-        if (t.blocks != 1 || m.length() != 6) { return 54; }
+        if (t.blocks != 2 || m.length() != 8) { return 52; }
+        if (put(m: addr(of: m), id: 8) != 0) { return 53; }   // grows again: the recorded block goes back first
+        if (t.blocks != 1 || m.length() != 9) { return 54; }
         i = 0;
-        while (i < 6) {
+        while (i < 9) {
             match (m.get(key: K.make(id: i))) { case Some(value: v): { if (v != i) { return 55; } } case None: { return 56; } };
             i = i + 1;
         }
         faultHash = 1;
-        i = 6;
+        i = 9;
         int32 faults = 0;
         while (i < 20) { if (put(m: addr(of: m), id: i) != 0) { faults = faults + 1; } i = i + 1; }   // every growth faults
         faultHash = -1;
@@ -152,7 +155,7 @@ unsafe fn int32 run(ref Arena zone) {
     if (r == 0 && t.blocks != 0) { r = 14; }
     if (r == 0) { r = members(c: c, t: ref t); }
     if (r == 0 && t.blocks != 0) { r = 24; }
-    if (r == 0) { r = tombstones(c: c, t: ref t); }
+    if (r == 0) { r = steady(c: c, t: ref t); }
     if (r == 0 && t.blocks != 0) { r = 34; }
     if (r == 0) { r = recovered(c: c, t: ref t); }
     return r;

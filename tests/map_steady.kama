@@ -1,0 +1,77 @@
+// A map kept at a steady size inside what it reserved never refuses `putWithinCapacity`, however many keys come and go
+// (KR-752). A removed key left a tombstone that counted as an entry, so through 0.9.1345 a map with room reserved for 700
+// and 500 live refused one after 394 pairs of a removal and a put, and one reserved for 5 with 5 live refused the first;
+// 0.9.1346 refused later. Then keys that all share one hash, more of them than a group's count can tell (it stays at
+// 255): each is found while it is there and none once it is gone. Last, a table in which keys went past EVERY group: a
+// missing key's lookup ends. Returns 42.
+import { std::collections::Map, std::collections::Set, std::collections::Hasher, std::collections::CapacityFull, std::collections::Entry };
+
+fn int64 key(int64 i) { return (i * 2654435761i64) ^ (i << 40); }
+
+// `live` keys at once, the oldest out and a new one in: 0, or 1 where a put was refused, 2 where a key was lost.
+fn int32 churn(isize room, int64 live, int64 pairs) {
+    Map<int64, int64> m = Map.withCapacity(capacity: room);
+    for (int64 i = 0i64; i < live; i++) { m.put(key: key(i: i), value: i); }
+    for (int64 i = 0i64; i < pairs; i++) {
+        int64 had = match (m.remove(key: key(i: i))) { case Some(value: v): v; case None: -1i64; };
+        if (had != i) { return 2; }
+        bool refused = false;
+        match (m.putWithinCapacity(key: key(i: i + live), value: i + live)) { case Ok(value: _): { } case Err(error: e): { refused = true; } };
+        if (refused) { return 1; }
+    }
+    for (int64 i = 0i64; i < live * 2i64; i++) {
+        int64 got = match (m.get(key: key(i: pairs + i))) { case Some(value: v): v; case None: -1i64; };
+        if (got != (i < live ? pairs + i : -1i64)) { return 2; }
+    }
+    return m.length() == cast<isize>(live) ? 0 : 3;
+}
+
+type value Same implements Hashable, Equatable<This> {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    public const fn uint64 hash() { return 99ui64; }
+    public const fn bool equals(const ref Same other) { return this.id == other.id; }
+}
+fn int32 oneHash() {
+    Set<Same> s = Set.empty();
+    for (int32 i = 0; i < 400; i++) { s.add(key: Same.make(id: i)); }
+    for (int32 i = 0; i < 400; i = i + 2) { bool gone = s.remove(key: Same.make(id: i)); if (!gone) { return 10; } }
+    for (int32 i = 0; i < 420; i++) { if (s.contains(key: Same.make(id: i)) != (i < 400 && i % 2 == 1)) { return 11; } }
+    for (int32 i = 1; i < 400; i = i + 2) { bool gone = s.remove(key: Same.make(id: i)); if (!gone) { return 12; } }
+    for (int32 i = 0; i < 420; i++) { if (s.contains(key: Same.make(id: i))) { return 13; } }
+    for (int32 i = 0; i < 300; i++) { s.add(key: Same.make(id: i)); s.add(key: Same.make(id: i)); }
+    if (s.length() != 300) { return 14; }
+    return 0;
+}
+
+// The hash as it stands, so a key says which group it starts at: 0 the first, 8 the second.
+type value AsIs implements Hasher, Sendable { public static fn uint64 finish(uint64 raw) { return raw; } }
+type value At implements Hashable, Equatable<This> {
+    int32 id; uint64 start;
+    public ctor make(int32 id, uint64 start) { this.id = id; this.start = start; }
+    public const fn uint64 hash() { return this.start; }
+    public const fn bool equals(const ref At other) { return this.id == other.id; }
+}
+fn int32 allPassed() {
+    Set<At, AsIs> s = Set.withCapacity(capacity: 12);                                        // two groups
+    for (int32 i = 0; i < 9; i++) { s.add(key: At.make(id: i, start: 8ui64)); }              // the ninth goes on to the first
+    for (int32 i = 0; i < 5; i++) { bool gone = s.remove(key: At.make(id: i, start: 8ui64)); }
+    for (int32 i = 20; i < 28; i++) { s.add(key: At.make(id: i, start: 0ui64)); }            // the last goes on to the second
+    if (s.length() != 12) { return 20; }
+    if (s.contains(key: At.make(id: 99, start: 0ui64)) || s.contains(key: At.make(id: 99, start: 8ui64))) { return 21; }
+    for (int32 i = 5; i < 9; i++) { if (!s.contains(key: At.make(id: i, start: 8ui64))) { return 22; } }
+    for (int32 i = 20; i < 28; i++) { if (!s.contains(key: At.make(id: i, start: 0ui64))) { return 23; } }
+    return 0;
+}
+
+fn uint8 main() {
+    int32 r = churn(room: 5, live: 5i64, pairs: 300i64);
+    if (r == 0) { r = churn(room: 8, live: 8i64, pairs: 300i64); }
+    if (r == 0) { r = churn(room: 96, live: 96i64, pairs: 3000i64); }
+    if (r == 0) { r = churn(room: 700, live: 500i64, pairs: 6000i64); }
+    if (r == 0) { r = churn(room: 768, live: 768i64, pairs: 6000i64); }
+    if (r != 0) { return cast<uint8>(r); }
+    r = oneHash();
+    if (r == 0) { r = allPassed(); }
+    return r != 0 ? cast<uint8>(r) : 42;
+}

@@ -2,7 +2,7 @@
 // before any allocator is asked), leaving the map or set as it was; a put or add within capacity never allocates and
 // hands a full one's pair or key back. A present key needs no room. An `OrderedMap` at least half dead compacts in place,
 // which allocates nothing, so it takes the put. And `reserve(n:)` keeps its promise in a map with removals: through
-// 0.9.996 tombstones (Map) and holes (OrderedMap) still counted toward the load, so the entries it promised rehashed.
+// 0.9.996 removed entries still counted toward the load, so the entries it promised rehashed.
 // Each collection draws from `Budget`, which refuses past its budget and counts what it hands out.
 import { std::collections::Map, std::collections::Set, std::collections::OrderedMap, std::collections::OrderedSet,
          std::collections::DefaultHasher, std::collections::Entry, std::collections::EntryParts,
@@ -76,20 +76,20 @@ unsafe fn int32 run() {
     Budget b = Budget.make(t: addr(of: t));
     {
         Map<int32, int32, DefaultHasher, Budget> m = Map.withAllocator(allocator: b);
-        if (code(r: m.tryReserve(n: 6)) != 0) { bad = bad | 1; }       // 16 slots: 11 entries under the 0.75 load
+        if (code(r: m.tryReserve(n: 9)) != 0) { bad = bad | 1; }       // 16 slots: 12 entries, 3/4 of them
         isize live = t.live; isize asked = t.asked;
         int32 k = 1;
-        while (k <= 11) { if (back(r: m.putWithinCapacity(key: k, value: k * k)) != 0 - 1) { bad = bad | 2; } k = k + 1; }
-        if (back(r: m.putWithinCapacity(key: 12, value: 144)) != 12) { bad = bad | 4; }   // full: the pair handed back
+        while (k <= 12) { if (back(r: m.putWithinCapacity(key: k, value: k * k)) != 0 - 1) { bad = bad | 2; } k = k + 1; }
+        if (back(r: m.putWithinCapacity(key: 13, value: 169)) != 13) { bad = bad | 4; }   // full: the pair handed back
         if (back(r: m.putWithinCapacity(key: 3, value: 9)) != 0 - 1) { bad = bad | 8; }   // present: no room needed
-        if (m.length() != 11 || t.live != live || t.asked != asked) { bad = bad | 16; }    // nothing allocated
-        if (code(r: m.tryReserve(n: 1000)) != 1 || t.live != live || m.length() != 11 || got(o: m.get(key: 5)) != 25) {
+        if (m.length() != 12 || t.live != live || t.asked != asked) { bad = bad | 16; }    // nothing allocated
+        if (code(r: m.tryReserve(n: 1000)) != 1 || t.live != live || m.length() != 12 || got(o: m.get(key: 5)) != 25) {
             bad = bad | 32;
         }
         asked = t.asked;
         if (code(r: m.tryReserve(n: most)) != 2 || t.asked != asked) { bad = bad | 64; }   // never asked
-        m.put(key: 12, value: 144);                                                       // still grows as before
-        if (got(o: m.get(key: 12)) != 144) { bad = bad | 128; }
+        m.put(key: 13, value: 169);                                                       // still grows as before
+        if (got(o: m.get(key: 13)) != 169) { bad = bad | 128; }
     }
     {
         Map<int32, int32, DefaultHasher, Budget> m = Map.withAllocator(allocator: b);
@@ -97,7 +97,7 @@ unsafe fn int32 run() {
         int32 k = 1;
         while (k <= 11) { m.put(key: k, value: k * k); k = k + 1; }
         k = 2;
-        while (k <= 11) { Optional<int32> gone = m.remove(key: k); k = k + 1; }   // 1 live, 10 tombstones
+        while (k <= 11) { Optional<int32> gone = m.remove(key: k); k = k + 1; }   // 1 live, 10 gone
         if (code(r: m.tryReserve(n: 11)) != 0) { bad = bad | 256; }
         k = 20;
         while (k < 30) { if (back(r: m.putWithinCapacity(key: k, value: k * k)) != 0 - 1) { bad = bad | 512; } k = k + 1; }
@@ -105,12 +105,13 @@ unsafe fn int32 run() {
     }
     {
         Set<string, DefaultHasher, Budget> s = Set.withAllocator(allocator: b);
-        if (code(r: s.tryReserve(n: 2)) != 0) { bad = bad | 2048; }    // 8 slots: 5 members
+        if (code(r: s.tryReserve(n: 2)) != 0) { bad = bad | 2048; }    // 8 slots: 8 members
         _ = s.addWithinCapacity(key: "a"); _ = s.addWithinCapacity(key: "b"); _ = s.addWithinCapacity(key: "c");
-        _ = s.addWithinCapacity(key: "d"); _ = s.addWithinCapacity(key: "e");
-        if (keyBack(r: s.addWithinCapacity(key: "late")) != "late" || s.length() != 5 || s.contains(key: "late")) { bad = bad | 4096; }
+        _ = s.addWithinCapacity(key: "d"); _ = s.addWithinCapacity(key: "e"); _ = s.addWithinCapacity(key: "f");
+        _ = s.addWithinCapacity(key: "g"); _ = s.addWithinCapacity(key: "h");
+        if (keyBack(r: s.addWithinCapacity(key: "late")) != "late" || s.length() != 8 || s.contains(key: "late")) { bad = bad | 4096; }
         if (keyBack(r: s.addWithinCapacity(key: "c")) != "" ) { bad = bad | 8192; }      // present: no room needed
-        if (code(r: s.tryReserve(n: 100000)) != 1 || s.length() != 5) { bad = bad | 16384; }
+        if (code(r: s.tryReserve(n: 100000)) != 1 || s.length() != 8) { bad = bad | 16384; }
     }
     {
         OrderedMap<int32, int32, DefaultHasher, Budget> o = OrderedMap.withAllocator(allocator: b);

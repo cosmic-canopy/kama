@@ -1,4 +1,4 @@
-// Map growth + rehash: fill well past the 0.75 load factor (several doublings), then confirm EVERY key
+// Map growth + rehash: fill well past the fill limit (several doublings), then confirm EVERY key
 // still resolves to its value after the buffers were reallocated and entries re-homed.
 import { std::collections::Map };
 

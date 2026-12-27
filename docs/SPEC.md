@@ -443,8 +443,9 @@ full collection's item back, as `InlineDynamicArray.add` does, in `Result<Unit, 
 `Map.putWithinCapacity`, `OrderedMap.putWithinCapacity` and `SortedMap.putWithinCapacity` answer
 `CapacityFull<Entry<K, V>>`, taken apart with `intoParts()` (Zig's `putAssumeCapacity`, which asserts instead). A
 present key is overwritten in place and needs no room, and an `OrderedMap` at least half dead compacts in place, which
-allocates nothing, so it takes the put. A map's `reserve` keeps its promise after removals: its tombstones or holes are
-cleared when they would otherwise make the `n`th entry rehash.
+allocates nothing, so it takes the put. A `Map` or `Set` kept within what it reserved never rehashes, however many
+entries come and go: a removal gives its slot back whole. An `OrderedMap`'s removal leaves a hole, and `reserve` clears
+the holes that would make the `n`th entry rehash. <!-- test: map_steady -->
 A `SortedMap` is a B-tree, with no buffer to grow, and has the pair all the same: every node but the root holds at
 least 5 keys, so a tree of `n` entries has at most (n − 1)/5 + 1 nodes, and `reserve(n:)` makes the boxes those need
 and holds them spare. A put within capacity hands its pair back when the boxes its splits need are not spare, and a
@@ -903,7 +904,7 @@ on a number receives a copy, so there is no storage to view; `std::num::byteswap
 ### Hash maps & sets (`std::collections`) ✅
 
 `Map<K, V, H: Hasher = DefaultHasher, A: Allocator = GlobalAllocator>` (open addressing, a
-tag byte per slot read eight at a time, grows at 0.75 load) and
+tag byte per slot read eight at a time; grows once 3/4 full, a table of 8 slots once it holds 8) and
 `Set<K, H: Hasher = DefaultHasher, A: Allocator = GlobalAllocator>` (a
 thin wrapper over `Map<K, Unit, H, A>`), over a key `K: Hashable + Equatable` (the trailing `A` is the custom
 allocator — see "Custom allocators" below). These two key contracts are in the **prelude**:
