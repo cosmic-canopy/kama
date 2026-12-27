@@ -572,10 +572,12 @@ if (firefox) {
 // `com.google.Chrome.XXXXXX` in $TMPDIR and leaves it there when it is ended.
 const browserTmp = path.join(runDir, 'tmp');
 fs.mkdirSync(browserTmp, { recursive: true });
+// Windows sets `__COMPAT_LAYER` on a program it runs with a compatibility fix, and all it starts inherit it (an editor, its
+// terminal, this runner). Edge started with it starts itself again without it and exits, which read as the browser ending.
 browserProc = spawn(browser, args, {
   stdio: ['ignore', 'ignore', 'pipe', ...(settings.input && !firefox ? ['pipe', 'pipe'] : [])],
   detached: process.platform === 'win32',
-  env: { ...process.env, TMPDIR: browserTmp, TMP: browserTmp, TEMP: browserTmp },
+  env: { ...process.env, TMPDIR: browserTmp, TMP: browserTmp, TEMP: browserTmp, __COMPAT_LAYER: undefined },
 });
 browserProc.stderr.setEncoding('utf8');
 browserProc.stderr.on('data', d => { browserSaid = (browserSaid + d).slice(-8192); });

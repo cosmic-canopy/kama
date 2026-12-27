@@ -251,6 +251,10 @@ Worth knowing before debugging, because each of these produced a confident wrong
   ("This script interpreter does not support importing modules"), so values show as their C lowering.
   `check-lldb-formatters` skips such an lldb by that message, and `check-debug-info` uses it for breakpoints. WSL's
   lldb (Ubuntu's `lldb` and `python3-lldb`, as CI's Linux leg installs them) runs the formatters guard.
+- **Edge exits at once when `__COMPAT_LAYER` is set.** Windows sets that variable on a program it runs with a compatibility
+  fix (`DetectorsAppHealth` on one box's VS Code), and all it starts inherit it. Edge started so starts itself again without
+  it, and the process that was started exits 0 within 50 ms. `kama run --target WASM` read that as the browser's end and
+  stopped with 129 until `0.9.1367`, which starts the browser without the variable. A script that waits on Edge must too.
 - **`long` is 32-bit** (LLP64). `strtol` silently saturates above `INT32_MAX`; use `strtoll`.
 - **Every path handed to the OS is converted, and the conversion lives on the STACK** (`kama__wpathbuf`
   in `include/kama_os.h` — a `wchar_t[32776]`, 64 KB, one per fs wrapper and two in `kama_rename`). POSIX
