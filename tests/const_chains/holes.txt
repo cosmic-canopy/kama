@@ -21,12 +21,12 @@
 ptr.list.* hole KR-543
 ptr.fixed.* hole KR-543
 ptr.opt.* hole KR-543
-# KR-532, *Plain types that hold a handle*: a plain type holding a handle has no read-only form, so R6's rule follows its
+# KR-741 (KR-532's *Plain types that hold a handle*): a plain type holding a handle has no read-only form, so R6's rule follows its
 #   copies by where they were read, and loses the trail at a window's by-value `foreach` (`veach`), at an iterator's
 #   `next()` (`iter`), at a read-only raw pointer kept in a local (`rawfirst`), at a list filled from a window lent
 #   read-only (`vaddall`) and at a `const` field its own type's `const fn` hands out (`pin.mutref`)
-sh.frame.list.*.veach.* hole KR-532
-sh.frame.list.*.iter.some.* hole KR-532
-sh.frame.list.*.rawfirst.* hole KR-532
-sh.frame.list.view.vaddall.* hole KR-532
-sh.frame.pin.mutref.pget.* hole KR-532
+sh.frame.list.*.veach.* hole KR-741
+sh.frame.list.*.iter.some.* hole KR-741
+sh.frame.list.*.rawfirst.* hole KR-741
+sh.frame.list.view.vaddall.* hole KR-741
+sh.frame.pin.mutref.pget.* hole KR-741

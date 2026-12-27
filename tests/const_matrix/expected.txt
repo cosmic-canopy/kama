@@ -20,43 +20,43 @@ userhandle.field accepted KR-543
 route.shallow.ctor.local accepted KR-532 a shallow form's constructor is named today, and step 4 refuses it (S4-3): its reads would yield a `T` its maker never had
 route.shallow.ctor.payload accepted KR-532 a shallow form's constructor is named today, and step 4 refuses it (S4-3): its reads would yield a `T` its maker never had
 route.shallow.ctor.minted accepted KR-532 a shallow form's constructor is named today, and step 4 refuses it (S4-3): its reads would yield a `T` its maker never had
-# KR-532, *Plain types that hold a handle*: such a type has no read-only form, so where a handle's type carries the
+# KR-741 (KR-532's *Plain types that hold a handle*): such a type has no read-only form, so where a handle's type carries the
 #   `const` along, R6's rule follows this one's copies by where they were read, and loses the trail here
-plain.window.foreach accepted KR-532 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
-plain.window.iter accepted KR-532 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
-plain.window.addall accepted KR-532 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
-plain.list.view.foreach accepted KR-532 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
-plain.list.iter accepted KR-532 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
-plain.list.rawptr accepted KR-532 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
-plain.constfield.get accepted KR-532 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
-plain.constfield.generic accepted KR-532 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
+plain.window.foreach accepted KR-741 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
+plain.window.iter accepted KR-741 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
+plain.window.addall accepted KR-741 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
+plain.list.view.foreach accepted KR-741 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
+plain.list.iter accepted KR-741 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
+plain.list.rawptr accepted KR-741 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
+plain.constfield.get accepted KR-741 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
+plain.constfield.generic accepted KR-741 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
 # ...and any type that holds one its type arguments do not name (found 2026-12-26)
-plain.over.foreach accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.over.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.over.addall accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.over.helper accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.over.boxed accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.gen.foreach accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.gen.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.gen.addall accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.gen.helper accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.gen.boxed accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.genh.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.mark.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.enum.foreach accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.enum.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.enum.addall accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.enum.helper accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.nest.foreach accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.nest.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.nest.addall accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.nest.helper accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.nest.boxed accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.weak.foreach accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.weak.iter accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.weak.addall accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.weak.helper accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
-plain.weak.boxed accepted KR-532 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.over.foreach accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.over.iter accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.over.addall accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.over.helper accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.over.boxed accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.gen.foreach accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.gen.iter accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.gen.addall accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.gen.helper accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.gen.boxed accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.genh.iter accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.mark.iter accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.enum.foreach accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.enum.iter accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.enum.addall accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.enum.helper accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.nest.foreach accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.nest.iter accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.nest.addall accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.nest.helper accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.nest.boxed accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.weak.foreach accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.weak.iter accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.weak.addall accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.weak.helper accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
+plain.weak.boxed accepted KR-741 a copy of a type that holds a handle, whose type cannot say it was read through `const`
 # KR-727: a copy constructor's source reads as `const` in its body, and a handle copied out of it is read as its source
 #   holds it, since the copy must hold what its source holds. So every copy out of the source is writable there, as on
 #   origin, where the copy rule lets it through; a write, a non-`const fn` call and a `ref` argument are refused
@@ -87,8 +87,8 @@ match.pt.mutcall accepted right: a `match` binding of a value is a copy of its o
 match.hv.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 
 # ==== reads refused
-# KR-532, *Plain types that hold a handle*: the same rule refuses a read-only window over them, lent on as one
-plain.read.lend refused KR-532 a read-only window over a plain type that holds a handle, lent to a function that takes a read-only window
+# KR-741 (KR-532's *Plain types that hold a handle*): the same rule refuses a read-only window over them, lent on as one
+plain.read.lend refused KR-741 a read-only window over a plain type that holds a handle, lent to a function that takes a read-only window
 # right as it is
 elemtype.const refused right: `const` is not written here today (a parse error)
 return.const refused right: `const` is not written here today (a parse error)

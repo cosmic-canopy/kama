@@ -5176,7 +5176,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   symmetric check differs in nothing, and the head differs from the one the suite and the generator ran on by
   origin's commit alone: no file under `src`, `include`, `lib`, `prelude` or `tests`. Then the grammar pin.
 - **KR-727's claim pushed on 2026-12-26, and the held range replayed over it.** Origin had moved 2 more commits (the
-  TSan leg as a job in CI, its row shipped and the MemorySanitizer leg's filed as KR-732; no version issued). The
+  TSan leg as a job in CI, its row shipped and the MemorySanitizer leg's filed, which has shipped since; no version issued). The
   claim was made again on that head (`check-roadmap` green) and pushed alone, a fast-forward: origin's
   `4359d16e`. The replay over it: no conflict, no renumbering; the symmetric check differs in nothing, and the head
   differs from the one the suite and the generator ran on by origin's commits alone (CI's workflow files, the help
@@ -5880,8 +5880,8 @@ at 2 moves ran again, and the whole gate ran green on 2026-12-26 (native 4,557, 
 139 guards; 2 h 05 min). Then, in session 26, onto
 `44a4739d`, renumbered by five (four emitter hunks by hand), with the fix that replay needed (`0.9.1457`), then the two
 it hid (`0.9.1458`, `0.9.1459`) and step 4's three (`0.9.1460` to `0.9.1462`). The whole gate ran green on the head under
-those three. Origin has moved since (`0c1e3fa4`: one emitter commit, `0.9.1345`, CI's sanitizer legs, and two filings, the
-last this box's): the next replay renumbers by one at least.
+those three. Then onto `0c1e3fa4` at that session's end, renumbered by one (origin's runtime headers and CI's sanitizer
+legs, no emitter change; one hunk by hand, a comment in `channel.kama`).
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -6224,7 +6224,7 @@ parameter.
 `Pr<T> { Shared<T> s; }`, `Gf<T> { Shared<Leaf> s; T v; }`, a generic enum with a `Shared<Leaf>` payload, a type that
 holds one of these, a `Weak`, and, at `next()` alone, a type that has a form already (`Gf<Shared<Leaf>>`) or a mark
 (`@handleFor(T)` with a handle beside its pointer). Seven shapes by six steps: 26 of 41 writes accepted. Origin's
-`0.9.1344` accepts them too, and the class is filed and claimed there (2026-12-26; the row comes with the next replay).
+`0.9.1344` accepts them too, and the class is filed as KR-741.
 
 *Two answers.*
 
@@ -7664,7 +7664,7 @@ arguments do not name: a plain type, a generic with a handle field, a wrapper ov
 payload, a type holding one of those, and a `Weak`'s holder too.
 
 Patching the rule adds an arm for each road a copy can take, and the next one stays open. The answer, ruled 2026-12-26
-inside KR-532 is to give such a type a read-only form, as a handle has: read through `const`, a `Frame` is a `const Frame`, which
+inside [KR-532](#s2-const-plain-holders) is to give such a type a read-only form, as a handle has: read through `const`, a `Frame` is a `const Frame`, which
 never becomes a `Frame` again, so every road closes by ordinary typing. It was built on a spike and closes all of these.
 **Size:** M, inside KR-532.
 
