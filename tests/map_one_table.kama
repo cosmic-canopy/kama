@@ -94,18 +94,25 @@ unsafe fn int32 members(Counting c, ref Tally t) {
 }
 unsafe fn int32 tombstones(Counting c, ref Tally t) {
     Map<int32, int32, DefaultHasher, Counting> m = Map.withAllocator(allocator: c);
-    m.reserve(n: 11);                                     // 16 slots
+    m.reserve(n: 767);                                    // 1024 slots, the most they hold
     int32 k = 1;
-    while (k <= 11) { m.put(key: k, value: k * k); k = k + 1; }
+    while (k <= 767) { m.put(key: k, value: k * k); k = k + 1; }
     k = 2;
-    while (k <= 11) { Optional<int32> gone = m.remove(key: k); k = k + 1; }   // 1 live, 10 tombstones
+    while (k <= 767) { Optional<int32> gone = m.remove(key: k); k = k + 1; }   // 1 live; a full group leaves tombstones
     isize asks = t.asks;
-    m.reserve(n: 11);                                     // the same 16 slots, tombstones shed
+    m.reserve(n: 767);                                    // the same 1024 slots, tombstones shed
     if (t.asks != asks + 1 || t.blocks != 1) { return 30; }
-    k = 20;
-    while (k < 30) { m.put(key: k, value: k * k); k = k + 1; }
-    if (t.asks != asks + 1 || m.length() != 11) { return 31; }   // no growth: the shed room held them
+    k = 2000;
+    while (k < 2766) { m.put(key: k, value: k); k = k + 1; }
+    if (t.asks != asks + 1 || m.length() != 767) { return 31; }   // no growth: the shed room held them
     match (m.get(key: 1)) { case Some(value: v): { if (v != 1) { return 32; } } case None: { return 33; } };
+    // A removal from a group with room leaves no tombstone, so churn in a small map never rehashes it.
+    Map<int32, int32, DefaultHasher, Counting> few = Map.withAllocator(allocator: c);
+    few.reserve(n: 5);                                    // 8 slots, one group
+    asks = t.asks;
+    k = 0;
+    while (k < 500) { few.put(key: k, value: k); Optional<int32> gone = few.remove(key: k - 4); k = k + 1; }
+    if (t.asks != asks || few.length() != 4) { return 35; }
     return 0;
 }
 // A recovered growth fault leaves two blocks: the old table, whole, and the new one, recorded.

@@ -181,10 +181,10 @@ type contract Error for value, resource, enum { const fn string message(); }
 // standard bounds UNIVERSALLY (a `<T: Equatable>` bound, `DynamicArray<int32>.contains`, an int-keyed
 // `Map`) without importing `std::collections`. `hash()` returns a CHEAP CONTENT hash (identity for integers,
 // FNV-1a for strings); the AVALANCHE/mixer is a separate, pluggable step the `Map`/`Set` apply via their
-// `Hasher::finish` (default `DefaultHasher` = splitmix64, in std::collections). Splitting the two lets a
+// `Hasher::finish` (default `DefaultHasher`, in std::collections). Splitting the two lets a
 // caller swap a cheaper mixer for trusted keys. `string` Hashable = FNV-1a over its UTF-8 bytes (already a
 // distributed accumulator — a string has no meaningful un-mixed scalar; the Map's finalizer re-mixes it
-// harmlessly, splitmix being a bijection); its `Equatable` comes free from the built-in `equals`.
+// harmlessly, being a bijection); its `Equatable` comes free from the built-in `equals`.
 //
 // A primitive declares conformance the same way every other kind does: `type adapter <targets>
 // implements C`. The set form is what makes these ONE declaration each — `ref This other` is the target
@@ -221,8 +221,7 @@ type adapter <string> implements Hashable {
 // `contains`-searched, be sorted or be interpolated. All four bodies below are width-agnostic (a widening
 // cast or a bare operator), so each takes them by being widened, with no body written.
 // The `Map`'s `Hasher::finish` supplies the avalanche; a well-behaved key sequence (0,1,2,…) maps to
-// consecutive slots, which open addressing handles fine, and `FastHasher` can be selected to skip
-// splitmix entirely for such keys.
+// consecutive slots under `FastHasher`, the bare multiply, which can be selected for exactly such keys.
 type adapter <int8, int16, int32, int64, isize> implements Hashable {
     public const fn uint64 hash() { int64 wide = cast<int64>(this); return bitcast<uint64>(wide); }
 }

@@ -902,8 +902,9 @@ on a number receives a copy, so there is no storage to view; `std::num::byteswap
 
 ### Hash maps & sets (`std::collections`) ✅
 
-`Map<K, V, H: Hasher = DefaultHasher, A: Allocator = GlobalAllocator>` (open-addressing, linear-probing,
-tombstoned, grows at 0.75 load) and `Set<K, H: Hasher = DefaultHasher, A: Allocator = GlobalAllocator>` (a
+`Map<K, V, H: Hasher = DefaultHasher, A: Allocator = GlobalAllocator>` (open addressing, a
+tag byte per slot read eight at a time, grows at 0.75 load) and
+`Set<K, H: Hasher = DefaultHasher, A: Allocator = GlobalAllocator>` (a
 thin wrapper over `Map<K, Unit, H, A>`), over a key `K: Hashable + Equatable` (the trailing `A` is the custom
 allocator — see "Custom allocators" below). These two key contracts are in the **prelude**:
 
@@ -918,10 +919,12 @@ construction) finds the stored entry. `string` and every **integer width** satis
 import; *no* compiler blessing). **`hash()` returns a cheap CONTENT hash**
 — identity (`cast<uint64>(this)`) for an integer, FNV-1a over the UTF-8 bytes for a `string` — and the
 **avalanche/mixer is a separate, pluggable step** the `Map`/`Set` apply via their `H: Hasher` type
-parameter: `slot = H::finish(k.hash()) & (cap-1)`. `H` defaults to **`DefaultHasher`** (splitmix64, strong
-avalanche, DoS-*agnostic* — see below) so `Map<K, V>` is unchanged; `Map<K, V, FastHasher>` swaps in a
-cheaper single-multiply mixer for trusted, well-distributed keys (the `Hasher` contract + both hashers live
-in `std::collections`). `string` declares `Equatable` with an empty body, satisfied by its built-in `equals`; each
+parameter: `slot = H::finish(k.hash()) & (cap-1)`. `H` defaults to **`DefaultHasher`** (both halves of the word
+folded together around one multiply, DoS-*agnostic*: unseeded, so not for keys an attacker chooses), which holds up
+on counting, strided, packed and pointer-like keys. `Map<K, V, FastHasher>` swaps in the bare multiply, for ids a
+program numbers 0, 1, 2, … itself; on keys that are multiples of a power of two it can be a hundred times slower
+(the `Hasher` contract + both hashers live in `std::collections`). <!-- test: map_groups -->
+`string` declares `Equatable` with an empty body, satisfied by its built-in `equals`; each
 integer's is scalar (a conformance on a **primitive** — `this` is the scalar itself). Floats get `Equatable`
 only (exact `==`) — intentionally not hash-keyable. A third prelude contract,
 `type contract Comparable<T is This> for value, resource, enum, intrinsic { const fn Ordering compareTo(const ref T other); }` (returning the prelude enum
@@ -4577,8 +4580,8 @@ fn void demo(ref DynamicArray<int32> xs) {
 
 **Seeded is primary**, because a deterministic stream is what most callers want: a game replays a match
 from its seed, a spectator catches up by re-running it, a test pins its inputs. The generator is
-xoshiro256** (Blackman & Vigna) seeded through splitmix64 — the mix `DefaultHasher` already finalizes
-with — and the first outputs of two seeds are pinned against the reference C implementation, so a
+xoshiro256** (Blackman & Vigna) seeded through splitmix64, as its authors recommend, and the
+first outputs of two seeds are pinned against the reference C implementation, so a
 change to the algorithm is a test failure rather than a silent replay break. <!-- test: random_seeded -->
 
 **Not cryptographic.** An observer who sees a few outputs can recover the state and predict the rest.

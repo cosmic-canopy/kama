@@ -1,4 +1,4 @@
-import { std::ptr::relocate, std::memory::AllocError, CapacityFull, Hasher, DefaultHasher, ValuesIterable, ValuesIterableMut, ValuesIterableConst, EntriesIterable, Drainable, DynamicArray, MapKeyText, MapKeyOrder, MapKeyReader, sortUnstableWith };
+import { std::ptr::relocate, std::memory::AllocError, CapacityFull, Hasher, DefaultHasher, ValuesIterable, ValuesIterableMut, ValuesIterableConst, EntriesIterable, Drainable, DynamicArray, MapKeyText, MapKeyOrder, MapKeyReader, sortUnstableWith, std::num::byteswapU64 };
 export { Map, Entry, EntryParts, MapKeyIter, MapValueIter, MapValueIterMut, MapValueIterConst, MapEntryIter, MapDrain, SetDrain };
 
 // A table (keys, values, tags) is ONE block drawn from the map's `A alloc` (an `Allocator` handle), not libc
@@ -6,6 +6,42 @@ export { Map, Entry, EntryParts, MapKeyIter, MapValueIter, MapValueIterMut, MapV
 // (a bump allocator also hands back dirty reused memory, so container-side zeroing is the correct place).
 extern "kama_mem.h";   // memcpy, memmove, memset: <string.h> on a hosted target, kama's own on bare metal (KR-341)
 extern fn UnsafePtr memset(UnsafePtr p, int32 value, usize n);
+extern fn int32 kama_ctz_u64(uint64 x);   // the lowest set bit's place; `x` is not 0
+
+// The tags are read EIGHT AT A TIME, as one 64-bit word (KR-749): a group is slots `g` to `g + 7`, `g` a multiple of 8,
+// and a lookup asks a whole group "who has my tag" and "is anyone EMPTY" in a few integer operations. A probe that
+// goes slot by slot mispredicts a branch at nearly every collision, which cost more than the hash did. Go's map does
+// the same in groups of eight; it needs no SIMD, so wasm and a board run it too.
+//
+// A tag byte: 0 EMPTY (never used), 2 TOMB (removed: probe past it), or 128 and seven bits of the key's hash.
+comptime uint64 EACH = 72340172838076673ui64;    // 0x0101…01: a byte times this is that byte in all eight places
+comptime uint64 TOPS = 9259542123273814144ui64;  // 0x8080…80: each byte's top bit
+// The bytes of keys past which a lookup guesses (`slotAt`). Measured on an M-series core, native and wasm: at 4 MB not
+// guessing is a third faster, at 8 MB guessing is up to a third faster, for `int64` keys and strings alike.
+comptime usize FAR = 4194304;
+comptime uint8 EMPTY = 0ui8;
+comptime uint8 TOMB = 2ui8;
+
+// Whether a tag marks an entry. `OrderedMap` shares these iterators, and its own mark for a live entry is 1.
+fn bool isLive(uint8 tag) { return (tag & 129ui8) != 0ui8; }
+// Seven bits no other reader of the hash takes: the low ones pick the slot, and `ConcurrentMap`'s shard is the top ones.
+fn uint8 tagOf(uint64 hash) { return truncate<uint8>(hash >> 48ui64) | 128ui8; }
+
+// The group of tags at `g`, the first slot's in the low byte. A table's tags sit at a multiple of 8 (see `tableBytes`).
+unsafe fn uint64 groupAt(UnsafeConstPtr<uint8> tags, isize g) {
+    UnsafeConstPtr<uint64> word = cast<UnsafeConstPtr<uint64>>(cast<UnsafeConstPtr>(addr(of: tags[g])));
+    return lowFirst(word: word[0]);
+}
+@compileFor(LITTLE_ENDIAN) fn uint64 lowFirst(uint64 word) { return word; }
+@compileFor(BIG_ENDIAN)    fn uint64 lowFirst(uint64 word) { return byteswapU64(x: word); }
+
+// Each answers a word with a slot's top bit set where it is one, and `firstOf` is the first such slot's place, 0 to 7.
+// `sameTag` can also set the bit of a slot whose tag differs from `tag` in its last bit alone, just above a true one:
+// that slot is a live one too, so its key is there to be compared, and the comparison answers.
+fn uint64 sameTag(uint64 group, uint8 tag) { uint64 x = group ^ (cast<uint64>(tag) * EACH); return (x - EACH) & ~x & TOPS; }
+fn uint64 emptyIn(uint64 group) { return (group - EACH) & ~group & TOPS; }   // exact: no tag is 1
+fn uint64 openIn(uint64 group) { return ~group & TOPS; }                      // EMPTY or TOMB
+unsafe fn isize firstOf(uint64 slots) { return cast<isize>(kama_ctz_u64(x: slots) >> 3); }
 
 // The primitive `Hashable`/`Equatable` conformances (`string`, `int32`) now live in the PRELUDE
 // (kama.driver.cpp `PRELUDE_SRC`) so they're universal — a `<T: Equatable>` bound or `DynamicArray<int32>.contains`
@@ -24,8 +60,7 @@ type view MapKeyIter<K: Copyable<K>> implements Iterator<K> {
         if (this.modsp[0] != this.modsAt) { panic(msg: "a map or set was modified during iteration"); }
         while (this.pos < this.cap) {
             isize p = this.pos; this.pos = this.pos + 1;
-            uint8 s = this.state[p];
-            if (s == 1ui8) { return Optional::Some(value: copy this.keys[p]); }
+            if (isLive(tag: this.state[p])) { return Optional::Some(value: copy this.keys[p]); }
         }
         return Optional::None;
     }
@@ -43,8 +78,7 @@ type view MapValueIter<V: Copyable<V>> implements Iterator<V> {
         if (this.modsp[0] != this.modsAt) { panic(msg: "a map or set was modified during iteration"); }
         while (this.pos < this.cap) {
             isize p = this.pos; this.pos = this.pos + 1;
-            uint8 s = this.state[p];
-            if (s == 1ui8) { return Optional::Some(value: copy this.vals[p]); }
+            if (isLive(tag: this.state[p])) { return Optional::Some(value: copy this.vals[p]); }
         }
         return Optional::None;
     }
@@ -66,8 +100,7 @@ type view MapValueIterMut<V> implements IteratorMut<V> {
     public unsafe fn bool hasNext() {
         if (this.modsp[0] != this.modsAt) { panic(msg: "a map or set was modified during iteration"); }
         while (this.pos < this.cap) {
-            uint8 s = this.state[this.pos];
-            if (s == 1ui8) { return true; }            // stop AT the full slot (idempotent — next() consumes it)
+            if (isLive(tag: this.state[this.pos])) { return true; }   // stop AT the full slot (idempotent — next() consumes it)
             this.pos = this.pos + 1;
         }
         return false;
@@ -85,8 +118,7 @@ type view MapValueIterConst<V> implements IteratorConst<V> {
     public unsafe fn bool hasNext() {   // scans forward past empty slots, as MapValueIterMut's does
         if (this.modsp[0] != this.modsAt) { panic(msg: "a map or set was modified during iteration"); }
         while (this.pos < this.cap) {
-            uint8 s = this.state[this.pos];
-            if (s == 1ui8) { return true; }
+            if (isLive(tag: this.state[this.pos])) { return true; }
             this.pos = this.pos + 1;
         }
         return false;
@@ -154,8 +186,7 @@ type view MapEntryIter<K: Copyable<K>, V: Copyable<V>> implements Iterator<Entry
         if (this.modsp[0] != this.modsAt) { panic(msg: "a map or set was modified during iteration"); }
         while (this.pos < this.cap) {
             isize p = this.pos; this.pos = this.pos + 1;
-            uint8 s = this.state[p];
-            if (s == 1ui8) {
+            if (isLive(tag: this.state[p])) {
                 return Optional::Some(value: Entry.make(key: copy this.keys[p],
                                                         value: copy this.vals[p]));
             }
@@ -164,14 +195,14 @@ type view MapEntryIter<K: Copyable<K>, V: Copyable<V>> implements Iterator<Entry
     }
 }
 
-// A general open-addressing hash map over `K: Hashable + Equatable` -> `V`. Linear probing with
-// tombstones; grows (and sheds tombstones) at a 0.75 load factor. Capacity is always a power of two
-// (0, then 8·2^k — see `grow`), so the slot index is `hash & (cap-1)`, not `hash % cap` (no division).
+// A general open-addressing hash map over `K: Hashable + Equatable` -> `V`. Probed a group of eight slots at a time,
+// with tombstones; grows (and sheds tombstones) at a 0.75 load factor. Capacity is always a power of two
+// (0, then 8·2^k — see `grow`), so a key's group is `hash & (cap-1)` rounded down to 8, not `hash % cap` (no division).
 // Move-only by default: it owns three
 // parallel heap buffers (keys, values, per-slot state) and every live key/value, dropping them at end of
 // life.
 //
-//   state[i]: 0 = EMPTY (never used), 1 = FULL (a live entry), 2 = TOMB (removed — probe past it).
+//   state[i]: the slot's tag (see the top of this file).
 //
 // Keys are hashed/compared by content, so a lookup key built any way finds the stored entry. Lookups
 // borrow the key (`ref K`); `put` consumes the key + value it stores (by value). `foreach (K k in m)`
@@ -190,7 +221,7 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
     friend MapDrain[drainNext];   // the drains walk the table through the map's own step (KR-263)
     friend SetDrain[drainNext];
     UnsafePtr<K> keys = null; UnsafePtr<V> vals = null; UnsafePtr<uint8> state = null;
-    isize len = 0; isize cap = 0; isize tombs = 0; uint32 mods = 0; A alloc;
+    isize len = 0; isize cap = 0; isize tombs = 0; uint32 mods = 0; bool emptied = false; A alloc;
     // The table a growth is filling, recorded before its first `hash()` runs (KR-496): a `hash()` that panics inside an
     // `@onPanic` region is recovered with the block still owned here, and the next growth or the drop hands it back.
     UnsafePtr growing = null; isize growingCap = 0;
@@ -227,7 +258,7 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
         bool first = true;
         isize i = 0;
         while (i < this.cap) {
-            if (this.state[i] == 1ui8) {
+            if (isLive(tag: this.state[i])) {
                 if (!first) { f.writeStr(s: ", "); }
                 first = false;
                 Map::<K, V, H, A>::formatKey(x: this.keys[i], f: ref f);
@@ -255,8 +286,7 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
     // (`int32`, whose `hash`/`equals` are scalar-receiver adapter conformances). A raw-buffer element `this.keys[i]`
     // is handed in by `ref`, never used as a receiver directly.
     // `k.hash()` is the CHEAP CONTENT hash (identity for an int, FNV for a string); the pluggable
-    // `H::finish` avalanches it before it is masked to a slot. `H` defaults to `DefaultHasher`
-    // (splitmix64) so `Map<K,V>` is unchanged; `Map<K,V,FastHasher>` swaps in a cheaper mixer. The
+    // `H::finish` avalanches it before it is masked to a slot (`DefaultHasher` where none is named). The
     // static call resolves per monomorphization (like `K::deserialize`) — no stored hasher instance.
     const fn uint64 hashKey(const ref K k) { return H::finish(raw: k.hash()); }
     const fn bool eqKeys(const ref K a, const ref K b) { return a.equals(other: b); }
@@ -275,15 +305,29 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
         if (this.cap == 0) { return 0 - 1; }
         // `truncate`, not `cast`: a hash is a BIT PATTERN, so taking its low bits is the operation — and a
         // `cast` would trap on any hash above PTRDIFF_MAX, which is half of them. The truncated value may
-        // be negative; `& (cap - 1)` still lands in [0, cap) because the mask holds only low bits, and
-        // masking in the isize domain also drops the `cast<uint64>(cap - 1)` that used to ride along.
-        // This is the map's hottest line — two runtime checks per lookup, before.
-        isize i = truncate<isize>(hash) & (this.cap - 1);   // low bits of the hash — see slotOf
+        // be negative; `& mask` still lands in [0, cap) because the mask holds only low bits.
+        // This is the map's hottest loop.
+        isize mask = this.cap - 1;
+        isize home = truncate<isize>(hash) & mask;
+        uint8 tag = tagOf(hash: hash);
+        // The group's tags say where the key is, so the key's read waits for theirs. With both in the cache that wait is
+        // short, and not guessing is what makes the group fast; past it, two misses in a row cost more than a wrong
+        // guess does, so a big table tries the home slot first, whose key the processor fetches without waiting.
+        if (cast<usize>(mask) * sizeof(K) >= FAR) {
+            if (this.state[home] == tag) { if (this.eqKeys(a: this.keys[home], b: key)) { return home; } }
+        }
+        isize g = home & ~7;
+        isize step = 0;
         while (true) {
-            uint8 s = this.state[i];
-            if (s == 0ui8) { return 0 - 1; }                                  // EMPTY — not present
-            if (s == 1ui8) { if (this.eqKeys(a: this.keys[i], b: key)) { return i; } }
-            i = i + 1; if (i >= this.cap) { i = 0; }
+            uint64 group = groupAt(tags: this.state, g: g);
+            uint64 same = sameTag(group: group, tag: tag);
+            while (same != 0ui64) {
+                isize i = g + firstOf(slots: same);
+                if (this.eqKeys(a: this.keys[i], b: key)) { return i; }
+                same = same & (same - 1ui64);
+            }
+            if (emptyIn(group: group) != 0ui64) { return 0 - 1; }   // a key is stored no further than the first group with room
+            step = step + 8; g = (g + step) & mask;                  // 8, 24, 48, …: every group once, `cap` a power of two
         }
     }
 
@@ -298,8 +342,7 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
         Map<K,V,H,A> r = Map.withAllocator(allocator: source.alloc);   // the same allocator handle (a value) — same arena
         isize i = 0;
         while (i < source.cap) {
-            uint8 s = source.state[i];
-            if (s == 1ui8) {
+            if (isLive(tag: source.state[i])) {
                 r.put(key: copy source.keys[i], value: copy source.vals[i]);
             }
             i = i + 1;
@@ -379,11 +422,11 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
     unsafe fn Optional<Entry<K,V>> drainNext(ref isize pos) {
         while (pos < this.cap) {
             isize p = pos; pos = pos + 1;
-            if (this.state[p] == 1ui8) {
+            if (isLive(tag: this.state[p])) {
                 slot K k;
                 relocate(from: this.keys, at: p, into: out k);
                 V v = this.takeVal(at: p);
-                this.state[p] = 2ui8; this.len = this.len - 1; this.tombs = this.tombs + 1;
+                this.state[p] = TOMB; this.len = this.len - 1; this.tombs = this.tombs + 1;
                 return Optional::Some(value: Entry.make(key: give k, value: give v));
             }
         }
@@ -417,33 +460,50 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
         return Result::Ok(value: Unit::Unit);
     }
     // Probe for `key`'s slot and store the pair: an overwrite where the key is present, else the first tombstone or
-    // empty slot of its run. The caller made sure there is one.
+    // empty slot of its probe. The caller made sure there is one.
     unsafe fn void placeHashed(K key, V value, uint64 hash) {
-        isize i = truncate<isize>(hash) & (this.cap - 1);   // cap is a power of two -> mask == % cap
-        isize chosen = 0 - 1;                                                   // the chosen slot (set = loop done)
-        isize free = 0 - 1;                                                   // first tomb we may reuse
+        isize mask = this.cap - 1;
+        isize home = truncate<isize>(hash) & mask;
+        isize g = home & ~7;                           // `slotAt`'s walk
+        uint8 tag = tagOf(hash: hash);
+        isize step = 0;
+        isize chosen = 0 - 1;                          // the chosen slot (set = loop done)
+        // A new key takes the slot its hash names if that is open, else the first open one along the walk. A place read
+        // from the group's word would wait for the `put` before it, which has just written that word.
+        isize free = isLive(tag: this.state[home]) ? 0 - 1 : home;
+        // So a key whose slot is EMPTY is not in the map, unless a `remove` emptied that slot: no group need be read.
+        if (this.state[home] == EMPTY && !this.emptied) { chosen = home; }
         bool overwrite = false;
         while (chosen < 0) {
-            uint8 s = this.state[i];
-            if (s == 0ui8) { chosen = free >= 0 ? free : i; }                  // EMPTY — key is new
-            else if (s == 2ui8) { if (free < 0) { free = i; } }              // TOMB — remember, keep probing
-            else { if (this.eqKeys(a: this.keys[i], b: key)) { chosen = i; overwrite = true; } }
-            if (chosen < 0) { i = i + 1; if (i >= this.cap) { i = 0; } }
+            uint64 group = groupAt(tags: this.state, g: g);
+            uint64 same = sameTag(group: group, tag: tag);
+            while (same != 0ui64 && !overwrite) {
+                isize i = g + firstOf(slots: same);
+                if (this.eqKeys(a: this.keys[i], b: key)) { chosen = i; overwrite = true; }
+                same = same & (same - 1ui64);
+            }
+            if (!overwrite) {
+                uint64 open = openIn(group: group);
+                if (free < 0 && open != 0ui64) { free = g + firstOf(slots: open); }
+                if (emptyIn(group: group) != 0ui64) { chosen = free; }   // the key is new
+                step = step + 8; g = (g + step) & mask;
+            }
         }
         if (overwrite) {                                                     // replace the stored (equal) key + value
             drop(ptr: addr(of: this.keys[chosen])); drop(ptr: addr(of: this.vals[chosen]));
             this.keys[chosen] = give key; this.vals[chosen] = give value;
             this.mods = this.mods + 1;
         } else {
-            if (free >= 0) { this.tombs = this.tombs - 1; }                   // reclaiming a tombstone
-            this.keys[chosen] = give key; this.vals[chosen] = give value; this.state[chosen] = 1ui8;
+            if (this.state[chosen] == TOMB) { this.tombs = this.tombs - 1; }  // reclaiming a tombstone
+            this.keys[chosen] = give key; this.vals[chosen] = give value; this.state[chosen] = tag;
             this.len = this.len + 1; this.mods = this.mods + 1;
         }
     }
 
-    // Remove the entry for `key`, returning its VALUE moved OUT (`None` when absent). The key is dropped and
-    // the slot becomes a tombstone so other keys' probe runs stay intact. Discard the result to just delete —
-    // the returned `Optional<V>` drops the value cleanly (a move-out-then-drop, ASan-clean). Reclaiming the
+    // Remove the entry for `key`, returning its VALUE moved OUT (`None` when absent). The key is dropped and the slot
+    // becomes a tombstone, so another key's probe walks past it — or EMPTY again where its group already has an EMPTY
+    // slot: a group that has one never filled up since the last rehash, so no key was ever placed beyond it.
+    // Discard the result to just delete — the returned `Optional<V>` drops the value cleanly (a move-out-then-drop, ASan-clean). Reclaiming the
     // value (`match`) hands the caller its ownership, so a Map of move-only values is fully symmetric.
     public unsafe fn Optional<V> remove(const ref K key) { return this.removeHashed(key: key, hash: this.hashKey(k: key)); }
     unsafe fn Optional<V> removeHashed(const ref K key, uint64 hash) {
@@ -451,8 +511,9 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
         if (i < 0) { return Optional::None; }
         drop(ptr: addr(of: this.keys[i]));   // key dropped (lookup `key` is a borrow, not stored)
         V v = this.takeVal(at: i);                  // value relocated OUT (the slot is now stale)
-        this.state[i] = 2ui8;              // tombstone so the stale slot is never dropped again
-        this.len = this.len - 1; this.tombs = this.tombs + 1; this.mods = this.mods + 1;
+        if (emptyIn(group: groupAt(tags: this.state, g: i & ~7)) != 0ui64) { this.state[i] = EMPTY; this.emptied = true; }
+        else { this.state[i] = TOMB; this.tombs = this.tombs + 1; }
+        this.len = this.len - 1; this.mods = this.mods + 1;
         return Optional::Some(value: give v);
     }
 
@@ -469,11 +530,11 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
     public unsafe fn void clear() {
         isize i = 0;
         while (i < this.cap) {
-            if (this.state[i] == 1ui8) { drop(ptr: addr(of: this.keys[i])); drop(ptr: addr(of: this.vals[i])); }
-            this.state[i] = 0ui8;
+            if (isLive(tag: this.state[i])) { drop(ptr: addr(of: this.keys[i])); drop(ptr: addr(of: this.vals[i])); }
             i = i + 1;
         }
-        this.len = 0; this.tombs = 0; this.mods = this.mods + 1;
+        if (this.cap > 0) { memset(p: cast<UnsafePtr>(this.state), value: 0, n: cast<usize>(this.cap)); }
+        this.len = 0; this.tombs = 0; this.emptied = false; this.mods = this.mods + 1;
     }
 
     // Preallocate so at least `n` entries fit without a rehash (a no-op if already big enough). A known-size
@@ -526,7 +587,12 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
     }
     // Where a table's values start. Asked only for a slot count `tableBytes` accepted, so nothing here can overflow.
     static fn usize valuesAt(isize nc) { usize av = alignof(V); return (cast<usize>(nc) * sizeof(K) + av - 1) & ~(av - 1); }
-    static fn usize tableAlign() { return alignof(K) > alignof(V) ? alignof(K) : alignof(V); }
+    // A group of tags is read as one word, so the block is aligned for that too. The tags start at a multiple of 8: a
+    // slot count is one, so the keys' bytes and the values' are, and only an alignment above 8 pads between them.
+    static fn usize tableAlign() {
+        usize a = alignof(K) > alignof(V) ? alignof(K) : alignof(V);
+        return a > alignof(uint64) ? a : alignof(uint64);
+    }
     // Hand a table of `nc` slots back raw: what it holds is dropped already, moved, or owned by another table.
     unsafe fn void freeTable(UnsafePtr block, isize nc) {
         Optional<usize> tb = Map::<K, V, H, A>::tableBytes(nc: nc);
@@ -569,17 +635,22 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
         this.growing = block; this.growingCap = nc;   // owned before any user code runs
         isize i = 0;
         while (i < this.cap) {
-            uint8 s = this.state[i];
-            if (s == 1ui8) {
-                isize j = 0;
-                j = truncate<isize>(this.hashKey(k: this.keys[i])) & (nc - 1);   // nc is a power of two
-                while (ns[j] == 1ui8) { j = j + 1; if (j >= nc) { j = 0; } }
-                nk[j] = this.keys[i]; nv[j] = this.vals[i]; ns[j] = 1ui8;   // bitwise relocate (no drop)
+            if (isLive(tag: this.state[i])) {
+                uint64 hash = this.hashKey(k: this.keys[i]);
+                isize j = truncate<isize>(hash) & (nc - 1);   // nc is a power of two
+                if (isLive(tag: ns[j])) {                     // `placeHashed`'s walk, for a key known to be new
+                    isize g = j & ~7;
+                    isize step = 0;
+                    uint64 open = openIn(group: groupAt(tags: ns, g: g));
+                    while (open == 0ui64) { step = step + 8; g = (g + step) & (nc - 1); open = openIn(group: groupAt(tags: ns, g: g)); }
+                    j = g + firstOf(slots: open);
+                }
+                nk[j] = this.keys[i]; nv[j] = this.vals[i]; ns[j] = tagOf(hash: hash);   // bitwise relocate (no drop)
             }
             i = i + 1;
         }
         if (this.cap > 0) { this.freeTable(block: cast<UnsafePtr>(this.keys), nc: this.cap); }
-        this.keys = nk; this.vals = nv; this.state = ns; this.cap = nc; this.tombs = 0;
+        this.keys = nk; this.vals = nv; this.state = ns; this.cap = nc; this.tombs = 0; this.emptied = false;
         this.growing = null; this.growingCap = 0;
         // The buffer MOVED, so every live iterator's pointer is now stale — a structural change even
         // when `len` did not move. `reserve()` reaches here without going through `add`/`put`, which is
@@ -599,7 +670,7 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
             bool allText = true;
             isize k = 0;
             while (k < this.cap && allText) {
-                if (this.state[k] == 1ui8) {
+                if (isLive(tag: this.state[k])) {
                     MapKeyText<K> kt = MapKeyText::<K>.make(slot: k);
                     Serializer probe = kt;
                     Result<Unit, Owned<Error>> __pk = this.keys[k].serialize(w: ref probe);
@@ -625,8 +696,7 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
         w.beginArray(count: cast<usize>(this.len));
         isize i = 0;
         while (i < this.cap) {
-            uint8 s = this.state[i];
-            if (s == 1ui8) {
+            if (isLive(tag: this.state[i])) {
                 w.beginObject(count: 2);
                 w.field(name: "key", id: 0ui32);
                 Result<Unit, Owned<Error>> __sk = this.keys[i].serialize(w: w);
@@ -701,7 +771,7 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
     unsafe ~Map() {   // drop each live key + value, then free the table, and a growth's a recovered fault left
         isize i = 0;
         while (i < this.cap) {
-            if (this.state[i] == 1ui8) { drop(ptr: addr(of: this.keys[i])); drop(ptr: addr(of: this.vals[i])); }
+            if (isLive(tag: this.state[i])) { drop(ptr: addr(of: this.keys[i])); drop(ptr: addr(of: this.vals[i])); }
             i = i + 1;
         }
         if (this.cap > 0) { this.freeTable(block: cast<UnsafePtr>(this.keys), nc: this.cap); }

@@ -8,31 +8,36 @@ export { Hasher, DefaultHasher, FastHasher };
 // type. `finish` is STATIC (a `Hasher` is zero-size, carries no state) so `H::finish(raw)` is a
 // direct, zero-cost call resolved per monomorphization — no stored hasher instance.
 //
-// NOTE (threat model): `DefaultHasher` is deterministic/unseeded — a strong avalanche and the right
-// default for trusted keys (entity ids, asset names), matching Java `HashMap` / C++ `unordered_map`.
+// NOTE (threat model): `DefaultHasher` is deterministic/unseeded — the right default
+// for trusted keys (entity ids, asset names), matching Java `HashMap` / C++ `unordered_map`.
 // It is NOT HashDoS-resistant against attacker-chosen keys; true resistance needs a SEEDED, keyed
 // hash over the key bytes (SipHash-class) — a separate future protocol that rides this same seam
 // non-breakingly (see ROADMAP). Don't add a finish-stage `SeededHasher`: a seed here would defend
 // integer keys but leave string keys (unseeded FNV-1a) exposed, i.e. misleading safety.
 type contract Hasher for value { static fn uint64 finish(uint64 raw); }
 
-// The default finalizer: splitmix64 — a well-worn avalanche (these are the exact constants that used
-// to live baked inside every integer `hash()`, so an integer key hashes identically to pre-M9). A
-// bijection over its input, so it never reduces entropy: re-mixing an already-mixed content hash
-// (string FNV) is harmless, and distinct raw hashes stay distinct (collisions come only from the mask).
+// The default finalizer: fold the high half onto the low, one Fibonacci multiply (2^64/φ), fold again. The first
+// fold brings a key's high bits (a packed `y << 32 | x`, a float's exponent) under the multiply, which only carries
+// upwards; the second brings the product's well-mixed top down to the bits that pick a slot. A bijection over its
+// input, so it never reduces entropy: re-mixing an already-mixed content hash (string FNV) is harmless, and distinct
+// raw hashes stay distinct (collisions come only from the mask).
+//
+// It was splitmix64, two multiplies, until 0.9.1346. One is enough because `Map` reads its tags eight slots at a time,
+// so a slot two keys share costs next to nothing. Over some 75 key patterns (counting, strided, shifted, packed,
+// pointer-like) it reads 1.01 to 1.10 groups a hit and 1.14 to 1.39 a miss on average, against splitmix64's 1.04 to
+// 1.08 and 1.26 to 1.54, and on its worst pattern 1.30 and 2.00. Measure again before weakening either fold.
 type value DefaultHasher implements Hasher, Sendable {
     public static fn uint64 finish(uint64 raw) {
-        uint64 x = raw + 11400714819323198485ui64;
-        x = (x ^ (x >> 30ui64)) * 13787848793156543929ui64;
-        x = (x ^ (x >> 27ui64)) * 10723151780598845931ui64;
-        return x ^ (x >> 31ui64);
+        uint64 x = (raw ^ (raw >> 32ui64)) * 11400714819323198485ui64;
+        return x ^ (x >> 32ui64);
     }
 }
 
-// An opt-in cheap finalizer: a single Fibonacci-hashing multiply (Knuth's 2^64/φ multiplier). One
-// multiply vs splitmix's three — measurably faster in hot lookup loops — for keys already well
-// distributed (sequential integer ids). Weaker avalanche; select it explicitly (`Map<K,V,FastHasher>`)
-// only when you trust your key distribution.
+// An opt-in finalizer for keys that COUNT (ids handed out 0, 1, 2, …): a single Fibonacci multiply, nothing folded.
+// Such keys never share a slot, so building a map of them takes about 30% less time than the default's and a lookup
+// about 10% less. ⚠️ Any other key pattern can be ruinous: the low bits that pick a slot see only the key's own low bits, so keys
+// that are multiples of 4096, or an id in the high half of a word, land in a few slots and a build of 20,000 of them
+// takes a hundred times the default's. Select it (`Map<K,V,FastHasher>`) only for keys you number yourself.
 type value FastHasher implements Hasher, Sendable {
     public static fn uint64 finish(uint64 raw) { return raw * 11400714819323198485ui64; }
 }

@@ -305,6 +305,8 @@ static inline int   kama_cmp(const void* a, const void* b, size_t n) { extern in
 // round, these preserve the bit pattern). memcpy is the portable, strict-aliasing-safe reinterpret.
 static inline uint32_t kama_f32_bits(float v)        { uint32_t b; kama_copy(&b, &v, 4); return b; }
 static inline float    kama_f32_from_bits(uint32_t b){ float v;    kama_copy(&v, &b, 4); return v; }
+/* The place of the lowest set bit; x is not 0. */
+static inline int32_t kama_ctz_u64(uint64_t x)       { return (int32_t)__builtin_ctzll(x); }
 static inline uint64_t kama_f64_bits(double v)       { uint64_t b; kama_copy(&b, &v, 8); return b; }
 static inline double   kama_f64_from_bits(uint64_t b){ double v;   kama_copy(&v, &b, 8); return v; }
 
@@ -2646,7 +2648,7 @@ static inline void kama_gmap_free(kama_gmap* m) {
     kama_gmap_init(m);
 }
 
-// splitmix64 finalizer — the same mix the prelude's integer hash() uses.
+// splitmix64's finalizer.
 static inline uint64_t kama_gmap_hash(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
     x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;

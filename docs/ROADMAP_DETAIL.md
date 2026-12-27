@@ -13784,33 +13784,25 @@ are never checked, so a signed-heavy program has to be measured before the check
 is, with only the checks kept: a third build beside debug and release, or a key under `release`. `debug.optimize` stays what it is, a debug
 build one can step through. SPEC's `usize` paragraph says "kama traps signed overflow in every build", which a release build does not do; correct it with this row.
 
-<a id="s9-map-hash"></a>
+<a id="s9-map-fill"></a>
 
-### `Map`'s default hash is most of its time on small keys (KR-749)
+### `Map` could fill to 7/8 (KR-752)
 
-**Measured 2026-12-26** in the bench container (arm64 Linux, kama `0.9.1345`, Blood 0.0.24), the `map` workload (100,000
-inserts into a pre-sized map, then ten lookup passes), median of 80 interleaved rounds:
+A `Map` doubles once it is 3/4 full, a limit chosen when a lookup walked slot by slot and a fuller table meant long runs.
+Since `0.9.1346` it reads eight tags at a time, as Go's map does with a limit of 7/8. **Measured 2026-12-26** in the bench container,
+the `map` workload (100,000 entries in a map made for 200,000), median of 90 interleaved rounds:
 
-| map | time | against kama's default |
+| map | slots | time |
 |---|---|---|
-| kama `Map<int32, int64>` (`DefaultHasher`, splitmix64: two dependent multiplies) | 4.67 ms | 1.00 |
-| kama `Map<int32, int64, FastHasher>` (one Fibonacci multiply) | 3.12 ms | 0.67 |
-| Blood `Map` (one multiply, unseeded; 16 tags compared at once, dense entries, kept hashes) | 4.25 ms | 0.91 |
-| C++ `unordered_map` | 4.90 ms | 1.05 |
-| Rust `HashMap` (SipHash, seeded) | 6.93 ms | 1.48 |
+| kama `0.9.1346`, made for 200,000 | 524,288 | 4.54 ms |
+| kama `0.9.1346`, made for 190,000 | 262,144 | 3.99 ms |
+| kama `0.9.1345`, made for 190,000 | 262,144 | 5.91 ms |
+| Blood `Map`, made for 200,000 | not known: its library ships compiled | 4.22 ms |
 
-So on this workload kama's one-block table is already ahead of Blood's grouped one, and the default hash is what puts the
-row behind. On `map_kernel`, where every language runs one hand-written table and hash, kama and Blood are level (1.01).
-
-**The limit of that number.** The keys are the integers from 0 up, `FastHasher`'s best case: its avalanche is weak, so
-strided or shifted keys can cluster, which is why it is not the default. The bench keeps `DefaultHasher` for that reason.
-
-**First:** a default hash as strong as splitmix64 that costs one multiply. The candidate is a 64×64→128-bit multiply with its halves
-folded together, the family wyhash belongs to. To measure: the avalanche against today's, strided, shifted and pointer-like keys, strings, and wasm,
-which has no 128-bit multiply and may keep today's hash. Neither resists chosen keys; that is KR-22.
-
-**Then, if a gap is left:** a table that compares a group of tags with one SIMD instruction, measured where it should
-pay, which this workload does not show: misses, removals, a map near its load limit, and string keys.
+A limit of 7/8 gives the 200,000 the smaller table. **The price to measure** is the last eighth: at 72% full a miss
+already costs two to three times one at 45% (8.0 ns against 3.2 on 262,144 slots), and it rises steeply from there, as does a
+`put` that finds its group full. Memory falls by up to half for the sizes between the two limits. **What moves:** `hasRoom`, the
+growth and `reserve` arithmetic beside it, SPEC's "grows at 0.75 load", and `tests/map_one_table.kama`, which pins the counts.
 
 <a id="s9-unused-functions"></a>
 

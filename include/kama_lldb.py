@@ -271,10 +271,10 @@ class MapSynth:
     """`{K* k_keys; V* k_vals; uint8* k_state; isize k_len, k_cap, k_tombs; uint32 k_mods; A k_alloc;}`.
 
     Driven by `k_cap`, not `k_len`: the live entries are scattered across the slots, so the only way to
-    find them is to walk every slot and keep the FULL ones. `k_state[i]` is 0 EMPTY / 1 FULL / 2 TOMB
-    (lib/std/collections/map.kama)."""
+    find them is to walk every slot and keep the live ones. `k_state[i]` is 0 EMPTY, 2 TOMB, or a live
+    entry's tag, which has its top bit set (lib/std/collections/map.kama)."""
 
-    _FULL = 1
+    _LIVE = 0x80
 
     def __init__(self, valobj, internal_dict):
         self.v = _real(valobj)
@@ -300,7 +300,7 @@ class MapSynth:
         self.ks, self.vs = self.kt.GetByteSize(), self.vt.GetByteSize()
         self.keys, self.vals = keys, vals
         for i in range(cap):
-            if buf[i] == self._FULL:
+            if buf[i] & self._LIVE:
                 self.slots.append(i)
         return False
 

@@ -1,0 +1,124 @@
+// KR-749: `Map` reads its tags eight slots at a time, so what can go wrong is a key put where no lookup walks to it, or a
+// key put twice. Random puts, overwrites, removes, reserves, copies and clears against a model that is a plain array, over
+// the key patterns a weak hash clusters (counting, strides of a power of two, an id in the high half, packed grid
+// cells, negatives), under both hashers. Then keys that all share ONE hash, so every group fills, the walk wraps, and a slot
+// a removal reopened stands before keys stored past it: a `put` of such a key must find it, not store it again. Last, a
+// table past 4 MB of keys, whose lookup tries a key's own slot first.
+import { std::collections::Map, std::collections::DynamicArray, std::collections::Hasher, std::collections::FastHasher,
+         std::collections::DefaultHasher, std::collections::Entry, std::random::Rng };
+
+fn int64 keyOf(int32 pattern, int64 i) {
+    if (pattern == 0) { return i; }
+    if (pattern == 1) { return i * 64i64; }
+    if (pattern == 2) { return i * 4096i64; }
+    if (pattern == 3) { return i << 32; }
+    if (pattern == 4) { return ((i / 20i64) << 32) | (i % 20i64); }
+    return 0i64 - i * 3i64;
+}
+
+// 0, or a failure code. `KEYS` keys, the model's value 0 where the map must not have one.
+fn int32 churn<H: Hasher + Sendable>(int32 pattern, uint64 seed) {
+    int32 KEYS = 400;
+    Rng r = Rng.fromSeed(seed: seed);
+    DynamicArray<int64> model = DynamicArray.empty();
+    for (int32 i = 0; i < KEYS; i++) { model.add(item: 0i64); }
+    Map<int64, int64, H> m = Map.empty();
+    isize live = 0;
+    for (int32 step = 1; step <= 6000; step++) {
+        isize at = cast<isize>(r.next() % 400ui64);
+        int64 key = keyOf(pattern: pattern, i: cast<int64>(at));
+        uint64 op = r.next() % 100ui64;
+        if (op < 50ui64) {
+            if (model[at] == 0i64) { live = live + 1; }
+            model[at] = cast<int64>(step);
+            m.put(key: key, value: cast<int64>(step));
+        } else if (op < 97ui64) {
+            int64 had = match (m.remove(key: key)) { case Some(value: v): v; case None: 0i64; };
+            if (had != model[at]) { return 1; }
+            if (had != 0i64) { live = live - 1; }
+            model[at] = 0i64;
+        } else if (op == 97ui64) { m.reserve(n: m.length() + 40); }
+        else if (op == 98ui64) { Map<int64, int64, H> c = copy m; m = give c; }
+        else if (step % 7 == 0) { m.clear(); live = 0; for (int32 i = 0; i < KEYS; i++) { model[cast<isize>(i)] = 0i64; } }
+        if (m.length() != live) { return 2; }
+        if (step % 200 == 0) {
+            int64 want = 0i64;
+            for (int32 i = 0; i < KEYS; i++) {
+                int64 k = keyOf(pattern: pattern, i: cast<int64>(i));
+                int64 got = match (m.get(key: k)) { case Some(value: v): v; case None: 0i64; };
+                if (got != model[cast<isize>(i)]) { return 3; }
+                want = want + got;
+            }
+            for (int32 i = KEYS; i < KEYS * 2; i++) { if (m.contains(key: keyOf(pattern: pattern, i: cast<int64>(i)))) { return 4; } }
+            isize seen = 0; int64 sum = 0i64;
+            foreach (int64 v in m.values()) { seen = seen + 1; sum = sum + v; }
+            if (seen != live || sum != want) { return 5; }
+        }
+    }
+    return 0;
+}
+
+type value Same implements Hashable, Equatable<This> {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    public const fn uint64 hash() { return 12345ui64; }
+    public const fn bool equals(const ref Same other) { return this.id == other.id; }
+}
+fn int32 value(const ref Map<Same, int32> m, int32 id) { return match (m.get(key: Same.make(id: id))) { case Some(value: v): v; case None: -1; }; }
+fn int32 oneHash() {
+    Map<Same, int32> m = Map.empty();
+    // Three in one group: the first stands on the slot the hash names. Removing it reopens that slot.
+    for (int32 i = 0; i < 3; i++) { m.put(key: Same.make(id: i), value: i); }
+    Optional<int32> gone = m.remove(key: Same.make(id: 0));
+    m.put(key: Same.make(id: 2), value: 20);
+    if (m.length() != 2 || value(m: m, id: 2) != 20 || value(m: m, id: 1) != 1 || value(m: m, id: 0) != -1) { return 20; }
+    gone = m.remove(key: Same.make(id: 2));
+    if (value(m: m, id: 2) != -1) { return 21; }   // a second copy would still answer
+    // Sixty: eight groups, each filled in turn. Every third goes, and what is left is found past the holes.
+    m.clear();
+    for (int32 i = 0; i < 60; i++) { m.put(key: Same.make(id: i), value: i); }
+    for (int32 i = 0; i < 60; i = i + 3) { gone = m.remove(key: Same.make(id: i)); }
+    for (int32 i = 0; i < 60; i++) { if (value(m: m, id: i) != (i % 3 == 0 ? -1 : i)) { return 22; } }
+    for (int32 i = 59; i >= 0; i--) { m.put(key: Same.make(id: i), value: i + 100); }
+    if (m.length() != 60) { return 23; }
+    for (int32 i = 0; i < 60; i++) { if (value(m: m, id: i) != i + 100) { return 24; } }
+    // The drain leaves tombstones while a lookup runs inside it, so what it has not taken is still found.
+    int32 left = 60;
+    foreach (Entry<Same, int32> e in m.drain()) { left = left - 1; }
+    return left == 0 && m.length() == 0 && value(m: m, id: 5) == -1 ? 0 : 25;
+}
+
+// Keys of 4 KB, so 2,048 slots hold 8 MB of them: a table past `FAR`, whose lookup tries the home slot before the group.
+// The tag alone must not answer, and a key that is not at home is still found by the walk.
+type value Wide implements Hashable, Equatable<This> {
+    InlineArray<int64>#(512) words;
+    public ctor make(int64 id) { this.words = [id; 512]; }
+    public const fn uint64 hash() { return bitcast<uint64>(this.words[0]) / 2ui64; }   // two keys to a hash, so a tag match can be the other
+    public const fn bool equals(const ref Wide other) { return this.words[511] == other.words[511]; }
+}
+fn int32 bigTable() {
+    Map<Wide, int64> m = Map.empty();
+    for (int64 i = 0i64; i < 1200i64; i++) { m.put(key: Wide.make(id: i), value: i); }
+    for (int64 i = 0i64; i < 1200i64; i = i + 3i64) { Optional<int64> gone = m.remove(key: Wide.make(id: i)); }
+    m.put(key: Wide.make(id: 7i64), value: 70i64);
+    if (m.length() != 800) { return 30; }
+    for (int64 i = 0i64; i < 1500i64; i++) {
+        int64 want = i >= 1200i64 || i % 3i64 == 0i64 ? -1i64 : (i == 7i64 ? 70i64 : i);
+        int64 got = match (m.get(key: Wide.make(id: i))) { case Some(value: v): v; case None: -1i64; };
+        if (got != want) { return 31; }
+    }
+    return 0;
+}
+
+fn uint8 main() {
+    for (int32 p = 0; p < 6; p++) {
+        int32 a = churn::<DefaultHasher>(pattern: p, seed: 41ui64 + cast<uint64>(p));
+        if (a != 0) { return cast<uint8>(a); }
+        int32 b = churn::<FastHasher>(pattern: p, seed: 97ui64 + cast<uint64>(p));
+        if (b != 0) { return cast<uint8>(b + 10); }
+    }
+    int32 c = oneHash();
+    if (c != 0) { return cast<uint8>(c); }
+    int32 d = bigTable();
+    return d != 0 ? cast<uint8>(d) : 42;
+}

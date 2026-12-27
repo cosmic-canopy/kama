@@ -119,12 +119,13 @@ type resource OrderedMap<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHashe
     unsafe const fn isize slotOf(const ref K key) {
         if (this.cap == 0) { return 0 - 1; }
         isize mask = this.cap * 2 - 1;
-        isize i = truncate<isize>(this.hashKey(k: key)) & mask;   // low bits of the hash, as `Map.slotOf`
-        while (true) {
+        isize i = truncate<isize>(this.hashKey(k: key)) & mask;   // low bits of the hash, as `Map.slotAt`
+        isize step = 0;   // the walk steps 1, 2, 3, …, so keys that hash side by side do not queue behind each other;
+        while (true) {    // over a power of two that visits every slot
             isize p = this.index[i];
             if (p == 0 - 1) { return 0 - 1; }
             if (p >= 0) { if (this.eqKeys(a: this.keys[p], b: key)) { return i; } }
-            i = (i + 1) & mask;
+            step = step + 1; i = (i + step) & mask;
         }
     }
 
@@ -132,7 +133,8 @@ type resource OrderedMap<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHashe
     unsafe const fn isize freeSlot(uint64 h) {
         isize mask = this.cap * 2 - 1;
         isize i = truncate<isize>(h) & mask;
-        while (this.index[i] >= 0) { i = (i + 1) & mask; }
+        isize step = 0;
+        while (this.index[i] >= 0) { step = step + 1; i = (i + step) & mask; }
         return i;
     }
 
