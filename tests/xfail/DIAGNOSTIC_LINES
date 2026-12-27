@@ -1277,6 +1277,7 @@ lit_oob_variant	lit_oob_variant.kama:4:12
 lit_wide_into_int32	lit_wide_into_int32.kama:5:4
 lit_wide_negative_past_int64	lit_wide_negative_past_int64.kama:5:15
 lit_wide_past_uint64	lit_wide_past_uint64.kama:5:15
+literal_arith_operand_oob	literal_arith_operand_oob.kama:6:4
 literal_float_second	literal_float_second.kama:6:4 literal_float_second.kama:7:4
 local_no_initializer	local_no_initializer.kama:9:4
 local_scope_shadow_match_cond_move	local_scope_shadow_match_cond_move.kama:17:4

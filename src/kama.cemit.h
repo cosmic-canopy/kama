@@ -3619,7 +3619,10 @@ private:
     // INT64_MAX, and "" means neither can be ruled out, so nothing is reported.
     bool constOutOfRange(const std::string& dstCType, int64_t v, const std::string& srcCType);
     void rejectUnrelatedTypes(const std::string& dstCType, SharedExpression value, const char* what, bool isInit, int line);
-    // True when it refused, which is the value's one refusal: the conversion rule then says nothing (KR-757).
+    // True when it refused, which is the value's one refusal: the conversion rule then says nothing (KR-757). The first
+    // judges a value that folds, the second a `?:`'s arms and literal arithmetic too.
+    bool refuseConstOutOfRange(const std::string& dstCType, SharedExpression value,
+                               const char* what, bool isInit, int line);
     bool rejectConstOutOfRange(const std::string& dstCType, SharedExpression value,
                                const char* what, bool isInit, int line);
     // 5b-B. A hand-off position has a destination, so every `wideUnsuffixed` literal reachable from the
@@ -3639,6 +3642,13 @@ private:
     // once per instantiation. On the side, not on the node, for `_litGoverned`'s reason above.
     void claimFloatLiterals(SharedExpression e, const std::string& ctype, const char* what, bool isInit, int line);
     std::set<const void*> _float32Lits;
+    // Arithmetic over literals that C's `int` would get wrong for its destination (KR-769): each node of it, to the type
+    // it computes in. A part the folder answers is emitted as its value. On the side, and set again each time the
+    // position is judged, for the reasons above; a `std::map`, since an emission in progress may add to it. Keyed by the
+    // `ASTNode`, a virtual base: another pointer to the same node is another address.
+    struct LiteralArith { std::string type; bool leaf = false, folded = false; int64_t value = 0; };
+    std::map<const ASTNode*, LiteralArith> _literalArith;
+    bool typeLiteralArith(SharedExpression e, std::string ctype, const char* what, bool isInit, int line);
     // M7 `comptime assert(cond:, msg:)` — one surface, two lowerings (see the block above its definition).
     void emitComptimeAssert(ComptimeAssertNode* a);
     void emitComptimeAssertsIn(const SharedClassMemberDeclarationList& members);   // the type-member form, under the live binding

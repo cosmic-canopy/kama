@@ -2894,6 +2894,11 @@ are all conversions. What is **not** a conversion, and needs no cast:
 | a `match` whose every arm is a literal, typed by its destination — or by the other operand | `return match (k) { case A: 0; case B: 1; };` from an `isize` function · `match (k) { case A: 0; case B: 1; } < n` on an `isize n` <!-- test: match_operand --> |
 | a `bitcast` literal, typed by the target's width | `bitcast<uint64>(1.0)` reads `1.0` as a `float64` |
 
+Arithmetic over literals is computed in its destination's type, whether it folds or a `?:` or a `match` picks an
+operand at run time: `int64 x = 2147483647 + 1;` is 2147483648, and `int8 x = (c ? 100 : 1) + 100;` traps, as `n + 100` <!-- test: literal_arith_destination, trap/literal_arith_chosen -->
+over an `int8 n` does. An operand that does not fit is refused, as `(c ? 300 : 1) - 100` is there. Where the <!-- xfail: literal_arith_operand_oob -->
+destination is a float, integer literals keep an integer's arithmetic, in 64 bits: `float64 f = 3 / 2;` is 1.
+
 A literal takes the other operand's type only when it is a number of that kind: a float literal is no integer, so
 `n + 1.5`, `n == 1.0` and `n += 2.5` on an `int32` are refused, as `int32 z = 1.5;` is. <!-- xfail: op_float_literal_int -->
 An integer literal is a float's (`f + 1`). <!-- test: primitive_operator_kinds -->

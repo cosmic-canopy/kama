@@ -1,0 +1,52 @@
+// Arithmetic over literals is still the literal, so its destination types it, whether it folds or a `?:` or a `match`
+// picks an operand at run time. It was computed in C's `int` and then narrowed unchecked or widened late: `int64 x =
+// 2147483647 + 1;` trapped, though an `int64` holds the answer, and `int8 x = (c ? 100 : 1) + 100;` held -56 where
+// `n + 100` over an `int8 n` traps (trap/literal_arith_chosen). An operand that does not fit is refused
+// (xfail/literal_arith_operand_oob).
+type enum E { A, B }
+static int32 fails = 0;
+fn void hold(int32 at, bool ok) { if (!ok && fails == 0) { fails = at; } }
+fn bool yes() { return true; }
+fn int64 wide(int64 x) { return x; }
+fn T first<T>(T a, T b) { return a; }
+type value Row { public int64 n; public uint32 u; public ctor of(int64 n, uint32 u) { this.n = n; this.u = u; } }
+
+fn void folded() {
+    int64 x = 2147483647 + 1;
+    uint32 u = 2147483647 * 2;
+    uint64 q = 2147483647 * 4;
+    int64 back = 2147483647 + 1 - 5;               // a step past an `int32` on the way to one
+    float64 f = 2147483647 + 1;
+    hold(at: 1, ok: x == 2147483648 && u == 4294967294 && q == 8589934588 && back == 2147483643);
+    hold(at: 2, ok: f == 2147483648.0 && wide(x: 2147483647 + 1) == 2147483648 && x > 2147483647 + 0);
+}
+
+fn void chosen(bool c, E e) {
+    int64 x = (c ? 2147483647 : 1) + 1;
+    uint32 u = (c ? 2147483647 : 1) * 2;
+    uint64 q = -(c ? 0 : 1) + (c ? 2147483647 : 1) * 4;
+    int8 s = (c ? 100 : 1) + 20;
+    int8 m = match (e) { case A: 100; case B: 1; } + 20;
+    uint8 w = (c ? 200 : 1) + 100;                 // unsigned wraps, as `n + 100` does
+    int8 t = c ? (c ? 100 : 1) + 27 : 3;
+    int16 neg = -(c ? 300 : 1);
+    hold(at: 3, ok: x == 2147483648 && u == 4294967294 && q == 8589934588);
+    hold(at: 4, ok: s == 120 && m == 120 && w == 44 && t == 127 && neg == -300);
+    int64 k = 1;
+    hold(at: 5, ok: k + ((c ? 2147483647 : 1) + 1) == 2147483649 && wide(x: (c ? 2147483647 : 1) + 1) == x);
+    k += (c ? 2147483647 : 1) + 1;
+    hold(at: 6, ok: k == 2147483649 && first(a: (c ? 2147483647 : 1) + 1, b: k) == x);
+    InlineArray<int64>#(2) a = [(c ? 2147483647 : 1) + 1, 1];
+    Row r = Row.of(n: (c ? 2147483647 : 1) + 1, u: (c ? 2147483647 : 1) * 2);
+    hold(at: 7, ok: a[0] == x && r.n == x && r.u == u && cast<int64>((c ? 2147483647 : 1) + 1) == x);
+    float64 f = (c ? 2147483647 : 1) + 1;
+    float64 half = (c ? 3 : 1) / 2;                // an integer's division, as `3 / 2` is
+    hold(at: 8, ok: f == 2147483648.0 && half == 1.0 && (c ? 1.5 : 0.5) + 1.0 == 2.5);
+    hold(at: 9, ok: cast<uint8>((c ? 300 : 1) - 100) == 200);
+}
+
+fn uint8 main() {
+    folded();
+    chosen(c: yes(), e: E::A);
+    return fails == 0 ? 42 : cast<uint8>(fails);
+}

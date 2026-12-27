@@ -4742,31 +4742,6 @@ the `unsafe` author.
 
 **Size:** M.
 
-<a id="s2-chosen-literal-arith"></a>
-
-### Arithmetic over a literal chosen at run time is done as an `int32` (KR-769)
-
-Found 2026-12-27 on the Windows box, probing the neighbours of the rule that types a `match` by the other operand. Each
-built and run on `0.9.1366`, with `c` true at run time:
-
-| program | today | what it should do |
-|---|---|---|
-| `int8 x = (c ? 100 : 1) + 100;` | holds -56, silently | trap, as `n + 100` over an `int8 n` does ("the result 200 does not fit the operand type") |
-| `id(x: (c ? 100 : 1) + 100)` into an `int8`, `x = -(c ? -128 : 1);`, `int16 y = (c ? 30000 : 1) * 2;` | the same | the same |
-| `int64 x = (c ? 2147483647 : 1) + 1;` | traps, "int32 + overflowed" | hold 2147483648 |
-| `uint32 v = (c ? 2147483647 : 1) * 2;` | traps, "int32 * overflowed" | hold 4294967294 |
-
-SPEC's table says arithmetic over literals "is still the literal", so it needs no `cast` and takes its destination's
-type. That holds while the constant folder can fold it. `isLiteralExpr` also answers true for a `?:` whose arms are
-literals, which nothing folds, so the conversion rule passes the sum over and the emitter computes it at C's `int`
-(`int8_t k_x = KAMA_ADD_T(i32, (k_c ? 100 : 1), 100, …)`) and narrows it without a check. The same sum over a `match` of
-literals is refused ("a local is declared `int8`, so it cannot be initialized with an `int32`"), so the two disagree.
-
-**The fix:** the destination's type reaches the operands, as it reaches a lone `?:` of literals: the sum is computed and
-checked at `int8`, and each arm that does not fit is refused. The `match` form then builds too. With no number for a
-destination (`print`, a generic `T` nothing else fixes), an `int32` stays the default.
-**Size:** S.
-
 <a id="s2-increment-value"></a>
 
 ### Whether `++` and `--` are values (KR-728)

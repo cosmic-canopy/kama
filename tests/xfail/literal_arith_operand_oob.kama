@@ -1,0 +1,8 @@
+// A literal in a sum nothing folds takes the destination's type, so one that does not fit it is refused, as an arm of a
+// lone `?:` is (lit_oob_ternary_arm). Through 0.9.1367 the sum was an `int32`'s: it held 100 when `c` was true, and 57
+// for -199 when it was false.
+fn uint8 main() {
+    bool c = true;
+    int8 s = (c ? 300 : 1) - 100;
+    return cast<uint8>(s);
+}

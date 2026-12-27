@@ -1706,16 +1706,29 @@ static bool isLiteralOperand(const ASTNode* n)
 static bool isUnsuffixedLiteralExpr(const ASTNode* n)
 {
     if (!n) return false;
-    if (auto* u = dynamic_cast<const SimpleUnaryExpressionNode*>(n)) return isUnsuffixedLiteralExpr(u->expression.get());
+    if (auto* u = dynamic_cast<const SimpleUnaryExpressionNode*>(n))
+        return u->token != EXCLAMATION && isUnsuffixedLiteralExpr(u->expression.get());
     if (auto* b = dynamic_cast<const BinaryExpressionNode*>(n)) {
         if (b->token == LTLT || b->token == GTGT) return isSmallLiteralShift(b);
-        return !CEmitter::isComparisonToken(b->token)
-            && isUnsuffixedLiteralExpr(b->RHS.get()) && isUnsuffixedLiteralExpr(b->LHS.get());
+        if (b->isUnsuffixedMemo < 0)
+            b->isUnsuffixedMemo = !CEmitter::isComparisonToken(b->token)
+                && isUnsuffixedLiteralExpr(b->RHS.get()) && isUnsuffixedLiteralExpr(b->LHS.get());
+        return b->isUnsuffixedMemo != 0;
     }
     if (auto* t = dynamic_cast<const TernaryExpressionNode*>(n))
         return isUnsuffixedLiteralExpr(t->LHS.get()) && isUnsuffixedLiteralExpr(t->RHS.get());
     if (dynamic_cast<const MatchNode*>(n)) return isLiteralMatch(n, isUnsuffixedLiteralExpr);
     return isDeferrableLiteral(n);
+}
+
+// Which operand takes the other's type: a literal beside anything else, and of two literals the one that states no width
+// beside the one that does (`1i64 + 5`). Neither, where both are literals alike: their destination types them.
+struct LiteralSides { bool l, r; };
+static LiteralSides literalSides(const ASTNode* l, const ASTNode* r)
+{
+    LiteralSides s = { isLiteralOperand(l), isLiteralOperand(r) };
+    if (s.l && s.r && isUnsuffixedLiteralExpr(l) != isUnsuffixedLiteralExpr(r)) (isUnsuffixedLiteralExpr(l) ? s.r : s.l) = false;
+    return s;
 }
 
 // A value-producing expression that carries NO type of its own and must be HANDED its destination —
@@ -1967,6 +1980,10 @@ void CEmitter::bindArmBlockLocals(const SharedMatchArm& a, std::vector<SavedLoca
 std::string CEmitter::typeOfExpr(SharedExpression e)
 {
     if (!e) return "";
+    if (!_literalArith.empty()) {
+        auto typed = _literalArith.find(e.get());
+        if (typed != _literalArith.end()) return typed->second.type;
+    }
     if (!_chainPins.empty()) {   // KR-304: see emitLongChain
         auto pin = _chainPins.find(e.get());
         if (pin != _chainPins.end()) return pin->second.type;
@@ -2154,7 +2171,8 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
             // operand (the D2a exemption the operand rule already carves out), so `cap * 2` on an `isize`
             // is an `isize` — answering "" here made it merely SILENT rather than typed, which is why
             // `isize nc = cap == 0 ? 4 : cap * 2;` was rejected while `isize d = cap * 2;` passed.
-            const bool lLit = isLiteralOperand(be->LHS.get()), rLit = isLiteralOperand(be->RHS.get());
+            const LiteralSides lit = literalSides(be->LHS.get(), be->RHS.get());
+            const bool lLit = lit.l, rLit = lit.r;
             if (lLit != rLit) {
                 const std::string& ot = lLit ? rt : lt;
                 if (!ot.empty() && (cNumBits(ot) || cNumTargetWidth(ot))) return ot;
@@ -2690,6 +2708,76 @@ void CEmitter::claimFloatLiterals(SharedExpression e, const std::string& ctype, 
     }
 }
 
+// Whether C's `int` computes this literal arithmetic to the folder's answer: every step of it is an `int32`'s.
+static bool foldsAsInt32(const ASTNode* n, int64_t& v)
+{
+    if (auto* i = dynamic_cast<const Int32Node*>(n)) { v = i->value; return true; }
+    int64_t l, r;
+    if (auto* u = dynamic_cast<const SimpleUnaryExpressionNode*>(n)) {
+        if (!foldsAsInt32(u->expression.get(), l) || (u->token != MINUS && u->token != PLUS && u->token != TILDE)) return false;
+        v = u->token == MINUS ? -l : u->token == PLUS ? l : ~l;
+    } else if (auto* b = dynamic_cast<const BinaryExpressionNode*>(n)) {
+        if (!foldsAsInt32(b->RHS.get(), r) || !foldsAsInt32(b->LHS.get(), l)) return false;   // a chain recurses left
+        switch (b->token) {
+            case PLUS:    v = l + r; break;
+            case MINUS:   v = l - r; break;
+            case STAR:    v = l * r; break;
+            case SLASH:   if (!r) return false; v = l / r; break;
+            case PERCENT: if (!r) return false; v = l % r; break;
+            case AMP:     v = l & r; break;
+            case BAR:     v = l | r; break;
+            case CARET:   v = l ^ r; break;
+            case LTLT:    v = l << r; return isSmallLiteralShift(b);
+            case GTGT:    v = l >> r; return isSmallLiteralShift(b);
+            default:      return false;
+        }
+    } else return false;
+    return v >= INT32_MIN && v <= INT32_MAX;
+}
+
+// Arithmetic over unsuffixed literals with an answer C's `int` does not give: a `?:` or a `match` picks an operand at run
+// time, so nothing folds it, or a step of it passes an `int32`.
+static bool isWideLiteralArith(const ASTNode* n)
+{
+    auto* u = dynamic_cast<const SimpleUnaryExpressionNode*>(n);
+    int64_t v;
+    return (u || dynamic_cast<const BinaryExpressionNode*>(n)) && !(u && isNumericLiteral(u->expression.get()))
+        && isUnsuffixedLiteralExpr(n) && !foldsAsInt32(n, v);
+}
+
+// Arithmetic over literals is still the literal (SPEC, *What is not a conversion*), so its destination types it: it is
+// computed in that type, and an operand that does not fit there is refused as a lone literal is. It was computed in C's
+// `int` and narrowed unchecked: `int8 x = (c ? 100 : 1) + 100;` held -56 where `n + 100` traps, and
+// `int64 x = 2147483647 + 1;` trapped (KR-769). A float's integer arithmetic stays an integer's (`3 / 2` is 1), in 64 bits.
+// True when it refused.
+bool CEmitter::typeLiteralArith(SharedExpression e, std::string ctype, const char* what, bool isInit, int line)
+{
+    if (ctype == "kama_char") return false;   // no number: the kind rule refuses it
+    ASTNode* n = e.get();
+    SharedExpression l, r;
+    if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n))      l = u->expression;
+    else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n))      { l = b->LHS; r = b->RHS; }
+    else if (auto* t = dynamic_cast<TernaryExpressionNode*>(n))     { l = t->LHS; r = t->RHS; }
+    _literalArith.erase(n);
+    if (cNumFloat(typeOfExpr(e))) {   // a float's own arithmetic: no integer (the conversion rule says so), and in a float its
+        if (cNumFloat(ctype))         // integer parts are judged by themselves
+            for (auto& part : { l, r }) if (isWideLiteralArith(part.get())) typeLiteralArith(part, ctype, what, isInit, line);
+        return false;
+    }
+    if (cNumFloat(ctype)) ctype = "int64_t";
+    LiteralArith a;
+    a.type = ctype;
+    int64_t small;
+    a.leaf = !l || constValue(e, a.value);
+    a.folded = l && a.leaf && !foldsAsInt32(n, small);
+    if (a.leaf && refuseConstOutOfRange(ctype, e, what, isInit, line)) return true;
+    if (!l) typeOperandMatch(e, ctype);
+    _literalArith[n] = a;
+    if (a.leaf) return false;
+    const bool refused = typeLiteralArith(l, ctype, what, isInit, line);
+    return (r && typeLiteralArith(r, ctype, what, isInit, line)) || refused;
+}
+
 bool CEmitter::rejectConstOutOfRange(const std::string& dstCType, SharedExpression value,
                                      const char* what, bool isInit, int line)
 {
@@ -2701,8 +2789,17 @@ bool CEmitter::rejectConstOutOfRange(const std::string& dstCType, SharedExpressi
         const bool l = rejectConstOutOfRange(dstCType, t->LHS, what, isInit, line);
         return rejectConstOutOfRange(dstCType, t->RHS, what, isInit, line) || l;
     }
+    if (refuseConstOutOfRange(dstCType, value, what, isInit, line)) return true;
+    return (cNumBits(dstCType) || cNumTargetWidth(dstCType)) && isWideLiteralArith(value.get())
+        && typeLiteralArith(value, dstCType, what, isInit, line);
+}
+
+bool CEmitter::refuseConstOutOfRange(const std::string& dstCType, SharedExpression value,
+                                     const char* what, bool isInit, int line)
+{
     int64_t v;
     if (dstCType.empty() || !value || !constValue(value, v)) return false;
+    _literalArith.erase(value.get());   // the type it was written with, not one an earlier destination gave it
     const std::string srcCType = typeOfExpr(value);
     if (!constOutOfRange(dstCType, v, srcCType)) return false;
     // A negative fold from a 64-bit unsigned source is a magnitude above INT64_MAX, so the diagnostic
@@ -2771,7 +2868,15 @@ void CEmitter::rejectNumericConversion(const std::string& dstCType, SharedExpres
     // which is a step past Rust, where `let f: f64 = 3;` is an error. But `int32 x = 1.5;` cannot be the
     // same thing in reverse: no reading of `1.5` is an `int32`, so context is not typing the literal, it
     // is silently truncating it. That one is a real conversion and is rejected.
-    if ((isLiteralExpr(value.get()) || isLiteralMatch(value.get())) && !(cNumFloat(src) && !cNumFloat(dstCType)))
+    // Arithmetic over literals that state a width has that type, which only its value, folded, can be judged by: `int8 x =
+    // (c ? 100i32 : 1i32) + 100;` held -56 through 0.9.1367.
+    std::function<bool(const SharedExpression&)> takesDestination = [&](const SharedExpression& e) {
+        if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) return takesDestination(t->LHS) && takesDestination(t->RHS);
+        int64_t v;
+        return isNumericLiteral(e.get()) || isUnsuffixedLiteralExpr(e.get()) || cNumFloat(src) || constValue(e, v);
+    };
+    if (((isLiteralExpr(value.get()) && takesDestination(value)) || isLiteralMatch(value.get()))
+        && !(cNumFloat(src) && !cNumFloat(dstCType)))
         return;
 
     const std::string dstName = primKeyOfCType(dstCType);
@@ -2971,7 +3076,8 @@ void CEmitter::rejectMixedOperands(int opToken, SharedExpression lhs, SharedExpr
 
     if (opToken == LTLT || opToken == GTGT) return;          // a shift count is not a co-operand
 
-    const bool lLit = isLiteralOperand(lhs.get()), rLit = isLiteralOperand(rhs.get());
+    const LiteralSides sides = literalSides(lhs.get(), rhs.get());
+    const bool lLit = sides.l, rLit = sides.r;
     if (lLit && rLit) return;                                // the hand-off types the whole expression
 
     // ENUM OPERANDS, ahead of everything below — including the literal branch, which would otherwise
@@ -3596,7 +3702,8 @@ void CEmitter::rejectInitKindMismatch(SharedIdentifier declType, SharedExpressio
         return;
     }
     int64_t folded;   // a ternary too, whose arms each meet the declared type (rejectConstOutOfRange)
-    const bool rangeRefused = init && (constValue(init, folded) || dynamic_cast<TernaryExpressionNode*>(init.get()))
+    const bool rangeRefused = init && (constValue(init, folded) || dynamic_cast<TernaryExpressionNode*>(init.get())
+                                       || isUnsuffixedLiteralExpr(init.get()))
         && rejectConstOutOfRange(classifierCType(declType), init, what, true, line);
     // Milestone 6. Unlike the range check above this is NOT gated on the initializer folding — a
     // conversion needs no constant, and `int8 a = big;` is the shape the whole rule is named for.
@@ -6579,7 +6686,8 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
         // silent -56 where it traps, while the classifier already called both a `uint8`/`int8` expression.
         std::string resT;
         if (!isComparisonToken(token)) {
-            const bool lLit = isLiteralOperand(lhs.get()), rLit = isLiteralOperand(rhs.get());
+            const LiteralSides lit = literalSides(lhs.get(), rhs.get());
+            const bool lLit = lit.l, rLit = lit.r;
             if (token == LTLT || token == GTGT) resT = lt;
             else if (!lt.empty() && lt == rt) resT = lt;
             else if (lLit != rLit) resT = lLit ? rt : lt;
@@ -7262,9 +7370,15 @@ std::string CEmitter::emitExpression(SharedExpression expr)
         auto t = _chainTemps.find(expr.get());
         if (t != _chainTemps.end()) return t->second;
     }
+    const auto typed = _literalArith.find(expr.get());   // typeLiteralArith
+    if (typed != _literalArith.end() && typed->second.folded) {
+        const int64_t v = typed->second.value;
+        return "((" + typed->second.type + ")" + (v == INT64_MIN ? "(-9223372036854775807LL - 1)" : std::to_string(v) + "LL") + ")";
+    }
     ++_cNest;
     const InFlightMark flying = inFlightMark();
     std::string c = emitExpressionNode(expr);
+    if (typed != _literalArith.end() && typed->second.leaf) c = "((" + typed->second.type + ")" + c + ")";
     inFlightTaken(flying);
     if (--_cNest == 0 && !_ctCheck && !_probingTemplate && cBracketDepth(c) > KAMA_MAX_C_NEST)
         unsupported("this expression nests more than 400 levels in the C it lowers to, past what C compilers reliably "
@@ -8391,6 +8505,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // The target is a literal operand's destination, as it is for `cast<int8>(300)`: `cast<float32>(0.1)` is the
         // float32 literal, not a double rounded again.
         if (isLiteralExpr(v->unaryExpression.get())) claimFloatLiterals(v->unaryExpression, target, "a cast", false, v->line);
+        // Arithmetic too, where the target is as wide as the `int32` it is computed in otherwise: a narrower one keeps that, so
+        // `cast<uint8>((c ? 300 : 1) - 100)` is 200.
+        if (!v->isTruncate && (cNumBits(target) >= 32 || cNumTargetWidth(target)) && isWideLiteralArith(v->unaryExpression.get()))
+            typeLiteralArith(v->unaryExpression, target, "a cast", false, v->line);
         // ...and a literal `match`'s, by the same rule. Any other `match` is converted from the type it has, as `cast<int32>(s)`
         // converts an `int64 s`, and `truncate` keeps the low bits of what is written, so there a literal one keeps its own.
         typeOperandMatch(v->unaryExpression, v->isTruncate ? std::string() : target);

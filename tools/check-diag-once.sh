@@ -132,7 +132,15 @@ operand_condition|fn uint8 main() { E e = E::A; int64 s = 1i64; int32 n = match 
 operand_if|fn uint8 main() { E e = E::A; int64 s = 1i64; if (match (e) { case A: s; case B: 0; }) { return 1; } return 0; }
 operand_cast_arm|fn uint8 main() { E e = E::A; int64 s = 1i64; int32 n = cast<int32>(match (e) { case A: s; case B: "b"; }); return 0; }
 operand_literal_range|fn uint8 main() { E e = E::A; uint8 u = 1; bool b = u == match (e) { case A: 300; case B: 1; }; return 0; }
+literal_arith|fn uint8 main() { int8 x = (yes() ? 300 : 1) - 100; return 0; }
+literal_arith_argument|fn void give8(int8 x) { } fn uint8 main() { give8(x: (yes() ? 300 : 1) - 100); return 0; }
+literal_arith_operand|fn uint8 main() { int8 n = 1; bool b = n > (yes() ? 300 : 1) - 100; return 0; }
+literal_arith_arm|fn uint8 main() { int8 x = yes() ? (yes() ? 300 : 1) - 100 : 1; return 0; }
+literal_arith_element|fn uint8 main() { InlineArray<int8>#(2) a = [(yes() ? 300 : 1) - 100, 1]; return 0; }
+literal_arith_float|fn uint8 main() { int32 x = (yes() ? 1 : 2) + 2.5; return 0; }
+literal_arith_width|fn uint8 main() { int8 x = (yes() ? 100i32 : 1i32) + 100; return 0; }
 ok_operand|fn uint8 main() { E e = E::A; int64 s = 1i64; bool b = match (e) { case A: s; case B: 0; } > 3; if (match (e) { case A: 1; case B: 2; } < s) { return 1; } return 0; }
+ok_literal_arith|fn uint8 main() { int64 a = 2147483647 + 1; int8 b = (yes() ? 100 : 1) + 20; int8 c = (yes() ? 100i8 : 1i8) + 20; float64 f = (yes() ? 3 : 1) / 2; return 0; }
 ok_static|static int32 g = N; static Fn h = one; static InlineArray<int32>#(2) arr = [N, 1]; fn uint8 main() { return 0; }
 ok_match|fn uint8 main() { E e = E::A; int32 s = 1; int64 x = match (e) { case A: K; case B: 0; }; int32 y = yes() ? match (e) { case A: s; case B: 0; } : s; return 0; }
 ok_match_fnptr|fn uint8 main() { E e = E::A; Fn f = match (e) { case A: one; case B: two; }; return cast<uint8>(f(x: 0)); }

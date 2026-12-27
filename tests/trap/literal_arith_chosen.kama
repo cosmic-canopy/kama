@@ -1,0 +1,9 @@
+// A sum over a literal a `?:` picks at run time is computed in its destination's type, so one that does not fit it traps,
+// as `n + 100` over an `int8 n` does. Through 0.9.1367 it was an `int32` sum narrowed unchecked, and held -56 silently.
+//
+// An un-trapped -56 comes back as 44, never as an exit a trap could give (see trap/arith_overflow_i8).
+fn bool yes() { return true; }
+fn uint8 main() {
+    int8 r = (yes() ? 100 : 1) + 100;                 // 200 -> does not fit int8 -> trap
+    return cast<uint8>(cast<int32>(r) + 100);
+}
