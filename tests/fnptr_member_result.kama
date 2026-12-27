@@ -1,5 +1,6 @@
 // A generic type's method is a function value whatever its result names: `T`, or a type over it, is the instance's argument.
-// Bound alone and with its object. Through `0.9.1359` each was refused as not matching a signature that spelled it out. Exit 42.
+// Bound alone, with its object, and onto a `const fnptr`, whose caller may hold it `const` and so is handed the read-only
+// handle. Through `0.9.1359` each was refused as not matching a signature that spelled it out. Exit 42.
 type resource Leaf {
     int32 n;
     public ctor make(int32 n) { this.n = n; }
@@ -21,6 +22,7 @@ fnptr void Put(ref Box<int32> b, int32 v);
 fnptr Shared<Leaf> Get(ref Box<Shared<Leaf>> b);
 fnptr Optional<Shared<Leaf>> Peek(ref Box<Shared<Leaf>> b);
 fnptr Shared<Leaf> Bound();
+const fnptr Shared<const Leaf> Look();
 
 fn uint8 main() {
     Box<int32> n = Box::<int32>.of(v: 1);
@@ -39,9 +41,12 @@ fn uint8 main() {
     if (l.get() != 10 || l.viaOwn() != 10) { return 3; }
 
     Shared<Box<Shared<Leaf>>> h = new Box::<Shared<Leaf>>.of(v: copy l);
+    Shared<Box<Shared<Leaf>>> h2 = copy h;
     BindableFunctionPtr<Bound> w = BindableFunctionPtr.bind(obj: h, method: Box::<Shared<Leaf>>::get);
+    const BindableFunctionPtr<Look> r = BindableFunctionPtr.bind(obj: h2, method: Box::<Shared<Leaf>>::get);
     Shared<Leaf> c = w();
     c.bump();
+    Shared<const Leaf> d = r();
     c.bump();
-    return cast<uint8>(num(b: ref n) + c.get());   // 30 + 12
+    return cast<uint8>(num(b: ref n) + d.get());   // 30 + 12
 }

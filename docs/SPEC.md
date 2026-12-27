@@ -6465,7 +6465,8 @@ a protected one is refused from outside its type, bound alone (`Type::method`) o
 object, which a function pointer only lends, so it is no function value; nor is a function that returns a place, whose call <!-- xfail: fnptr_place_return -->
 through a `fnptr` would read an address as a value, nor an `abstract` method, which has no body. A `static fn` takes no <!-- xfail: fnptr_abstract_method -->
 object, so `BindableFunctionPtr.bind` refuses one. What a generic type's method hands back is read with the type's <!-- xfail: bindable_static_method -->
-arguments, so `Box::<int32>::get` over `const fn T get()` binds to a signature that returns `int32`. <!-- test: fnptr_member_result -->
+arguments, so `Box::<int32>::get` over `const fn T get()` binds to a signature that returns `int32`; onto a `const fnptr` <!-- test: fnptr_member_result -->
+it hands back what a read-only caller gets, a `Shared<const Leaf>` where `T` is `Shared<Leaf>`.
 A function named in an arm of a `?:` is a bind too, to the signature the `?:` yields: the other arm's where that is a <!-- test: fnptr_ternary_arm_ok -->
 function value, and the destination's where both arms are names. <!-- xfail: fnptr_ternary_arm -->
 

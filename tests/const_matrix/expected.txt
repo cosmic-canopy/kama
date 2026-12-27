@@ -22,6 +22,7 @@ route.shallow.ctor.payload accepted KR-532 a shallow form's constructor is named
 route.shallow.ctor.minted accepted KR-532 a shallow form's constructor is named today, and step 4 refuses it (S4-3): its reads would yield a `T` its maker never had
 # KR-741 (KR-532's *Plain types that hold a handle*): such a type has no read-only form, so where a handle's type carries the
 #   `const` along, R6's rule follows this one's copies by where they were read, and loses the trail here
+bind.result.holder accepted KR-741 a plain type that holds a handle, handed back through a `const fnptr`: its type cannot say the caller is read-only
 plain.window.foreach accepted KR-741 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
 plain.window.iter accepted KR-741 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`
 plain.window.addall accepted KR-741 a copy of a plain type that holds a handle, whose type cannot say it was read through `const`

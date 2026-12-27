@@ -52558,9 +52558,15 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
     // Signature check: the method's params + return (receiver HIDDEN) must equal Sig.
     FuncSig stripped;
     stripped.cName = mi->cName; stripped.params = mi->params; stripped.isPlaceReturn = mi->isPlaceReturn;
-    // Onto a `const fnptr`, which a `const` place calls through, a result that names a type parameter is still read as written
-    // and so refused: the instance's own would hand such a caller a writable handle (KR-542).
-    stripped.retCType = _sigs.at(sigCName).isConst ? cType(mi->returnType) : memberResultCType(owner ? owner->name : cls, *mi);
+    stripped.retCType = memberResultCType(owner ? owner->name : cls, *mi);
+    // A `const` place calls through a `const fnptr`, so what the method hands back is what it hands such a caller: its
+    // read-only form's result, `Shared<const Leaf>` where `T` is a `Shared<Leaf>` (R3).
+    auto form = _sigs.at(sigCName).isConst ? _constFormOf.find(cls) : _constFormOf.end();
+    if (form != _constFormOf.end() && _classes.count(form->second)) {
+        ClassInfo* fo = nullptr;
+        if (MethodInfo* fm = findMethod(&_classes[form->second], *mid->value, &fo))
+            stripped.retCType = memberResultCType(fo ? fo->name : form->second, *fm);
+    }
     if (!sigMatches(_sigs.at(sigCName), stripped))
         unsupported(("the method does not match the BindableFunctionPtr signature (the receiver is hidden)"
                      + sigConstMismatch(_sigs.at(sigCName), stripped)).c_str(), ln);
