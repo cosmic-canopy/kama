@@ -1,6 +1,7 @@
 // A local `fnptr` takes a value-producing `match`, as an argument, a field and a module `static` of one do: each arm binds
 // a function, or a value of the signature, and an arm's block ends in one. Through 0.9.1361 the local alone was refused,
 // "a FunctionPtr binds a free function name or another FunctionPtr".
+// So was a `?:` between two names (`u`), through 0.9.1363.
 type enum Op { Add, Double, Again }
 fnptr int32 Step(int32 x);
 fn int32 inc(int32 x) { return x + 1; }
@@ -16,6 +17,7 @@ fn uint8 main() {
     const Step s = match (op) { case Add: inc; case Double: { int32 n = 0; := twice; } case Again: inc; };
     Step t = pick(op: Op::Again, last: s);
     int32 a = t(x: 5);
+    Step u = a > 0 ? inc : twice;
     int32 b = run(s: match (op) { case Add: twice; case Double: inc; case Again: twice; }, x: 6);
-    return cast<uint8>(a * 2 + b + start(x: 3) + pick(op: Op::Add, last: s)(x: 8));
+    return cast<uint8>(u(x: a + 9) + b + start(x: 3) + pick(op: Op::Add, last: s)(x: 8));
 }

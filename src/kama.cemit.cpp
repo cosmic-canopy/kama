@@ -1313,6 +1313,8 @@ std::string CEmitter::neverNullType(SharedExpression e)
 // cannot tell one from a typo.
 void CEmitter::rejectNullInit(SharedIdentifier declType, SharedExpression init, const char* what, int line)
 {
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(init.get()))
+        for (auto& arm : { t->LHS, t->RHS }) rejectNullInit(declType, arm, what, line);
     if (!init || !dynamic_cast<NullNode*>(init.get())) return;
     if (!declType || !declType->value) return;
     const std::string ty = cType(declType);
@@ -1321,6 +1323,23 @@ void CEmitter::rejectNullInit(SharedIdentifier declType, SharedExpression init, 
     unsupported(("`" + *declType->value + "` is never null in safe code, so " + what
                  + " cannot be `null` — `null` is only for `UnsafePtr<T>` at the FFI boundary. Use a "
                  "zero value, or `Optional<T>` to model absence").c_str(), line);
+}
+
+// `null` handed to a parameter or returned as a safe type. Through 0.9.1363 only a declaration and a store were asked, and
+// `take(x: null)` passed `kama check` for a number, a `string` or a class, which clang refused. A `fnptr` still takes one (KR-764).
+bool CEmitter::rejectNullValue(const std::string& dstCType, SharedExpression value, const char* what, int line)
+{
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(value.get()))
+        return rejectNullValue(dstCType, t->LHS, what, line) || rejectNullValue(dstCType, t->RHS, what, line);
+    if (!value || !dynamic_cast<NullNode*>(value.get()) || isSigType(dstCType)) return false;
+    const TKind k = kindOfCType(dstCType);
+    const bool scalar = k == TKind::Num || k == TKind::Bool || k == TKind::Str;
+    if (!scalar && !isClass(dstCType) && !isInterface(dstCType) && !isEnum(dstCType)) return false;
+    const std::string prim = primKeyOfCType(dstCType);
+    unsupported(("`" + demangleForDisplay(prim.empty() ? dstCType : prim) + "` is never null in safe code, so " + what
+                 + " cannot be `null` — `null` is only for `UnsafePtr<T>` at the FFI boundary. Use a "
+                 "zero value, or `Optional<T>` to model absence").c_str(), line);
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -3366,6 +3385,75 @@ bool CEmitter::rejectStrongToWeak(const std::string& dstCType, SharedExpression 
     return true;
 }
 
+// A handle into a handle it neither is nor widens to: another kind or allocator over one element (KR-405), or two elements
+// of which neither is the other. A local said so where it is lowered; an argument, a `return` and a store said nothing.
+void CEmitter::refuseHandleMismatch(const std::string& dstCType, SharedExpression value, const char* what, int line)
+{
+    const std::string src = exprClass(value);
+    const std::string de = !ownerElem(dstCType).empty() ? ownerElem(dstCType) : handleElemOf(dstCType);
+    const std::string se = !ownerElem(src).empty() ? ownerElem(src) : handleElemOf(src);
+    if (de == se) {
+        if (!rejectHandleKindMismatch(dstCType, value, what, line))
+            unsupported((std::string(what) + " expects " + aOrAn(demangleForDisplay(dstCType)) + ", so it cannot be given "
+                         + aOrAn(demangleForDisplay(src)) + " — two handle types, and a hand-off moves a handle into its own "
+                         "type only").c_str(), line);
+        return;
+    }
+    const std::string e = demangleForDisplay(de);
+    unsupported((std::string(what) + " cannot widen this handle into " + aOrAn(demangleForDisplay(dstCType)) + " — an "
+                 "owning-handle upcast needs the same ownership kind and an `is a` element (a concrete that implements the "
+                 "contract `" + e + "`, or a derived of the base `" + e + "`)").c_str(), line);
+}
+
+// A value its destination refused, lowered as a value alone: what is wrong inside it is still said, and nothing is of how it
+// is handed over (its `give`, its `copy`, its shape), which would refuse one mistake twice. The program is refused, so what
+// this writes is never compiled.
+void CEmitter::emitRefusedValue(SharedExpression value, const std::string& dstCType)
+{
+    if (auto* h = dynamic_cast<HandoffNode*>(value.get())) value = h->value;
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(value.get())) {   // each arm alone: a `?:` hands its arms over
+        emitExpression(t->condition);
+        for (auto& arm : { t->LHS, t->RHS }) emitRefusedValue(arm, dstCType);
+        return;
+    }
+    if (dynamic_cast<ObjectCreationNode*>(value.get())) { indexOnly([&] { emitExpression(value); }); return; }   // a value nowhere
+    ScopedStr _tm(_matchTargetCType, dstCType), _tv(_variantTargetType, dstCType);
+    ScopedBool hoist(_hoistOK, true);
+    const size_t held = _hoisted.size();
+    emitExpression(value);
+    _hoisted.resize(held);
+}
+
+// The last word of both hand-off rules, asked where nothing above it spoke: a value whose type is known, a destination
+// whose type is known, two types, and nothing that converts the one into the other. The rules above each name a pair and
+// what to write instead; a pair none of them named was accepted and reached clang. Through 0.9.1363 that was every pair in
+// which one side is no plain class: a box over a contract (`int32 a = s.downgrade();`, KR-719), an `InlineArray` given to
+// one of another length, a `bool` to an `fnptr`, a `DynamicArray` to a box, a value to an `InlineArray`.
+void CEmitter::rejectUnrelatedTypes(const std::string& dstCType, SharedExpression value, const char* what, bool isInit, int line)
+{
+    if (!value || dstCType.empty() || _probingTemplate) return;   // a probe's types are placeholders: each instance is judged
+    SharedExpression v = value;
+    if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
+    if (!v || dynamic_cast<ArrayLiteralNode*>(v.get()) || isVariantCtorExpr(v.get())) return;    // typed by where it goes
+    std::string src = exprClass(v);
+    if (src.empty()) src = typeOfExpr(v);
+    if (src.empty() || src == dstCType) return;
+    auto scalar = [&](const std::string& c) { const TKind k = kindOfCType(c); return k == TKind::Num || k == TKind::Bool || k == TKind::Str; };
+    auto known = [&](const std::string& c) {
+        if (isInterface(c) || isBindableClass(c)) return false;   // each has a conversion of its own, and a rule for it
+        auto ci = _classes.find(c);
+        return scalar(c) || isSigType(c) || (ci != _classes.end() && !ci->second.isExternStruct);
+    };
+    if (!known(dstCType) || !known(src)) return;
+    if ((scalar(dstCType) && scalar(src)) || (plainUserClass(dstCType) && plainUserClass(src))) return;   // judged above
+    if (intoHandleKind(dstCType, v) != IntoHandle::None) return;   // boxed, or widened
+    if (isSmartPtrHandoffMismatch(dstCType, v)) { refuseHandleMismatch(dstCType, v, what, line); return; }
+    auto shown = [&](const std::string& c) { const std::string k = primKeyOfCType(c); return demangleForDisplay(k.empty() ? c : k); };
+    unsupported((std::string(what) + (isInit ? " is declared `" + shown(dstCType) + "`" : " expects " + aOrAn(shown(dstCType))) + ", so it cannot be "
+                 + (isInit ? "initialized with " : "given ") + aOrAn(shown(src))
+                 + " — these are two types, and nothing converts one into the other").c_str(), line);
+}
+
 // A `match` hands each arm to the destination as it is emitted, and that is where an arm is judged (kMatchArm). Judged as
 // a whole as well, one wrong arm was refused twice (KR-757). Under a `?:` too, whose other arm is then judged alone.
 static bool holdsMatch(ASTNode* n)
@@ -3377,6 +3465,12 @@ static bool holdsMatch(ASTNode* n)
 void CEmitter::rejectValueKindMismatch(const std::string& dstCType, SharedExpression value,
                                        const char* what, int line)
 {
+    const long attempts = _diagAttempts;
+    struct Refused { CEmitter& e; const long at; SharedExpression v;
+                     ~Refused() { if (v && e._diagAttempts != at) { auto* h = dynamic_cast<HandoffNode*>(v.get());
+                                                                    e._refusedValues.insert(h ? h->value.get() : v.get()); } } }
+        refused{ *this, attempts, value };
+    if (rejectNullValue(dstCType, value, what, line)) return;
     if (rejectStrongToWeak(dstCType, value, what, line)) return;
     if (rejectRawPtrAsValue(dstCType, value, what, line)) return;   // a pointer for its pointee (KR-523)
     noteNumericHandoff(dstCType, value, what, line);   // M5a: measure first, then judge
@@ -3403,9 +3497,11 @@ void CEmitter::rejectValueKindMismatch(const std::string& dstCType, SharedExpres
         && rejectFunctionAsValue(value, what, line)) return;
     rejectClassIdentityMismatch(dstCType, value, what, line);
     const TKind vk = exprKind(value);
-    if (vk == TKind::Unknown) return;
-    const TKind dk = kindOfCType(dstCType);
-    if (dk == TKind::Unknown || dk == vk) return;
+    const TKind dk = vk == TKind::Unknown ? vk : kindOfCType(dstCType);
+    if (dk == TKind::Unknown || dk == vk) {
+        if (_diagAttempts == attempts) rejectUnrelatedTypes(dstCType, value, what, /*isInit*/false, line);
+        return;
+    }
     const std::string vt = exprClass(value).empty() ? typeOfExpr(value) : exprClass(value);
     const std::string hint = wrapperHint(dstCType, vt);   // `Optional<int32> o = n;`, an enum into `Optional<E>`
     if (!hint.empty()) {
@@ -3438,6 +3534,7 @@ void CEmitter::checkConstMemberInits(ClassConstDeclarationNode* kd, ClassInfo* o
 void CEmitter::rejectInitKindMismatch(SharedIdentifier declType, SharedExpression init,
                                       const char* what, int line)
 {
+    const long attempts = _diagAttempts;
     if (_strictNumericScan) {
         noteNumericHandoff(classifierCType(declType), init, what, line);
         noteTypeIdentity(classifierCType(declType), init, what, line);
@@ -3518,9 +3615,13 @@ void CEmitter::rejectInitKindMismatch(SharedIdentifier declType, SharedExpressio
     // rule from calling `cType` on a declared type at all — which matters in `checkDeclaredTypes`, where
     // a type is deliberately half-resolved.
     const TKind ik = exprKind(init);
-    if (ik == TKind::Unknown) return;
-    const TKind dk = declTypeKind(declType);
-    if (dk == TKind::Unknown || dk == ik) return;
+    const TKind dk = ik == TKind::Unknown ? ik : declTypeKind(declType);
+    if (dk == TKind::Unknown || dk == ik) {
+        if (init && _diagAttempts == attempts && !(exprClass(init).empty() && typeOfExpr(init).empty()
+                                                   && !dynamic_cast<HandoffNode*>(init.get())))
+            rejectUnrelatedTypes(classifierCType(declType), init, what, /*isInit*/true, line);
+        return;
+    }
 
     const std::string unwrap = unwrapHint(dk, init);
     unsupported((std::string(what) + " is declared `" + *declType->value + "`, so it cannot be initialized "
@@ -7236,7 +7337,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         bool owned = isSmartPtrClass(ic)
                    || (!ic.empty() && _classes.count(ic)
                        && ((_classes[ic].isIntrinsicColl && ownsByValue(ic)) || _classes[ic].destructible));
-        if (owned)
+        if (owned && !_refusedValues.count(h->value.get()))
             unsupported("`give`/`copy` mark a value being handed off — an initializer, assignment, argument, "
                         "or return — not a bare sub-expression", h);
         return emitExpression(h->value);
@@ -7756,7 +7857,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // `rejectNullInit` handles it): a safe type is never null, so writing one there is the same
         // mistake. Keyed on the LHS's class exactly as the comparison arm is — empty means an
         // `UnsafePtr`/FFI slot, which is the one place `null` belongs.
-        if (v->token == EQ && dynamic_cast<NullNode*>(v->expression.get())) {
+        if (v->token == EQ && dynamic_cast<NullNode*>(v->expression.get()) && !_refusedValues.count(v->expression.get())) {
             std::string lc = neverNullType(v->unaryExpression);
             if (!lc.empty())
                 unsupported(("`" + lc + "` is never null in safe code, so it cannot be assigned `null` "
@@ -8062,7 +8163,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             const std::string ln = lid && lid->value && (!lid->qualifier || lid->qualifier->empty()) ? *lid->value : std::string();
             const std::string what = ln.empty() ? std::string("the contract binding") : "the contract local `" + ln + "`";
             const long said = _diagAttempts;
-            if (intoContract) rhs = contractBorrowOf(lc, v->expression, rhs, false, what, v->line, /*readOnly=*/false);
+            if (intoContract) {   // judged as a declaration is: through 0.9.1363 `s = z;` passed whatever `z` was
+                rejectContractNonConformance(lc, v->expression, what.c_str(), v->line);
+                if (_diagAttempts == said) rhs = contractBorrowOf(lc, v->expression, rhs, false, what, v->line, /*readOnly=*/false);
+            }
             else judgeContractBorrow(v->expression, " — " + what + " borrows it for writing; declare it `const "
                                                     + demangleForDisplay(lc) + "` if it only reads", v->line);
             if (_diagAttempts == said && _contractObjectRefused != v->expression.get()) {   // refused, it holds nothing
@@ -9567,6 +9671,15 @@ static std::vector<ASTNode*> cellArmValues(MatchNode* m)
             if (auto* v = dynamic_cast<ArmValueNode*>(a->block->statements->back().get())) out.push_back(v->value.get());
     }
     return out;
+}
+
+// Does `n` choose `null`, in an arm of a `?:` or of a `match`?
+static bool yieldsNull(ASTNode* n)
+{
+    if (dynamic_cast<NullNode*>(n)) return true;
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return yieldsNull(t->LHS.get()) || yieldsNull(t->RHS.get());
+    if (auto* m = dynamic_cast<MatchNode*>(n)) for (ASTNode* v : cellArmValues(m)) if (yieldsNull(v)) return true;
+    return false;
 }
 
 // Is `n` a place of a read-only input: `this` in a `const fn`, a `const ref` parameter, or a value no body owns
@@ -13204,13 +13317,17 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                                                      && (*lvd->variables)[0]->name->value
                                                         ? *(*lvd->variables)[0]->name->value
                                                         : std::string("?")) + "`").c_str(), n->line);
-            std::set<const void*> rawPtrInits;   // initializers a raw pointer stood in for: indexed, not lowered (KR-523)
+            // Declarators whose initializer was refused: it is lowered as a value alone, since handed over it was refused
+            // again for its `give`, its `copy` or its shape. Through 0.9.1363 only a raw pointer's was not (KR-523).
+            std::set<const void*> refusedInits;
             if (lvd && lvd->variables)
                 for (auto& d : *lvd->variables)
-                    if (d) { rejectNullInit(declType, d->initializer, "a local", n->line);
-                             rejectInitKindMismatch(declType, d->initializer, "a local", n->line);
+                    if (d) { const long attempts = _diagAttempts;
+                             rejectNullInit(declType, d->initializer, "a local", n->line);
+                             if (_diagAttempts == attempts) rejectInitKindMismatch(declType, d->initializer, "a local", n->line);
                              rejectConstPtrWiden(ty, d->initializer, "a local's initializer", n->line);
-                             if (rejectRawPtrAsValue(ty, d->initializer, "a local", n->line)) rawPtrInits.insert(d.get()); }
+                             rejectRawPtrAsValue(ty, d->initializer, "a local", n->line);
+                             if (_diagAttempts != attempts) refusedInits.insert(d.get()); }
             // Inside a `comptime fn` body a local holds a compile-time value, on every path (KR-102).
             if (_ctFnBody && !n->synthesized) {
                 CTValue proto, ep; int64_t n64 = 0; std::string ect;
@@ -13224,10 +13341,12 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             if (cvd && cvd->variables) {
                 ScopedBool judge(_ctJudgeInit, cvd->isComptime);   // a `const` local is run time: no interpreter twin
                 for (auto& d : *cvd->variables)
-                    if (d) { rejectNullInit(declType, d->initializer, "a local", n->line);
-                             rejectInitKindMismatch(declType, d->initializer, "a local", n->line);
+                    if (d) { const long attempts = _diagAttempts;
+                             rejectNullInit(declType, d->initializer, "a local", n->line);
+                             if (_diagAttempts == attempts) rejectInitKindMismatch(declType, d->initializer, "a local", n->line);
                              rejectConstPtrWiden(ty, d->initializer, "a local's initializer", n->line);
-                             if (rejectRawPtrAsValue(ty, d->initializer, "a local", n->line)) rawPtrInits.insert(d.get()); }
+                             rejectRawPtrAsValue(ty, d->initializer, "a local", n->line);
+                             if (_diagAttempts != attempts) refusedInits.insert(d.get()); }
             }
             bool cls = isClass(ty);
             bool iface = isInterface(ty);
@@ -13333,7 +13452,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // ended on some paths: the joins read the names that had a state before the branch, and through
                 // 0.9.1329 `if (c) { p[0] = mk(); } return q[2];` read the row the write freed (KR-704).
                 if (isViewCType(ty)) _moveState[nm] = MoveState::NotMoved;
-                _localTypes[nm] = (cls || iface) ? ty : "";   // record all names (shadow fields)
+                _localTypes[nm] = (cls || iface || isSigType(ty)) ? ty : "";   // record all names (shadow fields)
                 _localCTypes[nm] = ty;                        // full C type (incl. primitives) for assignment-RHS lowering
                 noteCellPtrLocal(nm, ty, d->initializer);
                 _localTypeNodes[nm] = declType;               // kama type node (keeps char vs uint32 for interpolation)
@@ -13343,12 +13462,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // A slot written with an initializer is refused above, and stays a hole here so that is the one message.
                 if (lvd && lvd->isSlot) { seedSlot(nm); }
                 // Its type names a refused import, which said why (KR-530): the initializer is indexed, not lowered,
-                // so building a value of that type says nothing more. A raw pointer refused as the value it points at
-                // (KR-523) is the same: lowered, `DynamicArray<int32> c = xs;` also said that `xs` takes no `give`.
-                if (refusedTy || rawPtrInits.count(d.get())) {
+                // so building a value of that type says nothing more. An initializer refused for its type is not handed
+                // over: `DynamicArray<int32> c = xs;` over a raw pointer also said that `xs` takes no `give`.
+                if (refusedTy) {
                     if (d->initializer) indexOnly([&] { emitExpression(d->initializer); });
                     return;
                 }
+                if (refusedInits.count(d.get())) { emitRefusedValue(d->initializer, ty); return; }
                 if (isConstDecl) {
                     if (!d->initializer)
                         unsupported("a const must be initialized (it is immutable)", n);
@@ -13401,7 +13521,12 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         // `isClass(c)` branch, which cheerfully emitted `Plain__kama_as_Hashable` for clang to
                         // discover did not exist.
                         const long saidBind = _diagAttempts;
-                        rejectContractNonConformance(ty, d->initializer, "a local", n->line);
+                        rejectContractNonConformance(ty, d->initializer, "a local", n->line, /*armsJudged=*/false);
+                        if (_diagAttempts != saidBind) {   // refused, and lowered it would be refused again for its shape
+                            indexOnly([&] { emitExpression(d->initializer); });
+                            *_out << " = {0};\n";
+                            return;
+                        }
                         // KR-534: the local borrows its initializer, for writing unless it is `const`.
                         if (!isConstDecl) {
                             const long said = _diagAttempts;
@@ -13455,18 +13580,16 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // FunctionPtr<Sig> binding: a signature-typed local — track the
                 // sig (drives invoke), bind a free function (resolve + signature-check)
                 // or another FunctionPtr; must be initialized (non-null).
-                // A `match` that chooses one is a value like any other, lowered below, each arm a bind (KR-757).
-                if (isSigType(ty)) _localTypes[nm] = ty;
-                if (isSigType(ty) && !dynamic_cast<MatchNode*>(d->initializer.get())) {
+                // A `match` or a `?:` that chooses one is a value like any other, lowered below, each arm a bind (KR-757).
+                if (isSigType(ty) && !dynamic_cast<MatchNode*>(d->initializer.get())
+                    && !dynamic_cast<TernaryExpressionNode*>(d->initializer.get())) {
                     line(n->line); indent(depth);
                     *_out << ty << " " << kName(nm);
                     if (!d->initializer && lvd && lvd->isSlot) {
                         seedSlot(nm);
                         *_out << " = 0";
                     }
-                    else if (!d->initializer)
-                        unsupported("a FunctionPtr must be initialized (it is non-null)", n);
-                    else
+                    else if (d->initializer)   // without one it was refused above, as any local is
                         *_out << " = " << emitFnPtrBind(ty, d->initializer, n->line);
                     *_out << ";\n";
                     return;
@@ -13476,6 +13599,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     line(n->line);
                     std::string initStr;
                     if (d->initializer) {
+                        if (isSigType(ty) && yieldsNull(d->initializer.get()))
+                            unsupported("a FunctionPtr binds a free function name or another FunctionPtr (and may not be null)", n);
+                        checkFnPtrValueBind(ty, d->initializer, n->line);
                         bool ph = _hoistOK; _hoistOK = true;               // inline-ctor hoisting
                         std::string pmt = _matchTargetCType; _matchTargetCType = ty;   // value-producing match result type
                         initStr = " = " + emitExpression(d->initializer);
@@ -13780,7 +13906,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                                                      << (ap.empty() ? "" : ", " + ap) << ");\n";
                             }
                         }
-                    } else if (_classes.count(ty) && _classes[ty].isIntrinsicColl) {
+                    } else if (_classes.count(ty) && _classes[ty].isIntrinsicColl && octy == ty) {
                         // An intrinsic collection (`string`, `BindableFunctionPtr<Sig>`) declares its own
                         // storage — `new` is accepted and the declaration above already emitted it. Nothing
                         // further to construct; the branch exists so this does NOT fall to the `else` gate.
@@ -13817,25 +13943,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     indent(depth); *_out << kName(nm) << " = " << e << ";\n";
                 } else if (isSmartPtrHandoffMismatch(ty, init)) {
                     declare();
-                    const std::string sc = exprClass(init);
-                    const std::string de = !ownerElem(ty).empty() ? ownerElem(ty) : handleElemOf(ty);
-                    const std::string se = !ownerElem(sc).empty() ? ownerElem(sc) : handleElemOf(sc);
-                    if (de == se) {   // another kind or allocator (KR-405): never a silent drop of the initializer
-                        if (!rejectHandleKindMismatch(ty, init, "a local", n->line))
-                            unsupported(("a local expects " + aOrAn(demangleForDisplay(ty)) + ", so it cannot be given "
-                                         + aOrAn(demangleForDisplay(sc)) + " — two handle types, and a hand-off moves a "
-                                         "handle into its own type only").c_str(), n);
-                        return;
-                    }
-                    // Both sides own, but the widening isn't valid — a clear diagnostic instead of
-                    // the misleading "collection hand-off" message below.
-                    std::string k = declType->value ? *declType->value : "handle";
-                    std::string e = (declType->genericArg && declType->genericArg->value)
-                                        ? *declType->genericArg->value : "T";
-                    unsupported(("cannot widen this handle into `" + k + "<" + e + ">` — an owning-handle "
-                                 "upcast needs the same ownership kind and an `is a` element (a concrete that "
-                                 "implements the contract `" + e + "`, or a derived of the base `" + e + "`)").c_str(),
-                                n);
+                    refuseHandleMismatch(ty, init, "a local", n->line);
                 } else if (isBindableClass(ty)) {
                     declare();
                     // BindableFunctionPtr <- free function (promote) or another bindable (move). The
@@ -25719,6 +25827,9 @@ bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll, st
         recvExpr = "0"; idx = "0";
         return true;
     }
+    // A handle over a contract is a pointer and a table, with no element: over a class the same index is refused, since a
+    // handle declares no `operator[]`. It was taken for a collection, and called a `__get` no handle has (KR-725).
+    if (isSmartPtrClass(cls)) return false;
     // A lane batch is not taken apart one lane at a time (SPEC *Explicit SIMD*): `lane(index:)` is its one read and
     // `toArray()` its way out to memory. Through 0.9.1260 `s[0]` and `s[0] = x` passed `kama check` and called a
     // `__get`/`__set` no `Simd` has (KR-627). A `Mask`'s lanes are bit patterns, and it was refused for a wrong reason.
@@ -41962,6 +42073,8 @@ bool CEmitter::checkContractObject(const std::string& nm, SharedExpression rhs, 
         return true;
     }
     if (got == kViewUnbounded) {
+        const std::string c = exprClass(rhs);
+        if (!c.empty() && !valueReachesContract(rhs, c, lt->second)) return false;   // no such object: that is said instead
         _contractObjectRefused = rhs.get();   // its local holds nothing (holdContractLocal)
         unsupported(("`" + nm + "` would borrow `" + unparseExpr(rhs) + "`, whose storage can move or be freed while `" + nm
                      + "` lives — an element of a container that grows, or the value behind a handle that can be "
@@ -47805,8 +47918,10 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
     // A FIELD initializer was judged at its declaration, on its own line (checkDeclaredTypes); judging it again
     // here would repeat it against the ctor that runs it.
     if (!kindChecked) {
+        const long attempts = _diagAttempts;
         rejectValueKindMismatch(dstCType, v, what, line);
         rejectContractNonConformance(dstCType, v, what, line);     // the branch that rule leaves to a contract
+        if (_diagAttempts != attempts) { emitRefusedValue(v, dstCType); return; }
     }
     // A value into a handle it is not (`return DeError.make(…);` from a fn returning `Owned<Error>`): boxed or widened,
     // the conversion every by-value position makes (emitIntoHandle), which settles the hand-off itself.
@@ -55427,7 +55542,7 @@ bool CEmitter::valueReachesContract(SharedExpression e, const std::string& c, co
     if (!primWidenKey(e, itf).empty())        return true;         // a primitive that declares it
     // A class the emitter knows nothing about cannot be judged. `isClass` is the test for "this name is a
     // resolved type", so anything failing it is an unresolved spelling and stays silent.
-    if (!isClass(c) && !isEnum(c) && primKeyOfCType(c) == c && !cNumBits(c)) return true;
+    if (!isClass(c) && !isEnum(c) && !isSigType(c) && c != "bool" && primKeyOfCType(c) == c && !cNumBits(c)) return true;
     return false;
 }
 
@@ -55440,10 +55555,16 @@ bool CEmitter::valueReachesContract(SharedExpression e, const std::string& c, co
 // The one diagnostic that DID fire was the local-declaration cascade's fall-through `else`, and it fired
 // only for values `exprClass` cannot type — so it caught a plain enum and missed every class. Its wording
 // is good and is reused here.
+// `armsJudged`: a `match` here is lowered into the contract, and each arm is judged as it is (kMatchArm), so judged whole
+// as well one wrong arm was refused twice. A local takes no `match`, so there it is the whole that is judged.
 void CEmitter::rejectContractNonConformance(const std::string& itf, SharedExpression value,
-                                            const char* what, int line)
+                                            const char* what, int line, bool armsJudged)
 {
     if (!value || !isInterface(itf)) return;
+    if (auto* h = dynamic_cast<HandoffNode*>(value.get())) value = h->value;
+    if (armsJudged && dynamic_cast<MatchNode*>(value.get())) return;
+    if (rejectNullValue(itf, value, what, line)) return;
+    if (rejectFunctionAsValue(value, what, line)) return;
     std::string c = exprClass(value);
     if (c.empty()) c = typeOfExpr(value);                          // a plain enum / primitive place
     if (valueReachesContract(value, c, itf)) return;

@@ -543,8 +543,10 @@ contract_borrow_scope_body	contract_borrow_scope_body.kama:17:8
 contract_borrow_scope_readers	contract_borrow_scope_readers.kama:15:8
 contract_borrow_two_args	contract_borrow_two_args.kama:14:4
 contract_borrow_two_locals	contract_borrow_two_locals.kama:16:4
+contract_box_index	contract_box_index.kama:15:14 contract_box_index.kama:16:4 contract_box_index.kama:17:4 contract_box_index.kama:18:4 contract_box_index.kama:19:16
 contract_box_no_valid	contract_box_no_valid.kama:10:11
 contract_box_release	contract_box_release.kama:10:4
+contract_box_to_other_type	contract_box_to_other_type.kama:11:4 contract_box_to_other_type.kama:16:4 contract_box_to_other_type.kama:17:4 contract_box_to_other_type.kama:18:4 contract_box_to_other_type.kama:19:4 contract_box_to_other_type.kama:20:4 contract_box_to_other_type.kama:21:4 contract_box_to_other_type.kama:22:4 contract_box_to_other_type.kama:23:24 contract_box_to_other_type.kama:25:4
 contract_const_default	contract_const_default.kama:3:61
 contract_const_field	contract_const_field.kama:3:0
 contract_const_missing	contract_const_missing.kama:3:0
@@ -614,6 +616,7 @@ contract_return_mismatch_enum	contract_return_mismatch_enum.kama:5:0
 contract_static	contract_static.kama:3:0
 contract_static_mismatch	contract_static_mismatch.kama:12:0
 contract_static_through_value	contract_static_through_value.kama:7:35
+contract_store_not_implemented	contract_store_not_implemented.kama:14:4 contract_store_not_implemented.kama:15:4 contract_store_not_implemented.kama:16:4 contract_store_not_implemented.kama:17:4 contract_store_not_implemented.kama:18:4 contract_store_not_implemented.kama:19:4
 contract_this_nested	contract_this_nested.kama:5:0
 contract_type_arg	contract_type_arg.kama:9:0
 contract_value_no_field	contract_value_no_field.kama:5:36
@@ -1479,6 +1482,7 @@ new_arg_ref	new_arg_ref.kama:4:36
 new_bare_stateful	new_bare_stateful.kama:5:4
 new_bare_stateless_custom	new_bare_stateless_custom.kama:12:4
 new_dot_fallible_bad_type	new_dot_fallible_bad_type.kama:18:4
+new_into_string	new_into_string.kama:5:4 new_into_string.kama:6:4
 new_plain_value	new_plain_value.kama:3:18
 new_ret_abstract	new_ret_abstract.kama:2:0 new_ret_abstract.kama:3:24
 new_ret_mismatch	new_ret_mismatch.kama:4:20
@@ -1551,6 +1555,7 @@ noparks_on_body	noparks_on_body.kama:3:0
 null_as_name	null_as_name.kama:6:10
 null_check_safe	null_check_safe.kama:4:57
 null_compare_null	null_compare_null.kama:3:13 null_compare_null.kama:4:13
+null_into_safe_type	null_into_safe_type.kama:12:17 null_into_safe_type.kama:13:14 null_into_safe_type.kama:15:4 null_into_safe_type.kama:16:4 null_into_safe_type.kama:17:4 null_into_safe_type.kama:18:4 null_into_safe_type.kama:19:4 null_into_safe_type.kama:20:4
 null_safe_assignment	null_safe_assignment.kama:10:4 null_safe_assignment.kama:11:4
 null_safe_compare	null_safe_compare.kama:17:8
 null_safe_declaration	null_safe_declaration.kama:14:0 null_safe_declaration.kama:16:0 null_safe_declaration.kama:21:4
@@ -2372,6 +2377,7 @@ unknown_type_param	unknown_type_param.kama:4:13
 unknown_type_return	unknown_type_return.kama:2:3
 unknown_type_variant_payload	unknown_type_variant_payload.kama:5:11
 unreachable_code	unreachable_code.kama:11:34 unreachable_code.kama:12:42 unreachable_code.kama:13:44 unreachable_code.kama:14:64 unreachable_code.kama:15:110 unreachable_code.kama:16:35 unreachable_code.kama:19:52 unreachable_code.kama:19:78 unreachable_code.kama:5:96 unreachable_code.kama:9:4
+unrelated_types	unrelated_types.kama:16:4 unrelated_types.kama:17:4 unrelated_types.kama:18:4 unrelated_types.kama:19:4 unrelated_types.kama:20:4 unrelated_types.kama:21:4 unrelated_types.kama:22:4 unrelated_types.kama:23:4 unrelated_types.kama:24:4 unrelated_types.kama:25:4 unrelated_types.kama:26:4 unrelated_types.kama:27:4
 unresolved_argument_one_diagnostic	unresolved_argument_one_diagnostic.kama:7:12 unresolved_argument_one_diagnostic.kama:8:14
 unresolved_handoff_not_a_compiler_bug	unresolved_handoff_not_a_compiler_bug.kama:26:32 unresolved_handoff_not_a_compiler_bug.kama:26:4
 unresolved_name	unresolved_name.kama:5:11

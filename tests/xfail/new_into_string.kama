@@ -1,0 +1,8 @@
+// `new` makes a box, and neither a `string` nor an array is one. Through 0.9.1363 each line passed: the value was built
+// nowhere, and `s` was the empty string.
+type resource R { public ctor make() { } }
+fn uint8 main() {
+    string s = new R.make();
+    InlineArray<int32>#(2) a = new R.make();
+    return 0;
+}

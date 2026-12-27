@@ -1,0 +1,22 @@
+// `null` is only for a raw pointer: no parameter, `return` or arm of a safe type takes it. Through 0.9.1363 a declaration
+// and a store were asked, and each line below passed `kama check` and stopped at clang.
+import { std::collections::DynamicArray };
+type contract Shape for value { const fn int32 area(); }
+type enum E { A, B }
+type value Pt { public int32 n; public ctor make() { this.n = 0; } }
+fn void takeNum(int32 x) { }
+fn void takeText(string x) { }
+fn void takePt(Pt x) { }
+fn void takeList(DynamicArray<int32> x) { }
+fn void takeShape(Shape x) { }
+fn bool flag() { return null; }
+fn E pick() { return null; }
+fn uint8 main() {
+    takeNum(x: null);
+    takeText(x: null);
+    takePt(x: null);
+    takeList(x: null);
+    takeShape(x: null);
+    Pt p = flag() ? Pt.make() : null;
+    return 0;
+}

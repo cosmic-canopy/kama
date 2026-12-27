@@ -1,0 +1,29 @@
+// A value given to a destination of another type is refused whatever kinds the two are. Through 0.9.1363 only two plain
+// classes were compared, so each line below passed `kama check` and clang refused the C.
+import { std::collections::DynamicArray };
+type contract Shape for resource { const fn int32 area(); }
+type value Pt { public int32 n; public ctor make() { this.n = 0; } }
+fnptr int32 Step(int32 x);
+fn int32 inc(int32 x) { return x + 1; }
+fn void takeStep(Step s) { }
+fn void takeRow(InlineArray<int32>#(2) r) { }
+fn void takeBox(Owned<Shape> b) { }
+fn uint8 main() {
+    InlineArray<int32>#(3) three = [1, 2, 3];
+    bool flag = true;
+    Pt p = Pt.make();
+    DynamicArray<int32> list = DynamicArray.empty();
+    InlineArray<int32>#(2) two = copy three;
+    Pt q = copy three;
+    DynamicArray<int32> d = copy three;
+    int32 n = copy p;
+    takeStep(s: flag);
+    takeStep(s: "inc");
+    takeStep(s: p);
+    takeRow(r: copy three);
+    takeRow(r: p);
+    takeBox(b: flag);
+    takeBox(b: 5);
+    takeBox(b: give list);
+    return 0;
+}

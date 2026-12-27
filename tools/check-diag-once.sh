@@ -27,6 +27,8 @@ type value Q { public int32 a; public ctor make() { this.a = 0; } }
 fn void take(int32 x) { }
 fn void takeFn(Fn f) { }
 fn bool yes() { return true; }
+type contract Src for resource { const fn int32 get(); }
+type resource Leaf implements Src { public ctor make() { } public const fn int32 get() { return 1; } }
 KAMA
 
 cat > "$WORK/cases" <<'KAMA'
@@ -65,9 +67,41 @@ match_ternary|fn uint8 main() { E e = E::A; int64 s = 1i64; int32 x = yes() ? ma
 match_ternary_other|fn uint8 main() { E e = E::A; int64 s = 1i64; int32 x = yes() ? match (e) { case A: 1; case B: 0; } : s; return 0; }
 match_fnptr|fn uint8 main() { E e = E::A; int32 s = 1; Fn f = match (e) { case A: s; case B: one; }; return 0; }
 match_fnptr_arg|fn uint8 main() { E e = E::A; int32 s = 1; takeFn(f: match (e) { case A: s; case B: one; }); return 0; }
+unrelated_box|fn uint8 main() { Shared<Src> s = new Leaf.make(); int32 x = s.downgrade(); return 0; }
+unrelated_box_arg|fn uint8 main() { Shared<Src> s = new Leaf.make(); take(x: copy s); return 0; }
+unrelated_box_return|fn P weak(Shared<Src> s) { return s.downgrade(); } fn uint8 main() { return 0; }
+unrelated_box_index|fn uint8 main() { Shared<Src> s = new Leaf.make(); int32 x = s[0]; return 0; }
+unrelated_array|fn uint8 main() { InlineArray<int32>#(3) a = [1, 2, 3]; InlineArray<int32>#(2) b = copy a; return 0; }
+unrelated_fnptr|fn uint8 main() { takeFn(f: yes()); return 0; }
+refused_local_copy|fn uint8 main() { Q q = Q.make(); Leaf l = copy q; return 0; }
+refused_local_give|fn uint8 main() { Owned<Leaf> o = new Leaf.make(); int32 x = give o; return 0; }
+refused_local_plain|fn uint8 main() { bool s = yes(); Owned<Leaf> o = s; return 0; }
+refused_store_give|fn uint8 main() { Owned<Leaf> o = new Leaf.make(); int32 x = 0; x = give o; return 0; }
+refused_element_give|fn uint8 main() { Owned<Leaf> o = new Leaf.make(); InlineArray<int32>#(1) a = [give o]; return 0; }
+refused_return|fn string pick(bool s) { return s; } fn uint8 main() { return 0; }
+refused_fnptr|fn uint8 main() { bool s = yes(); Fn f = s; return 0; }
+refused_fnptr_none|fn uint8 main() { Fn f; return 0; }
+refused_fnptr_null|fn uint8 main() { Fn f = yes() ? null : one; return 0; }
+refused_fnptr_null_arm|fn uint8 main() { E e = E::A; Fn f = match (e) { case A: null; case B: one; }; return 0; }
+refused_ternary|fn uint8 main() { Fn f = yes() ? one : "x"; return 0; }
+refused_ternary_new|fn uint8 main() { Owned<Leaf> o = yes() ? new Leaf.make() : yes(); return 0; }
+refused_function|fn void lend(Src s) { } fn uint8 main() { lend(s: one); return 0; }
+null_arg|fn uint8 main() { take(x: null); return 0; }
+null_return|fn P none() { return null; } fn uint8 main() { return 0; }
+null_store|fn uint8 main() { P p = P.make(); p = null; return 0; }
+null_ternary|fn uint8 main() { P p = yes() ? P.make() : null; return 0; }
+new_string|fn uint8 main() { string s = new Leaf.make(); return 0; }
+widen_arg|fn void hold(Shared<Leaf> s) { } fn uint8 main() { Shared<Src> s = new Leaf.make(); hold(s: copy s); return 0; }
+widen_local|fn uint8 main() { Shared<Src> s = new Leaf.make(); Shared<Leaf> t = copy s; return 0; }
+unrelated_contract|fn uint8 main() { Src s = 5; return 0; }
+unrelated_contract_store|fn uint8 main() { Leaf l = Leaf.make(); Src s = l; s = true; return 0; }
+unrelated_contract_match|fn uint8 main() { E e = E::A; P p = P.make(); Src s = match (e) { case A: p; case B: p; }; return 0; }
+unrelated_contract_arm|fn void lend(Src s) { } fn uint8 main() { E e = E::A; P p = P.make(); lend(s: match (e) { case A: p; case B: p; }); return 0; }
 ok_static|static int32 g = N; static Fn h = one; static InlineArray<int32>#(2) arr = [N, 1]; fn uint8 main() { return 0; }
 ok_match|fn uint8 main() { E e = E::A; int32 s = 1; int64 x = match (e) { case A: K; case B: 0; }; int32 y = yes() ? match (e) { case A: s; case B: 0; } : s; return 0; }
 ok_match_fnptr|fn uint8 main() { E e = E::A; Fn f = match (e) { case A: one; case B: two; }; return cast<uint8>(f(x: 0)); }
+ok_ternary_fnptr|fn uint8 main() { Fn f = yes() ? one : two; return cast<uint8>(f(x: 0)); }
+ok_box|fn uint8 main() { Shared<Src> s = new Leaf.make(); Weak<Src> w = s.downgrade(); Shared<Src> t = copy s; Owned<Src> o = new Leaf.make(); return 0; }
 KAMA
 
 mkdir "$WORK/p"

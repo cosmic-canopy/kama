@@ -2755,6 +2755,7 @@ private:
     std::set<ModuleVariableDeclaration*>            _headerConstDecls;
     std::set<ModuleVariableDeclaration*>            _staticTypeRefused;   // a static's or comptime's declared type was refused
     std::set<const void*>                           _staticInitRefused;   // a declarator whose initializer was: it is not evaluated
+    std::set<const void*>                           _refusedValues;       // a value its destination refused: its `give`/`copy` says no more
     std::set<ClassConstDeclarationNode*>            _constTypeRefused;    // ...and a type's or an enum's constant's (KR-427)
     std::string                                     _headerConstsText;
     std::string                                     _derefContract;        // resolved name of the prelude `Deref` contract ("" if none in scope) — gates auto-deref
@@ -3614,6 +3615,7 @@ private:
     // genuinely negative value apart from `constValue`'s int64 reinterpretation of a magnitude above
     // INT64_MAX, and "" means neither can be ruled out, so nothing is reported.
     bool constOutOfRange(const std::string& dstCType, int64_t v, const std::string& srcCType);
+    void rejectUnrelatedTypes(const std::string& dstCType, SharedExpression value, const char* what, bool isInit, int line);
     // True when it refused, which is the value's one refusal: the conversion rule then says nothing (KR-757).
     bool rejectConstOutOfRange(const std::string& dstCType, SharedExpression value,
                                const char* what, bool isInit, int line);
@@ -4041,6 +4043,8 @@ private:
     // the misleading collection-hand-off message.
     bool isSmartPtrHandoffMismatch(const std::string& dstTy, SharedExpression src);
     bool rejectHandleKindMismatch(const std::string& dstCType, SharedExpression value, const char* what, int line);
+    void refuseHandleMismatch(const std::string& dstCType, SharedExpression value, const char* what, int line);
+    void emitRefusedValue(SharedExpression value, const std::string& dstCType);
     // A move-only VALUE — a destructible class value that isn't a smart-ptr/collection/
     // extern struct. It MOVES on hand-off (its dtor is suppressed) and is never silently copied.
     bool isMoveOnlyValue(const std::string& cls) const;
@@ -4727,6 +4731,7 @@ private:
     // `null` into a slot whose declared type is a safe kama type — rejected. The sibling of the `== null`
     // rule, for the STORE direction. `whereClause` completes "so ___ cannot be `null`".
     void rejectNullInit(SharedIdentifier declType, SharedExpression init, const char* what, int line);
+    bool rejectNullValue(const std::string& dstCType, SharedExpression value, const char* what, int line);
     // The first expression type check kama has ever had. KINDS only — the four families a value can
     // belong to, not its width. `Unknown` is the whole design: it is what everything the classifier
     // cannot answer becomes, and it never diagnoses. Widening/narrowing WITHIN a kind is milestone 6.
@@ -4831,7 +4836,7 @@ private:
     bool valueReachesContract(SharedExpression e, const std::string& c, const std::string& itf);
     // A concrete value bound to a contract it does not implement. One-sided: silent unless certain.
     void rejectContractNonConformance(const std::string& itf, SharedExpression value,
-                                      const char* what, int line);
+                                      const char* what, int line, bool armsJudged = true);
     std::string sigShapeNote(const std::string& srcCType, const std::string& dstCType);
     // Two distinct types that share a C spelling, at a hand-off. The identity peer of
     // `rejectNumericConversion`, for the families it and the kind rule both skip.

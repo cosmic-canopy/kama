@@ -1,0 +1,21 @@
+// A store into a contract local is judged as its declaration is: what it borrows declares the contract. Through 0.9.1363
+// any class, number, `bool`, `string`, enum or `fnptr` passed `kama check` there, and clang refused the C.
+type enum E { A, B }
+type contract Shape for value { const fn int32 area(); }
+type value Sq implements Shape { public int32 n; public ctor of(int32 n) { this.n = n; } public const fn int32 area() { return this.n; } }
+type value No { public int32 n; public ctor of(int32 n) { this.n = n; } }
+fnptr int32 F(int32 x);
+fn int32 f(int32 x) { return x; }
+fn uint8 main() {
+    Sq q = Sq.of(n: 1);
+    No z = No.of(n: 2);
+    F g = f;
+    Shape s = q;
+    s = z;
+    s = 5;
+    s = true;
+    s = "x";
+    s = E::A;
+    s = g;
+    return cast<uint8>(s.area());
+}

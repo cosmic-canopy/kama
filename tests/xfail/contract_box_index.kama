@@ -1,0 +1,21 @@
+// KR-725: a handle over a contract declares no `operator[]`, so `[]` on it is refused, as it is over a class, read or
+// written or taken by address. It was taken for a collection, and the C called a `…__get` no handle has. What indexing
+// the contract VALUE means is another question (KR-680).
+type contract Row for resource { ref int32 operator[](isize i); const ref int32 operator[](isize i); }
+type resource Bag implements Row {
+    InlineArray<int32>#(2) xs;
+    public ctor make() { this.xs = [40, 2]; }
+    public ref int32 operator[](isize i) { return this.xs[i]; }
+    public const ref int32 operator[](isize i) { return this.xs[i]; }
+}
+fn void bump(ref int32 x) { x = x + 1; }
+fn uint8 main() {
+    Shared<Row> s = new Bag.make();
+    Owned<Row> o = new Bag.make();
+    int32 a = s[0];
+    o[0] = 1;
+    o[1] += 1;
+    o[1]++;
+    bump(x: ref o[0]);
+    return cast<uint8>(a);
+}

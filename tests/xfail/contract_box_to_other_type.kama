@@ -1,0 +1,27 @@
+// KR-719: a handle over a contract is a type of its own, and nothing converts it to another. Through 0.9.1363 what
+// `downgrade()` hands out, and a `Shared` or an `Owned` over a contract, passed `kama check` into a number, a class, a
+// `string` or an array, and clang refused the C. Over a class each was refused.
+type contract Src for resource { const fn int32 get(); }
+type resource Leaf implements Src { public ctor make() { } public const fn int32 get() { return 1; } }
+type value Pt { public int32 n; public ctor make() { this.n = 0; } }
+type resource Hold { Pt p; public ctor make() { this.p = Pt.make(); } public fn void put(Pt p) { this.p = p; } }
+fn void takeNum(int32 x) { }
+fn void takeText(string x) { }
+fn int32 num(Shared<Src> s) {
+    return s.downgrade();
+}
+fn uint8 main() {
+    Shared<Src> s = new Leaf.make();
+    Owned<Src> o = new Leaf.make();
+    int32 a = s.downgrade();
+    Pt b = copy s;
+    a = s.downgrade();
+    takeNum(x: copy s);
+    takeText(x: give o);
+    InlineArray<int32>#(2) c = s.downgrade();
+    c[0] = s.downgrade();
+    Optional<int32> d = Optional::Some(value: s.downgrade());
+    Hold h = Hold.make();
+    h.put(p: s.downgrade());
+    return 0;
+}

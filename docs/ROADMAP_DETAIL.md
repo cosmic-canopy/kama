@@ -4408,31 +4408,6 @@ is sound.
 **Fix (recommended):** the type test first (one condition in endInsideViews, given the written type through
 notePlaceWritten), then the loop rule's two cases. **Size:** M.
 
-<a id="s2-contract-downgrade-untyped"></a>
-
-### A `Shared` over a contract hands `downgrade()`'s result to any type (KR-719)
-
-Found 2026-12-24 on the Linux box while building another change; reproduced on `0.9.1331`.
-
-```kama fragment
-type contract Src for resource { const fn int32 get(); }
-type resource HS implements Src { public ctor make() { } public const fn int32 get() { return 1; } }
-fn uint8 main() {
-    Shared<Src> s = new HS.make();
-    int32 a = s.downgrade();
-    return cast<uint8>(a);
-}
-```
-
-`kama check` answers OK, and `kama build` stops at clang: "initializing 'int32_t' with an expression of incompatible
-type" (the `Weak` struct). Handed to an `int32` parameter, `take(x: s.downgrade())`, it is the same: accepted, then
-refused by clang. Over a class, `Shared<HS> s`, the line is refused in kama's words ("a local is declared `int32`, so
-it cannot be initialized with a `std::memory::Weak<HS>`"), and over the contract `int32 b = w.tryUpgrade();` is
-refused the same way. So it is `downgrade()` over a contract pointee whose result is not typed where it goes. Two
-tools disagree: the checker accepts what the C compiler refuses.
-
-**Fix:** type the call as it is typed over a class; the cause is not yet traced. **Size:** S?.
-
 <a id="s2-match-arm-infer"></a>
 
 ### A `match` whose arms bind is not typed for a generic's inference (KR-720)
@@ -4481,35 +4456,6 @@ So the element of a parameter, or of a raw pointer, whose type names the body's 
 a field's is.
 
 **Fix:** type the element as a field's element is typed; the cause is not yet traced. **Size:** S?.
-
-<a id="s2-shared-contract-index"></a>
-
-### Indexing a `Shared` or an `Owned` over a contract passes `kama check` and stops at clang (KR-725)
-
-Found 2026-12-25 on the Mac by the adversarial review of `0.9.1335`'s index rule; reproduced on `0.9.1337` and `0.9.1331`.
-
-```kama fragment
-import { std::collections::DynamicArray };
-type contract Indexed for value, resource { const ref int32 operator[](isize i); }
-type resource Bag implements Indexed {
-    DynamicArray<int32> xs;
-    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 40); }
-    public const ref int32 operator[](isize i) { return this.xs[i]; }
-}
-fn uint8 main() {
-    Shared<Indexed> s = new Bag.make();
-    return cast<uint8>(s[0]);
-}
-```
-
-`kama check` answers OK; `kama build` stops at clang, "call to undeclared function
-`std__memory__Shared__kama_of__…Indexed…__get`". Over the class, `Shared<Bag> s`, the same index is refused in kama's
-words ("`std::memory::Shared<Bag>` has no `operator[]`, so it cannot be indexed"). Two tools disagree. An `Owned` does
-the same, read or written: over a contract declaring `ref int32 operator[](int32 i)`, `c[0]` calls an undeclared
-`…Owned…get` and `c[0] = 1` an undeclared `…Owned…set` (`0.9.1354`). Neighbours:
-KR-719 (`downgrade()` over a contract is not typed) and KR-680 (a contract value cannot be indexed).
-
-**Fix:** the class's refusal for the contract too, until KR-680 decides what indexing a contract means. **Size:** S.
 
 <a id="s2-copy-ctor-handle-writable"></a>
 
