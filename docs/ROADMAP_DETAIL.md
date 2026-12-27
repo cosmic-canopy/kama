@@ -6523,6 +6523,12 @@ view; and it is where KR-543's general half will ask about a raw pointer.
   object, so only `new copy x` and `new give x` are asked now. Found by building a `SortedMap` keyed by such a type, with
   every generic container of std then built over one (18 programs); 5 cells (`plain.made.try*`, `plain.made.failnode.read`).
 
+**Built: S4-6's commit 4, a sorted map's four lookups (2026-12-27, `0.9.1470`).** `floor`, `ceil`, `minKey` and `maxKey` ask a child
+through a `const fn` of the edge box, as `get` has since `0.9.1457`. Of the six bodies that refused a key that holds a
+handle, the two key iterators' are left, so KR-746 stays, narrowed to them, and closes with step 5. Nothing builds
+over such a key until then, so there is no fixture yet; `.scratch/kr532/probes/b24` (box-local: every generic container of std over a holder) is
+the check to turn into one.
+
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
 `head.kama` with each `pNN.body` and runs it; `headx.kama` and `heady.kama` add an iterator and a container).
@@ -7811,8 +7817,10 @@ As a `Map`'s key the same type builds and runs. Declaring `cc` `const` moves the
 the maps that build today, whose `return` gives the local away.
 
 **The fix** is in KR-532's arc: the type has a read-only form (S4-6), a `const fn` of a generic type is checked as each
-caller sees it, and `floor` and `ceil` reach the child as `get` does there, through a `const fn` of the edge box, so each
-caller gets the key it may have. The key iterators need the same of the arc's typed iterators. **Size:** S, inside KR-532.
+caller sees it, and `floor`, `ceil`, `minKey` and `maxKey` reach the child as `get` does there, through a `const fn` of the
+edge box, so each caller gets the key it may have (**built**, `0.9.1470`). What is left is the key iterators' two bodies
+(`SortedMapKeyIter.next()`, `SortedMapEntryIter.next()`), which copy a key out of a read-only node, as the value iterators
+do under their casts: the arc's step 5, whose typed iterators must carry `K` as well as `V`. **Size:** S, inside KR-532.
 
 <a id="s2-increment-value"></a>
 

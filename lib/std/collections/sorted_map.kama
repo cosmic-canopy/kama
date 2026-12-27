@@ -340,7 +340,14 @@ type resource BTreeEdges<K: Comparable<K>, V, A: Allocator = GlobalAllocator> im
     // roots in, and `this.kids[at]` roots in this box, where a call's result (`slots()[at]`) roots nowhere.
     @trackCaller
     public const fn const ref V getRefIn(isize at, const ref K key) { return this.kids[at].getRef(key: key); }
+    // What a child hands back by value is asked for here too: read out of the box a node holds, `e.getIn(…)` is typed by this
+    // `const fn`'s own caller, where a `kidsConst()[at].get(…)` in a node's own `const fn` is read-only for every caller, and a
+    // `K` or a `V` that holds a handle could not be handed on.
     public const fn Optional<V> getIn(isize at, const ref K key) when [V: Copyable<V>] { return this.kids[at].get(key: key); }
+    public const fn Optional<K> minKeyIn(isize at) when [K: Copyable<K>] { return this.kids[at].minKey(); }
+    public const fn Optional<K> maxKeyIn(isize at) when [K: Copyable<K>] { return this.kids[at].maxKey(); }
+    public const fn Optional<K> floorIn(isize at, const ref K key) when [K: Copyable<K>] { return this.kids[at].floor(key: key); }
+    public const fn Optional<K> ceilIn(isize at, const ref K key) when [K: Copyable<K>] { return this.kids[at].ceil(key: key); }
     public fn ref V getRefMutIn(isize at, const ref K key) { return this.kids[at].getRefMut(key: key); }
 }
 
@@ -673,7 +680,7 @@ type resource BTreeNode<K: Comparable<K>, V, A: Allocator = GlobalAllocator> imp
             if (this.keys.length() == 0) { return Optional::None; }
             return Optional::Some(value: copy this.keys[0]);
         }
-        return this.kidsConst()[0].minKey();
+        return match (this.edges) { case Some(value: e): e.minKeyIn(at: 0); case None: Optional::None; };
     }
     public const fn Optional<K> maxKey() when [K: Copyable<K>] {
         if (this.isLeaf()) {
@@ -681,7 +688,7 @@ type resource BTreeNode<K: Comparable<K>, V, A: Allocator = GlobalAllocator> imp
             if (n == 0) { return Optional::None; }
             return Optional::Some(value: copy this.keys[n - 1]);
         }
-        return this.kidsConst()[this.keys.length()].maxKey();
+        return match (this.edges) { case Some(value: e): e.maxKeyIn(at: this.keys.length()); case None: Optional::None; };
     }
 
     // Greatest key <= `key` (floor) / least key >= `key` (ceil), None if none. A root-to-leaf descent
@@ -695,11 +702,9 @@ type resource BTreeNode<K: Comparable<K>, V, A: Allocator = GlobalAllocator> imp
             if (d == 2) { break; }
             cand = i; i = i + 1;
         }
-        if (!this.isLeaf()) {
-            Optional<K> cf = this.kidsConst()[i].floor(key: key);
-            bool got = match (cf) { case Some(value: x): true; case None: false; };
-            if (got) { return cf; }
-        }
+        Optional<K> cf = match (this.edges) { case Some(value: e): e.floorIn(at: i, key: key); case None: Optional::None; };
+        bool got = match (cf) { case Some(value: x): true; case None: false; };
+        if (got) { return cf; }
         if (cand >= 0) { return Optional::Some(value: copy this.keys[cand]); }
         return Optional::None;
     }
@@ -712,11 +717,9 @@ type resource BTreeNode<K: Comparable<K>, V, A: Allocator = GlobalAllocator> imp
             if (d == 2) { break; }
             i = i + 1;
         }
-        if (!this.isLeaf()) {
-            Optional<K> cc = this.kidsConst()[i].ceil(key: key);
-            bool got = match (cc) { case Some(value: x): true; case None: false; };
-            if (got) { return cc; }
-        }
+        Optional<K> cc = match (this.edges) { case Some(value: e): e.ceilIn(at: i, key: key); case None: Optional::None; };
+        bool got = match (cc) { case Some(value: x): true; case None: false; };
+        if (got) { return cc; }
         if (i < n) { return Optional::Some(value: copy this.keys[i]); }
         return Optional::None;
     }
