@@ -48,6 +48,8 @@ match.int.refarg accepted right: a `match` binding of a value is a copy of its o
 match.pt.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.fieldwrite accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.mutcall accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.it.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.it.next accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.hv.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 
 # ==== reads refused
@@ -57,7 +59,6 @@ return.const refused right: `const` is not written here today (a parse error)
 module.const refused right: `const` is not written here today (a parse error)
 foreach.constvalue refused right: `const` is not written here today (a parse error)
 match.constbinding refused right: `const` is not written here today (a parse error)
-pointh.copy.list refused right: option (a) as ruled (`y1`): a copy of a list of read-only handles out of a `const` place is held only `const`, since a type that is not a handle may hold something that takes what it holds; the list built element by element (`pointh.copy.list.each`) is accepted
 
 genbody.newlist.read refused right: point h as ruled (Javari's `romaybe`): the body borrows each element `const ref` and copies it on into the `T` list it hands back, which a caller holding the bag writable may not have back writable; taken by value (`genbody.newlist.byvalue.read`), it is accepted
 form.param.declared refused right: point b as amended (2026-12-16) and F: under a `const` path a form is one type with the plain type it is the form of, so a `const ref Bag<Shared<const Leaf>>` may hold a bag built over writable handles (`form.param.formref`), and what goes in takes the writable form; held `ref`, the bag built over read-only handles takes one
@@ -222,16 +223,6 @@ own-loop.ow.give none a `give` out of a field or an element is refused with or w
 own-loop.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
 # KR-532 (*S4-6, prepared*, its third commit): the copy rule refuses a generic body that is right, where typing alone would judge it, for
 #   both callers. The rule refuses `own.opt` too, at a handle: an `Optional<T>` a `const fn` of `this` handed back
-pointh.hold.elem.write none KR-532 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
-pointh.hold.elem.read none KR-532 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
-pointh.hold.loop.write none KR-532 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
-pointh.hold.loop.read none KR-532 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
-pointh.hold.nest.write none KR-532 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
-pointh.hold.nest.read none KR-532 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
-pointh.hold.opt.write none KR-532 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
-pointh.hold.opt.read none KR-532 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
-pointh.own.opt.write none KR-532 the copy rule refuses the generic body for every caller; typing alone judges each right (*S4-6, prepared*)
-pointh.own.opt.read none KR-532 the copy rule refuses the generic body for every caller; typing alone judges each right (*S4-6, prepared*)
 # KR-746: std's own bodies are refused at such a key, in `floor`, `ceil` and the key iterators
 sortedkey.ceil.write none KR-746 std's `SortedMap` does not build at this key
 sortedkey.ceil.read none KR-746 std's `SortedMap` does not build at this key

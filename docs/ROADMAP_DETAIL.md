@@ -6506,6 +6506,23 @@ for a form lent as a contract was accepted, and so was the plain case under it, 
 - *The refusal says what the method hands back* over `const ref`, where its result is what does not match.
 - 8 cells (`bind.recv.*`), `fnptr_const_receiver`, two refusals.
 
+**Built: S4-6's commit 3, the copy rule cut to what no form says (2026-12-27, `0.9.1469`).** A value whose type has a read-only
+form is typing's to judge, wherever it goes. The rule asks one question now, `writesPastForm`: does the value still write
+once it is read as its form? That is a borrow type that writes the caller's storage and is not marked, a view that holds a
+view; and it is where KR-543's general half will ask about a raw pointer.
+- *Option (a) is gone,* with the destination's type at each of eight hand-off sites, which nothing else read. A list of
+  read-only handles copied out of a `const` place is a list of its own (`const_copy_form_own`).
+- *The ten `pointh.*` cells answer right,* and `pointh.copy.list` builds. No refused fixture is accepted, and one that said its
+  mistake twice says it once (`const_form_typeparam_ro_read`).
+- *A `match` payload asks it too.* A payload typed read-only needs no `const` binding, so a generic's `const fn` may `give`
+  one away. Two cells read as writes and are none: a plain value's payload is a copy of its own (`match.it.*`, listed as
+  `match.pt.*` are; run, the subject's cursor stays where it was).
+- *The half that stays had no cell and no fixture.* 8 cells (`viewheld.*`), `const_view_holder_ok`, `const_view_holder_copy`.
+- *A refusal commit 1 brought, mended here:* `try new Nd<K>.make()` in a generic whose `K` holds a handle, and `new` through a
+  constructor that may fail, were judged against the whole `Optional<Owned<…>>` and refused. A constructor makes a fresh
+  object, so only `new copy x` and `new give x` are asked now. Found by building a `SortedMap` keyed by such a type, with
+  every generic container of std then built over one (18 programs); 5 cells (`plain.made.try*`, `plain.made.failnode.read`).
+
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
 `head.kama` with each `pNN.body` and runs it; `headx.kama` and `heady.kama` add an iterator and a container).

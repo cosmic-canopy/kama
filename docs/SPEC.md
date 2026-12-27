@@ -7220,8 +7220,8 @@ What a marked type holds beside what it points at, a parameter it does not mark 
 says nothing of. Its `const fn` hands such a `K` out as any generic type's does (below), and a copy of the form out of a <!-- test: const_beside_mark_ok -->
 `const` place is refused where that rest reaches a writable handle. Mark every parameter the type points at. <!-- xfail: const_beside_mark_copy -->
 A marked type has a read-only form only where the form is a type. Where the form's argument fails the type's own
-bound (`Sink<T: DerefMut<Leaf>>` at a `Shared<Leaf>`, whose form is over a `Shared<const Leaf>`), the instance has none <!-- test: const_marked_bound_no_form -->
-and a `const` one is held as the plain type, where a copy out of the `const` place is refused by the copy rule, as for any value that holds a writable handle. <!-- xfail: const_marked_bound_no_form_copy -->
+bound (`Sink<T: DerefMut<Leaf>>` at a `Shared<Leaf>`, whose form is over a `Shared<const Leaf>`), the instance is marked <!-- test: const_marked_bound_no_form -->
+itself, as a type that holds a handle is, so a copy out of a `const` place is read-only there too. <!-- xfail: const_marked_bound_no_form_copy -->
 
 **A marked type's own `const fn` reads its `T` pointer as `T` says.** In a `const fn` of a marked type, a field
 spelled `UnsafePtr<T>` over its marked parameter is read as writable as `T` is, though `this` is `const`: the
@@ -7611,10 +7611,10 @@ handle so, and takes it: `const Shared<Leaf> mine = this.leaf;`.
 `Optional<Shared<const Leaf>>`. So what comes out of it is read-only: an element, a by-value `foreach` binding, an
 iterator's `next()`, a window and what it lends, `Map.get()`, a generic holder's `const fn T get()`. It is kept as that
 type, and a destination that wants the plain one is refused: `DynamicArray<Shared<Leaf>> mine = copy xs;` from a `const <!-- xfail: const_generic_form_launder, const_copy_foreach -->
-ref` list. Only a handle's read-only form is held writable: a copy of any other out of a `const` place is held `const`, <!-- xfail: const_copy_form_held_writable -->
-in a `const` local or by-value parameter, since the type may hold something that takes what it holds, as a copyable
-sink that shares a consumer that writes takes each read-only handle given to it. A list of read-only handles built <!-- test: const_copy_form_held_const -->
-element by element is the program's own, and writable. A `const` binding of the plain type reads it so, and takes
+ref` list. The copy is a value of its own: a list of read-only handles copied out of a `const` place is added to and <!-- test: const_copy_form_own -->
+sorted as any list is, and what it holds stays read-only. A type that may take what it holds somewhere that writes, as a
+copyable sink that shares its consumer, holds a handle its type arguments do not name, so it is marked itself (below) and <!-- xfail: const_copy_form_held_writable -->
+no copy of it is given a read-only handle. A `const` binding of the plain type reads it so, and takes
 it: a `const ref DynamicArray<Shared<Leaf>>` parameter takes a list of read-only handles, and a `foreach (const ref …)`
 binds either. `const` at a handle's argument is deep, so `Shared<const Box<Shared<Leaf>>>` is <!-- test: const_deep_form_ok -->
 `Shared<const Box<Shared<const Leaf>>>`, one type written either way, and reaches a `Box<Shared<const Leaf>>`. Through a
@@ -7641,6 +7641,10 @@ one. The members an adapter gives `Frame` are its members too, in whichever modu
 type, since `const` is a type argument for a handle and a raw pointer only: a `const` local or parameter and a `const ref`
 hold it, and a `const fn Frame get()` hands a `Frame` to a caller that holds its object writable and a `const Frame` to one
 that reads it through `const`. A type that cannot be copied has no such form, as an `Owned` has none.
+
+**What no read-only form says is held `const`.** A borrow type that writes the caller's storage without being marked, as a
+`type view` with a `View<int32>` in a field is, has no such form. A copy of one out of a `const` place goes into a `const`
+local or parameter alone, and what a `const fn` hands back of its own is held as its receiver is. <!-- test: const_view_holder_ok --> <!-- xfail: const_view_holder_copy -->
 
 What has no read-only form is judged by its type instead, through its fields, variants and type arguments: a type with
 a `Shared` field, a generic type whose bounds rule a form out, and a writable view `@handleFor` does not mark. A `Locked<T>` (each write is made under

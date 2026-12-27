@@ -8420,7 +8420,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         if (v->token == EQ) rejectConstPtrWiden(lvalueCType(v->unaryExpression), v->expression, "this assignment", v->line);
         if (v->token == EQ && _storeChecked != v) {   // KR-531, for a store the statement path did not judge
             ConstCopyDest cd;
-            cd.what = "`" + unparseExpr(v->unaryExpression) + "`"; cd.type = lvalueCType(v->unaryExpression);
+            cd.what = "`" + unparseExpr(v->unaryExpression) + "`";
             cd.remedy = "keep it in a `const` local, or take the place it is read through mutably";
             checkConstCopy(v->expression, cd, v->line);
         }
@@ -9494,7 +9494,7 @@ std::string CEmitter::regionInputReason(const std::string& ct, const std::string
                                         bool definite)
 {
     if (ct.empty() || !seen.insert(ct).second) return "";
-    if (_handleFormReach && _ownForms.count(ct)) return "";   // a type's own form writes nothing (S4-6)
+    if (definite && _ownForms.count(ct)) return "";   // a type's own form writes nothing (S4-6)
     auto shown = [&](const std::string& c) {
         return primKeyOfCType(c).empty() ? demangleForDisplay(c) : primKeyOfCType(c);
     };
@@ -9517,7 +9517,7 @@ std::string CEmitter::regionInputReason(const std::string& ct, const std::string
     bool writes = isMutViewCType(ct);
     if (!writes && isViewCType(ct) && !isConstViewCType(ct)) {
         // ...but a read-only form's place is read-only where its type names a marked parameter (R5).
-        const std::set<std::string> marked = _handleFormReach && isReadOnlyHandle(ct) ? markedParams(ci) : std::set<std::string>();
+        const std::set<std::string> marked = definite && isReadOnlyHandle(ct) ? markedParams(ci) : std::set<std::string>();
         writes = marked.empty() && implementsContractTemplate(&ci, "IteratorMut");
         for (auto& m : ci.methods)
             if (!writes && m.second.isPlaceReturn && !m.second.isStatic && !m.second.isConstPlace)
@@ -9540,8 +9540,7 @@ std::string CEmitter::regionInputReason(const std::string& ct, const std::string
             if (gi != _genericTypeInsts.end() && !gi->second.typeArgs.empty()) elem = cType(gi->second.typeArgs[0]);
         }
         if (!elem.empty() && deeplyImmutable(elem)) return "";
-        // the copy rule (`definite`) asks whether it shares, not whether it writes, but beside a marked parameter
-        if ((!definite || _handleFormReach) && isReadOnlyHandle(ct)) return "";
+        if (isReadOnlyHandle(ct)) return "";
         return "`" + path + "` is a writable `" + shown(ct) + "`, whose object the caller's handles share";
     }
     if (ci.isIntrinsicColl) {
@@ -14618,7 +14617,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     noteHandoffValue(v);
                     const std::string vn = d->name && d->name->value ? *d->name->value : std::string("x");
                     ConstCopyDest cd;   // KR-531
-                    cd.what = "the local `" + vn + "`"; cd.accepted = isConstDecl; cd.type = cType(declType);
+                    cd.what = "the local `" + vn + "`"; cd.accepted = isConstDecl;
                     cd.remedy = "declare it `const " + (declType ? kamaTypeText(declType) : std::string("T")) + " " + vn + "`";
                     // A contract local over a place borrows it, which the declaration judges below (KR-534).
                     std::vector<SharedExpression> borrowed;
@@ -15075,7 +15074,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     if (octy.empty()) { unsupported(newValueUntyped(oc).c_str(), n); return; }
                     { std::string ve = newVariantEnum(oc, !heapOwnerTarget(ty).empty() ? heapOwnerTarget(ty) : std::string());
                       if (!ve.empty()) octy = ve; }
-                    boxOwnForm(octy, ty, isConstDecl, n->line);
+                    if (oc->value && !oc->isTry) boxOwnForm(octy, ty, isConstDecl, n->line);   // emitTryNewBox judges its own
                     // `try new T(...)` (M-step5): the non-panic entry — build `Optional<Owned<T>>`, `None` on
                     // OOM instead of `kama_panic`. `nm` is assigned by both branches (declared/RAII-tracked
                     // above). Mirrors the `ctorIsFallible` shape just below (wrap-a-box-in-a-sum-type).
@@ -15479,15 +15478,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (retExpr && !_returnIsPlace) {   // KR-531: a `const fn` hands back what it reads through `this`; its caller judges that
             ConstCopyDest cd;
             // An operator's caller holds its result as it holds any value, never as `const` (KR-579): no exemption.
-            cd.what = "this `return`"; cd.constFnReturn = _constLocals.count("this") != 0 && !_operatorReadsThisBody; cd.type = _currentReturnCType;
+            cd.what = "this `return`"; cd.constFnReturn = _constLocals.count("this") != 0 && !_operatorReadsThisBody;
             cd.remedy = cd.constFnReturn
-                ? (_resultSpelledHandle
-                   ? "a `const fn` hands back what its return type says, and a handle read through `this` is read-only: "
-                     "declare the result `" + readOnlyFormText(_currentReturnCType) + "`, or hand back a writable one from a "
-                     "`fn` that is not `const`"
-                   : std::string("a `const fn` hands back what it reads through `this`, which its caller then holds as "
-                                 "`const` as the receiver it called it on, and nothing it reads through another `const` "
-                                 "place — take that one mutably"))
+                ? "a `const fn` hands back what it reads through `this`, which its caller then holds as `const` as the receiver "
+                  "it called it on, and nothing it reads through another `const` place — take that one mutably"
                 : _operatorReadsThisBody
                 ? "an operator reads `this` as `const`, and its caller holds what it returns as a fresh value — hand the "
                   "copy out of a method, or write the operator in the free form, which takes its operands by value"
@@ -16318,7 +16312,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             if (auto* h = nodeCast<HandoffNode*>(rhs.get())) rhs = h->value;   // judge on the value
             noteHandoffValue(rhs);   // a store consumes its value
             ConstCopyDest cd;   // KR-531: a field, an element or a local that is not `const`
-            cd.what = "`" + unparseExpr(as->unaryExpression) + "`"; cd.type = typeOfExpr(as->unaryExpression);
+            cd.what = "`" + unparseExpr(as->unaryExpression) + "`";
             cd.remedy = "keep it in a `const` local, or take the place it is read through mutably";
             checkConstCopy(rhs, cd, n->line);
             rejectValueKindMismatch(typeOfExpr(as->unaryExpression), rhs, "an assignment", n->line);
@@ -23641,7 +23635,7 @@ bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mang
     }
     if (!any) return false;
     // ...and a form exists only where it is a type: its arguments meet the template's bounds. One that writes through its
-    // `T` (`T: DerefMut<Leaf>`, a sink of `T`) has none, and the copy rule judges its value read through `const` (R6).
+    // `T` (`T: DerefMut<Leaf>`, a sink of `T`) has none, and is marked itself where it holds a handle (S4-6).
     auto bounds = _genericTypeBounds.find(tmpl);
     if (bounds == _genericTypeBounds.end() || !bounds->second) return true;   // a contract's parameters have none
     // Asked of the arguments the instance is made with, as registerGenericTypeInst asks: a handle's `const` argument is
@@ -43115,7 +43109,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // KR-531: a by-value parameter keeps what it is handed; a `const` one keeps it read-only.
         if (!p.byRef && !p.isOut && !p.className.empty() && !isInterface(p.className) && !_genericContracts.count(p.className)) {
             ConstCopyDest cd;
-            cd.what = "the " + argWord(p.name); cd.accepted = p.isConst; cd.type = p.className;
+            cd.what = "the " + argWord(p.name); cd.accepted = p.isConst;
             cd.remedy = "declare the " + paramWord(p.name) + " `const`, or take the place it is read through mutably";
             checkConstCopy(argExpr, cd, srcLine);
         }
@@ -43126,7 +43120,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             contractBorrowPlaces(argExpr, borrowed);
             if (borrowed.empty()) {
                 ConstCopyDest cd;
-                cd.what = "the " + argWord(p.name); cd.accepted = p.isConst; cd.type = p.className;
+                cd.what = "the " + argWord(p.name); cd.accepted = p.isConst;
                 cd.remedy = "declare the " + paramWord(p.name) + " `const`";
                 checkConstCopy(argExpr, cd, srcLine);
             }
@@ -49100,10 +49094,9 @@ bool CEmitter::readThroughConst(SharedExpression e)
                  || chainThroughConstPlace(e) || rootsInComptimeConst(e) || constFnResultHeldConst(e) || ownFormTyped(e));
 }
 
-// Is `e` a value a `const fn` handed back through a `const` place, or read out of one, that still reaches something the
-// caller's handles share? A binding of it must be `const` (checkConstCopy) and a `match` over it binds its payload so
-// (KR-531), and so is it read where nothing binds it: `c.get().poke()`. Through 0.9.1460 only the bindings were judged,
-// and that call wrote through a `const ref c` in safe code. Not a result whose type already says all of it (R4).
+// Is `e` a value a `const fn` handed back through a `const` place, or read out of one, that still writes what no form says
+// (writesPastForm)? A binding of it must be `const` (checkConstCopy) and a `match` over it binds its payload so (KR-531),
+// and so is it read where nothing binds it: `c.inner().put()`, a view's own view.
 bool CEmitter::constFnResultHeldConst(SharedExpression e)
 {
     InvocationNode* inv = nullptr;
@@ -49113,7 +49106,7 @@ bool CEmitter::constFnResultHeldConst(SharedExpression e)
         else return false;
     }
     if (!inv || invocationReturnsPlace(inv) || !constDerived(e) || constOnlyViaCopySource(e)) return false;
-    return !handleFormReach(typeOfExpr(e), "").empty();   // what it writes, not what it shares: `this.xs.iterator().next()` reads
+    return !writesPastForm(typeOfExpr(e), "").empty();
 }
 
 // E2 (KR-532's step 4): in a marked type's own `const fn`, what is read from `this` through a field spelled
@@ -49294,13 +49287,6 @@ std::string CEmitter::constFormIfReadOnly(const std::string& cls, SharedExpressi
     return ro ? cf->second : cls;
 }
 
-// How a message spells a handle type's read-only form: `Shared<const Leaf>` for `Shared<Leaf>`.
-std::string CEmitter::readOnlyFormText(const std::string& cls)
-{
-    auto cf = _constFormOf.find(cls);
-    return demangleForDisplay(cf != _constFormOf.end() ? cf->second : cls);
-}
-
 // R4 (KR-532's step 2): what a `const fn` hands back is what its return type says. A handle written out there (`Shared<Leaf>`,
 // `Shared<T>`) is a value of that type, read-only only if the type says so: its `return` is checked as types are, and its
 // caller holds what the type says. A bare type parameter (`T`), and a handle held inside another value, are still judged
@@ -49470,38 +49456,18 @@ const VariantCase* CEmitter::variantCaseOf(InvocationNode* inv, ClassInfo** owne
 }
 bool CEmitter::isVariantConstruction(InvocationNode* inv) { return variantCaseOf(inv) != nullptr; }
 
-// The C type of the payload `field` that `inv` constructs, typed as the payload site types it: a generic enum's case
-// in the instance its destination `dstC` names, as the destination picks it (`_variantTargetType`). "" when unknown.
-std::string CEmitter::variantPayloadCType(InvocationNode* inv, const std::string& field, const std::string& dstC)
+// What a value of `cls` still writes once it is read as its read-only form: what no form says, a borrow type that writes the
+// caller's storage through a raw pointer (an iterator over writable places, a view that holds a `View<int32>`).
+std::string CEmitter::writesPastForm(const std::string& cls, const std::string& path)
 {
-    ClassInfo* owner = nullptr;
-    const VariantCase* vc = variantCaseOf(inv, &owner);
-    if (!vc || !owner) return "";
-    auto inst = _genericTypeInstOf.find(dstC);
-    if (_genericTypes.count(owner->name) && inst != _genericTypeInstOf.end() && inst->second == owner->name
-        && _classes.count(dstC)) {
-        owner = &_classes[dstC];
-        vc = nullptr;
-        for (auto& v : owner->variants) if (v.name == *inv->identifier->value) vc = &v;
-        if (!vc) return "";
-    }
-    for (auto& f : vc->payload) if (f.name == field) return fieldCType(owner->name, f);
-    return "";
-}
-
-// What a value of `cls` may still write: a read-only handle writes nothing, so of a marked type's read-only form this is what
-// it holds beside what its marked parameters point at.
-std::string CEmitter::handleFormReach(const std::string& cls, const std::string& path)
-{
-    ScopedBool _hf(_handleFormReach, true);
     std::set<std::string> seen;
-    return regionInputReason(cls, path, seen, /*definite=*/true);
+    return regionInputReason(allConst(cls), path, seen, /*definite=*/true);
 }
 
 // One hand-off of `v` into `d`. A ternary hands off each arm, a variant construction each payload (the payload site
 // is told so), and a value-producing `match` each arm value — judged at the arm, where its bindings live. Anything
-// else is judged here: read through a const place, reaching a writable handle, and going where a writable copy would
-// outlive the promise.
+// else is judged here: read through a const place, still writing what no read-only form says, and going where a writable
+// copy would outlive the promise.
 void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int line)
 {
     if (!v) return;
@@ -49523,9 +49489,7 @@ void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int li
                 SharedExpression pv = a->expression;
                 if (auto* h = dynamic_cast<HandoffNode*>(pv.get())) pv = h->value;
                 _constCopyJudged.insert(pv.get());
-                ConstCopyDest pd = d;   // held where the whole value goes, typed by its own payload field
-                pd.type = a->name && a->name->value ? variantPayloadCType(inv, *a->name->value, d.type) : std::string();
-                checkConstCopy(pv, pd, line);
+                checkConstCopy(pv, d, line);   // held where the whole value goes
             }
             return;
         }
@@ -49535,53 +49499,22 @@ void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int li
     }
     if (_probingTemplate) return;
     if (constOnlyViaCopySource(v)) return;   // a copy constructor copies its source's handles (KR-677)
-    // R6 (KR-532's step 2): a handle R3 typed read-only is checked as types are wherever it goes. What is left to this
-    // rule is what R3 does not type: a value whose type has no read-only form (a `Wrap` holding a `Shared`), and a
-    // handle held inside another value.
-    //
-    // Option (a) (KR-532's decision 2): only a HANDLE's read-only form is held writable. A copy of any other type's
-    // read-only form out of a `const` place (`Sink<Shared<const Pane>>`, `DynamicArray<Shared<const Pane>>`) is held
-    // only `const`: the type may hold something that takes what it holds, as a sink sharing a consumer that writes
-    // takes the read-only handles it is given. Where the destination is the plain type, typing refuses the widening and
-    // says so, so this rule says nothing there.
-    const std::string vcls = exprClass(v);
-    const bool form = _constInstOf.count(vcls) != 0;
-    if (form && !d.type.empty() && d.type != vcls && allConst(d.type) == vcls) return;
-    // A handle's form is read-only at what its marked parameters point at, and says nothing of what else the type holds: a
-    // copy of a `Tag<T, K>` marked at `T` hands its `K` out writable, and a copy of one with a `Shared<Pane>` field its pane.
-    // So it passes where the rest writes nothing. Through 0.9.1460 it always passed.
-    const bool handleForm = form && handleInstance(vcls);
-    const std::string rest = handleForm ? handleFormReach(vcls, unparseExpr(v)) : std::string();
-    if (handleForm && rest.empty()) return;
+    // A type that holds a handle has a read-only form, and a value read through `const` is that form, checked as types are
+    // wherever it goes (KR-532). What is left to this rule is what no form says.
+    if (d.accepted) return;
+    const std::string reason = writesPastForm(typeOfExpr(v), unparseExpr(v));
+    if (reason.empty()) return;
     bool viaThis = false, viaOther = false;
     constSources(v, viaThis, viaOther);
     if (!viaThis && !viaOther) return;
-    if (d.accepted) return;
-    // A `const fn` that returns the read-only form its result type names hides nothing: its caller judges that form at its
-    // own hand-off, as it would one it copied itself.
-    if (form && d.constFnReturn && !viaOther && vcls == _currentReturnCType) return;
-    std::set<std::string> seen;
-    const std::string reason = handleForm ? rest : form
-        ? "a copy of " + aOrAn(demangleForDisplay(vcls)) + " out of a `const` place is held only `const`: only a handle's "
-          "read-only form is held writable, and this type may hold something that takes what it holds"
-        : regionInputReason(typeOfExpr(v), unparseExpr(v), seen, /*definite=*/true);
-    if (reason.empty()) return;
-    // A `const fn` hands back what it reads through `this`, and its caller holds the result as `const` as the receiver
-    // it called it on — judged by the result's TYPE, so only where that type shows the handle. Boxed into an
-    // `Owned<Contract>` on the way out, it would reach a caller that cannot see it.
-    std::string hides;
-    if (d.constFnReturn && !viaOther && !_resultSpelledHandle) {
-        std::set<std::string> rs;
-        if (!regionInputReason(_currentReturnCType, "the return", rs, /*definite=*/true).empty()) return;
-        hides = " This `const fn` returns `" + demangleForDisplay(_currentReturnCType) + "`, whose type hides what it "
-                "holds, so its caller could not hold the handle `const`; return a type that shows it";
-    }
+    // A `const fn` hands back what it reads through `this`, and its caller holds the result as `const` as the receiver it
+    // called it on (constFnResultHeldConst).
+    if (d.constFnReturn && !viaOther && !writesPastForm(_currentReturnCType, "the return").empty()) return;
     auto* call = dynamic_cast<InvocationNode*>(n);
     const bool fromCall = call && !invocationIsConstPlace(call);   // a `const ref` place is read through, as a field is
     unsupported(("cannot copy `" + unparseExpr(v) + "` into " + d.what + " — it is "
                  + (fromCall ? "handed back by a `const fn` called on a `const` place" : "read through a `const` place")
-                 + ", and " + reason + "." + (hides.empty() ? " A copy out of a `const` place stays read-only: " + d.remedy
-                                                            : hides)).c_str(), line);
+                 + ", and " + reason + ". A copy out of a `const` place stays read-only: " + d.remedy).c_str(), line);
 }
 
 // Is `e` read-only only because it is read through a copy constructor's source? That source is `const` so the body
@@ -49603,14 +49536,10 @@ void CEmitter::checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy,
     if (!fe || fe->isRef || _probingTemplate || !constDerived(fe->expression)) return;
     if (constOnlyViaCopySource(fe->expression)) return;   // a copy constructor copies its source's handles (KR-677)
     const std::string nm = (fe->name && fe->name->value) ? *fe->name->value : "x";
-    const bool handleForm = _constInstOf.count(elemTy) && handleInstance(elemTy);   // a read-only handle, typed so (R6)
-    const std::string rest = handleForm ? handleFormReach(elemTy, nm) : std::string();
-    if (handleForm && rest.empty()) return;
     // KR-532's R3: a typed raw pointer read through a `const` place is the read-only pointer, so its copy binds `const`,
     // as a `match` over such a subject does; the deep write rule and R3 then judge what is done with it.
     if (isTypedMutRawCType(elemTy)) { _constLocals.insert(nm); return; }
-    std::set<std::string> seen;
-    const std::string reason = handleForm ? rest : regionInputReason(elemTy, nm, seen, /*definite=*/true);
+    const std::string reason = writesPastForm(elemTy, nm);
     if (reason.empty()) return;
     const std::string tn = fe->type ? kamaTypeText(fe->type) : "T";
     unsupported(("`foreach (" + tn + " " + nm + " in …)` copies each element out of a `const` place, and " + reason
@@ -53190,7 +53119,6 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
         ConstCopyDest cd;
         if (dd != _constCopyDeferred.end()) cd = dd->second;
         else { cd.what = "a `match` arm"; cd.remedy = "bind the `match`'s value to a `const` local"; }
-        cd.type = dstCType;
         checkConstCopy(v, cd, line);
         // A `match` is typed by where its value goes, so each arm is a value going there: a read-only pointer arm of a
         // writable `match` passed `kama check` through 0.9.1425, whatever arm came first.
@@ -54051,7 +53979,8 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                 // writable handle `const` — the subject's own constness, which a call's fresh value hides from the rule
                 // above. `_constBindingSource` keeps where it came from, so a `const fn` may still hand it back.
                 // KR-532's R3: a typed raw pointer read so is the read-only pointer, and binds `const` the same way.
-                // S4-6: so does a subject typed as a type's own read-only form, whatever handed it over.
+                // S4-6: so does a subject typed as a type's own read-only form, whatever handed it over. A payload typed
+                // read-only needs none of it, and a fresh one may be given away.
                 if (!discard && !_constLocals.count(bn) && (constDerived(m->subject) || ownFormTyped(m->subject))) {
                     std::set<std::string> seen;
                     if (isTypedMutRawCType(bcty) || !regionInputReason(bcty, bn, seen, /*definite=*/true).empty()) { _constLocals.insert(bn); _constBindingSource[bn] = m->subject; }
@@ -54684,7 +54613,7 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
     if (newDrawsFromHeap(oc)) rejectIfNoHeap(oc->isTry ? "try new" : "new", srcLine);   // see the statement arm
     std::string octy = newElemCType(oc);
     { std::string ve = newVariantEnum(oc, heapOwnerTarget(targetCType)); if (!ve.empty()) octy = ve; }
-    boxOwnForm(octy, targetCType, _constSink, srcLine);
+    if (oc->value && !oc->isTry) boxOwnForm(octy, targetCType, _constSink, srcLine);   // emitTryNewBox judges its own
     // one precise diagnostic + a declared degenerate temp (see header) — suppresses the caller's gate.
     auto reject = [&](const std::string& msg) -> std::string {
         unsupported(msg.c_str(), srcLine);
@@ -55135,7 +55064,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
             // temporary (a receiver, a discarded value) keeps the payload where nothing holds it `const`.
             if (!_constCopyJudged.count(argExpr.get())) {
                 ConstCopyDest cd;
-                cd.what = "the payload `" + f.name + "`"; cd.type = fcls;
+                cd.what = "the payload `" + f.name + "`";
                 cd.remedy = "hand the whole value to a `const` local or parameter, or take the place it is read through mutably";
                 checkConstCopy(argExpr, cd, srcLine);
             }
@@ -61975,11 +61904,6 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     const HeldPause heldPause(*this);
     if (isConstMethod) _constLocals.insert("this");   // `this` is immutable (deep)
     _currentReturnCType = retType;
-    {
-        auto mit = memberName ? owner.methods.find(memberName) : owner.methods.end();
-        _resultSpelledHandle = !isStatic && retType && mit != owner.methods.end()
-                            && resultIsSpelledHandle(&mit->second, owner.name, retType);
-    }
     {   // a place-returning member's C result is `T*`/`T const*` already: the `T` is what is left without the suffix
         const std::string suf = placeRetSuffix(_returnIsPlace, _returnIsConstPlace);
         _placeRetCType = _returnIsPlace ? std::string(retType) : std::string();
@@ -69267,6 +69191,7 @@ std::string CEmitter::newVariantEnum(ObjectCreationNode* oc, const std::string& 
 // `new copy c[0]` out of a `const` place, whose value is typed as its type's own read-only form (S4-6): refused where the
 // handle `owner` could write it, and typed on as the type it copies, so it is said once. Behind a contract it is that
 // contract, as a read-only handle over one is (E), when every member is a `const fn`. `held`: the handle itself is `const`.
+// Asked of a copied or given value alone: a constructor makes a fresh object, whose type is the one the `new` names.
 void CEmitter::boxOwnForm(std::string& octy, const std::string& owner, bool held, int line)
 {
     const std::string plain = stripOwnForms(octy);

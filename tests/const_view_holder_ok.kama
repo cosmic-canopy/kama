@@ -1,0 +1,36 @@
+// A borrow type that writes the caller's storage and is not marked has no read-only form (KR-532): a copy of one out of a
+// `const` place is held `const`, in a local or a parameter, and read there. Held writable, it writes. Exit 42.
+import { std::collections::View, std::collections::DynamicArray };
+@viewable type contract LendsEdge for resource { fn Edge lendEdge(); }
+@viewable type contract LendsPair for resource { fn Pair lendPair(); }
+type view Edge {
+    View<int32> v;
+    ctor over(View<int32> v) { this.v = v; }
+    public fn void put(int32 x) { this.v[0] = x; }
+    public const fn int32 at() { return this.v[0]; }
+}
+type view Pair {
+    Edge e;
+    ctor over(Edge e) { this.e = e; }
+    public const fn Edge edge() { return this.e; }
+}
+type resource Row implements LendsEdge, LendsPair {
+    DynamicArray<int32> a;
+    public ctor make(int32 n) { this.a = DynamicArray.empty(); this.a.add(item: n); }
+    public fn Edge lendEdge() { return Edge.over(v: this.a.viewMut()); }
+    public fn Pair lendPair() { return Pair.over(e: this.lendEdge()); }
+    public const fn int32 at() { return this.a[0]; }
+}
+fn int32 read(const Edge e) { return e.at(); }
+fn int32 both(const Pair p) {
+    const Edge e = p.edge();
+    const Edge again = e;
+    return e.at() + again.at() + p.edge().at() + read(e: p.edge());
+}
+fn uint8 main() {
+    Row r = Row.make(n: 1);
+    borrow r.lendPair() as p { Edge e = p.edge(); e.put(x: 10); p.edge().put(x: p.edge().at()); }
+    int32 sum = 0;
+    borrow r.lendPair() as p { sum = both(p: p); }
+    return cast<uint8>(sum + r.at() - 8);
+}
