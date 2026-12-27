@@ -1,0 +1,18 @@
+// A method opens a window over its own type's mint (KR-715): `this.view()` passes the `H*` the method already holds.
+// Through 0.9.1348 the window emitted `H__view(&(self))`, an `H**`, and `kama build` stopped at clang.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+type resource H implements Viewable<ConstView<int32>>, ViewableMut<View<int32>> {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 10); this.items.add(item: 1); this.items.add(item: 2); }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+    public fn View<int32> viewMut() { return this.items.viewMut(); }
+    public const fn int32 first() { int32 r = 0; borrow this.view() as w { r = w[0]; } return r; }
+    public fn void put() { borrow this.viewMut() as w { w[0] = w[0] + 10; } }
+    public fn void twice() { parallel_for (ref int32 e in this, chunks: 2) { e = e * 2; } }
+}
+fn uint8 main() {
+    H h = H.make();
+    h.put();
+    h.twice();
+    return cast<uint8>(h.first() + 2);
+}

@@ -10977,7 +10977,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             // The mint takes its receiver's address, so the receiver is emitted as a PLACE: an element of a fixed
             // array is `(*…__at(…))`, as everywhere else it is reached, where `emitExpression` read it through the
             // by-value `…__get(…)` and clang refused the address of an rvalue (KR-524). A value host was refused above.
-            const std::string recvC = emitPlace(mrecv);
+            const std::string recvC = receiverObject(emitPlace(mrecv));   // `this` is `self`, its address already (KR-715)
             _hoistOK = mh;
             flushHoisted(depth + 1);
             // A receiver read through a `const ref T operator[]` is a `T const*` in C, and a mint that is a `const fn` (a
@@ -11216,7 +11216,9 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             if (!preMinted) {
                 // A place, as a mint's receiver is (KR-524). One read through a `const ref T operator[]` is a `T const*` in
                 // C and the mint takes `T*` (a `const fn` is ABI-neutral), so it is cast, as addrOfOperand casts it.
-                const std::string place = emitPlace(recvExpr);
+                // `this` is `self`, its address already: `borrow this.view() as w` emitted `H__view(&(self))` through 0.9.1348,
+                // an `H**` that clang refused (KR-715).
+                const std::string place = receiverObject(emitPlace(recvExpr));
                 indent(depth + 1);
                 *_out << viewCType << " " << kName(alias) << " = " << vmi->cName << "("
                       << (chainThroughConstPlace(recvExpr) ? "(" + hostCls + "*)" : std::string()) << "&(" << place << "));\n";
@@ -11573,7 +11575,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     auto operandAddr = [&]() {
         if (fromTemp) return hoisting([&] { return addrOfOperand(pf->expression, itCls, pf->line); });
         // An element read through a `const ref T operator[]` is a `T const*` in C, and the mint takes `T*` (KR-579).
-        const std::string place = emitExpression(pf->expression);
+        const std::string place = receiverObject(emitExpression(pf->expression));
         return (chainThroughConstPlace(pf->expression) ? "(" + itCls + "*)" : std::string()) + "&(" + place + ")";
     };
     // A `ref` worker writes its slice, so the operand must be writable: a read-only place is refused here, where

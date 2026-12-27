@@ -4128,29 +4128,6 @@ made takes none, so nothing stops the write.
 its scope, as a `match` arm's window over a root reached through a `Shared` does. Size it against the borrow's cost on a hot loop first.
 **Size:** M.
 
-<a id="s2-this-mint-window-emit"></a>
-
-### A window over a program's own mint inside its own method emits C clang refuses (KR-715)
-
-Found by the batch-1 review on 2026-12-24 (probes `k706_13`, `k706_14`, `k706_38`). It predates the batch.
-
-```kama fragment
-type resource H implements Viewable<ConstView<DynamicArray<int32>>> {
-    DynamicArray<DynamicArray<int32>> rows;
-    public ctor make() { this.rows = mk2(); }
-    public const fn ConstView<DynamicArray<int32>> view() { return this.rows.view(); }
-    public fn int32 first() { int32 r = 0; borrow this.view() as w { r = w[0][2]; } return r; }
-}
-```
-
-The window's mint is emitted as `H__view(&(self))`: `self` is already the `H*` a method receives, so this passes an
-`H**`. `kama build` stops at clang (`-Wincompatible-pointer-types`), and C built without `-Werror` reads past `self`
-(ASan stack-buffer-overflow). `this.view()` as an argument emits the right C. Since 0.9.1329 the window is accepted in
-more shapes (a write of another field inside it), which reach the same emission.
-
-**Fix (recommended):** emit the window's receiver as the argument path does, with no address taken of `this`.
-**Size:** S.
-
 <a id="s2-plain-write-inexact-window"></a>
 
 ### A write that frees nothing is refused beside a window whose mint names nothing narrower (KR-717)
