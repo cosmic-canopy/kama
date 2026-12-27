@@ -28,8 +28,10 @@ Engine auto-detected (podman preferred); override with `KAMA_ENGINE=docker`.
 
 ## What's compared
 
-- **Native:** kama vs C, C++, Rust, Go, C# (JIT), Java (JIT), Lua, Python. C# Native AOT is also
+- **Native:** kama vs C, C++, Rust, Blood, Go, C# (JIT), Java (JIT), Lua, Python. C# Native AOT is also
   built, best-effort, into `bench/build/csharp-aot`, but not measured — the tables show the JIT build.
+  Blood is pre-alpha and breaks source between releases, so the Dockerfile pins its version and each tarball's
+  sha256; move the pin only when re-measuring, and re-check `src/blood/` then. It is not in the server benchmark.
 - **WASM (under node):** kama→wasm (`-O3`) vs JavaScript, TypeScript.
 - **Workloads** (ten; one source per language under `src/<lang>/`):
   - `fib` — naive recursive Fibonacci summed over 0..31 (call / stack-frame cost).
@@ -69,7 +71,7 @@ with its caveats, is [docs/benchmarks/servers.md](../docs/benchmarks/servers.md)
 
 ```
 bench/
-  Dockerfile          multi-language toolchain image (emsdk + dotnet/rust/go/jdk/lua/ts/hyperfine)
+  Dockerfile          multi-language toolchain image (emsdk + dotnet/rust/blood/go/jdk/lua/ts/hyperfine)
   run                 podman/docker wrapper
   scripts/            build.sh, measure.sh, report.py
   src/<lang>/         identical workloads per language

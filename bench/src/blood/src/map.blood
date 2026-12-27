@@ -1,0 +1,14 @@
+namespace bench.map
+pub fn main() -> u8 {
+    let n: i64 = 100000
+    let m: Map<i32, i64> = Map.with_capacity(200000)   // pre-sized, as every language with the API is
+    for i in 0..n { m.insert(i.to_i32(), i * 2) }
+    let sum: u64 = 0
+    for _ in 0..10u64 {
+        for i in 0..n {
+            let k: i32 = ((i * 2654435761) % n).to_i32()   // bijection over 0..n-1
+            sum += (m.lookup(k) ?? 0).to_u64()
+        }
+    }
+    (sum % 256).to_u8()
+}

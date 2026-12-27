@@ -1,0 +1,40 @@
+// The same open-addressing map, hash and fixed capacity as bench/src/c/map_kernel.c.
+namespace bench.map_kernel
+struct IntMap { keys: Vec<i32>, vals: Vec<i64>, used: Vec<u8>, cap: u64 }
+fn IntMap.make(cap: u64) -> IntMap {
+    IntMap { keys: Vec.filled<i32>(cap, 0), vals: Vec.filled<i64>(cap, 0), used: Vec.filled<u8>(cap, 0), cap }
+}
+fn IntMap.slot_for(m: IntMap, k: i32) -> u64 { (k.to_u32().to_u64() * 2654435761) % m.cap }
+fn IntMap.put(mut m: IntMap, k: i32, v: i64) {
+    let i = m.slot_for(k)
+    while m.used[i] != 0 {
+        if m.keys[i] == k { m.vals[i] = v; return }
+        i += 1
+        if i >= m.cap { i = 0 }
+    }
+    m.keys[i] = k
+    m.vals[i] = v
+    m.used[i] = 1
+}
+fn IntMap.get(m: IntMap, k: i32) -> i64 {
+    let i = m.slot_for(k)
+    while m.used[i] != 0 {
+        if m.keys[i] == k { return m.vals[i] }
+        i += 1
+        if i >= m.cap { i = 0 }
+    }
+    0
+}
+pub fn main() -> u8 {
+    let n: i64 = 100000
+    let m = IntMap.make(262144)
+    for i in 0..n { m.put(i.to_i32(), i * 2) }
+    let sum: u64 = 0
+    for _ in 0..10u64 {
+        for i in 0..n {
+            let k: i32 = ((i * 2654435761) % n).to_i32()
+            sum += m.get(k).to_u64()
+        }
+    }
+    (sum % 256).to_u8()
+}

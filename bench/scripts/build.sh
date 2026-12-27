@@ -4,7 +4,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."   # repo root (/work)
 
-mkdir -p bench/build/{kama,c,cpp,rust,go,wasm,csharp,java}
+mkdir -p bench/build/{kama,c,cpp,rust,blood,go,wasm,csharp,java}
 WORKLOADS="fib pi collatz dispatch alloc fnptr map map_kernel math bulk"
 
 # Compile-time metric: accumulate per-language wall-clock (ms) + artifact count while building,
@@ -48,6 +48,10 @@ for w in $WORKLOADS; do
   t=$(now_ms); rustc -C opt-level=3 -C strip=symbols bench/src/rust/$w.rs -o bench/build/rust/$w 2>/dev/null; rc=$?
   add_ct rust $t; [ $rc -eq 0 ] && echo "  ok rust" || echo "  FAIL rust"
   else echo "  n/a rust"; rm -f bench/build/rust/$w; fi
+  if have bench/src/blood/src/$w.blood; then
+  t=$(now_ms); ( cd bench/src/blood && blood --db /tmp/blood-db build --release bench.$w.main -o /work/bench/build/blood/$w ) >/dev/null 2>&1; rc=$?
+  add_ct blood $t; [ $rc -eq 0 ] && echo "  ok blood" || echo "  FAIL blood"
+  else echo "  n/a blood"; rm -f bench/build/blood/$w; fi
   if have bench/src/go/$w.go; then
   t=$(now_ms); ( cd bench/src/go && go build -o /work/bench/build/go/$w $w.go ) 2>/dev/null; rc=$?
   add_ct go $t; [ $rc -eq 0 ] && echo "  ok go" || echo "  FAIL go"
@@ -76,7 +80,7 @@ add_ct ts $t; [ $rc -eq 0 ] && echo "  ok ts" || echo "  FAIL ts"
 # read fairly (total wall-clock to make that language's whole bench runnable).
 CT_TSV=bench/build/compile.tsv
 printf "lang\tcompile_ms\tartifacts\n" > "$CT_TSV"
-for k in kama c cpp rust go csharp java kama-wasm ts; do
+for k in kama c cpp rust blood go csharp java kama-wasm ts; do
   printf "%s\t%s\t%s\n" "$k" "${CT[$k]:-NA}" "${CN[$k]:-0}" >> "$CT_TSV"
 done
 

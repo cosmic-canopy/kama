@@ -1,0 +1,13 @@
+namespace bench.fnptr
+fn add1(x: i64) -> i64 { x + 1 }
+fn mul3(x: i64) -> i64 { x * 3 }
+fn apply(op: fn(i64) -> i64, x: i64) -> i64 { op(x) }
+pub fn main() -> u8 {
+    let a: fn(i64) -> i64 = add1
+    let b: fn(i64) -> i64 = mul3
+    let sum: u64 = 0
+    for i in 0..8000000u64 {
+        if i % 2 == 0 { sum += apply(a, i.to_i64()).to_u64() } else { sum += apply(b, i.to_i64()).to_u64() }
+    }
+    (sum % 256).to_u8()
+}

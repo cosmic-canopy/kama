@@ -17,15 +17,15 @@ OUT_MD = os.path.join(ROOT, "docs/benchmarks/RESULTS.md")
 OUT_JSON = os.path.join(ROOT, "docs/benchmarks/results.json")
 
 WORKLOADS = ["fib", "pi", "collatz", "dispatch", "alloc", "fnptr", "map", "map_kernel", "math", "bulk"]
-NATIVE = ["kama", "c", "cpp", "rust", "go", "csharp", "java", "lua", "python"]
+NATIVE = ["kama", "c", "cpp", "rust", "blood", "go", "csharp", "java", "lua", "python"]
 WASM = ["kama-wasm", "js", "ts"]
-LABEL = {"kama": "kama", "c": "C", "cpp": "C++", "rust": "Rust", "go": "Go",
+LABEL = {"kama": "kama", "c": "C", "cpp": "C++", "rust": "Rust", "blood": "Blood", "go": "Go",
          "csharp": "C# (JIT)", "java": "Java (JIT)", "lua": "Lua", "python": "Python",
          "kama-wasm": "kama→wasm", "js": "JS", "ts": "TS"}
 # What "package size" means per language: a self-contained native binary vs code that needs an
 # external runtime (managed assembly / interpreted source). Keeps the size table honest.
 RUNTIME = {"kama": "self-contained", "c": "self-contained", "cpp": "self-contained",
-           "rust": "self-contained", "go": "self-contained",
+           "rust": "self-contained", "blood": "self-contained", "go": "self-contained",
            "csharp": "+ .NET runtime", "java": "+ JVM",
            "lua": "source (+ Lua)", "python": "source (+ Python)",
            "js": "source (+ node)", "ts": "source (+ node)", "kama-wasm": "+ wasm/JS host"}
@@ -144,7 +144,7 @@ def ms(lang, w, track="native"):
 def skipped(track, lang):
     return [w for w in WORKLOADS if get(track, lang, w, "time_ms") is None]
 _skips = [f"{LABEL[l]} skips " + ", ".join(f"`{w}`" for w in skipped("native", l))
-          for l in ("kama", "c", "cpp", "rust", "go") if skipped("native", l)]
+          for l in ("kama", "c", "cpp", "rust", "blood", "go") if skipped("native", l)]
 SKIP_NOTE = ("; " + "; ".join(_skips)) if _skips else ""
 
 env = _saved["env"] if FROM_JSON else {
@@ -153,6 +153,7 @@ env = _saved["env"] if FROM_JSON else {
     "kernel": sh("uname", "-s"),
     "clang": sh("bash", "-c", "clang --version | head -1"),
     "rustc": sh("rustc", "--version"),
+    "blood": sh("blood", "--version"),
     "go": sh("bash", "-c", "go version"),
     "dotnet": sh("dotnet", "--version"),
     "java": sh("bash", "-c", "java -version 2>&1 | head -1"),
@@ -165,22 +166,28 @@ md = f"""# kama benchmark results
 
 _Generated: {env['generated']} · arch: {env['arch']} ({env['kernel']}) · in the `kama-bench` container_
 
-Toolchains: clang `{env['clang']}` · {env['rustc']} · {env['go']} · dotnet {env['dotnet']} · {env['java']} · node {env['node']} · {env['lua']} · {env['python']}
-Timing: `hyperfine --warmup 2 --runs 8 --shell=none` (median); the `(N×)` after each time is relative to kama for that workload (native → kama, wasm → kama→wasm). Peak RSS: `/usr/bin/time -v`.
+Toolchains: clang `{env['clang']}` · {env['rustc']} · {env.get('blood', 'no Blood')} · {env['go']} · dotnet {env['dotnet']} · {env['java']} · node {env['node']} · {env['lua']} · {env['python']}
+Timing: `hyperfine --warmup 2 --runs 8 --shell=none` (median; the lowest one where several passes were run); the `(N×)` after each time is relative to kama for that workload (native → kama, wasm → kama→wasm). Peak RSS: `/usr/bin/time -v`.
 
 ## How to read this (please read before drawing conclusions)
 
 kama transpiles to C and is compiled by the **same clang** as the C baseline, so on native compute
 workloads kama is expected to be **within measurement noise of C/C++** — that is the design, not a
-finding. All four LLVM-AOT languages (C, C++, Rust, kama) are compiled at **`-O3`** for an apples-to-apples
+finding. All five LLVM-AOT languages (C, C++, Rust, Blood, kama) are compiled at **`-O3`** for an apples-to-apples
 comparison — otherwise the optimization level, not the language, dominates a tiny kernel (e.g. `fib` at
 C-`-O2` vs Rust-`-O3` differs ~20%, but at equal `-O3` C and Rust are identical). The signals worth trusting here are:
 1. kama (native) vs **managed/interpreted** languages (C#, Java, Go, Lua, Python),
 2. **peak RSS**, **compile time**, and **package size** (the low-footprint / self-contained goal),
 3. on the WASM track, **kama→wasm vs hand-written JS/TS** under the same node.
 
+**Blood checks integer overflow in a release build; the other four do not.** (`+ - *`, signed and unsigned; the others
+wrap.) Its column keeps the checks, since that is what a Blood program ships. With `@overflow(wrap)` on every function
+(2026-12-26, against kama's time): `collatz` 1.44 → 1.00, `fnptr` 1.35 → 1.03, `alloc` 1.5 → 1.15, `map` 0.87 → 0.81,
+`fib` slower, 1.09 → 1.25, and the other five the same. kama's own checked build is `debug.optimize`
+([targets.md](../targets.md)), which these tables do not measure.
+
 **Methodology — pre-sizing:** in `map`, every language whose standard map has a capacity API pre-sizes
-it for the keys it will insert (kama `Map.withCapacity`, C++ `reserve`, Rust `with_capacity`, Go
+it for the keys it will insert (kama `Map.withCapacity`, C++ `reserve`, Rust and Blood `with_capacity`, Go
 `make(m, n)`, C# and Java constructor capacity). Lua, Python and JS have no such API for their built-in
 table/dict/`Map`, so they grow from small — the one asymmetry left in that row.
 
@@ -228,10 +235,11 @@ diverged:
   concrete types built at runtime, so the concrete type is *not* knowable at the call site and the
   call **cannot be devirtualized** — a true dynamic-dispatch measurement. Each language uses its
   idiomatic owning collection (kama `DynamicArray<Owned<Shape>>`, C++ `vector<unique_ptr>`, Rust
-  `Vec<Box<dyn>>`, C array of heap `Shape*`, Go `[]interface`, C#/Java `Shape[]`).
+  `Vec<Box<dyn>>`, C array of heap `Shape*`, Go `[]interface`, C#/Java `Shape[]`). Blood has no `dyn` (0.0.24), so it runs
+  C's shape: heap objects that each carry the `fn` they answer with.
 - **alloc** — 2000× (build a growable list, append 1..1000, sum, drop) ≈ 2M appends + 2000 lifetimes
   (allocator / GC pressure vs RAII; each language uses its idiomatic growable list — kama `DynamicArray<int32>`,
-  C++ `vector`, Rust `Vec`, Go slice, C# `List`, Java `ArrayList`, Lua table, Python/JS array, C manual realloc).
+  C++ `vector`, Rust `Vec`, Blood `Vec`, Go slice, C# `List`, Java `ArrayList`, Lua table, Python/JS array, C manual realloc).
 - **fnptr** — 8×10⁶ indirect calls through a function pointer, routed through a function boundary
   (`apply(op, x)`) so the call stays genuinely indirect (the fnptr analog of `dispatch`'s virtual calls).
   Each language uses its idiomatic callable — kama `fnptr` (a bare C function pointer, zero-cost), C/C++
@@ -245,7 +253,7 @@ diverged:
   (kama/C/C++/Rust) should converge, exactly as it does on the compute kernels. (TS is absent here and in
   `map`/`math`: its `tsconfig.json` compiles only fib/pi/collatz/dispatch/alloc/fnptr/bulk.)
 - **map** — the hash-map **library-design** row: the same workload, but each language uses its *idiomatic*
-  map — kama `Map<int32, int64>`, C++ `unordered_map`, Rust `HashMap`, Go `map`, C# `Dictionary`, Java
+  map — kama `Map<int32, int64>`, C++ `unordered_map`, Rust `HashMap`, Blood `Map` (insertion-ordered, unseeded hash), Go `map`, C# `Dictionary`, Java
   `HashMap` (boxed), Lua table, Python `dict`, JS `Map`. **⚠️ This measures map DESIGN, not codegen** —
   hash strength, growth policy, and layout all differ, so the languages legitimately do not cluster.
   **C is absent by design, not by omission: C has no stdlib hashmap.** Its hand-rolled map is what
@@ -253,7 +261,8 @@ diverged:
   ranking it against everyone else's general-purpose library maps would read as a codegen win when the
   actual finding is the trivial "a purpose-built preallocated map beats a general-purpose one".
   Every map that can be pre-sized is (see *Methodology — pre-sizing*), so what remains is hash and
-  layout: kama {ms("kama", "map")} ms, C++ `unordered_map` {ms("cpp", "map")} ms, Rust `HashMap` {ms("rust", "map")} ms.
+  layout: kama {ms("kama", "map")} ms, C++ `unordered_map` {ms("cpp", "map")} ms, Rust `HashMap` {ms("rust", "map")} ms,
+  Blood `Map` {ms("blood", "map")} ms.
   kama keeps its **stronger default hash** (splitmix64, two dependent 64-bit multiplies) here; the
   pluggable `H: Hasher` slot's `FastHasher` is `map_kernel`'s single Fibonacci multiply, so a program
   that wants that tradeoff writes `Map<int32, int64, FastHasher>`. It is deliberately NOT used here:
@@ -302,7 +311,7 @@ languages build **one binary per workload** (`binaries built` — {len(WORKLOADS
 multi-workload binary that dispatches on `args[0]`. kama's figure is transpile-to-C **plus** clang.
 Interpreted languages (Lua, Python, JS) have no compile step and are omitted._
 
-{compile_table(["kama", "c", "cpp", "rust", "go", "csharp", "java"])}
+{compile_table(["kama", "c", "cpp", "rust", "blood", "go", "csharp", "java"])}
 
 ## WASM track — execution time under node (median, ms)
 

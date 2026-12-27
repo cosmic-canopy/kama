@@ -1,0 +1,7 @@
+namespace bench.fib
+fn fib(n: u64) -> u64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+pub fn main() -> u8 {
+    let sum: u64 = 0
+    for i in 0..32u64 { sum += fib(i) }
+    (sum % 256).to_u8()
+}

@@ -1,0 +1,28 @@
+namespace bench.bulk
+fn chunk(k: u64) -> u64 { match k % 5 { 0 => 7, 1 => 64, 2 => 1000, 3 => 4096, _ => 65536 } }
+pub fn main() -> u8 {
+    let src_len: u64 = 65536
+    let target: u64 = 4194304
+    let src: Vec<u8> = Vec.with_capacity<u8>(src_len)
+    for i in 0..src_len { src.push((i * 7 + (i >> 8)).to_u8()) }
+    let dst: Vec<u8> = Vec.filled<u8>(target, 0)
+    let total: u64 = 0
+    for r in 0..64u64 {
+        let buf: Vec<u8> = []
+        let k: u64 = r
+        let off: u64 = r * 13
+        while buf.len() < target {
+            let c = chunk(k)
+            k += 1
+            if c > target - buf.len() { c = target - buf.len() }
+            off = (off + 4099) % (src_len - c + 1)
+            buf.push_bytes(src[off..off + c])
+        }
+        dst.copy_from_slice(0, buf, 0, target)
+        let s: u64 = 0
+        let i: u64 = r
+        while i < target { s += dst[i].to_u64(); i += 4093 }
+        total += s
+    }
+    (total % 256).to_u8()
+}

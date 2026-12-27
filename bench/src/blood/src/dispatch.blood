@@ -1,0 +1,21 @@
+// Blood has no `dyn` (0.0.24, `blood guide traps`), so this is the C version's shape: each heap object carries the
+// function it answers with, and every call goes through that stored `fn`. Its idiomatic closed set, an `enum` and a
+// `match`, is no indirect call and would not measure what this row measures.
+namespace bench.dispatch
+struct Shape { area: fn(i64) -> i64, v: i64 }
+fn circle_area(r: i64) -> i64 { r * r }
+fn square_area(s: i64) -> i64 { s * s }
+pub fn main() -> u8 {
+    let shapes: Vec<Box<Shape>> = []
+    for j in 0..512u64 {
+        if j % 2 == 0 { shapes.push(Box.new(Shape { area: circle_area, v: 3 })) }
+        else { shapes.push(Box.new(Shape { area: square_area, v: 4 })) }
+    }
+    let sum: u64 = 0
+    for i in 0..8000000u64 {
+        let s = shapes[i % 512].view()
+        let area = s.area
+        sum += area(s.v).to_u64()
+    }
+    (sum % 256).to_u8()
+}

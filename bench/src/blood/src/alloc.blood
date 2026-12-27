@@ -1,0 +1,12 @@
+namespace bench.alloc
+pub fn main() -> u8 {
+    let total: u64 = 0
+    for _ in 0..2000u64 {
+        let xs: Vec<i32> = []
+        for j in 1..=1000i32 { xs.push(j) }
+        let s: u64 = 0
+        for v in xs { s += v.to_u64() }
+        total += s
+    }
+    (total % 256).to_u8()
+}

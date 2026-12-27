@@ -1,0 +1,15 @@
+namespace bench.collatz
+fn collatz_len(start: u64) -> u64 {
+    let n: u64 = start
+    let steps: u64 = 0
+    while n != 1 {
+        if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+        steps += 1
+    }
+    steps
+}
+pub fn main() -> u8 {
+    let sum: u64 = 0
+    for i in 1..700000u64 { sum += collatz_len(i) }
+    (sum % 256).to_u8()
+}

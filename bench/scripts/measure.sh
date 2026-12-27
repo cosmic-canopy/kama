@@ -11,7 +11,7 @@ printf "track\tlang\tworkload\ttime_ms\trss_kb\tsize_bytes\texit\n" > "$OUT"
 WORKLOADS="${1:-all}"
 [ "$WORKLOADS" = "all" ] && WORKLOADS="fib pi collatz dispatch alloc fnptr map map_kernel math bulk"
 
-NATIVE="kama c cpp rust go csharp java lua python"
+NATIVE="kama c cpp rust blood go csharp java lua python"
 WASM="kama-wasm js ts"
 
 # Notes:
@@ -30,6 +30,7 @@ cmd_for() {  # lang workload -> run command (empty if artifact missing)
     c)          [ -x bench/build/c/$w ]       && echo "bench/build/c/$w" ;;
     cpp)        [ -x bench/build/cpp/$w ]      && echo "bench/build/cpp/$w" ;;
     rust)       [ -x bench/build/rust/$w ]     && echo "bench/build/rust/$w" ;;
+    blood)      [ -x bench/build/blood/$w ]    && echo "bench/build/blood/$w" ;;
     go)         [ -x bench/build/go/$w ]       && echo "bench/build/go/$w" ;;
     csharp)     [ -f bench/build/csharp/bench.dll ] && echo "dotnet bench/build/csharp/bench.dll $w" ;;
     java)       [ -f bench/build/java/Bench.class ] && echo "java -cp bench/build/java Bench $w" ;;
@@ -47,7 +48,7 @@ size_for() {  # lang workload -> package size (bytes) or 0. Compiled langs -> th
   local l=$1 w=$2 f=""
   case $l in
     kama) f=bench/build/kama/$w ;;  c) f=bench/build/c/$w ;;  cpp) f=bench/build/cpp/$w ;;
-    rust) f=bench/build/rust/$w ;;    go) f=bench/build/go/$w ;;
+    rust) f=bench/build/rust/$w ;;  blood) f=bench/build/blood/$w ;;  go) f=bench/build/go/$w ;;
     csharp) f=bench/build/csharp/bench.dll ;;  kama-wasm) f=bench/build/wasm/$w.wasm ;;
     java) f=bench/build/java/Bench.class ;;  # primary class only (javac also emits Bench$*.class)
     lua) f=bench/src/lua/$w.lua ;;  python) f=bench/src/python/$w.py ;;

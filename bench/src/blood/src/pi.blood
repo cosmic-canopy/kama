@@ -1,0 +1,12 @@
+namespace bench.pi
+pub fn main() -> u8 {
+    let pi: f64 = 0.0
+    let sign: f64 = 1.0
+    for i in 0..20000000u64 {
+        let d: u64 = 2 * i + 1
+        pi += sign / d.to_f64()
+        sign = -sign
+    }
+    let check: u64 = (pi * 4000000000.0).to_u64()
+    (check % 256).to_u8()
+}

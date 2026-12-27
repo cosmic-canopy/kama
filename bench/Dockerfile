@@ -66,4 +66,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends linux-tools-gen
  && rm -rf /var/lib/apt/lists/* \
  && ln -s "$(ls -d /usr/lib/linux-tools/*/perf | head -1)" /usr/local/bin/perf
 
+# Blood. Pre-alpha with no compatibility before 1.0, so the version and each tarball's
+# digest are pinned here; moving them means re-checking bench/src/blood.
+ARG BLOOD_VERSION=0.0.24
+RUN set -eux; \
+    case "${TARGETARCH:-arm64}" in \
+      arm64) A=linux-arm64;  D=668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9;; \
+      *)     A=linux-x86_64; D=e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94;; esac; \
+    curl -fsSL -o /tmp/blood.tgz "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-$A.tar.gz"; \
+    echo "$D  /tmp/blood.tgz" | sha256sum -c -; \
+    mkdir -p /opt/blood; tar -xzf /tmp/blood.tgz -C /opt/blood --no-same-owner; rm /tmp/blood.tgz
+ENV PATH="/opt/blood:${PATH}"
+
 WORKDIR /work
