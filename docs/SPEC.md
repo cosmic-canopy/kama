@@ -1604,8 +1604,11 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   it may run; and a step in a loop, or in a body that calls itself, is many. Every step counts, whatever it writes: a <!-- test: trap/onpanic_cell_window -->
   field, an element, a `case` payload, either arm of a `?:`, another value's field, or a cell it was handed. A channel's <!-- test: trap/onpanic_cell_payload, trap/onpanic_cell_ternary -->
   send or receive writes the channel, and a notify the cell whose waiters it wakes, so each is a step, and so is a <!-- test: trap/onpanic_cell_channel, trap/onpanic_boundary_channel, trap/onpanic_cell_notify -->
-  pointer read out of a read-only place and handed to C, stored through, or handed to a body that writes through it. A
-  copy is a call of the copy constructor and a drop a call of the destructor, spelled or not, so each is as many steps <!-- test: trap/onpanic_cell_copy, trap/onpanic_cell_copy_bare, trap/onpanic_cell_copy_elements -->
+  store through a pointer that leads into a read-only place, however it was come by (a field, a cast of `addr(of:)`, a <!-- test: trap/onpanic_cell_cast_local, trap/onpanic_cell_cast_element -->
+  pointer cast writable later, a helper it was handed to), a mutable method called through one, and one handed to C. <!-- test: trap/onpanic_cell_cast_const, trap/onpanic_cell_cast_helper, trap/onpanic_cell_cast_method -->
+  One kept in another object (`Holder.over(p: …)`) is not followed there, so what that object's methods write through it
+  is no step yet (KR-763).
+  A copy is a call of the copy constructor and a drop a call of the destructor, spelled or not, so each is as many steps <!-- test: trap/onpanic_cell_copy, trap/onpanic_cell_copy_bare, trap/onpanic_cell_copy_elements -->
   as that body takes, and what a fiber or isolate a body spawns and joins writes is that body's writing. What std's own <!-- test: trap/onpanic_cell_drop, trap/onpanic_cell_spawn_fiber, trap/onpanic_cell_spawn_isolate -->
   drops give back is the exception: a handle's copy (its count), a channel's `sender()` (its count of senders) and a
   shared window (its count of readers) are no step, since the drop that ends each undoes its write. A body `@generate`
@@ -1614,9 +1617,9 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   whole body, wherever its value lives (a region's own `Pair` too, and a fault before the first write): the steps along
   one path add up, where branches that join again are one path and a block that ends in `return` (an `if`'s, a `match`
   arm's) is a path of its own (the steps before it and in it), an exclusive window counts even when it only reads, and
-  once whatever it writes of its value, and a pointer made writable from a read-only place counts as a write even when C
-  only reads through it. One step leaves the value whole at every
-  instant, so `stats.hit()` (one `fetchAdd`) and `ConcurrentMap.get` (one window) recover from a fault before or after <!-- test: onpanic_cell_whole -->
+  once whatever it writes of its value, and a pointer cast writable from a read-only place is a step even when nothing is
+  written through it, and one step with the first write that is. One step leaves the value whole at every
+  instant, so `stats.hit()` (one `fetchAdd`) and `ConcurrentMap.get` (one window) recover from a fault before or after <!-- test: onpanic_cell_whole, onpanic_cell_cast_one -->
   it, and so does a region that is `Stats`' own method calling it once, and so do one send, a loop that only reads, a <!-- test: onpanic_cell_one_step -->
   copied handle, a shared window beside one write, and two writes on exits that exclude each other. A fault in a
   two-step body ends the process, so neither a region nor an isolate's boundary recovers into a half-written value, and <!-- test: trap/onpanic_boundary_pool_cell -->

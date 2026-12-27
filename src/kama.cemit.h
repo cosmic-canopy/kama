@@ -2544,12 +2544,19 @@ private:
     // `ptrCallee`/`ptrParam`: a pointer read out of a read-only place handed to that parameter, a step as many times as
     // the callee writes through it (once for C).
     // `exit`: the innermost early exit it is on (a block of the C that ends in `return`), 0 for the body's own path.
+    // `from`: the `addr(of:)` the pointer it writes through was cast from; `cast`: it is that cast. A cast is a step of its
+    // own only on a path that writes nothing through its pointer (dropFollowedCasts). `self`: a mutable method called on a
+    // place through the pointer, one step, and the call's own where that method writes a cell itself.
     struct CellSite { std::vector<std::string> callees; int line = 0; bool loop = false; bool base = false;
-                      std::string ptrCallee, ptrParam; int exit = 0; };
+                      std::string ptrCallee, ptrParam; int exit = 0;
+                      const void* from = nullptr; bool cast = false, readOnly = false; std::string self;
+                      int id = 0; };   // a step noted as its expression is emitted: `/*kama:cs<id>*/` marks its place in the C
     // An early exit of a C body: its id, the exit it lies inside (0: none), and the index of the first step past it.
     struct CellExit { int id = 0, parent = 0; size_t end = 0; };
     std::map<std::string, std::vector<CellExit>> _cellExits;      // C body -> its early exits
-    struct CellPtrEdge { std::string callee, param; bool loop = false; };
+    struct CellPtrEdge { std::string callee, param; bool loop = false, readOnly = false; const void* from = nullptr; };
+    struct CellPtrWrite { int n = 1; const void* from = nullptr; bool cast = false; };
+    struct CellPtrSource { std::string param; const void* from = nullptr; };   // the parameter a pointer copies, "" for none
     struct CellWrite { const CellSite* first = nullptr; const CellSite* second = nullptr; };
     std::map<std::string, std::vector<CellSite>> _cellSites;      // C body -> its steps, in order
     std::set<std::string>                        _cellMints;      // the exclusive locks' mints: writers, no step of their own
@@ -2560,21 +2567,28 @@ private:
     std::set<std::string>                        _cellGivenBack;  // std's copies and hand-outs: a count a drop gives back
     std::map<std::string, std::set<std::string>> _guardReaders;   // a disarm guard -> the C bodies whose prologue reads it
     bool cellGivenBack() const { const std::string o = factOwner(); return _cellGivenBack.count(o) || _cellGivenBack.count(cellBodyKey(o)); }
-    std::set<std::pair<std::string, std::string>> _cellPtrLocals; // (body, local): a pointer read out of a read-only place
-    std::set<std::pair<std::string, const void*>> _cellBaseSeen;  // (body, node): a base step, once however often emitted
-    // A body's writable pointer parameters, how often it writes through each (capped at 2), and where it hands each on.
+    // (body, local): a pointer into a read-only place, and the `addr(of:)` it was cast from; null: read out of a field
+    std::map<std::pair<std::string, std::string>, const void*> _cellPtrLocals;
+    std::set<std::pair<std::string, const void*>> _cellBaseSeen;  // (body, node): a parameter's write, once however often emitted
+    std::map<std::pair<std::string, const void*>, int> _cellSiteId;   // (body, node) -> its step's id, the same
+    int         _cellSiteIds = 0;
+    void        noteCellSite(const void* node, CellSite site);
+    // A body's pointer parameters, its writes through each, and where it hands each on.
     std::set<std::pair<std::string, std::string>> _cellPtrParams;
-    std::map<std::pair<std::string, std::string>, std::string> _cellPtrLocalParam;   // (body, local) -> the parameter it copies
-    std::map<std::pair<std::string, std::string>, int> _cellParamWrites;
+    std::map<std::pair<std::string, std::string>, CellPtrSource> _cellPtrLocalParam;   // (body, local) -> the parameter it copies
+    std::map<std::pair<std::string, std::string>, std::vector<CellPtrWrite>> _cellParamWrites;
     std::map<std::pair<std::string, std::string>, std::vector<CellPtrEdge>> _cellParamEdges;
-    std::string cellPtrParamOf(ASTNode* n) const;
-    void        noteCellParamWrite(const std::string& param, const void* node);
+    CellPtrSource cellPtrParamOf(ASTNode* n, int depth = 0) const;
+    void        noteCellParamWrite(const CellPtrSource& src, const void* node, bool cast = false);
+    void        noteCellPtrLocal(const std::string& name, const std::string& cType, const SharedExpression& init);
+    void        noteCellStore(const SharedExpression& target, int line, const std::string& self = "");
     std::string cellBodyKey(std::string n) const;
-    void        noteCellBase(const void* node, int line);
-    void        noteCellPtrArg(const SharedExpression& e, const std::string& callee, const std::string& param, int line);
-    static bool cellWritablePtr(const std::string& cType) { return !cType.empty() && cType.back() == '*' && cType.find("const") == std::string::npos; }
+    void        noteCellBase(const void* node, int line, const void* from = nullptr, bool cast = false, const std::string& self = "");
+    void        noteCellPtrArg(const SharedExpression& e, const std::string& callee, const std::string& param, bool readOnly, int line);
+    static bool cellPtr(const std::string& cType) { return !cType.empty() && cType.back() == '*'; }
+    ASTNode*    cellAddrOf(ASTNode* n) const;
     const std::string kCellSig = "kama__cellsig__";   // a step's callee that names a `fnptr` signature
-    bool        cellReadOnlyPlace(ASTNode* n, int depth, bool statics = true);
+    bool        cellReadOnlyPlace(ASTNode* n, int depth, bool statics = true, const void** from = nullptr);
     bool        cellInLoop() const;
     void        noteCellLaunder(const SharedExpression& operand);
     std::map<std::string, CellWrite> cellWriteBodies();   // a type's body that writes in two steps -> its first two

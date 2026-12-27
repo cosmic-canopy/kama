@@ -1,0 +1,13 @@
+// KR-744: a pointer is writable by its type, whatever its pointee is called. The recovery rule looked for the letters
+// `const` in the C type, so a `Reconst` behind an `UnsafePtr` field was read-only to it, two writes were no step, and a
+// fault between them was recovered with the value half-written. Named `Two`, the same program ended the process.
+type value Reconst { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type resource Cell {
+    UnsafePtr<Reconst> p;
+    public unsafe ctor over(UnsafePtr<Reconst> at) { this.p = at; }
+    public unsafe const fn int32 set(int32 d) { UnsafePtr<Reconst> q = this.p; q[0].a = 1; int32 x = 10 / d; q[0].b = 1; return x; }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Cell c, int32 d) { return c.set(d: d); }
+unsafe fn int32 run() { Reconst v = Reconst.make(); Cell c = Cell.over(at: addr(of: v)); int32 r = region(c: ref c, d: 0); return 40 + r + v.a - v.b; }
+fn uint8 main() { return cast<uint8>(run()); }

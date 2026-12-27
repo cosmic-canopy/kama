@@ -4705,37 +4705,6 @@ inside KR-532, is to give such a type a read-only form, as a handle has: read th
 never becomes a `Frame` again, so every road closes by ordinary typing. It was built on a spike and closes all of these.
 **Size:** M, inside KR-532.
 
-<a id="s2-region-cast-steps"></a>
-
-### Two writes through one pointer cast out of `this` recover half-written (KR-743)
-
-Found 2026-12-26 on the Linux box, beside the rule that a type's own body which writes through cells in two steps runs
-with recovery off. SPEC: "A step is one operation that writes a cell … Every step counts".
-
-```kama fragment
-public unsafe const fn void setTwo() {
-    UnsafePtr<Pair> q = cast<UnsafePtr<Pair>>(addr(of: this.p));
-    q[0].a = 5; boom(); q[0].b = 5;      // recovered between the two: the caller's `p` is half-written
-}
-```
-
-Built and run on `0.9.1345`, called from an `@onPanic(recover: 1)` function that borrows the object `const`: it recovers
-and the pair is torn. With a second cast for the second write, the process ends (134). **Cause:** the step is counted
-where the pointer is made (`noteCellLaunder`), one for the cast, and what is written through the local after it is none.
-A pointer read out of a pointer *field* is followed through its local and counted by its writes, so the same body over an
-`UnsafePtr<Pair> p` field is right. **Fix:** follow the cast's local the same way. A trap fixture. **Size:** S.
-
-<a id="s2-region-const-name"></a>
-
-### Crash recovery takes a type whose name contains `const` for a read-only one (KR-744)
-
-Found 2026-12-26 on the Linux box, beside KR-743. A type's own `unsafe const fn` that writes twice through its
-`UnsafePtr<Pair>` field, with a panic between, ends the process as it should (134). Rename the pointee `Reconst` and
-nothing else, and it recovers with the value half-written (40, `0.9.1345`). **Cause:** `cellWritablePtr`
-(`src/kama.cemit.h`) decides whether a pointer is writable by searching its C type for the letters `const`, which the
-pointee's name can hold. `isConstRawCType` is the exact test, and every other question of the kind asks it. **Fix:** ask it
-here. A trap fixture over a type so named. **Size:** S.
-
 <a id="s2-adapter-unnamed-instance"></a>
 
 ### An adapter that calls a generic function is refused for an instance the program never names (KR-745)

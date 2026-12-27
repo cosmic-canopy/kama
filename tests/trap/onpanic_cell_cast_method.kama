@@ -1,0 +1,16 @@
+// KR-743: a method that is not `const`, called on a place through such a pointer, writes it as a store does.
+type value Two {
+    public int32 a; public int32 b;
+    public ctor make() { this.a = 0; this.b = 0; }
+    public fn void setA(int32 v) { this.a = v; }
+    public fn void setB(int32 v) { this.b = v; }
+}
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    public unsafe const fn int32 set(int32 d) { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p)); q[0].setA(v: 1); int32 x = 10 / d; q[0].setB(v: 1); return x; }
+    public const fn int32 torn() { return this.p.a - this.p.b; }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Cell c, int32 d) { return c.set(d: d); }
+fn uint8 main() { Cell c = Cell.make(); int32 r = region(c: ref c, d: 0); return cast<uint8>(40 + r + c.torn()); }
