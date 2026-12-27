@@ -4263,6 +4263,30 @@ Found 2026-12-26 on the Linux box; measured on `0.9.1359`. Two causes, one subje
 
 A fixture with both, and an xfail that a mutable argument is still refused. **Size:** S.
 
+<a id="s2-cast-to-fnptr"></a>
+
+### A `cast` makes a function pointer of anything, in safe code (KR-761)
+
+Found 2026-12-27 on the Linux box, beside what a function value's bind asks. Built and run on `0.9.1359`, each in a plain
+`fn` with no `unsafe` anywhere:
+
+| program (`fnptr int32 F(int32 a)`) | answer |
+|---|---|
+| `GR g = fr; F k = cast<F>(g); k(a: 3)`, with `fnptr int32 GR(ref int32 a)` | segfault: 3 is read as an address |
+| `F k = cast<F>(64); k(a: 3)`, a `usize` the same | segfault |
+| `F k = cast<F>(null); k(a: 3)` | segfault, where a `fnptr` "is never null" |
+| `F k = cast<F>(real); k(a: 3)`, with `fn int32 real(float64 a)` | runs; the argument is not what was passed |
+| `Q k = cast<Q>(h)`, `Q` a `@noheap` signature and `h` bound to a function that allocates | builds, and a `@noheap` body may call it |
+| `F k = h;`, `h` a second signature of the same shape | refused: "A function pointer is not converted" |
+
+**Why.** SPEC's rule is that a `cast` converts between scalars and pointers, and a `fnptr` counts as a pointer on both sides.
+A raw pointer cannot be followed in safe code, so making one there is harmless; a `fnptr` is called in safe code, so making
+one is the unsafe act. From a raw pointer the source already puts the `cast` in an `unsafe fn`.
+
+**Fix (proposed):** a `cast` to a `fnptr` type is refused outside an `unsafe fn`, whatever its source, and a function's name is
+bound and not cast. Inside one it stays, for an address looked up by name. A `cast` *from* a `fnptr` is not in question: handing
+one to a C header's typedef (`callback_qsort`) is how a callback crosses. An xfail for each row of the table. **Size:** S.
+
 <a id="s2-plain-write-inexact-window"></a>
 
 ### A write that frees nothing is refused beside a window whose mint names nothing narrower (KR-717)

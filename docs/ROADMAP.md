@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-761**
+**Next id: KR-762**
 
 **Three machines work this list** (the Mac, a Linux box and a Windows box). A row one of them is building starts with *Claimed: <machine>, <date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is released.
 
@@ -105,6 +105,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-758 | **An `Owned` over a contract, copied out of a field or an element, passes `kama check` and stops at clang** — with `DynamicArray<Owned<Eat>> d`, `Eat` a contract, `Owned<Eat> k = copy d[0];` emits a call to an undeclared `…copy`, and so does `= copy this.o`; from a local, as an argument or in an assignment it is refused, "an `Owned` is unique" (`0.9.1359`) | S | [§2](ROADMAP_DETAIL.md#s2-contract-owned-copy) |
 | KR-759 | **A `Shared` or a `Weak` over a contract is refused where one over a class is copied** — with `DynamicArray<Shared<Eat>> t`, `Eat` a contract, `t[0] = copy s;` is refused, "needs a `Copyable` `Shared<Eat>`", and a bare `Shared<Eat> v = this.s;` or `= d[0];` asks for a marker; over a class each builds and counts (`0.9.1359`) | S | [§2](ROADMAP_DETAIL.md#s2-contract-shared-copy) |
 | KR-760 | **An immutable generic takes no primitive or `string`, and `T: Immutable` on a type takes nothing** — `type immutable value G<T> { public T v; … }` is refused over `int32`, "has a mutable member `v` of type `int32_t`", and builds over an enum or an immutable type; `type value V<T: Immutable>` is refused over every argument, "type argument `T` … does not satisfy bound `Immutable`", where a function's `<T: Immutable>` takes an `int32` (`0.9.1359`) | S | [§2](ROADMAP_DETAIL.md#s2-immutable-generic) |
+| KR-761 | **A `cast` makes a function pointer of anything, in safe code** — with `fnptr int32 F(int32 a)`, `F k = cast<F>(g);` over a `g` of another signature builds, and `k(a: 3)` ends in a segfault; so do `cast<F>(64)`, `cast<F>(null)` and a function's name whose parameter is a `float64`, and `cast<Q>(h)`, `Q` a `@noheap` signature, takes a function that allocates (`0.9.1359`). Bound without the `cast`, each is refused | S | [§2](ROADMAP_DETAIL.md#s2-cast-to-fnptr) |
 
 ## NOW — the next features, in build order
 
