@@ -1815,6 +1815,9 @@ CI):
 kama transpile app.kama --target thumbv7em-none-eabihf -o app.c
 ```
 
+With no `-o` the C goes where a build's output would, `app.c` beside a loose `app.kama`, and only over a file kama
+wrote: a program's own C of that name is left as it is, and the command says to name the output.
+
 The C is for the target it was transpiled for, not portable C: a compile-time `sizeof`/`alignof` is baked as
 that target's number (SPEC *Writing a collection in kama*), and each one carries a `_Static_assert`, so the
 same file handed to a compiler for another target stops at the first layout that differs instead of

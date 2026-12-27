@@ -24,6 +24,9 @@
 #   5. A multi-unit build confines its per-module .c + .gen.h to the output directory.
 #   6. `--no-cache` leaves not even the object cache behind.
 #   7. The directory a build is RUN from gains nothing — including through `zig cc` (KR-86).
+#   8. A `kama transpile` that fails writes nothing.
+#   9. A user's file beside the output is left alone, whatever its name.
+#  10. `kama transpile` with no `-o` replaces only a C file kama wrote.
 #
 # Hermeticity cuts one way: a guard that writes into the WORKTREE is invisible here. `tools/run-checks.sh`
 # holds that down for the whole pool, by listing the untracked files before and after it.
@@ -228,5 +231,40 @@ printf 'export { area };\nfn int32 area() { int32 x = "no"; return 7; }\n' > "$t
 ( cd "$tmp/c8p" && "$KAMA" transpile kama.json -o d/x.c >/dev/null 2>&1 ) || true
 expect_listing "$tmp/c8p/d" "x.c " "case 8b: a FAILED project transpile left its header or unit temporaries beside a good -o"
 cmp -s "$tmp/c8p/d/x.c" "$tmp/c8p/good.c" || bad "case 8b: a FAILED project transpile wrote over the good -o"
+
+# 9. A file of the user's beside the output is left alone, whatever its name. Through 0.9.1360 `kama transpile` wrote a
+#    program of two units or more as `<stem>.gen.h` and `<stem>__uN.c.tmp` beside `-o` and removed them after: over a
+#    user's file of either name, and with it, even when the program was refused and nothing had been written. Through
+#    0.9.1242 `kama build` did the same with `<stem>.c` (a release) and `<stem>.gen.h`, so both are held here.
+mine() { for _f in x.gen.h x__u0.c.tmp x__u1.c.tmp "$@"; do echo "the user's $_f" > "$_f"; done; }
+kept() {
+    _dir=$1; _what=$2; shift 2
+    for _f in x.gen.h x__u0.c.tmp x__u1.c.tmp "$@"; do
+        [ "$(cat "$_dir/$_f" 2>/dev/null)" = "the user's $_f" ] || bad "$_what lost the user's $_f"
+    done
+}
+printf 'import { std::time::monotonicNow };\nfn uint8 main() { _ = monotonicNow(); return 0; }\n' > "$tmp/two.kama"
+printf 'import { std::time::monotonicNow };\nfn uint8 main() { int32 x = "no"; _ = monotonicNow(); return 0; }\n' > "$tmp/twobad.kama"
+mkdir -p "$tmp/c9t" "$tmp/c9f" "$tmp/c9d" "$tmp/c9r"
+( cd "$tmp/c9t" && mine && "$KAMA" transpile ../two.kama -o x.c >/dev/null 2>&1 ) || bad "case 9: a good transpile failed"
+kept "$tmp/c9t" "case 9: a transpile"
+( cd "$tmp/c9f" && mine && "$KAMA" transpile ../twobad.kama -o x.c >/dev/null 2>&1 ) && bad "case 9: the bad program TRANSPILED"
+kept "$tmp/c9f" "case 9: a FAILED transpile"
+( cd "$tmp/c9d" && mine x.c && "$KAMA" build ../two.kama -o x >/dev/null 2>&1 ) || bad "case 9: a good build failed"
+kept "$tmp/c9d" "case 9: a debug build" x.c
+( cd "$tmp/c9r" && mine x.c && "$KAMA" build ../two.kama --release -o x >/dev/null 2>&1 ) || bad "case 9: a good release build failed"
+kept "$tmp/c9r" "case 9: a release build" x.c
+
+# 10. With no `-o`, `kama transpile` never replaces a C file kama did not write: `hello.c` beside `hello.kama` is where a
+#     program keeps its own C, and through 0.9.1360 it was replaced without a word. One kama wrote is, and so is
+#     whatever `-o` names, as `cc -o` replaces it.
+mkdir -p "$tmp/c10"
+printf 'fn uint8 main() { return 0; }\n' > "$tmp/c10/hello.kama"
+echo 'int mine;' > "$tmp/c10/hello.c"
+if ( cd "$tmp/c10" && "$KAMA" transpile hello.kama >"$tmp/c10.log" 2>&1 ); then bad "case 10: a no--o transpile replaced a hand-written hello.c"; fi
+[ "$(cat "$tmp/c10/hello.c")" = "int mine;" ] || bad "case 10: a refused transpile changed the hand-written hello.c"
+grep -q "hello.c' exists and kama did not generate it" "$tmp/c10.log" || bad "case 10: the refusal does not say why: $(tr '\n' ' ' < "$tmp/c10.log")"
+( cd "$tmp/c10" && "$KAMA" transpile hello.kama -o hello.c >/dev/null 2>&1 ) || bad "case 10: \`-o hello.c\` was refused"
+( cd "$tmp/c10" && "$KAMA" transpile hello.kama >/dev/null 2>&1 ) || bad "case 10: a hello.c kama wrote was not replaced"
 if [ "$fail" -ne 0 ]; then exit 1; fi
-echo "check-clean-tree: PASS (a build writes only its output: -o, no--o, FAILED, --keep-c, multi-unit, --no-cache, zig cc; a FAILED transpile writes nothing)"
+echo "check-clean-tree: PASS (a build writes only its output: -o, no--o, FAILED, --keep-c, multi-unit, --no-cache, zig cc; a FAILED transpile writes nothing; a user's files beside the output are left alone)"
