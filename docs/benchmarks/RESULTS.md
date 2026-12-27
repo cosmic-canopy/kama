@@ -1,8 +1,8 @@
 # kama benchmark results
 
-_Generated: 2026-10-11 10:18 · arch: aarch64 (Linux) · in the `kama-bench` container_
+_Generated: 2026-12-27 00:40 · arch: aarch64 (Linux) · in the `kama-bench` container_
 
-Toolchains: clang `Ubuntu clang version 18.1.3 (1ubuntu1)` · rustc 1.79.0 (129f3b996 2024-06-10) · go version go1.22.5 linux/arm64 · dotnet 8.0.422 · openjdk version "21.0.11" 2026-04-21 · node v22.16.0 · Lua 5.4.6  Copyright (C) 1994-2023 Lua.org, PUC-Rio · Python 3.12.3
+Toolchains: clang `Ubuntu clang version 18.1.3 (1ubuntu1)` · rustc 1.97.1 (8bab26f4f 2026-07-14) · go version go1.27.3 linux/arm64 · dotnet 8.0.427 · openjdk version "21.0.12.1" 2026-08-18 · node v22.16.0 · Lua 5.4.6  Copyright (C) 1994-2023 Lua.org, PUC-Rio · Python 3.12.3
 Timing: `hyperfine --warmup 2 --runs 8 --shell=none` (median); the `(N×)` after each time is relative to kama for that workload (native → kama, wasm → kama→wasm). Peak RSS: `/usr/bin/time -v`.
 
 ## How to read this (please read before drawing conclusions)
@@ -99,7 +99,7 @@ diverged:
   ranking it against everyone else's general-purpose library maps would read as a codegen win when the
   actual finding is the trivial "a purpose-built preallocated map beats a general-purpose one".
   Every map that can be pre-sized is (see *Methodology — pre-sizing*), so what remains is hash and
-  layout: kama 4.68 ms, C++ `unordered_map` 4.7 ms, Rust `HashMap` 7.47 ms.
+  layout: kama 4.72 ms, C++ `unordered_map` 4.68 ms, Rust `HashMap` 6.77 ms.
   kama keeps its **stronger default hash** (splitmix64, two dependent 64-bit multiplies) here; the
   pluggable `H: Hasher` slot's `FastHasher` is `map_kernel`'s single Fibonacci multiply, so a program
   that wants that tradeoff writes `Map<int32, int64, FastHasher>`. It is deliberately NOT used here:
@@ -128,31 +128,31 @@ diverged:
 
 | workload | kama | C | C++ | Rust | Go | C# (JIT) | Java (JIT) | Lua | Python |
 |---|---|---|---|---|---|---|---|---|---|
-| fib | 6.01 (1.0×) | 6.05 (1.0×) | 6.11 (1.0×) | 6.02 (1.0×) | 10.1 (1.7×) | 28.93 (4.8×) | 25.67 (4.3×) | 89.37 (14.9×) | 213.27 (35.5×) |
-| pi | 11.74 (1.0×) | 11.74 (1.0×) | 12.04 (1.0×) | 11.95 (1.0×) | 14 (1.2×) | 32.24 (2.7×) | 36.89 (3.1×) | 119.91 (10.2×) | 1653.27 (140.8×) |
-| collatz | 65.83 (1.0×) | 65.61 (1.0×) | 65.92 (1.0×) | 65.84 (1.0×) | 91.04 (1.4×) | 123.48 (1.9×) | 133.64 (2.0×) | 962.92 (14.6×) | 2960.04 (45.0×) |
-| dispatch | 6.26 (1.0×) | 6.18 (1.0×) | 6.43 (1.0×) | 6.37 (1.0×) | 13.51 (2.2×) | 26.93 (4.3×) | 29.94 (4.8×) | 102.93 (16.4×) | 612.84 (97.9×) |
-| alloc | 1.19 (1.0×) | 1.16 (1.0×) | 1.6 (1.3×) | 2.29 (1.9×) | 6.61 (5.6×) | 27.66 (23.2×) | 45.55 (38.3×) | 24.24 (20.4×) | 108.29 (91.0×) |
-| fnptr | 2.51 (1.0×) | 2.5 (1.0×) | 2.73 (1.1×) | 2.71 (1.1×) | 4.99 (2.0×) | 31.08 (12.4×) | 29.77 (11.9×) | 137.54 (54.8×) | 713.22 (284.2×) |
-| map | 4.68 (1.0×) | — | 4.7 (1.0×) | 7.47 (1.6×) | 22.92 (4.9×) | 56.84 (12.1×) | 42.55 (9.1×) | 7.41 (1.6×) | 125.36 (26.8×) |
-| map_kernel | 2.68 (1.0×) | 2.62 (1.0×) | 2.86 (1.1×) | 2.68 (1.0×) | 4.89 (1.8×) | 28.64 (10.7×) | 29.05 (10.8×) | 49.78 (18.6×) | 212.99 (79.5×) |
-| math | 3.11 (1.0×) | 3.07 (1.0×) | 3.29 (1.1×) | 3.59 (1.2×) | 77.38 (24.9×) | 113.04 (36.3×) | 111.25 (35.8×) | 3816.79 (1227.3×) | 4269.27 (1372.8×) |
-| bulk | 10.74 (1.0×) | 10.71 (1.0×) | 73.7 (6.9×) | 10.86 (1.0×) | 303.48 (28.3×) | 122.55 (11.4×) | 76.85 (7.2×) | 3504.15 (326.3×) | 23.47 (2.2×) |
+| fib | 5.84 (1.0×) | 5.84 (1.0×) | 6.01 (1.0×) | 6.1 (1.0×) | 9.36 (1.6×) | 30.98 (5.3×) | 24.46 (4.2×) | 87.98 (15.1×) | 210.53 (36.0×) |
+| pi | 11.4 (1.0×) | 11.36 (1.0×) | 11.62 (1.0×) | 11.61 (1.0×) | 13.32 (1.2×) | 33.46 (2.9×) | 35.37 (3.1×) | 117.21 (10.3×) | 1575.84 (138.2×) |
+| collatz | 64.74 (1.0×) | 64.57 (1.0×) | 64.33 (1.0×) | 65.28 (1.0×) | 89.77 (1.4×) | 117.94 (1.8×) | 132.86 (2.1×) | 989.3 (15.3×) | 2997.03 (46.3×) |
+| dispatch | 6.07 (1.0×) | 5.93 (1.0×) | 6.23 (1.0×) | 6.2 (1.0×) | 10.21 (1.7×) | 26.67 (4.4×) | 29.2 (4.8×) | 104.45 (17.2×) | 656.44 (108.1×) |
+| alloc | 1.07 (1.0×) | 1.03 (1.0×) | 1.52 (1.4×) | 2.17 (2.0×) | 5.84 (5.5×) | 25.63 (24.0×) | 41.68 (39.0×) | 24.4 (22.8×) | 106.48 (99.5×) |
+| fnptr | 2.33 (1.0×) | 2.32 (1.0×) | 2.58 (1.1×) | 2.51 (1.1×) | 4.53 (1.9×) | 33.64 (14.4×) | 29.18 (12.5×) | 137.62 (59.1×) | 690.39 (296.3×) |
+| map | 4.72 (1.0×) | — | 4.68 (1.0×) | 6.77 (1.4×) | 8.99 (1.9×) | 54.98 (11.6×) | 41.13 (8.7×) | 7.45 (1.6×) | 135.89 (28.8×) |
+| map_kernel | 2.67 (1.0×) | 2.58 (1.0×) | 2.73 (1.0×) | 2.6 (1.0×) | 4.23 (1.6×) | 28.94 (10.8×) | 27.65 (10.4×) | 52.91 (19.8×) | 207.45 (77.7×) |
+| math | 2.94 (1.0×) | 2.9 (1.0×) | 3.14 (1.1×) | 3.8 (1.3×) | 54.84 (18.7×) | 110.21 (37.5×) | 112.94 (38.4×) | 4029.45 (1370.6×) | 4648.94 (1581.3×) |
+| bulk | 10.51 (1.0×) | 10.37 (1.0×) | 80.67 (7.7×) | 10.64 (1.0×) | 277.67 (26.4×) | 113.57 (10.8×) | 68.39 (6.5×) | 3562.21 (338.9×) | 24.3 (2.3×) |
 
 ## NATIVE — peak resident memory (MB)
 
 | workload | kama | C | C++ | Rust | Go | C# (JIT) | Java (JIT) | Lua | Python |
 |---|---|---|---|---|---|---|---|---|---|
 | fib | 2 | 2 | 3 | 2 | 2 | 20 | 39 | 2 | 8 |
-| pi | 2 | 2 | 3 | 2 | 2 | 21 | 40 | 2 | 8 |
-| collatz | 2 | 2 | 3 | 2 | 2 | 21 | 39 | 2 | 8 |
-| dispatch | 2 | 2 | 3 | 2 | 2 | 21 | 40 | 2 | 8 |
-| alloc | 2 | 2 | 3 | 2 | 6 | 25 | 79 | 2 | 8 |
-| fnptr | 2 | 2 | 3 | 2 | 2 | 21 | 40 | 2 | 8 |
-| map | 7 | n/a | 7 | 5 | 4 | 24 | 68 | 4 | 21 |
-| map_kernel | 4 | 4 | 5 | 4 | 4 | 24 | 43 | 13 | 18 |
-| math | 2 | 2 | 3 | 2 | 2 | 21 | 127 | 2 | 8 |
-| bulk | 9 | 8 | 15 | 9 | 34 | 72 | 173 | 194 | 16 |
+| pi | 2 | 2 | 3 | 2 | 2 | 21 | 41 | 2 | 8 |
+| collatz | 2 | 2 | 3 | 2 | 2 | 21 | 41 | 2 | 8 |
+| dispatch | 2 | 2 | 3 | 2 | 2 | 21 | 41 | 2 | 8 |
+| alloc | 2 | 2 | 3 | 2 | 7 | 25 | 78 | 2 | 8 |
+| fnptr | 2 | 2 | 3 | 2 | 2 | 21 | 41 | 2 | 8 |
+| map | 7 | n/a | 7 | 5 | 6 | 24 | 70 | 4 | 21 |
+| map_kernel | 4 | 4 | 5 | 4 | 4 | 24 | 44 | 13 | 18 |
+| math | 2 | 2 | 3 | 2 | 2 | 21 | 143 | 2 | 8 |
+| bulk | 9 | 8 | 15 | 9 | 35 | 74 | 167 | 194 | 16 |
 
 ## NATIVE — package size
 
@@ -163,11 +163,11 @@ Java ship one multi-workload assembly, so their size is the same everywhere._
 
 | lang | package size (`fib`) | range across workloads | kind |
 |---|---|---|---|
-| kama | 66.0 KB | 66.0 KB – 66.2 KB | self-contained |
+| kama | 66.1 KB | 66.1 KB – 66.3 KB | self-contained |
 | C | 66.1 KB | 66.1 KB | self-contained |
 | C++ | 66.1 KB | 66.1 KB – 66.3 KB | self-contained |
-| Rust | 322.3 KB | 322.3 KB | self-contained |
-| Go | 1604.8 KB | 1603.7 KB – 1605.2 KB | self-contained |
+| Rust | 324.7 KB | 324.7 KB | self-contained |
+| Go | 1943.8 KB | 1943.5 KB – 1944.6 KB | self-contained |
 | C# (JIT) | 9.5 KB | 9.5 KB | + .NET runtime |
 | Java (JIT) | 5.5 KB | 5.5 KB | + JVM |
 | Lua | 0.1 KB | 0.1 KB – 1.9 KB | source (+ Lua) |
@@ -182,43 +182,43 @@ Interpreted languages (Lua, Python, JS) have no compile step and are omitted._
 
 | lang | compile time | binaries built |
 |---|---|---|
-| kama | 1713 ms | 10 |
-| C | 412 ms | 9 |
-| C++ | 897 ms | 10 |
-| Rust | 4311 ms | 10 |
-| Go | 2029 ms | 10 |
-| C# (JIT) | 2917 ms | 1 |
-| Java (JIT) | 833 ms | 1 |
+| kama | 3847 ms | 10 |
+| C | 392 ms | 9 |
+| C++ | 921 ms | 10 |
+| Rust | 1762 ms | 10 |
+| Go | 2172 ms | 10 |
+| C# (JIT) | 1811 ms | 1 |
+| Java (JIT) | 315 ms | 1 |
 
 ## WASM track — execution time under node (median, ms)
 
 | workload | kama→wasm | JS | TS |
 |---|---|---|---|
-| fib | 19.88 (1.0×) | 27.03 (1.4×) | 27.37 (1.4×) |
-| pi | 20.66 (1.0×) | 25.89 (1.3×) | 25.88 (1.3×) |
-| collatz | 93 (1.0×) | 418.21 (4.5×) | 408.19 (4.4×) |
-| dispatch | 29.29 (1.0×) | 21.84 (0.7×) | 22.01 (0.8×) |
-| alloc | 17.09 (1.0×) | 15.87 (0.9×) | 16.03 (0.9×) |
-| fnptr | 11.19 (1.0×) | 41.92 (3.7×) | 40.64 (3.6×) |
-| map | 19.56 (1.0×) | 46.26 (2.4×) | — |
-| map_kernel | 16.79 (1.0×) | 27.03 (1.6×) | — |
-| math | 15.91 (1.0×) | 161.77 (10.2×) | — |
-| bulk | 27.74 (1.0×) | 48.74 (1.8×) | 47.86 (1.7×) |
+| fib | 19.7 (1.0×) | 26.73 (1.4×) | 27.53 (1.4×) |
+| pi | 20.57 (1.0×) | 25.48 (1.2×) | 25.54 (1.2×) |
+| collatz | 91.05 (1.0×) | 417.35 (4.6×) | 411.01 (4.5×) |
+| dispatch | 28.9 (1.0×) | 21.89 (0.8×) | 21.8 (0.8×) |
+| alloc | 17.04 (1.0×) | 16.12 (0.9×) | 16.45 (1.0×) |
+| fnptr | 11.12 (1.0×) | 41.2 (3.7×) | 39.87 (3.6×) |
+| map | 20.87 (1.0×) | 45.89 (2.2×) | — |
+| map_kernel | 17.2 (1.0×) | 26.31 (1.5×) | — |
+| math | 16.72 (1.0×) | 166.01 (9.9×) | — |
+| bulk | 28.48 (1.0×) | 45.63 (1.6×) | 44.95 (1.6×) |
 
 ## WASM track — peak resident memory (MB)
 
 | workload | kama→wasm | JS | TS |
 |---|---|---|---|
 | fib | 43 | 44 | 44 |
-| pi | 42 | 45 | 45 |
+| pi | 43 | 45 | 45 |
 | collatz | 42 | 45 | 45 |
-| dispatch | 45 | 44 | 45 |
-| alloc | 45 | 46 | 46 |
-| fnptr | 42 | 45 | 45 |
-| map | 50 | 54 | n/a |
+| dispatch | 45 | 45 | 45 |
+| alloc | 45 | 47 | 46 |
+| fnptr | 43 | 45 | 45 |
+| map | 51 | 54 | n/a |
 | map_kernel | 46 | 50 | n/a |
 | math | 43 | 49 | n/a |
-| bulk | 55 | 82 | 83 |
+| bulk | 56 | 82 | 83 |
 
 ## WASM track — module size
 
@@ -226,7 +226,7 @@ _The size column is each language's `fib` artifact; the range spans every worklo
 
 | lang | package size (`fib`) | range across workloads | kind |
 |---|---|---|---|
-| kama→wasm | 0.4 KB | 0.2 KB – 12.2 KB | + wasm/JS host |
+| kama→wasm | 0.6 KB | 0.4 KB – 15.1 KB | + wasm/JS host |
 | JS | 0.1 KB | 0.1 KB – 1.9 KB | source (+ node) |
 | TS | 0.1 KB | 0.1 KB – 1.1 KB | source (+ node) |
 
@@ -236,8 +236,8 @@ _kama→wasm is transpile-to-C **plus** `emcc -O3`; TS is `tsc`. Hand-written JS
 
 | lang | compile time | binaries built |
 |---|---|---|
-| kama→wasm | 6580 ms | 10 |
-| TS | 266 ms | 1 |
+| kama→wasm | 37171 ms | 10 |
+| TS | 254 ms | 1 |
 
 ## Caveats
 - **`dispatch` measures *true* dynamic dispatch.** An earlier variant called two stack locals of
