@@ -177,3 +177,6 @@ fn int32 moduleHead() {
     DynamicArray<Cell> viaMod = DynamicArray.empty();
     return cast<int32>(viaMod.length());
 }
+
+// A `const` type argument reads as it is written, in a function's label as in its declaration.
+unsafe fn int32 firstOf(UnsafePtr<const int32> at) { return at[0]; }

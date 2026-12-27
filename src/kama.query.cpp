@@ -2941,6 +2941,7 @@ std::string CEmitter::spellTypeIn(const std::string& ownerKey, const SharedIdent
     // substitution spells its concrete argument, which is what the reader of `detail` wants to see.
     std::function<std::string(const SharedIdentifier&)> spell = [&](const SharedIdentifier& id) -> std::string {
         if (!id) return "";
+        if (isConstTypeArg(id)) return "const " + spell(id->genericArg);   // KR-532: `View<const X>`
         switch (id->builtInVal) {
             case IDENTIFIER_STRING_VAL:  return "string";
             case IDENTIFIER_INT8_VAL:    return "int8";

@@ -968,6 +968,9 @@ expect --def 118:4  -- "std/memory/owned.kama:22:28" # `Owned` -> the embedded b
 # to OPEN it, and conflating the two is what sent this navigation nowhere.
 reject --refs 102:4 -- "prelude/global.kama"
 
+# `const X` is one argument, carried as the node `const<X>`: a label spells what the declaration does (KR-532).
+expect --complete 178:4 -- "function	firstOf	fn int32 firstOf(at: UnsafePtr<const int32>)"
+
 echo "check-query: M4.2 completion after \`::\`"
 expect --complete 134:24 -- "enum-member	High"          # Level::| — a plain enum's members
 expect --complete 134:24 -- "enum-member	Low"
