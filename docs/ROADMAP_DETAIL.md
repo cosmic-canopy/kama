@@ -5010,6 +5010,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     emit the same C but one, the store fix's own new fixture.
   - *The raw-slot store* (`0.9.1355`): `p[0] = give v` skipped the `const` rules. It was this arc's own commit,
     which now carries only its cells and SPEC's words, the code and both fixtures being origin's.
+  - Pushed on 2026-12-27 as origin's `45dd81db`, after the whole gate on them ran green on top of `79f9284e` (native
+    4,500, the sanitizers 4,501, wasm 4,343, 137 guards; it ran this arc's parallel `check-compiler-asan`, the same checks).
   - *Held back: the `const fn` result that could be written through* (`0.9.1461` here). Sending it was recommended, and the
     recommendation was wrong: origin's rule can only be patched to refuse legal code too (`m.fresh().bump()` over a handle the
     `const fn` has just made builds and runs on origin and here, `probes/s28/fresh`). What tells the two apart is the
@@ -5024,6 +5026,9 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   now resolves a method one way for both kinds and asks what a call asks. **The privacy half refuses programs that built:**
   six fixtures and SPEC's own example bound a method with no `public`; none of the twelve packages does. Origin has the
   defects still: the commit goes there without its `const fnptr` lines, if the maintainer says so.
+  - Rebased on origin's `45dd81db` as one commit (`fix/origin-bind`, `24d2a584`, local to the Linux box): native 4,507 and the sanitizers
+    4,508 pass; on wasm 4,347 pass, and three network fixtures failed beside another gate's wasm leg, whose servers take the same
+    fixed ports, and pass alone.
   - *Not changed, a question:* `Base::area` over a `virtual` method calls `Base`'s own, whatever the object is (C++'s
     pointer to a virtual member dispatches). Only the type family can name one, virtual methods being protected.
 - **KR-739 waits for S4-6's forms.** Over a `const ref` receiver a `const fn` must bind as a read-only caller calls it. For
@@ -5041,6 +5046,10 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   writes such a field from a constructor's helper method, as a `const` field's has been since `0.9.1176`.
   - *Beside it, not `const` and not filed:* `type immutable value G<T: Immutable> { public T v; … }` over `int32` is refused as
     holding "a mutable member `v` of type `int32_t`", on origin too: `fieldTypeDeeplyImmutable` reads the parameter's node.
+  - *Two more of that kind, from the contract handle's fix, on origin's head too* (`probes/s30/unfiled`): `Owned<Eat> k = copy
+    d[0];`, `Eat` a contract, passes `kama check` and clang refuses the C (no such `copy` is declared); and out of a
+    `DynamicArray<Shared<Eat>>`, `t[0] = copy d[0]` is refused as not `Copyable` and a bare `Shared<Eat> v = d[0];` asks for a
+    marker, where a `Shared` over a class builds and runs. Filing them is the maintainer's to say.
 - **What the probing says about method.** The generator had 27,000 chains and none with a type that merely *holds* a
   handle, so it was green over the largest class found since step 1: a carrier is what an instrument is blind to, not
   a step. And probing the *answer's* edges before writing the brief found half the class outside the first answer, and
