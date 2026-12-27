@@ -2329,7 +2329,8 @@ private:
     // be live on the lending isolate: a fiber runs while the child holds the static, at the scope's join at the latest.
     // A `scope`'s fibers are live within its span (`/*kama:fs±N*/`) and in what is called from inside it; a held `Fiber`
     // may be moved anywhere, so it is live wherever its isolate's code reaches.
-    struct StaticLend { std::vector<std::string> place; std::string shown, who, file; bool reads = false; int line = 0; };
+    struct StaticLend { std::vector<std::string> place; std::string shown, who, file; bool reads = false; int line = 0;
+                        bool loop = false; };                 // the chunks of a `parallel_for`, done where the loop ends
     std::vector<StaticLend> _staticLends;                         // window N is _staticLends[N - 1]
     std::vector<int> _pendingLends;                               // lent by the `spawn` being written, opened after it
     std::vector<int> _lendOpen;                                   // the windows open where the emitter is writing
@@ -2346,8 +2347,10 @@ private:
     static std::string spanFacts(int k) { return "\x01" + std::to_string(k); }
     std::map<std::string, std::map<std::string, std::set<int>>> _spanEdges;   // body -> callee -> the spans open at a call
     std::map<std::string, std::map<std::string, std::set<int>>> _spanSigs;    // body -> `fnptr` signature -> the same
-    void noteStaticLend(const std::vector<std::string>& place, bool reads, int line, const std::string& who);
-    void openPendingLends(int depth);
+    void noteStaticLend(const std::vector<std::string>& place, bool reads, int line, const std::string& who,
+                        const std::set<std::string>* captured = nullptr);   // a `parallel_for`'s lend: what its body captures
+    struct Scope;
+    void openPendingLends(int depth, Scope& until);   // closed where `until` ends
     int openFiberSpan(int depth);   // a new span, open from here: its id
     // A span of the C a graph check reads (`/*kama:<tag>±N*/`): closed where its scope's text ends it, and opened again
     // after a jump's cleanups, which more of the span's text follows.
@@ -5830,7 +5833,7 @@ private:
     // `places`, then every place each stands at through its bindings, each once; `info` gets one entry per place added.
     void holdAliasSubjects(std::vector<std::vector<std::string>>& places, std::vector<AliasSubject>* info = nullptr,
                            bool hold = false);
-    void viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out, bool params = false);   // every place a VIEW may borrow
+    void viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);   // every place a VIEW may borrow
     std::set<std::string> byRefArgNames(InvocationNode* inv);   // a call's `ref`/`const ref`/`out` arguments, by name
     bool callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, bool* writesReceiver);   // the callee's, resolved
     bool argWrites(const ArgumentNode* a, const std::vector<ParamSig>* ps);   // a `ref`/`out`/contract argument written

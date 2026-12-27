@@ -1,0 +1,23 @@
+// What stays legal beside a `parallel_for` over a module `static` on an isolate that runs fibers: a fiber that uses another
+// static, one that reads what every chunk only reads, and any use before the fiber starts or once the loop has ended; and an
+// alias a call made, read by chunks that only read, or open around a loop that does not use it.
+// xfail/parfor_fiber_static holds what does not.
+import { std::concurrent::Fiber, std::collections::View, std::collections::ConstView };
+static InlineArray<int32>#(4) four = [1, 2, 3, 4];
+static int32 other = 0;
+fn void apart() { other = other + 1; }
+fn void reader() { other = other + four[3]; }
+fn void writer() { four[0] = 7; }
+fn ref InlineArray<int32>#(4) ofFour() { return four; }
+fn uint8 main() {
+    borrow ofFour()[0] as f {
+        parallel_for (const ref int32 e in four, chunks: 4) { int32 v = e + f; }
+        parallel_for (ref int32 e in four, chunks: 4) { e = e + 0; }
+    }
+    scope { spawn fiber apart(); parallel_for (ref int32 e in four, chunks: 4) { e = e + 1; } }   // 2 3 4 5; other 1
+    scope { spawn fiber reader(); parallel_for (const ref int32 e in four, chunks: 4) { int32 v = e; } }   // other 6
+    scope { spawn fiber writer(); }
+    parallel_for (ref int32 e in four, chunks: 2) { e = e + 1; }   // 8 4 5 6
+    four[1] = 10;
+    return cast<uint8>(four[0] + four[1] + four[2] + four[3] + other);   // 8 + 10 + 5 + 6 + 6
+}

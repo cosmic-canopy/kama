@@ -1,0 +1,19 @@
+// A `parallel_for` over a module `static`, beside a fiber of the same isolate that uses it: the loop waits for its chunks,
+// and the fiber runs then. Or whose body reads it through an alias a call made. Through 0.9.1352 each of these built, and ThreadSanitizer reported the race. The positions are
+// pinned in DIAGNOSTIC_LINES. tests/parfor_fiber_static_ok.kama holds what stays legal. Must fail.
+import { std::concurrent::Fiber, std::collections::View, std::collections::ConstView };
+static InlineArray<int32>#(4) four = [1, 2, 3, 4];
+static int32 seen = 0;
+fn void writer() { four[0] = 7; }
+fn void reader() { seen = four[0]; }
+fn void looper() { parallel_for (ref int32 e in four, chunks: 4) { e = 1; } }
+fn void besideWriter() { scope { spawn fiber writer(); parallel_for (ref int32 e in four, chunks: 4) { e = e + 1; } } }
+fn void besideReader() { scope { spawn fiber reader(); parallel_for (ref int32 e in four, chunks: 4) { e = e + 1; } } }
+fn void readBesideWriter() { scope { spawn fiber writer(); parallel_for (const ref int32 e in four, chunks: 4) { int32 v = e; } } }
+fn void windowed() {
+    borrow four.viewMut() as v { scope { spawn fiber writer(); parallel_for (ref int32 e in v, chunks: 4) { e = e + 1; } } }
+}
+fn void inFiber() { scope { spawn fiber looper(); four[1] = 2; } }
+fn ref InlineArray<int32>#(4) ofFour() { return four; }
+fn void captured() { borrow ofFour()[0] as f { parallel_for (ref int32 e in four, chunks: 4) { e = f + 1; } } }
+fn uint8 main() { captured(); besideWriter(); besideReader(); readBesideWriter(); windowed(); inFiber(); return 0; }

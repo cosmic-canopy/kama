@@ -1,0 +1,16 @@
+// What stays legal beside a `parallel_spawn` over an element: another collection, and any use of its own once the `scope` has
+// joined the workers. xfail/parallel_spawn_element holds what does not.
+import { std::collections::DynamicArray, std::concurrent::Isolate };
+fn DynamicArray<int32> row(int32 n) { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: n); d.add(item: n + 1); return give d; }
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty();
+    xs.add(item: row(n: 1));
+    DynamicArray<int32> ys = row(n: 10);
+    scope {
+        parallel_spawn (ref int32 e in xs[0]) { e = e + 1; }
+        ys[0] = 20;
+    }
+    const int32 sum = xs[0][0] + xs[0][1];   // 2 + 3
+    xs[0] = row(n: 5);
+    return cast<uint8>(sum + ys[0] + xs[0][1]);   // 5 + 20 + 6
+}

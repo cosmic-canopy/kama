@@ -11487,16 +11487,19 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         SharedExpression host = pf->expression;
         if (auto* inv = dynamic_cast<InvocationNode*>(host.get()))
             if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) host = ma->expression;
-        std::vector<std::string> cp = placePath(host);
-        if (!cp.empty()) {
-            std::vector<std::vector<std::string>> held{ cp };   // and what it stands for (childHold)
-            for (const AliasSubject& a : payloadSubjects(cp))
+        // An element, or what a call hands back, is in what it is reached through: through 0.9.1352 it held nothing, and
+        // `parallel_spawn (ref int32 e in xs[0]) { … } xs[0] = mk();` freed the row the workers wrote.
+        std::vector<std::vector<std::string>> held;
+        const std::vector<std::string> cp = placePath(host);
+        if (!cp.empty()) held.push_back(cp); else viewRootPlaces(pf->expression, held);
+        const size_t named = held.size();
+        for (size_t i = 0; i < named; ++i)   // and what each stands for (childHold)
+            for (const AliasSubject& a : payloadSubjects(held[i]))
                 if (std::find(held.begin(), held.end(), a.place) == held.end()) held.push_back(a.place);
-            for (auto& q : held) {
-                _scopes.back().childBorrows.push_back(Scope::ChildBorrow{ q, pf->line, "the workers `parallel_spawn` started" });
-                _scopes.back().borrowedPlaces.push_back({ q, parforReads(pf) });   // and a later child may not borrow it
-                noteStaticLend(q, false, pf->line, "the workers `parallel_spawn` started");   // held as the body rule holds it
-            }
+        for (auto& q : held) {
+            _scopes.back().childBorrows.push_back(Scope::ChildBorrow{ q, pf->line, "the workers `parallel_spawn` started" });
+            _scopes.back().borrowedPlaces.push_back({ q, parforReads(pf) });   // and a later child may not borrow it
+            noteStaticLend(q, false, pf->line, "the workers `parallel_spawn` started");   // held as the body rule holds it
         }
     }
 
@@ -12096,6 +12099,13 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         indent(d); *_out << "int " << K << " = (int)(" << clause([&] { return emitExpression(pf->chunks); }) << ");\n";
         indent(d); *_out << "if (" << K << " > " << LEN << ") " << K << " = " << LEN << ";\n";
         indent(d); *_out << "if (" << K << " < 1) " << K << " = 1;\n";
+        // A static's elements are the chunks' until the loop ends, and a fiber of this isolate runs while it waits for
+        // them: through 0.9.1352 one that wrote the static raced with every chunk.
+        std::vector<std::vector<std::string>> lent;
+        viewRootPlaces(pf->expression, lent);
+        const std::set<std::string> captured(capOrder.begin(), capOrder.end());
+        for (auto& q : lent) noteStaticLend(q, reads, pf->line, "the chunks of the `parallel_for`", &captured);
+        openPendingLends(d, _scopes.back());
         indent(d); *_out << "if (" << LEN << " > 0) {\n";
         indent(d+1); *_out << "const int32_t " << CH << " = (" << LEN << " + " << K << " - 1) / " << K << ";\n";
         indent(d+1); *_out << ctxTy << " " << X << " = { " << V << ", " << LEN << ", " << CH;
@@ -12945,7 +12955,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     // into K non-overlapping sub-Views, run the body on each in a worker isolate, join all at the brace.
     if (auto* pf = dynamic_cast<ParallelForNode*>(n)) {
         emitParallelFor(pf, depth);
-        openPendingLends(depth);   // KR-564: a `parallel_spawn` of a static's elements holds it from here
+        if (Scope* ts = innermostTaskScope()) openPendingLends(depth, *ts);   // KR-564: a `parallel_spawn` of a static's elements holds it from here
         return;
     }
 
@@ -12953,7 +12963,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     // `scope { }` (M4). Scope-only; shared-nothing by construction (bare top-level entry + moved arg).
     if (auto* iso = dynamic_cast<IsolateNode*>(n)) {
         emitIsolate(iso, depth);
-        openPendingLends(depth);   // KR-564: a child lent a static holds it from here, once its `spawn` is written
+        if (Scope* ts = innermostTaskScope()) openPendingLends(depth, *ts);   // KR-564: a child lent a static holds it from here, once its `spawn` is written
         return;
     }
 
@@ -28302,6 +28312,12 @@ void CEmitter::noteContractMoved(const std::vector<std::string>& place, const st
         }
 }
 
+// The clauses a `parallel_for` or a `parallel_spawn` (`kw`) runs once its operand is split, and their verb.
+static std::string splitClauses(const std::string& kw)
+{
+    return kw == "parallel_for" ? "`chunks:` and `stack:` run" : "`stack:` runs";
+}
+
 void CEmitter::markMoved(const std::string& cVar)
 {
     // `give`ing the host out of the window is as fatal as growing it — the storage leaves with the value
@@ -28326,6 +28342,10 @@ void CEmitter::markMoved(const std::string& cVar)
         unsupported(("cannot `give` `" + cVar + "` — this `match` arm holds it still while its binding `" + f->alias
                      + "` views it, and moving it would take that storage with it; move it in an arm that binds no "
                        "view, or after the `match`").c_str(), _curLine);
+    else if (f && !f->split.empty())
+        unsupported(("cannot `give` `" + cVar + "` — it is split by the `" + f->split + "` at line " + std::to_string(f->line)
+                     + ", whose " + splitClauses(f->split) + " once the split is made, and moving it there would take that "
+                       "storage from under every chunk. Compute the clause into a local before the loop").c_str(), _curLine);
     else if (f && !f->fromBorrow && !f->fromMatch)   // a `foreach`'s operand (rejectFrozenWrite says the same)
         unsupported(("cannot `give` `" + cVar + "` — it is frozen by the `foreach` at line " + std::to_string(f->line)
                      + ", which reads it on every pass (what it iterates, or a `split`'s separator), and moving it "
@@ -39299,7 +39319,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 } else {
                     // A view parameter it is made from included: through 0.9.1348 `useQ(q: firstOf(v: p), k: reset(x: ref
                     // p[0]))` rooted nowhere, and `useQ` read the row `reset` freed (KR-716).
-                    if (view) viewRootPlaces(ax, h.in, /*params=*/true); else elemPlaces(ax, h.in);
+                    if (view) viewRootPlaces(ax, h.in); else elemPlaces(ax, h.in);
                     h.exact = !view || viewReadsExactly(ax, h.in);
                     // A view through a `match` payload binding, a `foreach (ref …)` binding or a contract local reads what
                     // that stands for: through 0.9.1315 `useV(v: row.view(), k: reset(x: ref dd[0]))` in `foreach (ref …
@@ -40714,27 +40734,28 @@ std::set<std::string> CEmitter::byRefArgNames(InvocationNode* inv)
 //                                        result root at any of them
 //   a ternary, a `match` expression   -> every arm, since any may be the one yielded
 //   a `borrow` alias `v`              -> the place that window froze
-//   a by-value view PARAMETER         -> nothing — the caller's frame already bounds it, and the caller is
-//                                        where its aliasing was checked. With `params`, its own name: what a
-//                                        write in this body may free under the view is a question of this body
+//   a by-value view PARAMETER         -> its own name: the caller's frame bounds it, and what a write in this body may
+//                                        free under a view made from it is a question of this body. Through 0.9.1348
+//                                        it answered nothing, and `firstOf(v: p)` in a call, a receiver, an index or a
+//                                        loop's operand read the row a later `reset(x: ref p[0])` freed (KR-716)
 //
 // Plural, because one place cannot say "one of these" or "all of these". Through 0.9.720 this returned one
 // path and gave a free function's result none, so `g(v: firstHalf(xs: a.viewMut()), d: ref a)` was not refused
 // where the same call without `firstHalf` was, and `g` read the buffer it had grown (ASan: heap-use-after-free).
 // Nothing found means "nothing here can conflict", the same load-bearing signal `placePath` uses, so
 // `xfail/view_arg_aliases_ref` is the guard that this function did anything at all.
-void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out, bool params)
+void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out)
 {
     ASTNode* n = e.get();
     if (!n) return;
     auto push = [&](const std::vector<std::string>& p) { if (!p.empty()) out.push_back(p); };
-    if (auto* h = dynamic_cast<HandoffNode*>(n)) { viewRootPlaces(h->value, out, params); return; }
+    if (auto* h = dynamic_cast<HandoffNode*>(n)) { viewRootPlaces(h->value, out); return; }
     if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
         if (id->qualifier && !id->qualifier->empty()) return;   // `Optional::None`, an enum case: no storage
         if (id->value) {
             if (const std::vector<std::string>* r = frozenAliasRoot(*id->value)) { push(*r); return; }
-            if (_viewParams.count(*id->value)) { if (params) push({ *id->value }); return; }
-            if (SharedExpression host = borrowPlaceHost(*id->value)) { viewRootPlaces(host, out, params); return; }   // its place
+            if (_viewParams.count(*id->value)) { push({ *id->value }); return; }
+            if (SharedExpression host = borrowPlaceHost(*id->value)) { viewRootPlaces(host, out); return; }   // its place
         }
         push(placePath(e));
         return;
@@ -40743,7 +40764,7 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
         auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
         if (ma && ma->expression && !namesViewType(std::dynamic_pointer_cast<IdentifierNode>(ma->expression))) {   // `View.make(…)` has no receiver to root at
             const size_t from = out.size();
-            viewRootPlaces(ma->expression, out, params);
+            viewRootPlaces(ma->expression, out);
             // A program's mint whose body names the field it views (`return this.items.view();`) roots there, below a
             // receiver that is its own place: `h.view()` views `[h, items]`, which `h.other = 5` leaves alone (KR-706).
             const std::string rc = exprClass(ma->expression);
@@ -40770,11 +40791,11 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
                 if (a->name && a->name->value && (byRef.count(*a->name->value) || (split && *a->name->value == "separator")))
                     elemPlaces(programIndexWhole(a->expression), out);
                 else if (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression))
-                    viewRootPlaces(a->expression, out, params);
+                    viewRootPlaces(a->expression, out);
             }
         return;
     }
-    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) { viewRootPlaces(t->LHS, out, params); viewRootPlaces(t->RHS, out, params); return; }
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) { viewRootPlaces(t->LHS, out); viewRootPlaces(t->RHS, out); return; }
     // A view a user operator hands back roots where a call's does (above): at its receiver, the method form's left operand
     // or a unary one's operand, and at its other operands, any of which the view-return rule lets it view. Only an
     // operator a type declares yields a view. Through 0.9.1285 it rooted nowhere, so `g(v: -w, w: ref w)` handed `g` a
@@ -40783,7 +40804,7 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
     if ((dynamic_cast<BinaryExpressionNode*>(n) || dynamic_cast<SimpleUnaryExpressionNode*>(n)) && isViewCType(exprClass(e))) {
         auto operand = [&](const SharedExpression& o) {
             if (!o) return;
-            if (isViewCType(exprClass(o))) viewRootPlaces(o, out, params); else elemPlaces(o, out);
+            if (isViewCType(exprClass(o))) viewRootPlaces(o, out); else elemPlaces(o, out);
         };
         if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) { operand(b->LHS); operand(b->RHS); }
         else operand(dynamic_cast<SimpleUnaryExpressionNode*>(n)->expression);
@@ -40794,9 +40815,9 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
         // call does: through 0.9.1313 `P::Both(v: match (a.viewMut().splitAt(…)) { case Halves(before: x, after: y): x; },
         // k: growArr(a: ref a))` rooted at no place and built.
         if (dynamic_cast<InvocationNode*>(m->subject.get()) || isViewCType(exprClass(m->subject)))
-            viewRootPlaces(m->subject, out, params);
+            viewRootPlaces(m->subject, out);
         else elemPlaces(m->subject, out);
-        if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) viewRootPlaces(av, out, params);
+        if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) viewRootPlaces(av, out);
         return;
     }
     // A place, an element's (`arr[0]` reads storage `arr[…]` owns), a field of one; an element a program's `operator[]`
@@ -41863,10 +41884,17 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
                 viewRootPlaces(op->second, ops);
                 if (ops.empty()) elemPlaces(op->second, ops);
             }
+            // An element reached through a window is written as through the window's alias, which its own freeze lets by:
+            // through 0.9.1352 `borrow this.viewMut() as a { foreach (ref int32 e in a) { e = 1; } }` was refused.
+            std::set<std::string> by{ root };
+            for (std::string a = rootBinding(op->second); frozenAliasRoot(a) && by.insert(a).second; ) {
+                auto rv = _viewAliasRecv.find(a);
+                a = rv != _viewAliasRecv.end() && rv->second ? rootBinding(rv->second) : std::string();
+            }
             for (auto& o : ops) {
                 const std::string text = placeText(o);
                 if (store) o.push_back("[]");   // writing in an element leaves the container's storage put
-                add(o, store, k, "an element of `" + text + "`", { root });
+                add(o, store, k, "an element of `" + text + "`", by);
             }
             // An element of a view held in a local is an element of what that view covers (viewStoragePlaces): through
             // 0.9.1315 `foreach (ref … c in s)`, `s` a slice of a window over `xs`, stood at `s` alone, and a window over
@@ -42074,9 +42102,9 @@ bool CEmitter::rejectFrozenPlaces(std::vector<std::vector<std::string>> ws, Shar
         return true;
     }
     if (!f->split.empty()) {
-        unsupported((shownP() + " is split by the `" + f->split + "` at line " + std::to_string(f->line) + ", whose `chunks:` "
-                     "and `stack:` run once the split is made — growing or reseating it there would leave every chunk "
-                     "dangling. Compute the clause into a local before the loop").c_str(), line);
+        unsupported((shownP() + " is split by the `" + f->split + "` at line " + std::to_string(f->line) + ", whose "
+                     + splitClauses(f->split) + " once the split is made — growing or reseating it there would leave every "
+                     "chunk dangling. Compute the clause into a local before the loop").c_str(), line);
         return true;
     }
     unsupported((f->fromBorrow
@@ -42161,7 +42189,7 @@ void CEmitter::viewArgWritePlaces(SharedExpression arg, const std::string& ct, s
                 if (a && a->expression) viewArgWritePlaces(a->expression, typeOfExpr(a->expression), at, in, depth + 1);
         return;
     }
-    viewRootPlaces(arg, in, /*params=*/true);
+    viewRootPlaces(arg, in);
 }
 
 // The root a view-CONSTRUCTOR's borrowed pointer argument comes from, tracing through the safe
@@ -52885,14 +52913,15 @@ void CEmitter::checkLockWindows()
 // KR-564: a lend of a place rooted at a module static, taken where the body rule takes it (childHold; a `parallel_spawn`
 // over a static's elements), with the fibers this body started in the scopes around it, which run while it is held. A
 // fiber the `spawn` itself starts is not one of them: its entry is recorded once its prep, which lends, is done.
-void CEmitter::noteStaticLend(const std::vector<std::string>& place, bool reads, int line, const std::string& who)
+void CEmitter::noteStaticLend(const std::vector<std::string>& place, bool reads, int line, const std::string& who,
+                               const std::set<std::string>* captured)
 {
     if (_probingTemplate || place.empty()) return;
     const std::string key = staticKeyOf(place[0]);
     if (key.empty()) return;
     StaticLend l;
     l.place = place; l.place[0] = key;
-    l.shown = placeText(place); l.who = who; l.file = diagFile(); l.reads = reads; l.line = line;
+    l.shown = placeText(place); l.who = who; l.file = diagFile(); l.reads = reads; l.line = line; l.loop = captured != nullptr;
     _staticLends.push_back(l);
     const int id = (int)_staticLends.size();
     _pendingLends.push_back(id);
@@ -52903,6 +52932,7 @@ void CEmitter::noteStaticLend(const std::vector<std::string>& place, bool reads,
     // `borrow ofG().viewMut() as v { scope { spawn child(c: ref g); v[0] = 1; } }` raced with the child.
     auto opened = [&](const std::string& alias, const SharedExpression& from, bool readOnly, bool asked) {
         if (!from || (reads && (readOnly || !asked))) return;
+        if (captured && (reads || !captured->count(alias))) return;   // the body around a loop waits; its own only reads one
         std::set<PlaceCall> calls;
         placeCallees(from, calls);
         auto oc = _operandCallees.find(from.get());
@@ -52916,13 +52946,12 @@ void CEmitter::noteStaticLend(const std::vector<std::string>& place, bool reads,
 }
 
 // ...and opened once the `spawn`'s C is written: what its arguments ran, the child never saw.
-void CEmitter::openPendingLends(int depth)
+void CEmitter::openPendingLends(int depth, Scope& until)
 {
-    Scope* ts = innermostTaskScope();
     for (int id : _pendingLends) {
         indent(depth); *_out << "/*kama:sl+" << id << "*/\n";
         _lendOpen.push_back(id);
-        if (ts) ts->staticLends.push_back(id);
+        until.staticLends.push_back(id);
     }
     _pendingLends.clear();
 }
@@ -53158,9 +53187,11 @@ void CEmitter::checkStaticLends()
                 unsupported(("`" + l.shown + "` is lent to " + l.who + " here, while `" + a.second.name + "` is open, which "
                              "was reached through a call that may hand out `" + part + "` — "
                              + (l.reads ? "it may be written through `" + a.second.name + "` while the child reads it"
-                                        : "it may be used through `" + a.second.name + "` while the child writes it")
-                             + ", which would race. Start the child after `" + a.second.name + "` closes, or lend it a value of "
-                             "its own").c_str(), l.line);
+                                        : "it may be used through `" + a.second.name + "` while " + (l.loop ? "another chunk" : "the child")
+                                          + " writes it")
+                             + ", which would race. " + (l.loop ? "Read what the body needs into a local before the loop"
+                                                                : "Start the child after `" + a.second.name + "` closes, or lend it "
+                                                                  "a value of its own")).c_str(), l.line);
                 break;
             }
         if (open) continue;
@@ -53215,26 +53246,30 @@ void CEmitter::checkStaticLends()
                       "beside it,"
             : whole ? "`" + shown.front() + "`, which may run beside the held fiber `" + spelled(fib) + "` this lend is made in "
                       "(a held `Fiber` may be moved anywhere, and started more than once),"
-            : live  ? "the fiber `" + shown.front() + "`, which this isolate may run while the child holds it (at the "
-                      "`scope`'s join, which waits, at the latest),"
+            : live  ? "the fiber `" + shown.front() + "`, which this isolate may run while " +
+                      (l.loop ? "the loop waits for its chunks," : "the child holds it (at the `scope`'s join, which waits, at "
+                                                                   "the latest),")
             : starts ? "the fiber this starts, `" + shown.front() + "`,"
             : drop  ? "the destructor `" + shown.front() + "()`, which runs here,"
                     : "`" + shown.front() + "()`";
+        const std::string own = l.loop ? "split a value of its own" : "lend the child a value of its own";
         const std::string fix =
-              text  ? "Make that use before the fiber starts or after its `scope`, or lend the child a value of its own"
-            : whole ? "Lend the child a value of its own"
-            : live  ? "Let the fiber end before the `spawn`, or lend the child a value of its own"
+              text  ? "Make that use before the fiber starts or after its `scope`, or " + own
+            : whole ? (l.loop ? "Split a value of its own" : "Lend the child a value of its own")
+            : live  ? "Let the fiber end before the " + std::string(l.loop ? "loop" : "`spawn`") + ", or " + own
             : starts ? "Start the fiber after the `scope`"
             : drop  ? "Hold the value in a local, which drops after the join"
                     : "Make the call before the `spawn` or after the `scope`";
         std::vector<std::string> touched = hit->place;   // the part touched, rooted as the program names it
         touched[0] = hit->at.name;
         ScopedStr _f(_emitDeclFile, l.file);
-        unsupported(("`" + l.shown + "` is lent to " + l.who + " at line " + std::to_string(l.line) + " until this `scope` "
-                     "joins it, and " + by + " " + (wrote ? "writes" : "reads") + " `" + placeText(touched) + "`" + path + " — "
-                     + (l.reads ? "the child reads it, so a write races with the child. " + fix + "; reading it, and "
+        const std::string holder = l.loop ? "a chunk" : "the child";
+        unsupported(("`" + l.shown + "` is lent to " + l.who + " at line " + std::to_string(l.line) + " until "
+                     + (l.loop ? "the loop ends" : "this `scope` joins it") + ", and " + by + " " + (wrote ? "writes" : "reads")
+                     + " `" + placeText(touched) + "`" + path + " — "
+                     + (l.reads ? holder + " reads it, so a write races with " + holder + ". " + fix + "; reading it, and "
                                   "writing a DISJOINT sibling field, stay legal"
-                                : "the child may write it, so using it races with the child. " + fix + "; a DISJOINT "
+                                : holder + " may write it, so using it races with " + holder + ". " + fix + "; a DISJOINT "
                                   "sibling field stays usable")).c_str(), line);
     }
 }

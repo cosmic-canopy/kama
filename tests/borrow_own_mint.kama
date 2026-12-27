@@ -8,11 +8,14 @@ type resource H implements Viewable<ConstView<int32>>, ViewableMut<View<int32>> 
     public fn View<int32> viewMut() { return this.items.viewMut(); }
     public const fn int32 first() { int32 r = 0; borrow this.view() as w { r = w[0]; } return r; }
     public fn void put() { borrow this.viewMut() as w { w[0] = w[0] + 10; } }
+    // ...and a loop over the window writes the elements through it, as `w[0] = …` does.
+    public fn void each() { borrow this.viewMut() as w { foreach (ref int32 e in w) { e = e + 1; } } }
     public fn void twice() { parallel_for (ref int32 e in this, chunks: 2) { e = e * 2; } }
 }
 fn uint8 main() {
     H h = H.make();
-    h.put();
-    h.twice();
-    return cast<uint8>(h.first() + 2);
+    h.put();     // 20
+    h.each();    // 21
+    h.twice();   // 42
+    return cast<uint8>(h.first());
 }

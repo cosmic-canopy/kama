@@ -1691,6 +1691,7 @@ parallel_spawn_capture_spawn	parallel_spawn_capture_spawn.kama:11:8
 parallel_spawn_capture_write	parallel_spawn_capture_write.kama:11:8
 parallel_spawn_chunk	parallel_spawn_chunk.kama:9:8
 parallel_spawn_chunks	parallel_spawn_chunks.kama:15:8
+parallel_spawn_element	parallel_spawn_element.kama:11:4 parallel_spawn_element.kama:17:0 parallel_spawn_element.kama:21:4
 parallel_spawn_in_loop	parallel_spawn_in_loop.kama:12:12
 parallel_spawn_nested_block	parallel_spawn_nested_block.kama:16:12
 parallel_spawn_no_scope	parallel_spawn_no_scope.kama:13:4
@@ -1706,11 +1707,12 @@ parfor_chunk_not_view	parfor_chunk_not_view.kama:8:4
 parfor_chunk_null	parfor_chunk_null.kama:9:12
 parfor_chunk_operand_use	parfor_chunk_operand_use.kama:9:0
 parfor_chunk_reads	parfor_chunk_reads.kama:7:60
-parfor_clause_grows	parfor_clause_grows.kama:10:51 parfor_clause_grows.kama:11:67 parfor_clause_grows.kama:9:45
+parfor_clause_grows	parfor_clause_grows.kama:11:45 parfor_clause_grows.kama:12:51 parfor_clause_grows.kama:13:67 parfor_clause_grows.kama:14:45 parfor_clause_grows.kama:16:66
 parfor_clause_twice	parfor_clause_twice.kama:6:48
 parfor_const_view	parfor_const_view.kama:9:8
 parfor_contract_capture	parfor_contract_capture.kama:16:8
 parfor_elem_undeclared	parfor_elem_undeclared.kama:11:0
+parfor_fiber_static	parfor_fiber_static.kama:10:0 parfor_fiber_static.kama:11:0 parfor_fiber_static.kama:12:0 parfor_fiber_static.kama:14:0 parfor_fiber_static.kama:18:0 parfor_fiber_static.kama:9:0
 parfor_foreach_ref_capture	parfor_foreach_ref_capture.kama:9:4
 parfor_give_capture	parfor_give_capture.kama:7:4 parfor_give_capture.kama:8:8
 parfor_held_operand	parfor_held_operand.kama:14:32 parfor_held_operand.kama:19:24 parfor_held_operand.kama:26:12 parfor_held_operand.kama:33:127 parfor_held_operand.kama:40:34 parfor_held_operand.kama:44:24 parfor_held_operand.kama:46:0
@@ -2457,7 +2459,7 @@ view_mint_grant_free_fn	view_mint_grant_free_fn.kama:17:51
 view_optional_field	view_optional_field.kama:4:0
 view_out_param	view_out_param.kama:7:0
 view_owns	view_owns.kama:3:0
-view_param_call_arg_order	view_param_call_arg_order.kama:10:53 view_param_call_arg_order.kama:12:11 view_param_call_arg_order.kama:9:55
+view_param_call_arg_order	view_param_call_arg_order.kama:15:55 view_param_call_arg_order.kama:16:53 view_param_call_arg_order.kama:18:11 view_param_call_arg_order.kama:20:56 view_param_call_arg_order.kama:21:55 view_param_call_arg_order.kama:22:48 view_param_call_arg_order.kama:23:98
 view_param_repoint	view_param_repoint.kama:5:45
 view_param_store	view_param_store.kama:9:4
 view_receiver_arg_write	view_receiver_arg_write.kama:14:23

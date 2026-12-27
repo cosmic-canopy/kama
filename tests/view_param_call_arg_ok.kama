@@ -9,10 +9,18 @@ fn int32 put(ref int32 x, int32 to) { x = to; return to; }
 fn int32 reset(ref DynamicArray<int32> x) { x = row(n: 5); return 0; }
 fn int32 pure(View<DynamicArray<int32>> p) { return useQ(q: firstOf(v: p), k: 5); }
 fn int32 other(View<DynamicArray<int32>> p, View<DynamicArray<int32>> o) { return useQ(q: firstOf(v: p), k: reset(x: ref o[0])); }
+fn int32 sum(const ref DynamicArray<int32> x) { return x[0] + x[1] + x[2]; }
+// ...and what only reads it: an index, a right side, a `chunks:`.
+fn int32 reads(View<DynamicArray<int32>> p) {
+    firstOf(v: p)[2] += sum(x: ref p[0]);                                                     // 1 2 9
+    parallel_for (ref int32 e in firstOf(v: p), chunks: sum(x: ref p[0])) { e = e + 1; }      // 2 3 10
+    return firstOf(v: p)[p[0][0]];                                                            // 10
+}
 fn uint8 main() {
     DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty(); xs.add(item: row(n: 1));
     DynamicArray<DynamicArray<int32>> ys = DynamicArray.empty(); ys.add(item: row(n: 1));
     int32 r = 0;
     borrow xs.viewMut() as v { borrow ys.viewMut() as w { r = pure(p: v) + other(p: v, o: w); } }   // 8 + 3
+    borrow xs.viewMut() as v { r = r + reads(p: v); }   // + 10
     return cast<uint8>(r + ys[0][2]);   // + 7
 }

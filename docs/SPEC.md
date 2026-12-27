@@ -2336,8 +2336,9 @@ and an element a loop lets be written in place is still judged here: in `foreach
 A view a call hands back may be of anything its arguments reach, so an element written in place there is judged as
 moving it: `useV(v: crow0(rows: a.view()), k: reset(x: ref a[0]))` is refused, `crow0` handing back some row's view, <!-- xfail: view_argument_made_by_call -->
 while `bump(x: ref a[0][3])` beside it, which can move no buffer, builds. <!-- test: arg_place_later_write_ok -->
-A view a call makes from a view parameter `p` is held apart from a later write of `p`'s elements the same way: <!-- xfail: view_param_call_arg_order -->
-`useQ(q: firstOf(v: p), k: reset(x: ref p[0]))` is refused, through `0.9.1348` it read freed memory. <!-- test: view_param_call_arg_ok -->
+A view a call makes from a view parameter `p` is held apart from a later write of `p`'s elements the same way:
+`useQ(q: firstOf(v: p), k: reset(x: ref p[0]))` and `firstOf(v: p)[reset(x: ref p[0])]` are refused; through <!-- xfail: view_param_call_arg_order -->
+`0.9.1348` each read freed memory. <!-- test: view_param_call_arg_ok -->
 So are the parts of a split of such a view: in `match (crow0(rows: a.view()).splitAt(index: 1))`, `a[0] = mk()` is <!-- xfail: split_of_call_view -->
 refused in the arm, while a write through a part of data that owns nothing (`x[1] = 4`), which frees nothing, builds. <!-- test: alias_write_in_place_ok -->
 A split minted on a binding or an alias holds what that stands for, as a window over it would: in <!-- xfail: match_window_binding_mint -->
@@ -9688,6 +9689,8 @@ reached through a program's own handle is in what its `derefMut()` hands out, an
 iterator's `next()` does. The fields named past the call count, so `ofT().b = 5` beside a child that reads `t.a` is
 legal, and reading through one is a read. An alias of such a place opened before the `spawn` (a `borrow`, a window, a <!-- test: scope_static_lend_place_ok -->
 loop) keeps the child from starting inside it, as an alias of the `static` itself does. <!-- xfail: scope_static_lend_alias -->
+A `parallel_for` over a `static` holds it until the loop ends, against this isolate's fibers: the loop waits for its <!-- xfail: parfor_fiber_static -->
+chunks, and a fiber may run then. <!-- test: parfor_fiber_static_ok -->
 One that reaches only a disjoint sibling field stays legal, and so does what the `spawn`'s own arguments call, which
 runs before the child holds anything, and what another isolate runs, since its statics are its own. <!-- test: scope_static_lend_ok -->
 A `scope`'s fiber is live from that `scope`'s brace to its closing one, loops included, and in what is called from
@@ -9880,6 +9883,7 @@ a later child of the same scope, a child of a nested `scope`, isolate or fiber, 
 and the value a later `spawn` hands over, bare or held, which is read at the `spawn`. <!-- xfail: scope_child_ref_by_value, scope_child_ref_held_arg -->
 A `parallel_spawn`'s workers hold the collection they split, and read what their body captures, for as long: a later child <!-- xfail: parallel_spawn_then_spawn, parallel_spawn_then_nested_spawn, parallel_spawn_then_spawn_value -->
 may not take the one, and neither a child nor the scope's body may write the other. <!-- xfail: parallel_spawn_capture_write, parallel_spawn_capture_spawn -->
+Over an element, `parallel_spawn (ref int32 e in xs[0])`, or a view a call makes, they hold what that is in, `xs`. <!-- xfail: parallel_spawn_element --> <!-- test: parallel_spawn_element_ok -->
 Through `0.9.1044` a child was judged against its own scope's `ref` children alone. What only reads is shared, as below, and
 a synchronized cell that a child reads (to `copy` its handle, or to use it) may be used by the body beside it, through <!-- test: scope_nested_children -->
 its operations, which are `const fn`s, and a lock's window is opened beside it, since what it writes is in the cell; <!-- test: lock_mint_const_forwarder -->

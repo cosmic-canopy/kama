@@ -1,0 +1,27 @@
+// `parallel_spawn` over an element, or over a view a call makes, holds what that is in until the `scope` joins its workers,
+// as one over a named collection does. Through 0.9.1352 it held nothing: each of these built, and the workers wrote a row
+// `xs[0] = row();` had freed (ASan), or two groups wrote one row (TSan). The positions are pinned in DIAGNOSTIC_LINES.
+// tests/parallel_spawn_element_ok.kama holds what stays legal. Must fail.
+import { std::collections::DynamicArray, std::collections::View, std::concurrent::Isolate };
+fn DynamicArray<int32> row() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 1); d.add(item: 2); return give d; }
+fn DynamicArray<DynamicArray<int32>> rows() { DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty(); xs.add(item: row()); return give xs; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn void replaced() {
+    DynamicArray<DynamicArray<int32>> xs = rows();
+    scope { parallel_spawn (ref int32 e in xs[0]) { e = e + 1; } xs[0] = row(); }
+}
+fn void twice() {
+    DynamicArray<DynamicArray<int32>> xs = rows();
+    scope {
+        parallel_spawn (ref int32 e in xs[0]) { e = e + 1; }
+        parallel_spawn (ref int32 e in xs[0]) { e = e + 1; }
+    }
+}
+fn void madeByCall(View<DynamicArray<int32>> p) {
+    scope { parallel_spawn (ref int32 e in firstOf(v: p)) { e = e + 1; } p[0] = row(); }
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> xs = rows();
+    replaced(); twice(); madeByCall(p: xs.viewMut());
+    return 0;
+}

@@ -1,7 +1,9 @@
-// `chunks:` and `stack:` run once a `parallel_for` holds its operand, so neither may grow or reseat it (KR-713): through
-// 0.9.1348 `chunks: grow(a: ref xs)` built, and every worker wrote the buffer `grow` freed (ASan). Must fail.
-import { std::collections::DynamicArray, std::concurrent::Atomic };
+// `chunks:` and `stack:` run once a `parallel_for` holds its operand, so neither may grow, reseat or take it (KR-713), nor a
+// `parallel_spawn`'s `stack:`. Through 0.9.1348 `chunks: grow(a: ref xs)` built, and every worker wrote the buffer `grow`
+// freed (ASan). Must fail.
+import { std::collections::DynamicArray, std::concurrent::Atomic, std::concurrent::Isolate };
 fn int32 grow(ref DynamicArray<int32> a) { for (int32 i = 0; i < 1000; i = i + 1) { a.add(item: i); } return 1; }
+fn int32 eat(DynamicArray<int32> d) { return 1; }
 fn uint8 main() {
     DynamicArray<int32> xs = DynamicArray.empty();
     xs.add(item: 1);
@@ -9,5 +11,8 @@ fn uint8 main() {
     parallel_for (ref int32 e in xs, chunks: grow(a: ref xs)) { e = e + 1; }
     parallel_for (const ref int32 e in xs, chunks: grow(a: ref xs)) { sum.store(value: cast<int64>(e)); }
     parallel_for (ref int32 e in xs, chunks: 1, stack: cast<usize>(grow(a: ref xs)) * 262144) { e = e + 1; }
-    return cast<uint8>(xs[0]);
+    parallel_for (ref int32 e in xs, chunks: eat(d: give xs)) { e = e + 1; }
+    DynamicArray<int32> ys = DynamicArray.empty();
+    scope { parallel_spawn (ref int32 e in ys, stack: cast<usize>(eat(d: give ys)) * 262144) { e = e + 1; } }
+    return 0;
 }
