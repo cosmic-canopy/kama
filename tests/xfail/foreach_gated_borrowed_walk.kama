@@ -1,0 +1,28 @@
+// The two borrowed loops say so too when a container gates their mints. Through 0.9.1356 they were told the container has
+// "no read-only iteration" and that "a mutable iterator (`Cell<Box>`) needs `hasNext()`".
+type view ReadIt<T> implements IteratorConst<T> {
+    UnsafePtr<T> at; int32 left;
+    unsafe ctor over(UnsafePtr<T> at) { this.at = at; this.left = 1; }
+    public const fn bool hasNext() { return this.left > 0; }
+    public unsafe fn const ref T next() { this.left -= 1; return this.at[0]; }
+}
+type view WriteIt<T> implements IteratorMut<T> {
+    UnsafePtr<T> at; int32 left;
+    unsafe ctor over(UnsafePtr<T> at) { this.at = at; this.left = 1; }
+    public const fn bool hasNext() { return this.left > 0; }
+    public unsafe fn ref T next() { this.left -= 1; return this.at[0]; }
+}
+type resource Cell<T> implements IterableConst<T> when [T: Copyable<T>], IterableMut<T> when [T: Copyable<T>] {
+    T v;
+    public ctor make(T v) { this.v = give v; }
+    public unsafe const fn ReadIt<T> iterConst() when [T: Copyable<T>] { return ReadIt::<T>.over(at: cast<UnsafePtr<T>>(addr(of: this.v))); }
+    public unsafe fn WriteIt<T> iterMut() when [T: Copyable<T>] { return WriteIt::<T>.over(at: addr(of: this.v)); }
+}
+type resource Box { string s = ""; public ctor make() { } }
+fn uint8 main() {
+    Cell<Box> c = Cell.make(v: Box.make());
+    int32 n = 0;
+    foreach (const ref Box b in c) { n = n + 1; }
+    foreach (ref Box b in c) { n = n + 1; }
+    return cast<uint8>(n);
+}

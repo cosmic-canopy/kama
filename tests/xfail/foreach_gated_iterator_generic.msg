@@ -1,0 +1,1 @@
+`foreach (T x in …)` calls `iterator()`, which `std::collections::DynamicArray<T>` does not have — it is declared `when [T: Copyable<T>]`, and `T` (for `T`) does not satisfy `Copyable<T>`; read each element in place with `foreach (const ref T x in …)`

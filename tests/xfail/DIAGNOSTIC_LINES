@@ -893,6 +893,10 @@ foreach_const_container_mint	foreach_const_container_mint.kama:13:47
 foreach_const_ref_write	foreach_const_ref_write.kama:12:37
 foreach_elem_type_mismatch	foreach_elem_type_mismatch.kama:12:4
 foreach_element_grow_container	foreach_element_grow_container.kama:12:34
+foreach_gated_borrowed_walk	foreach_gated_borrowed_walk.kama:25:4 foreach_gated_borrowed_walk.kama:26:4
+foreach_gated_iterator	foreach_gated_iterator.kama:11:4
+foreach_gated_iterator_generic	foreach_gated_iterator_generic.kama:7:4
+foreach_gated_iterator_map	foreach_gated_iterator_map.kama:13:4
 foreach_inline_element_grow_container	foreach_inline_element_grow_container.kama:9:35
 foreach_owning_iter_const	foreach_owning_iter_const.kama:10:51
 foreach_owning_iter_give	foreach_owning_iter_give.kama:10:46 foreach_owning_iter_give.kama:10:71

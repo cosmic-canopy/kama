@@ -961,6 +961,8 @@ fn uint8 main() {
 
 `foreach (K k in map)` / `foreach (K k in set)` iterates the keys (a by-value key iterator, present for a
 `Copyable` key; it guards against a mid-iteration `put`/`remove` like the `DynamicArray` iterator).
+A by-value loop copies, so over a move-only element it is refused, naming the condition its `iterator()` is declared <!-- xfail: foreach_gated_iterator, foreach_gated_iterator_map -->
+under and the borrowed loops the container has: `foreach (const ref T x in …)` to read, `foreach (ref T x in …)` to write. <!-- xfail: foreach_gated_iterator_generic, foreach_gated_borrowed_walk -->
 `foreach (V v in m.values())` iterates the **values** by copy (present for a `Copyable` value), and
 `foreach (ref V v in m.valuesMut())` **borrows every value in place** to mutate it — the value analogue of
 `iterMut()`, and the way to walk a map whose key isn't `Copyable` — and `foreach (const ref V v in

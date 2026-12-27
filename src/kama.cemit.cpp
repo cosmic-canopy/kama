@@ -26340,6 +26340,26 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     MethodInfo* mintMi = nullptr;     // the mint of an iterator that closes its window (KR-263)
     bool inPlace = false;             // a named owning iterator, advanced where it lives rather than copied
     auto itArg = [&]() { return inPlace ? it : "&" + it; };
+    // A container whose mint is gated `when [T: …]` and whose element did not earn it has no mint to find, and is no
+    // iterator either. The gate is the reason, as it is at a call of the mint (`d.iterator()`); the borrowed loops are
+    // named only where the container has them, since a `Map` has neither. Through 0.9.1356 it was taken for an iterator
+    // of its own and refused for the `next()` it lacks, or, over a `const ref` parameter, for being read-only (KR-740).
+    auto gatedMint = [&](const char* mint, const std::string& form, const char* own) -> bool {
+        const std::string why = implementsContractTemplate(cc, own) ? "" : whenGateReason(container, mint);
+        if (why.empty()) return false;
+        const std::string tn = fe->type ? kamaTypeText(fe->type) : "T";
+        auto loop = [&](const std::string& f) { return "`foreach (" + f + tn + " " + nm + " in …)`"; };
+        std::string borrowed;
+        if (form.empty()) {
+            if (implementsContractTemplate(cc, "IterableConst")) borrowed = "read each element in place with " + loop("const ref ");
+            if (implementsContractTemplate(cc, "IterableMut") && !placePath(fe->expression).empty() && !isConstReceiver(fe->expression))
+                borrowed += (borrowed.empty() ? "write each element in place with " : ", or write it with ") + loop("ref ");
+        }
+        unsupported((loop(form) + " calls `" + mint + "()`, which `" + demangleForDisplay(container) + "` does not have"
+                     + why + (borrowed.empty() ? "" : "; " + borrowed)).c_str(), fe);
+        *_out << "\n";
+        return true;
+    };
     // The operand IS the iterator. A view that closes its window is held only as a mint this loop makes; an iterator
     // that OWNS its source (a `resource`, `std::io::Lines`) is advanced where it is named, so what it records — a read
     // error, a count — is still there after the loop. Through 0.9.793 both were bitwise copies: the copy advanced, the
@@ -26420,6 +26440,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         } else if (implementsContractTemplate(cc, "IteratorConst")) {   // the operand IS the iterator
             if (!operandIsIterator()) return;
         } else {
+            if (gatedMint("iterConst", "const ref ", "IteratorConst")) return;
             unsupported(("`" + container + "` has no read-only iteration — `foreach (const ref …)` needs "
                          "`iterConst()` (`implements IterableConst<T>`), or an operand that is itself an "
                          "`IteratorConst<T>`").c_str(), fe); *_out << "\n"; return;
@@ -26462,6 +26483,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
             if (ic && ic->closesWindow) mintMi = iterMi;
             iterInit = iterMi->cName + "(&(" + emitIterable() + "))";
         } else {   // the operand IS the mutable iterator (used by value — an rvalue materializes into `__it`)
+            if (gatedMint("iterMut", "ref ", "IteratorMut")) return;
             if (!operandIsIterator()) return;
         }
         MethodInfo* hasNextMi = ic ? findMethod(ic, "hasNext", nullptr) : nullptr;
@@ -26491,7 +26513,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
                           unsupported(("`" + container + "` must `implements Iterable<T>` to be used in a "
                                        "`foreach`").c_str(), fe); *_out << "\n"; return;
                       } }
-        else if (!operandIsIterator()) return;                              // the container IS the iterator
+        else if (gatedMint("iterator", "", "Iterator") || !operandIsIterator()) return;   // the container IS the iterator
         MethodInfo* nextMi = ic ? findMethod(ic, "next", nullptr) : nullptr;
         if (!nextMi || !nextMi->params.empty()) {
             unsupported(("`foreach` over `" + container + "` needs a nullary `iterator()`, or a nullary "

@@ -1,0 +1,13 @@
+// A generic body promises nothing its bounds do not, so a by-value walk of a `DynamicArray<T>` wants `T: Copyable<T>`.
+// Through 0.9.1356 this said "`xs` is read-only here, and a `foreach` advances the iterator it names". The writing loop is
+// not suggested, since `xs` is read-only.
+import { std::collections::DynamicArray };
+fn int32 count<T>(const ref DynamicArray<T> xs) {
+    int32 n = 0;
+    foreach (T x in xs) { n = n + 1; }
+    return n;
+}
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray.empty();
+    return cast<uint8>(count(xs: d));
+}

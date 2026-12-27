@@ -1,0 +1,1 @@
+`foreach (const ref Box b in …)` calls `iterConst()`, which `Cell<Box>` does not have — it is declared `when [T: Copyable<T>]`

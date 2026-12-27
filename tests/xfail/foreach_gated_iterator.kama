@@ -1,0 +1,13 @@
+// `foreach (Ev e in d)` copies each element, through an `iterator()` a container has only `when [T: Copyable<T>]`. One
+// payload that does not copy makes the whole enum move-only, so the loop breaks far from the change. Through 0.9.1356 it
+// was told the container "needs a nullary `iterator()`", which it declares, and nothing named the loops that work.
+import { std::collections::DynamicArray };
+type resource Box { string s = ""; public ctor make() { } }
+type enum Ev { A(int32 x), B(Box b) }
+fn uint8 main() {
+    DynamicArray<Ev> d = DynamicArray.empty();
+    int32 n = 0;
+    foreach (const ref Ev e in d) { n = n + 1; }   // builds, as does `foreach (ref Ev e in d)`
+    foreach (Ev e in d) { n = n + 1; }             // refused, naming the gate and those two
+    return cast<uint8>(n);
+}

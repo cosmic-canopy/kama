@@ -1,0 +1,1 @@
+`foreach (Key k in …)` calls `iterator()`, which `std::collections::Map<Key, int32>` does not have — it is declared `when [K: Copyable<K>]`, and `Key` (for `K`) does not satisfy `Copyable<K>`

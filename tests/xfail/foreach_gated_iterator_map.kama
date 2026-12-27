@@ -1,0 +1,15 @@
+// A `Map` walks its keys by copy and has no borrowed walk of them, so over a move-only key the loop is refused with the
+// gate alone: naming `foreach (const ref …)` would send the reader to a second refusal.
+import { std::collections::Map };
+type resource Key implements Hashable, Equatable<This> {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    public const fn uint64 hash() { return cast<uint64>(this.id); }
+    public const fn bool equals(const ref This other) { return this.id == other.id; }
+}
+fn uint8 main() {
+    Map<Key, int32> m = Map.empty();
+    int32 n = 0;
+    foreach (Key k in m) { n = n + 1; }
+    return cast<uint8>(n);
+}
