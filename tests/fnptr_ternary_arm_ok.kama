@@ -1,0 +1,23 @@
+// A function named in an arm of a `?:` binds where its signature is the one the `?:` yields: beside a function value, in a
+// nested arm, in a call through the `?:`, and with a name in both arms where the destination has the type. Exit 42.
+fnptr int32 F(int32 a);
+type value P { int32 k; public ctor make(int32 k) { this.k = k; } public static fn int32 ten(int32 a) { return a + 10; }
+               public fn int32 get() { return this.k; } }
+fnptr int32 G(ref P p);
+fn int32 one(int32 a) { return a + 1; }
+fn int32 two(int32 a) { return a + 2; }
+fn int32 other(ref P p) { return 0; }
+fn int32 run(F f) { return f(a: 1); }
+fn F pick(bool c) { return c ? one : two; }
+fn uint8 main() {
+    bool c = true;
+    F h = one;
+    F a = c ? P::ten : h;                 // 11
+    F b = c ? (c ? two : one) : h;        // 3
+    h = c ? two : one;                    // 3
+    P p = P.make(k: 14);
+    G o = other;
+    G g = c ? P::get : o;                 // 14
+    int32 r = (c ? two : h)(a: 4);        // 6
+    return cast<uint8>(a(a: 1) + b(a: 1) + h(a: 1) + g(p: ref p) + r + run(f: c ? one : two) + pick(c: !c)(a: 1));   // + 2 + 3
+}

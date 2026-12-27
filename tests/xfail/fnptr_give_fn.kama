@@ -1,0 +1,11 @@
+// A `give fn` consumes its object, and a function pointer only lends one. Through `0.9.1359` one was bound over `ref`, so the
+// object was dropped by the call and again by its owner; bound with its object, it could be called twice.
+type resource Item { int32 n; public ctor make() { this.n = 1; } public give fn int32 finish() { return this.n; } }
+fnptr int32 Lent(ref Item i);
+fnptr int32 Bound();
+fn uint8 main() {
+    Lent f = Item::finish;                                                      // -> REJECT
+    Shared<Item> s = new Item.make();
+    BindableFunctionPtr<Bound> g = BindableFunctionPtr.bind(obj: s, method: Item::finish);   // -> REJECT
+    return 0;
+}

@@ -74,7 +74,7 @@ fnptr int32 Get(int32 d);
 type final resource Plain {
     int32 v;
     public ctor make(int32 v) { this.v = v; }
-    fn int32 read(int32 d) { return this.v + d; }
+    public fn int32 read(int32 d) { return this.v + d; }
 }
 
 fn uint8 main() {

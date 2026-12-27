@@ -1,0 +1,9 @@
+// A `static fn` takes no object, so there is none to bind it with. Through `0.9.1359` it was handed the object as its first
+// argument: `twice` answered from the address of the `Calc`.
+type resource Calc { int32 n; public ctor make() { this.n = 1; } public static fn int32 twice(int32 x) { return x * 2; } }
+fnptr int32 Op(int32 x);
+fn uint8 main() {
+    Shared<Calc> c = new Calc.make();
+    BindableFunctionPtr<Op> f = BindableFunctionPtr.bind(obj: c, method: Calc::twice);   // -> REJECT
+    return cast<uint8>(f(x: 21));
+}

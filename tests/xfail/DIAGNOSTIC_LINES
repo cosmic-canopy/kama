@@ -151,6 +151,7 @@ bindable_new	bindable_new.kama:8:4
 bindable_promote_const_param	bindable_promote_const_param.kama:13:36
 bindable_promote_takes_no_marker	bindable_promote_takes_no_marker.kama:7:38
 bindable_stateful_allocator	bindable_stateful_allocator.kama:10:4
+bindable_static_method	bindable_static_method.kama:7:4
 binder_shadow_for_local	binder_shadow_for_local.kama:10:4
 binder_shadow_foreach_field	binder_shadow_foreach_field.kama:14:8
 binder_shadow_foreach_local	binder_shadow_foreach_local.kama:16:4
@@ -860,6 +861,7 @@ fn_as_argument	fn_as_argument.kama:6:50
 fn_as_local	fn_as_local.kama:6:38
 fn_as_operand	fn_as_operand.kama:6:50
 fn_type_param_default	fn_type_param_default.kama:10:10
+fnptr_abstract_method	fnptr_abstract_method.kama:7:27
 fnptr_bind_arg_shape	fnptr_bind_arg_shape.kama:11:37
 fnptr_bind_extern_agg_shape	fnptr_bind_extern_agg_shape.kama:16:13
 fnptr_call_result_narrowed	fnptr_call_result_narrowed.kama:12:4 fnptr_call_result_narrowed.kama:13:4 fnptr_call_result_narrowed.kama:14:4
@@ -875,11 +877,16 @@ fnptr_generic_bare_name	fnptr_generic_bare_name.kama:8:4
 fnptr_generic_bare_name_arg	fnptr_generic_bare_name_arg.kama:8:32
 fnptr_generic_instance_shape	fnptr_generic_instance_shape.kama:7:4
 fnptr_generic_partial_args	fnptr_generic_partial_args.kama:7:11
+fnptr_give_fn	fnptr_give_fn.kama:7:4 fnptr_give_fn.kama:9:4
 fnptr_hash_direct	fnptr_hash_direct.kama:9:23
 fnptr_infer_bare_name	fnptr_infer_bare_name.kama:10:11
 fnptr_name_to_ref	fnptr_name_to_ref.kama:9:4
 fnptr_null_check	fnptr_null_check.kama:4:8
+fnptr_out_for_ref	fnptr_out_for_ref.kama:10:4 fnptr_out_for_ref.kama:11:4
+fnptr_place_return	fnptr_place_return.kama:10:4 fnptr_place_return.kama:12:4 fnptr_place_return.kama:9:4
+fnptr_private_method	fnptr_private_method.kama:10:27 fnptr_private_method.kama:12:4 fnptr_private_method.kama:9:4
 fnptr_static_receiver_sig	fnptr_static_receiver_sig.kama:11:4
+fnptr_ternary_arm	fnptr_ternary_arm.kama:13:20 fnptr_ternary_arm.kama:17:10 fnptr_ternary_arm.kama:18:10 fnptr_ternary_arm.kama:19:15 fnptr_ternary_arm.kama:20:14 fnptr_ternary_arm.kama:22:10
 fnptr_turbofish_plain_fn	fnptr_turbofish_plain_fn.kama:7:4
 for_on_type	for_on_type.kama:1:0
 foreach_char_over_string	foreach_char_over_string.kama:12:4

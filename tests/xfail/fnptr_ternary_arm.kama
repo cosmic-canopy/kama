@@ -1,0 +1,24 @@
+// A function named in an arm of a `?:` is bound to the signature the `?:` yields: the other arm's, where that is a function
+// value, and the destination's where both arms are names. Through `0.9.1359` no arm was asked anything, so `k(a: 3)` called
+// a function through a signature not its own, and one that allocates sat behind a `@noheap` one.
+fnptr int32 F(int32 a);
+@noheap fnptr int32 Q(int32 a);
+type resource Cell { int32 v; public ctor make() { this.v = 5; } public const fn int32 get() { return this.v; } }
+fn int32 one(int32 a) { return a + 1; }
+fn int32 real(float64 a) { return 1; }
+fn int64 wide(int32 a) { return 5000000298i64; }
+@noheap fn int32 quiet(int32 a) { return a; }
+fn int32 loud(int32 a) { Owned<Cell> c = new Cell.make(); return c.get(); }
+fn int32 run(F f) { return f(a: 3); }
+fn F pick(bool c) { return c ? one : wide; }       // -> REJECT
+fn uint8 main() {
+    bool c = true;
+    F h = one;
+    F k = c ? real : h;                            // -> REJECT
+    F n = c ? h : (c ? one : real);                // -> REJECT
+    int32 r = (c ? wide : h)(a: 3);                // -> REJECT
+    int32 s = run(f: c ? one : real);              // -> REJECT
+    Q q = quiet;
+    Q p = c ? loud : q;                            // -> REJECT
+    return 0;
+}

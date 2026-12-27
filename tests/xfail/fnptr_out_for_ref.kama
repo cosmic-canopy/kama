@@ -1,0 +1,13 @@
+// An `out` parameter is filled by the function, and a `ref` one holds a value already, so neither stands in for the other:
+// through `0.9.1359` a function that reads its `ref` parameter was handed an unfilled `slot`, and one that fills an `out`
+// parameter wrote over a live list, which leaked.
+import { std::collections::DynamicArray };
+fnptr void Fill(out DynamicArray<int32> x);
+fnptr void Use(ref DynamicArray<int32> x);
+fn void add(ref DynamicArray<int32> x) { x.add(item: 4); }
+fn void fresh(out DynamicArray<int32> x) { x = DynamicArray.empty(); }
+fn uint8 main() {
+    Fill f = add;       // -> REJECT
+    Use g = fresh;      // -> REJECT
+    return 0;
+}

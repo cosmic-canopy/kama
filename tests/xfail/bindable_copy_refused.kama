@@ -8,7 +8,7 @@ fnptr int32 Get(int32 d);
 type value Probe {
     int32 id;
     public ctor make(int32 id) { this.id = id; }
-    fn int32 read(int32 d) { return this.id + d; }
+    public fn int32 read(int32 d) { return this.id + d; }
 }
 fn uint8 main() {
     Owned<Probe> p = new Probe.make(id: 1);

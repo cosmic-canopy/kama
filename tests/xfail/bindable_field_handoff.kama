@@ -3,7 +3,7 @@
 // `= give this.f` and `= copy this.f` as a plain copy, so two handles released one receiver and the program crashed.
 import { std::memory::Owned };
 fnptr int32 Get(int32 d);
-type value Probe { int32 id; public ctor make(int32 id) { this.id = id; } fn int32 read(int32 d) { return this.id + d; } }
+type value Probe { int32 id; public ctor make(int32 id) { this.id = id; } public fn int32 read(int32 d) { return this.id + d; } }
 type resource Box {
     BindableFunctionPtr<Get> f;
     public ctor make(BindableFunctionPtr<Get> g) { this.f = give g; }

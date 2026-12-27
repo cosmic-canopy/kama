@@ -6103,7 +6103,16 @@ argument, a field, a function promoted into a `BindableFunctionPtr` and a method
 exactly, as a conformance is, so a function that is more `const` than the signature does not bind either: one <!-- xfail: fnptr_const_ref_bind_adds -->
 spelling per signature, as C++'s and Rust's function pointer types have. Until `0.9.1172` it was not compared at all:
 `fnptr void Looker(const ref Leaf d);` took `fn void write(ref Leaf d)`, and a call through it wrote a `const ref`
-place.
+place. An `out` parameter and a `ref` one are as distinct, since one is filled and the other holds a value already. <!-- xfail: fnptr_out_for_ref -->
+
+**A bind makes the calls to come, so it asks what a call asks.** A method a body may not call it may not bind: a private or <!-- xfail: fnptr_private_method -->
+a protected one is refused from outside its type, bound alone (`Type::method`) or with its object. A `give fn` consumes its <!-- xfail: fnptr_give_fn -->
+object, which a function pointer only lends, so it is no function value; nor is a function that returns a place, whose call <!-- xfail: fnptr_place_return -->
+through a `fnptr` would read an address as a value, nor an `abstract` method, which has no body. A `static fn` takes no <!-- xfail: fnptr_abstract_method -->
+object, so `BindableFunctionPtr.bind` refuses one. What a generic type's method hands back is read with the type's <!-- xfail: bindable_static_method -->
+arguments, so `Box::<int32>::get` over `const fn T get()` binds to a signature that returns `int32`. <!-- test: fnptr_member_result -->
+A function named in an arm of a `?:` is a bind too, to the signature the `?:` yields: the other arm's where that is a <!-- test: fnptr_ternary_arm_ok -->
+function value, and the destination's where both arms are names. <!-- xfail: fnptr_ternary_arm -->
 
 A signature may carry **`@noheap`**, which makes non-allocating part of the type: `@noheap fnptr int32 <!-- test: noheap_fnptr -->
 Op(int32 x);` requires every function bound to it to be `@noheap` too, and in exchange a call through the
@@ -6129,7 +6138,7 @@ object writable, and a call runs whatever method it was bound to. `bind`'s `obj:
 …)`, so it's a function pointer whose **first parameter is the receiver**; the object is passed explicitly:
 
 ```kama
-@generate(of) type value Vec2 { public int32 x; public int32 y; fn int32 dot(ref Vec2 o) { return this.x*o.x + this.y*o.y; } }
+@generate(of) type value Vec2 { public int32 x; public int32 y; public fn int32 dot(ref Vec2 o) { return this.x*o.x + this.y*o.y; } }
 fnptr int32 DotFn(ref Vec2 self, ref Vec2 o);   // receiver is an explicit first param
 
 fn uint8 main() {

@@ -4,7 +4,7 @@
 type value Vec2 {
     int32 x; int32 y;
     public ctor make(int32 x, int32 y) { this.x = x; this.y = y; }
-    fn int32 dot(ref Vec2 o) { return this.x * o.x + this.y * o.y; }
+    public fn int32 dot(ref Vec2 o) { return this.x * o.x + this.y * o.y; }
 }
 fnptr int32 DotFn(ref Vec2 self, ref Vec2 o);   // receiver is an explicit first param
 

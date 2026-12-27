@@ -7407,7 +7407,12 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // falls through to the refusal below, which names the `.` call.
         if (qualified && !v->synthesized) {
             FnPtrTarget t;
-            if (resolveTypeMemberFn(v, t) && t.refusal.empty()) { recordNodeRef(v, t.node); return t.cName; }
+            if (resolveTypeMemberFn(v, t) && !t.isCtor) {
+                recordNodeRef(v, t.node);
+                if (t.refusal.empty()) return t.cName;
+                unsupported(t.refusal.c_str(), v->line);
+                return "0";
+            }
         }
         // Nothing above bound the name, and it is not a local, a parameter or a ref-param either: it
         // resolves to NOTHING. This is the arm that was missing — the spelling used to be written into the
@@ -7540,6 +7545,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         _intoHandleDst.clear();
         const std::string tcls = intoDst.empty() ? ternaryClass(v) : intoDst;
         const bool mixed = intoDst.empty() && refuseMixedArms(v);
+        // A function named beside a function value is bound to that value's signature, wherever the `?:` goes: through
+        // 0.9.1359 `F k = c ? dbl : h;` asked nothing of `dbl`, and `k(a: 3)` called it through a signature not its own.
+        const std::string armSig = mixed ? std::string() : typeOfExpr(expr);
+        for (const SharedExpression& e : { v->LHS, v->RHS }) checkFnPtrValueBind(armSig, e, v->line);
         const bool owns = !mixed && ternaryOwns(tcls);
         const bool handoff = owns && _handoffTernaries.count(v);
         // A view that closes its window is never copied, so its `?:` is a place even with no named arm, where each arm
@@ -39747,7 +39756,9 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
 // does a free function match a FunctionPtr signature? Positional, by C type, and by the `const` of each parameter
 // that borrows: a `ref` one, and a contract value (KR-534). Through 0.9.1171 `const` was not compared, so
 // `fnptr void Looker(const ref Leaf d);` took `fn void write(ref Leaf d)`, and a call through it wrote a `const ref`
-// place. Exact, as a conformance is: one spelling per signature.
+// place. Exact, as a conformance is: one spelling per signature. Two more things C's types do not tell apart are compared
+// since 0.9.1360: an `out` parameter from a `ref` one, and a function that returns a place, whose call through a `fnptr`
+// read the address as the value.
 static bool sigShapeMatches(const SigInfo& sig, const FuncSig& fn)
 {
     if (sig.retCType != fn.retCType) return false;
@@ -39765,17 +39776,22 @@ bool CEmitter::sigMatches(const SigInfo& sig, const FuncSig& fn) const
 std::string CEmitter::sigConstMismatch(const SigInfo& sig, const FuncSig& fn) const
 {
     if (!sigShapeMatches(sig, fn)) return "";
+    if (fn.isPlaceReturn)
+        return ": it returns a place (`ref`), and a call through a `fnptr` returns a value — bind a function that reads the "
+               "place and returns what it holds";
     for (size_t i = 0; i < sig.params.size(); ++i) {
         const ParamSig& want = sig.params[i];
         const ParamSig& have = fn.params[i];
         const bool contract = !want.byRef && isInterface(want.className);
-        if (!(want.byRef || contract) || want.isConst == have.isConst) continue;
+        if (!(want.byRef || contract) || (want.isConst == have.isConst && want.isOut == have.isOut)) continue;
         auto spell = [&](const ParamSig& p) {
             return contract ? std::string(p.isConst ? "a `const` contract value" : "a contract value it may write")
                             : std::string(p.isConst ? "`const " : "`") + (p.isOut ? "out`" : "ref`");
         };
         return ": parameter " + std::to_string(i + 1) + " (`" + have.name + "`) is " + spell(have) + ", and the signature's is "
-             + spell(want) + " — `const` on a parameter that borrows is part of the signature";
+             + spell(want) + (want.isOut != have.isOut
+                              ? " — an `out` parameter is filled by the function and a `ref` one holds a value already"
+                              : " — `const` on a parameter that borrows is part of the signature");
     }
     return "";
 }
@@ -46829,6 +46845,46 @@ bool CEmitter::resolveInstanceFn(IdentifierNode* id, FnPtrTarget& out)
     return true;
 }
 
+// What `mi` returns, read where its type binds it: `T` is the instance's argument, `This` the type. A bind read the
+// template's own declaration through 0.9.1359, so no method of a generic type that returns its parameter could be bound.
+std::string CEmitter::memberResultCType(const std::string& ownerCls, const MethodInfo& mi)
+{
+    ScopedStr _ts(_thisType, ownerCls);
+    return cTypeInInstance(ownerCls, mi.returnType);
+}
+
+// Why a method that is found cannot be a function value, bound alone or with its object: "" where it can. A bind makes the
+// calls to come, so it asks what a call asks (may this body name it?), and refuses the one receiver a pointer cannot hand
+// over: it lends the object, and a `give fn` consumes it. Through 0.9.1359 a bind asked neither, so a private method was
+// called from outside its type and a consumed object was dropped twice.
+std::string CEmitter::methodValueRefusal(const std::string& cls, const MethodInfo& mi, ClassInfo* owner, const std::string& name)
+{
+    const std::string shown = "`" + demangleForDisplay(cls) + "::" + name + "`";
+    if (!mi.isIntrinsic && !accessAllowed(owner, mi.visibility, mi.cName))
+        return shown + " is " + (mi.visibility == Visibility::Private ? "private" : "protected") + " in `"
+             + demangleForDisplay(owner ? owner->name : cls) + "`, so it is no function value here";
+    if (isConsumingMethod(&mi))
+        return shown + " is a `give fn`, which consumes its object, and a function pointer only lends one — bind a function "
+                       "that takes the object by value and calls it";
+    if (mi.isAbstract)
+        return shown + " is `abstract` and has no body to call — bind a function that calls it on the object";
+    return "";
+}
+
+// The member `Type::m` names, with the type it was written on and the type that declares it; null where it names none.
+MethodInfo* CEmitter::typeMemberNamed(IdentifierNode* id, std::string& cls, ClassInfo*& owner)
+{
+    if (!id || !id->value || !id->qualifier || id->qualifier->empty()) return nullptr;
+    auto prefix = std::make_shared<StringList>();
+    for (size_t i = 0; i + 1 < id->qualifier->size(); ++i) prefix->push_back((*id->qualifier)[i]);
+    cls = resolveUserName(*id->qualifier->back(), prefix);
+    // `Through::<int32>::twice` — the turbofish on the qualifier names the instance, as on a static call (KR-420).
+    if (id->qualifierGenericArgs && !id->qualifierGenericArgs->empty() && !_classes.count(cls)
+        && _genericTypeParams.count(cls))
+        cls = genericTypeMangle(cls, id->qualifierGenericArgs);
+    return _classes.count(cls) ? findMethod(&_classes[cls], *id->value, &owner) : nullptr;
+}
+
 // `Type::method` — an unbound method reference. The method lowers to `Class__method(Class* self, …)`, so it's a
 // function pointer over a signature whose FIRST param is the receiver (`ref Class self`). A `static fn` takes no
 // receiver: `Type::f` is the function itself, bound by its own signature. Through 0.9.1000 a static was read as a method
@@ -46837,28 +46893,22 @@ bool CEmitter::resolveInstanceFn(IdentifierNode* id, FnPtrTarget& out)
 // position (through 0.9.1000 only a local's initializer reached this, and an argument was told to call it).
 bool CEmitter::resolveTypeMemberFn(IdentifierNode* id, FnPtrTarget& out)
 {
-    if (!id->value || !id->qualifier || id->qualifier->empty()) return false;
-    auto prefix = std::make_shared<StringList>();
-    for (size_t i = 0; i + 1 < id->qualifier->size(); ++i) prefix->push_back((*id->qualifier)[i]);
-    std::string cls = resolveUserName(*id->qualifier->back(), prefix);
-    // `Through::<int32>::twice` — the turbofish on the qualifier names the instance, as on a static call (KR-420).
-    if (id->qualifierGenericArgs && !id->qualifierGenericArgs->empty() && !_classes.count(cls)
-        && _genericTypeParams.count(cls))
-        cls = genericTypeMangle(cls, id->qualifierGenericArgs);
-    if (!_classes.count(cls)) return false;
+    std::string cls;
     ClassInfo* owner = nullptr;
-    MethodInfo* mi = findMethod(&_classes[cls], *id->value, &owner);
+    MethodInfo* mi = typeMemberNamed(id, cls, owner);
     if (!mi) return false;
     out.kind    = FnPtrTarget::Method;
     out.cName   = mi->cName;   // the method's C name decays to a fn pointer
     out.sig.cName    = mi->cName;
-    out.sig.retCType = cType(mi->returnType);
+    out.sig.retCType = memberResultCType(owner ? owner->name : cls, *mi);
+    out.sig.isPlaceReturn = mi->isPlaceReturn;
     if (!mi->isStatic) out.sig.params.push_back(ParamSig{"self", true, cls});   // receiver-first
     for (auto& p : mi->params) out.sig.params.push_back(p);
     out.display      = (mi->isStatic ? "static function '" : "method '") + demangleForDisplay(cls) + "::" + *id->value + "'";
     if (!mi->isStatic) out.mismatchNote = " (its first param must be `ref " + cls + "`)";
     // `.` constructs and `::` resolves scope (scope_op_on_ctor), and a constructor is no function value, as C++ takes
     // no constructor's address.
+    out.isCtor = mi->isCtor;
     if (mi->isCtor)
         out.refusal = "`" + *id->qualifier->back() + "::" + *id->value + "` names a constructor, and a constructor is "
                       "not a function value — bind a function that calls `" + *id->qualifier->back() + "."
@@ -46870,6 +46920,8 @@ bool CEmitter::resolveTypeMemberFn(IdentifierNode* id, FnPtrTarget& out)
                       "holding its object, and a function pointer would be handed the object alone — bind it over the "
                       "`Shared` instead: `BindableFunctionPtr.bind(obj: <the Shared>, method: " + *id->qualifier->back()
                       + "::" + *id->value + ")`";
+    else
+        out.refusal = methodValueRefusal(cls, *mi, owner, *id->value);
     out.noHeap       = mi->noHeap;
     out.name         = demangleForDisplay(cls) + "::" + *id->value;
     out.id           = id;
@@ -46932,9 +46984,10 @@ void CEmitter::checkFnPtrBind(const std::string& sigCName, const FnPtrTarget& t,
     auto sit = _sigs.find(sigCName);
     if (sit == _sigs.end()) return;
     if (!sigMatches(sit->second, t.sig)) {
+        const std::string why = sigConstMismatch(sit->second, t.sig);   // "" where the shapes differ, which the note explains
         unsupported((t.display + " does not match the " + (t.kind == FnPtrTarget::Method ? "fnptr" : "FunctionPtr")
                      + " signature" + (sit->second.shown.empty() ? std::string() : " `" + sit->second.shown + "`")
-                     + t.mismatchNote + sigConstMismatch(sit->second, t.sig)).c_str(), line);
+                     + (why.empty() ? t.mismatchNote : why)).c_str(), line);
         return;   // a shape mismatch already tells the author to look at this bind; one defect, one message
     }
     if (sit->second.noHeap && !t.noHeap)
@@ -47174,6 +47227,12 @@ bool CEmitter::rejectFunctionAsValue(SharedExpression e, const char* what, int l
 void CEmitter::checkFnPtrValueBind(const std::string& dstCType, SharedExpression value, int line)
 {
     if (!value || !isSigType(dstCType)) return;
+    if (auto* c = dynamic_cast<TernaryExpressionNode*>(value.get())) {
+        if (isSigType(typeOfExpr(value))) return;   // an arm is a function value: emitting the `?:` judged the other by it
+        checkFnPtrValueBind(dstCType, c->LHS, line);
+        checkFnPtrValueBind(dstCType, c->RHS, line);
+        return;
+    }
     FnPtrTarget t;
     if (!resolveFnPtrTarget(value, t)) return;   // not a bindable name — the kind rule below judges it
     if (!t.refusal.empty()) return;              // emitting the value named it already: one mistake, one message
@@ -47319,20 +47378,26 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
     if (!mid || !mid->value || !mid->qualifier || mid->qualifier->empty()) {
         unsupported("BindableFunctionPtr method: must be a `Type::method` reference", ln); return;
     }
-    auto prefix = std::make_shared<StringList>();
-    for (size_t i = 0; i + 1 < mid->qualifier->size(); ++i) prefix->push_back((*mid->qualifier)[i]);
-    std::string cls = resolveUserName(*mid->qualifier->back(), prefix);
+    std::string cls;
     ClassInfo* owner = nullptr;
-    MethodInfo* mi = _classes.count(cls) ? findMethod(&_classes[cls], *mid->value, &owner) : nullptr;
+    MethodInfo* mi = typeMemberNamed(mid, cls, owner);
     if (!mi) { unsupported("unknown method in BindableFunctionPtr method:", ln); return; }
     recordNodeRef(mid, mi->node);   // M6 B3a: `method:` names the method, same as any other call site
     if (cls != T) {
         unsupported("BindableFunctionPtr obj: type does not match the method's class", ln); return;
     }
+    std::string refusal = methodValueRefusal(cls, *mi, owner, *mid->value);
+    if (refusal.empty() && mi->isStatic)   // it was handed the object as its first argument through 0.9.1359
+        refusal = "`" + demangleForDisplay(cls) + "::" + *mid->value + "` is a `static fn`, which takes no object to bind — bind "
+                  "a function that calls it, by its name alone";
+    if (!refusal.empty()) { unsupported(refusal.c_str(), ln); return; }
 
     // Signature check: the method's params + return (receiver HIDDEN) must equal Sig.
     FuncSig stripped;
-    stripped.cName = mi->cName; stripped.retCType = cType(mi->returnType); stripped.params = mi->params;
+    stripped.cName = mi->cName; stripped.params = mi->params; stripped.isPlaceReturn = mi->isPlaceReturn;
+    // Onto a `const fnptr`, which a `const` place calls through, a result that names a type parameter is still read as written
+    // and so refused: the instance's own would hand such a caller a writable handle (KR-542).
+    stripped.retCType = _sigs.at(sigCName).isConst ? cType(mi->returnType) : memberResultCType(owner ? owner->name : cls, *mi);
     if (!sigMatches(_sigs.at(sigCName), stripped))
         unsupported(("the method does not match the BindableFunctionPtr signature (the receiver is hidden)"
                      + sigConstMismatch(_sigs.at(sigCName), stripped)).c_str(), ln);

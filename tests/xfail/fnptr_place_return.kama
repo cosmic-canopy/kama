@@ -1,0 +1,14 @@
+// A function that returns a place hands back an address, and a call through a `fnptr` returns a value: bound, the address
+// was read as the value (through `0.9.1359`, in safe code). Refused for a function, a method and a bound method.
+type resource Pair { int32 a; public ctor make() { this.a = 7; } public fn ref int32 at() { return this.a; } }
+fn ref int32 same(ref int32 x) { return x; }
+fnptr int32 OfInt(ref int32 x);
+fnptr int32 OfPair(ref Pair p);
+fnptr int32 Bound();
+fn uint8 main() {
+    OfInt f = same;                                                             // -> REJECT
+    OfPair g = Pair::at;                                                        // -> REJECT
+    Shared<Pair> s = new Pair.make();
+    BindableFunctionPtr<Bound> h = BindableFunctionPtr.bind(obj: s, method: Pair::at);   // -> REJECT
+    return 0;
+}

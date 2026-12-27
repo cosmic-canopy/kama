@@ -1,0 +1,14 @@
+// A bind makes the calls to come, so it may name only a method a call here could: a private or a protected one is refused
+// from outside its type, as a call of it is. Through `0.9.1359` a bind did not ask.
+type resource Safe { int32 pin; public ctor make() { this.pin = 9; } fn int32 open() { return this.pin; } }
+fnptr int32 Lent(ref Safe s);
+fnptr int32 Bound();
+fn int32 run(Lent f, ref Safe s) { return f(s: ref s); }
+fn uint8 main() {
+    Safe a = Safe.make();
+    Lent f = Safe::open;                                                        // -> REJECT
+    int32 x = run(f: Safe::open, s: ref a);                                     // -> REJECT
+    Shared<Safe> s = new Safe.make();
+    BindableFunctionPtr<Bound> g = BindableFunctionPtr.bind(obj: s, method: Safe::open);   // -> REJECT
+    return 0;
+}

@@ -1,0 +1,47 @@
+// A generic type's method is a function value whatever its result names: `T`, or a type over it, is the instance's argument.
+// Bound alone and with its object. Through `0.9.1359` each was refused as not matching a signature that spelled it out. Exit 42.
+type resource Leaf {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+    fn int32 hidden() { return this.n; }
+    public fn int32 viaOwn() { Own f = Leaf::hidden; return f(l: ref this); }   // a type binds its own private method
+}
+fnptr int32 Own(ref Leaf l);
+type resource Box<T: Copyable<T>> {
+    T v;
+    public ctor of(T v) { this.v = give v; }
+    public const fn T get() { return copy this.v; }
+    public fn Optional<T> peek() { return Optional::Some(value: copy this.v); }
+    public fn void set(T v) { this.v = give v; }
+}
+fnptr int32 Num(ref Box<int32> b);
+fnptr void Put(ref Box<int32> b, int32 v);
+fnptr Shared<Leaf> Get(ref Box<Shared<Leaf>> b);
+fnptr Optional<Shared<Leaf>> Peek(ref Box<Shared<Leaf>> b);
+fnptr Shared<Leaf> Bound();
+
+fn uint8 main() {
+    Box<int32> n = Box::<int32>.of(v: 1);
+    Put put = Box::<int32>::set;
+    Num num = Box::<int32>::get;
+    put(b: ref n, v: 30);
+    if (num(b: ref n) != 30) { return 1; }
+
+    Shared<Leaf> l = new Leaf.make(n: 8);
+    Box<Shared<Leaf>> b = Box::<Shared<Leaf>>.of(v: copy l);
+    Get get = Box::<Shared<Leaf>>::get;
+    Peek peek = Box::<Shared<Leaf>>::peek;
+    Shared<Leaf> a = get(b: ref b);
+    a.bump();
+    match (peek(b: ref b)) { case Some(value: s): { s.bump(); } case None: { return 2; } };
+    if (l.get() != 10 || l.viaOwn() != 10) { return 3; }
+
+    Shared<Box<Shared<Leaf>>> h = new Box::<Shared<Leaf>>.of(v: copy l);
+    BindableFunctionPtr<Bound> w = BindableFunctionPtr.bind(obj: h, method: Box::<Shared<Leaf>>::get);
+    Shared<Leaf> c = w();
+    c.bump();
+    c.bump();
+    return cast<uint8>(num(b: ref n) + c.get());   // 30 + 12
+}

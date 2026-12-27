@@ -1,0 +1,14 @@
+// An `abstract` method has no body, so there is no function to point at: through `0.9.1359` the bind passed `kama check` and
+// reached the C compiler as an undeclared name.
+type abstract(maxDepth: 1) resource Shape {
+    int32 q;
+    public ctor make() { this.q = 4; }
+    protected abstract fn int32 area();
+    public fn int32 go() { Lent f = Shape::area; return f(s: ref this); }       // -> REJECT
+}
+type final resource Square extends Shape {
+    public ctor make() { this.base = Base.make(); }
+    protected override fn int32 area() { return 9; }
+}
+fnptr int32 Lent(ref Shape s);
+fn uint8 main() { Square s = Square.make(); return cast<uint8>(s.go()); }

@@ -10,7 +10,7 @@ type resource Probe {
     int32 id;
     public ctor make(int32 id) { this.id = id; }
     unsafe ~Probe() { kama_trace(code: 9); }
-    fn int32 read(int32 d) { return this.id + d; }
+    public fn int32 read(int32 d) { return this.id + d; }
 }
 fn int32 use() {
     Owned<Probe> p = new Probe.make(id: 1);

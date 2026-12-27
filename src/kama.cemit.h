@@ -176,6 +176,7 @@ struct FnPtrTarget {
     std::string             refusal;      // a name that is no function value (a ctor): checkFnPtrBind says so
     bool                    saidAlready = false;   // refused where it was discovered: nothing more to say
     bool                    noHeap = false;   // the target's own `@noheap` declaration
+    bool                    isCtor = false;   // `Type::ctor`: a value position names the `.` call instead of `refusal`
     IdentifierNode*         id   = nullptr;   // the name node — LSP reference recording, EMIT path only
     ASTNode*                node = nullptr;   // ...and the declaration it refers to
 };
@@ -6028,6 +6029,9 @@ private:
     // on `resolveFnPtrTarget` for why the split exists (only a local initializer used to be checked).
     bool resolveFnPtrTarget(SharedExpression init, FnPtrTarget& out);
     bool resolveTypeMemberFn(IdentifierNode* id, FnPtrTarget& out);
+    MethodInfo* typeMemberNamed(IdentifierNode* id, std::string& cls, ClassInfo*& owner);
+    std::string memberResultCType(const std::string& ownerCls, const MethodInfo& mi);
+    std::string methodValueRefusal(const std::string& cls, const MethodInfo& mi, ClassInfo* owner, const std::string& name);
     void checkFnPtrBind(const std::string& sigCName, const FnPtrTarget& t, int line);
     void checkFnPtrValueBind(const std::string& dstCType, SharedExpression value, int line);
     // A kama function crossing to C — the seam must DECLARE the callee's threading contract (row 1).
