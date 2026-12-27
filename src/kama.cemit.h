@@ -1735,6 +1735,7 @@ private:
     // `method`: a non-`const fn` called on `target`, which may write its elements, where a store into a bare view
     // binding only reseats it.
     void noteSubjectWrite(SharedExpression target, int line, bool method = false, bool refused = false);
+    bool loopWritesHost(SharedExpression host, int line);   // a loop that writes in place writes its operand (KR-713)
     // ends the payload aliases into `p`, and, where `frees`, the views a call made that may view storage inside it
     void notePlaceWritten(const std::vector<std::string>& p, int line, bool frees = true);
     // ONE name's entry in EVERY per-name local table above (and `_constLocals`/`_constLocalVals` below),
@@ -2293,7 +2294,8 @@ private:
     // One region per scope carries both facts: the closing mints of a `borrow` (a lock window when one reaches the
     // acquire) and the lasting accesses to `Shared` storage opened in it (the park rule, KR-3 step 4). A call that
     // holds an access is a region of its own, around the call alone.
-    struct RegionAccess { std::string shown; std::string callee; int line = 0; std::string file; bool held = false; };   // callee: a call's
+    struct RegionAccess { std::string shown; std::string callee; int line = 0; std::string file; bool held = false;   // callee: a call's
+                          bool split = false; };   // what a `parallel_…` splits, which its own close joins
     // `lock` and `other`, as written (KR-569): the first window of its `borrow` that holds a lock, and the first that does
     // not — a plain view, a place, a view that closes its window but holds no lock (a transaction).
     struct LockRegion { int line = 0; std::string file; std::vector<std::string> mints; std::string lock, other;
@@ -3103,7 +3105,8 @@ private:
                                         // parts, apart and none inside another, so a write of data that owns nothing
                                         // through one frees nothing anything views (frozenWriteConflict).
                                         std::set<std::string> parts;
-                                        std::string who = "the child `spawn`ed"; };   // whose hold it is, when `fromChild`
+                                        std::string who = "the child `spawn`ed";   // whose hold it is, when `fromChild`
+                                        std::string split; };   // the `parallel_…` whose operand it is, while its clauses run
                    std::vector<FrozenPlace> frozen;
                    // A contract local declared here -> the places it borrows, `const` or not, and the line it was bound
                    // on: a move of one leaves the local moved, so a later use of it is refused (KR-622).
@@ -5811,6 +5814,8 @@ private:
     bool elementStore(SharedExpression op, std::vector<std::vector<std::string>>& out);   // where `op[…]` is all of it
     std::map<std::string, SharedExpression> _viewAliasRecv;   // a view `borrow`'s alias -> the receiver its mint was called on
     std::set<std::string> _lockWindows;   // the view `borrow` aliases a lock's mint opened (isLockMint)
+    // what a loop over `host` holds for its body, `alias` naming the element or the operand (KR-713)
+    void freezeLoopHost(Scope& sc, SharedExpression host, const std::string& alias, int line, bool reads, bool named = false);
     // `places`, then every place each stands at through its bindings, each once; `info` gets one entry per place added.
     void holdAliasSubjects(std::vector<std::vector<std::string>>& places, std::vector<AliasSubject>* info = nullptr,
                            bool hold = false);

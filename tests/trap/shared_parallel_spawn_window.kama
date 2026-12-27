@@ -1,0 +1,17 @@
+// The workers of a `parallel_spawn (ref …)` hold what a `Shared` holds until their `scope` joins (KR-713): growing it
+// through another handle meanwhile panics. Through 0.9.1348 the split took no access, and `grow` freed the buffer the
+// workers wrote (ASan).
+import { std::collections::DynamicArray, std::concurrent::Isolate };
+type resource Box {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 1); this.items.add(item: 2); }
+    public fn void grow() { this.items.add(item: 3); }
+    public fn void split(Shared<Box> other) {
+        scope { parallel_spawn (ref int32 e in this.items) { e = e + 1; } other.grow(); }
+    }
+}
+fn uint8 main() {
+    Shared<Box> a = new Box.make();
+    a.split(other: copy a);
+    return 0;
+}

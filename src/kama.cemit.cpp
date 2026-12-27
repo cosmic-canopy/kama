@@ -10740,7 +10740,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
             E(fe->expression, ln); S(fe->body);
         } else if (auto* pf = dynamic_cast<ParallelForNode*>(n)) {
             if (!parforReads(pf)) placeUse = pf->expression.get();   // every worker writes its slice (KR-579)
-            E(pf->expression, ln); S(pf->body);
+            E(pf->expression, ln); E(pf->chunks, ln); E(pf->stack, ln); S(pf->body);
         } else if (auto* sc = dynamic_cast<ScopeNode*>(n)) { S(sc->body);
         } else if (auto* bn = dynamic_cast<BorrowNode*>(n)) {
             if (bn->bindings) for (auto& b : *bn->bindings) if (b) { placeUse = b->host.get(); E(b->host, ln); }
@@ -11339,6 +11339,36 @@ bool CEmitter::parforReads(ParallelForNode* pf)
     return pf->bindsChunk ? isConstViewCType(cType(pf->type)) : pf->isConstRef;
 }
 
+// A loop that writes its operand's elements in place, `foreach (ref …)` or `parallel_for (ref …)`, writes the operand as a
+// call of a method that is not `const` does: a module `static`'s write is recorded, a hold on any part of it refuses the
+// loop, and the views and payload bindings into it end. Through 0.9.1348 `parallel_for` asked none of it: a write through
+// its binding freed the row a window read, raced with a `borrow` alias of an element its body read, and split a `static`
+// a `scope` child held (KR-713). False once it has been refused.
+bool CEmitter::loopWritesHost(SharedExpression host, int line)
+{
+    recordStaticWrite(host);
+    if (rejectFrozenWrite(host, line)) return false;
+    noteSubjectWrite(host, line, /*method=*/true);
+    return true;
+}
+
+// A loop's operand, frozen in `sc`. Its roots, so `m.values()` is `m` and not nothing, and what a binding among them stands
+// at. `named`: an owning iterator advanced where it is named, exactly that place (KR-672).
+void CEmitter::freezeLoopHost(Scope& sc, SharedExpression host, const std::string& alias, int line, bool reads, bool named)
+{
+    std::vector<std::vector<std::string>> ops;
+    viewRootPlaces(host, ops);
+    const size_t own = ops.size();
+    const bool ownExact = named || ownPlacesExact(host, ops);
+    std::vector<AliasSubject> via;
+    holdAliasSubjects(ops, &via, true);
+    for (size_t i = 0; i < ops.size(); ++i) {
+        sc.frozen.push_back({ ops[i], alias, line, /*fromBorrow=*/false });
+        sc.frozen.back().reads = reads;
+        sc.frozen.back().exact = i >= own ? via[i - own].exact : ownExact;
+    }
+}
+
 // `parallel_for (ref T e in coll) { body }` — disjoint-slice data-parallel loop (M6.3), the third and
 // final safe-sharing primitive. Splits `coll` into K non-overlapping sub-Views (one per worker isolate),
 // runs the body over each in place, and joins them ALL at the closing brace (self-joining barrier — the
@@ -11555,6 +11585,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
                      + "` is read-only here — workers that only read take `" + readForm + "`").c_str(), pf);
         return;
     }
+    if (!reads && !loopWritesHost(pf->expression, pf->line)) return;
     // A read-only worker reads a `View` or a `ConstView` alike — both hand out `iterConst()` and `slice()` — but a chunk is
     // bound as what it is, so a `ConstView<T>` chunk of a `View` goes through the view's own `view()`, as a container's does.
     if (reads && isViewCType(itCls) && !(pf->bindsChunk && isMutViewCType(itCls))) {
@@ -11869,6 +11900,25 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         }
     }
 
+    // A window over its operand (KR-211), as a `foreach` is one: held for the clauses and the loop, ended once every chunk
+    // has run. Through 0.9.1348 it took no hold, and a loop over a `Shared` object's list freed the row a window through
+    // another handle read (KR-713).
+    auto holdOperand = [&](int at) {
+        if (enterAccess(pf->expression, !reads, "", "", at, pf->line))
+            _lockRegions[scopeRegion(pf->line, at)].accesses.back().split = true;
+    };
+    // `chunks:` and `stack:` run once the operand is split, so they may not move or free it: through 0.9.1348
+    // `chunks: grow(a: ref xs)` left every chunk reading the buffer `grow` freed (KR-713).
+    auto clause = [&](const std::function<std::string()>& emit) {
+        Scope& sc = _scopes.back();
+        const size_t was = sc.frozen.size();
+        freezeLoopHost(sc, pf->expression, loopVar, pf->line, reads);
+        for (size_t i = was; i < sc.frozen.size(); ++i) sc.frozen[i].split = KW;
+        std::string c = emit();
+        _scopes.back().frozen.resize(was);
+        return c;
+    };
+
     int seq = _parforSeq++;
     std::string bodyFn  = "kama_kama_pf_body"  + std::to_string(seq);
     std::string trampFn = "kama_kama_pf_tramp" + std::to_string(seq);
@@ -12023,7 +12073,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         addFileScopeHelper("pf:" + std::to_string(seq), ahead.str(), helper.str());
 
         // Each chunk's stack, evaluated once for all of them, when the loop states one.
-        const std::string stkExpr = isolateStackArg(pf->stack, pf->line, "each chunk's stack in bytes");
+        const std::string stkExpr = clause([&] { return isolateStackArg(pf->stack, pf->line, "each chunk's stack in bytes"); });
         const std::string sfx = std::to_string(seq);
         const std::string V = "__pfv" + sfx, LEN = "__pflen" + sfx, K = "__pfk" + sfx, CH = "__pfch" + sfx,
                           X = "__pfx" + sfx, I = "__pfi" + sfx, S = "__pfs" + sfx;
@@ -12038,9 +12088,10 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         _scopes.push_back(held);
         flushHoisted(d);
         indent(d); *_out << viewCType << " " << V << " = " << viewExpr << ";\n";
+        holdOperand(d);
         indent(d); *_out << "int32_t " << LEN << " = " << lenMi->cName << "(&" << V << ");\n";
         // K is what `chunks:` asked for — see the thread lowering below, which this keeps — bounded by the elements.
-        indent(d); *_out << "int " << K << " = (int)(" << emitExpression(pf->chunks) << ");\n";
+        indent(d); *_out << "int " << K << " = (int)(" << clause([&] { return emitExpression(pf->chunks); }) << ");\n";
         indent(d); *_out << "if (" << K << " > " << LEN << ") " << K << " = " << LEN << ";\n";
         indent(d); *_out << "if (" << K << " < 1) " << K << " = 1;\n";
         indent(d); *_out << "if (" << LEN << " > 0) {\n";
@@ -12090,7 +12141,8 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     // ── (f) Call site: one worker per element, joined at the enclosing scope's brace. ─────────────────
     // Its state is declared at the SCOPE's own depth — no wrapper block — because the scope-barrier join has
     // to be able to name the handle array.
-    const std::string stkExpr = isolateStackArg(pf->stack, pf->line, "each worker's stack in bytes, rounded up to a multiple of 64 KiB");
+    const std::string stkExpr = clause([&] {
+        return isolateStackArg(pf->stack, pf->line, "each worker's stack in bytes, rounded up to a multiple of 64 KiB"); });
     flushHoisted(depth);
     std::string sfx = std::to_string(seq);
     std::string V = "__pfv"+sfx, LEN = "__pflen"+sfx, K = "__pfk"+sfx, H = "__pfh"+sfx, SP = "__pfs"+sfx,
@@ -12098,6 +12150,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     const int d = depth;
 
     indent(d); *_out << viewCType << " " << V << " = " << viewExpr << ";\n";
+    holdOperand(d);   // until the `scope` has joined the workers
     indent(d); *_out << "int32_t " << LEN << " = " << lenMi->cName << "(&" << V << ");\n";
     // Each worker's stack, evaluated once for all of them — when the loop says one.
     const std::string STK = "__pfstk" + sfx;
@@ -14479,20 +14532,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // The operand is frozen for the body, as every `foreach`'s is (SPEC: an element operand freezes its container;
         // see the iterator path). This path froze nothing through 0.9.1207, so `foreach (uint8 c in list[0]) {
         // list.add(…) }` over a `DynamicArray<string>` moved the buffer `kama_fe` pointed into: a use-after-free.
-        {
-            std::vector<std::vector<std::string>> ops;
-            viewRootPlaces(fe->expression, ops);
-            const size_t own = ops.size();
-            const bool ownExact = ownPlacesExact(fe->expression, ops);   // KR-672
-            std::vector<AliasSubject> via;
-            holdAliasSubjects(ops, &via, true);
-            const bool reads = !(fe->isRef && !fe->isConstRef);
-            for (size_t i = 0; i < ops.size(); ++i) {
-                sc.frozen.push_back({ ops[i], nm, fe->line, /*fromBorrow=*/false });
-                sc.frozen.back().reads = reads;
-                sc.frozen.back().exact = i >= own ? via[i - own].exact : ownExact;
-            }
-        }
+        freezeLoopHost(sc, fe->expression, nm, fe->line, !(fe->isRef && !fe->isConstRef));
         _scopes.push_back(sc);
         registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
                         fe->isConstRef ? "const ref" : fe->isRef ? "ref" : "");
@@ -26251,14 +26291,12 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     // twice, both writable — and a `match` payload read in place, which this loop writes.
     auto mintWrites = [&](MethodInfo* mi, const char* mint) -> bool {
         if (mi->isConst) return true;
-        recordStaticWrite(fe->expression);   // a writing loop writes its container (see emitMethodCall)
         if (isConstReceiver(fe->expression)) {
             if (!rejectCaptureWrite(fe->expression, fe->line) && !refuseTernaryWrite(fe->expression, fe->line)) unsupported(("cannot call non-const method `" + std::string(mint) + "` on a const receiver — `"
                          + unparseExpr(fe->expression) + "` is read-only here").c_str(), fe);
             *_out << "\n"; return false;
         }
-        if (rejectFrozenWrite(fe->expression, fe->line)) { *_out << "\n"; return false; }
-        noteSubjectWrite(fe->expression, fe->line, /*method=*/true);
+        if (!loopWritesHost(fe->expression, fe->line)) { *_out << "\n"; return false; }
         return true;
     };
     std::string iterCType, iterInit, nextCall, hasNextCall, optC;
@@ -26505,20 +26543,8 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     //
     // The operand's PLACE, so a disjoint sibling stays mutable — `foreach (x in this.buf) { this.hits = … }`
     // is legal for the same reason it is legal inside a `borrow`.
-    {
-        std::vector<std::vector<std::string>> ops;
-        viewRootPlaces(fe->expression, ops);   // roots `m.values()` at `m`, not at nothing
-        const size_t own = ops.size();
-        const bool ownExact = inPlace || ownPlacesExact(fe->expression, ops);   // KR-672; a named iterator as before
-        std::vector<AliasSubject> via;
-        holdAliasSubjects(ops, &via, true);
-        const bool reads = !((fe->isRef && !fe->isConstRef) || inPlace || (mintMi && !mintMi->isConst));
-        for (size_t i = 0; i < ops.size(); ++i) {
-            sc.frozen.push_back({ ops[i], nm, fe->line, /*fromBorrow=*/false });
-            sc.frozen.back().reads = reads;
-            sc.frozen.back().exact = i >= own ? via[i - own].exact : ownExact;
-        }
-    }
+    freezeLoopHost(sc, fe->expression, nm, fe->line,
+                   !((fe->isRef && !fe->isConstRef) || inPlace || (mintMi && !mintMi->isConst)), inPlace);
     _scopes.push_back(sc);
     registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
                     fe->isConstRef ? "const ref" : fe->isRef ? "ref" : "");
@@ -42029,6 +42055,12 @@ bool CEmitter::rejectFrozenPlaces(std::vector<std::vector<std::string>> ws, Shar
                      + " after the window closes; reading it, and writing a DISJOINT sibling field, stay legal").c_str(), line);
         return true;
     }
+    if (!f->split.empty()) {
+        unsupported((shownP() + " is split by the `" + f->split + "` at line " + std::to_string(f->line) + ", whose `chunks:` "
+                     "and `stack:` run once the split is made — growing or reseating it there would leave every chunk "
+                     "dangling. Compute the clause into a local before the loop").c_str(), line);
+        return true;
+    }
     unsupported((f->fromBorrow
         ? (shownP() + " is frozen by the enclosing `borrow` (opened at line "
            + std::to_string(f->line) + " as `" + f->alias + "`) — a view is live over that storage, so "
@@ -53248,6 +53280,8 @@ void CEmitter::checkParkWindows()
                                : ac.callee.empty() ? "a window over " + ac.shown
                                                    : "the call to `" + ac.callee + "`, which holds " + ac.shown;
         const std::string fix = ac.held ? "Wait first, into a local, and write the local after it"
+                              : ac.split ? "Take the container out for the loop, with `std::memory`'s `replace(place: …, with: …)`, "
+                                           "split the local, and put it back after"
                                         : "Take what you need out of it and wait after it: a broadcast takes the handles "
                                           "out of the list first";
         unsupported(("on an isolate that runs fibers, a lasting access to a `Shared` value may not reach a park — another "

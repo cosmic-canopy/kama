@@ -1,0 +1,21 @@
+// On an isolate that runs fibers a `parallel_for` may not split what a `Shared` may hold (xfail/park_window_parfor), so the
+// container is taken out of its object for the loop and put back after it, as the message says (KR-713).
+import { std::collections::DynamicArray, std::memory::replace, std::concurrent::Fiber };
+type resource Box {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 19); this.items.add(item: 20); }
+    public fn void split() {
+        DynamicArray<int32> none = DynamicArray.empty();
+        DynamicArray<int32> xs = replace(place: ref this.items, with: give none);
+        parallel_for (ref int32 e in xs, chunks: 2) { e = e + 1; }
+        this.items = give xs;
+    }
+    public const fn int32 sum() { return this.items[0] + this.items[1]; }
+}
+fn void add(ref int32 n) { n = n + 1; }
+fn uint8 main() {
+    Shared<Box> a = new Box.make();
+    int32 n = 0;
+    scope { spawn fiber add(n: ref n); a.split(); }
+    return cast<uint8>(a.sum() + n);
+}

@@ -1,0 +1,29 @@
+// What a `parallel_for (ref …)` may still split where storage is held (KR-713): the window's own view, a slice of it, the
+// half of a `splitAt` nothing holds, a sibling field, and a `Shared`'s value no window is open over. A split that only
+// reads runs beside a window that does. xfail/parfor_held_operand holds what is refused.
+import { std::collections::DynamicArray, std::collections::View, std::concurrent::Atomic };
+fn DynamicArray<int32> row() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 8; i = i + 1) { d.add(item: i); } return give d; }
+type resource Box {
+    DynamicArray<int32> a; DynamicArray<int32> b;
+    public ctor make() { this.a = row(); this.b = row(); }
+    public fn void siblings() { borrow this.a[1] as f { parallel_for (ref int32 e in this.b, chunks: 2) { e = e + f; } } }
+    public const fn int32 at(isize i) { return this.b[i]; }
+}
+fn uint8 main() {
+    DynamicArray<int32> xs = row();
+    borrow xs.viewMut() as v {
+        parallel_for (ref int32 e in v, chunks: 2) { e = e + 1; }                          // 1 2 3 4 5 6 7 8
+        parallel_for (ref int32 e in v.slice(from: 0, count: 4), chunks: 2) { e = e * 2; }   // 2 4 6 8 5 6 7 8
+        match (v.splitAt(index: 4)) {
+            case Halves(before: a, after: b): { borrow a[3] as f { parallel_for (ref int32 e in b, chunks: 4) { e = f; } } }
+        };                                                                                 // 2 4 6 8 8 8 8 8
+    }
+    if (xs[0] != 2 || xs[3] != 8 || xs[4] != 8 || xs[7] != 8) { return 1; }
+    Atomic<int64> sum = Atomic.make(value: 0i64);
+    borrow xs.view() as w { parallel_for (const ref int32 e in xs, chunks: 3) { int64 was = sum.fetchAdd(delta: cast<int64>(e)); } sum.store(value: sum.load() + cast<int64>(w[0])); }
+    if (sum.load() != 54i64) { return 2; }
+    Shared<Box> s = new Box.make();
+    s.siblings();
+    s.siblings();
+    return cast<uint8>(40 + s.at(i: 0));   // 0 + 1 + 1
+}

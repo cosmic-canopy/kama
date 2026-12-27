@@ -4106,30 +4106,6 @@ nothing. Both holds now widen to every element, since a view a call made is ende
 (`0.9.1328`) and the arm's window over a binding's mint holds what the binding stands for (`0.9.1327`): the probes `t1`,
 `t4`, `d12`, `v11` and `z_fesp_*_rhost` become positive cases. **Size:** S.
 
-<a id="s2-parallel-for-ref-writes"></a>
-
-### A write through a `parallel_for (ref …)` binding is seen by no hold (KR-713)
-
-Found by the batch-1 review on 2026-12-24 (probes `k704_26`, `k709_27`–`k709_30`). It predates the batch: `0.9.1323`
-reads the freed row the same way.
-
-```kama fragment
-borrow xs[0].view() as cv {
-    parallel_for (ref DynamicArray<int32> d in xs, chunks: 1) { d = mk(); }   // ASan: heap-use-after-free at `cv[2]`
-    r = cv[2];
-}
-```
-
-`foreach (ref DynamicArray<int32> d in xs) { d = mk(); }` is refused there: a `foreach (ref …)` binding is registered
-as an element of its operand (`_refBindingOperand`, foreachElementBinding), so payloadSubjects maps a write through it
-to `xs[…]`, which the window's freeze meets. A `parallel_for` binding is not, so its writes stand at its own name, apart
-from every hold, and they end no payload alias and no view a call made either.
-
-**Fix (recommended):** register the `parallel_for` binding as the `foreach (ref …)` one is, so a write through it is a
-write of an element of its operand, and judge the operand itself as a write of its elements where the loop opens, as
-`judgeViewArgWrites` judges a writable view handed to a call (each chunk is one). Each probe becomes an xfail case.
-**Size:** M.
-
 <a id="s2-shared-handle-call-view"></a>
 
 ### A write through another handle of a `Shared` object leaves a view a call made into it live (KR-714)

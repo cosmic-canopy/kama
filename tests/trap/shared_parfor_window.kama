@@ -1,0 +1,17 @@
+// A `parallel_for (ref …)` over what a `Shared` holds is checked as a mutation, as a writable window is (KR-713): `b` splits
+// the rows `a`'s window views. Through 0.9.1348 the split took no access, and `w` read a row a worker had replaced (ASan).
+import { std::collections::DynamicArray };
+fn DynamicArray<int32> row() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 1); d.add(item: 2); return give d; }
+type resource Box {
+    DynamicArray<DynamicArray<int32>> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: row()); }
+    public fn ref DynamicArray<DynamicArray<int32>> all() { return this.rows; }
+    public fn void wipe() { parallel_for (ref DynamicArray<int32> d in this.rows, chunks: 1) { d = row(); } }
+}
+fn uint8 main() {
+    Shared<Box> a = new Box.make();
+    Shared<Box> b = copy a;
+    int32 r = 0;
+    borrow a.all() as rows { borrow rows[0].view() as w { b.wipe(); r = w[1]; } }
+    return cast<uint8>(r);
+}

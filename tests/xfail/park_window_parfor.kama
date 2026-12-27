@@ -1,0 +1,16 @@
+// A `parallel_for` over storage a `Shared` may hold is a lasting access to it (KR-713), and its closing brace parks: on an
+// isolate that runs fibers another one would run while the workers hold the elements. Through 0.9.1348 this built, and
+// `grower` freed the buffer they wrote (ASan). Must fail.
+import { std::collections::DynamicArray, std::concurrent::Fiber };
+type resource Box {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 1); this.items.add(item: 2); }
+    public fn void grow() { for (int32 i = 0; i < 1000; i = i + 1) { this.items.add(item: i); } }
+    public fn void split() { parallel_for (ref int32 e in this.items, chunks: 2) { e = e + 1; } }
+}
+fn void grower(Shared<Box> b) { b.grow(); }
+fn uint8 main() {
+    Shared<Box> a = new Box.make();
+    scope { spawn fiber grower(b: copy a); a.split(); }
+    return 0;
+}

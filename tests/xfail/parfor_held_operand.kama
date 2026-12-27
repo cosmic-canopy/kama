@@ -1,0 +1,50 @@
+// `parallel_for (ref …)` writes its operand, so it is refused where that storage is held (KR-713), as `foreach (ref …)`
+// is: through 0.9.1348 no hold was asked, a view read the rows a worker replaced (ASan), and an element an enclosing
+// `borrow` names raced with the workers (TSan). One function per hold, so each is its own error; the positions are pinned
+// in DIAGNOSTIC_LINES. tests/parfor_window_ok.kama holds what stays legal. Must fail.
+import { std::collections::DynamicArray, std::collections::View, std::concurrent::Isolate };
+fn DynamicArray<int32> row() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 1); d.add(item: 2); d.add(item: 3); return give d; }
+fn DynamicArray<DynamicArray<int32>> rows() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: row()); return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+static InlineArray<int32>#(4) g = [1, 2, 3, 4];
+fn void split() { parallel_for (ref int32 e in g, chunks: 2) { e = e + 1; } }
+fn void child(const ref InlineArray<int32>#(4) c) { int32 v = c[0]; }
+fn int32 underView() {
+    DynamicArray<DynamicArray<int32>> xs = rows(); int32 r = 0;
+    borrow xs[0].view() as cv { parallel_for (ref DynamicArray<int32> d in xs, chunks: 1) { d = row(); } r = cv[2]; }
+    return r;
+}
+fn void besideElement() {
+    DynamicArray<int32> xs = row();
+    borrow xs[0] as f { parallel_for (ref int32 e in xs, chunks: 3) { e = f + 1; } }
+}
+fn int32 besideCallView() {
+    DynamicArray<DynamicArray<int32>> xs = rows(); int32 r = 0;
+    borrow xs.viewMut() as v {
+        View<int32> q = firstOf(v: v);
+        parallel_for (ref DynamicArray<int32> d in v, chunks: 1) { d = row(); }
+        r = q[2];
+    }
+    return r;
+}
+fn int32 underPayload() {
+    DynamicArray<Optional<DynamicArray<int32>>> os = DynamicArray.empty(); os.add(item: Optional::Some(value: row())); int32 r = 0;
+    match (os[0]) {
+        case Some(value: p): { parallel_for (ref Optional<DynamicArray<int32>> o in os, chunks: 1) { o = Optional::None; } r = p[2]; }
+        case None: { }
+    };
+    return r;
+}
+fn void underLoop() {
+    DynamicArray<int32> xs = row();
+    foreach (ref int32 x in xs) { parallel_for (ref int32 e in xs, chunks: 2) { e = 1; } }
+}
+fn void chunkForm() {
+    DynamicArray<int32> xs = row();
+    borrow xs[0] as f { parallel_for (View<int32> part in xs, chunks: 3) { part[0] = f + 1; } }
+}
+fn void lentStatic() { scope { spawn child(c: ref g); split(); } }
+fn uint8 main() {
+    besideElement(); underLoop(); chunkForm(); lentStatic();
+    return cast<uint8>(underView() + besideCallView() + underPayload());
+}

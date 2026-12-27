@@ -1706,12 +1706,14 @@ parfor_chunk_not_view	parfor_chunk_not_view.kama:8:4
 parfor_chunk_null	parfor_chunk_null.kama:9:12
 parfor_chunk_operand_use	parfor_chunk_operand_use.kama:9:0
 parfor_chunk_reads	parfor_chunk_reads.kama:7:60
+parfor_clause_grows	parfor_clause_grows.kama:10:51 parfor_clause_grows.kama:11:67 parfor_clause_grows.kama:9:45
 parfor_clause_twice	parfor_clause_twice.kama:6:48
 parfor_const_view	parfor_const_view.kama:9:8
 parfor_contract_capture	parfor_contract_capture.kama:16:8
 parfor_elem_undeclared	parfor_elem_undeclared.kama:11:0
 parfor_foreach_ref_capture	parfor_foreach_ref_capture.kama:9:4
 parfor_give_capture	parfor_give_capture.kama:7:4 parfor_give_capture.kama:8:8
+parfor_held_operand	parfor_held_operand.kama:14:32 parfor_held_operand.kama:19:24 parfor_held_operand.kama:26:12 parfor_held_operand.kama:33:127 parfor_held_operand.kama:40:34 parfor_held_operand.kama:44:24 parfor_held_operand.kama:46:0
 parfor_inline_no_view	parfor_inline_no_view.kama:6:4
 parfor_job_atomic_wait	parfor_job_atomic_wait.kama:9:0
 parfor_job_bindable	parfor_job_bindable.kama:17:0
@@ -1749,6 +1751,7 @@ park_window_file_read	park_window_file_read.kama:17:0
 park_window_fnptr	park_window_fnptr.kama:12:0
 park_window_isolate_join	park_window_isolate_join.kama:18:0
 park_window_join	park_window_join.kama:14:0
+park_window_parfor	park_window_parfor.kama:9:0
 park_window_root	park_window_root.kama:13:0
 park_window_scope_close	park_window_scope_close.kama:8:0
 park_window_sleep	park_window_sleep.kama:13:0

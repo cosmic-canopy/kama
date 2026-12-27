@@ -634,6 +634,11 @@ iterator over its operand for the extent of the body, so the operand is frozen t
 containers' mods counter used to raise. The operand roots through its receiver, so `foreach (v in
 m.values())` freezes `m`, and an element operand is iterated where it lives and freezes its container:
 `foreach (x in arr[0]) { arr.add(…) }` is refused. <!-- xfail: foreach_element_grow_container, foreach_inline_element_grow_container -->
+A loop whose binding writes, `foreach (ref …)` or `parallel_for (ref …)`, writes its operand: it is refused where <!-- xfail: parfor_held_operand -->
+that storage is held (an open window or `borrow`, an enclosing loop, a `match` payload, a `static` lent to a child),
+and it ends a view a call made into it. Splitting the window's own view, a slice of it or the half of a `splitAt` nothing holds
+stays legal. A `parallel_for`'s `chunks:` and `stack:` run inside its window, so neither may grow its operand. <!-- test: parfor_window_ok --> <!-- xfail: parfor_clause_grows -->
+Through `0.9.1348` a `parallel_for` asked none of this, and a view read the rows its workers had replaced.
 A `foreach (ref …)` binding is an element of its operand, so what holds the binding holds that element of the operand:
 inside `foreach (ref DynamicArray<int32> c in xs)`, `borrow c.view() as w { xs[0] = …; }`, `foreach (y in c) { xs[0] = <!-- xfail: foreach_ref_element_held -->
 …; }`, the same over a `match` payload of `c`, and `two(a: ref c, b: ref xs[1])` are refused, and writing inside `c`
@@ -2176,7 +2181,7 @@ What the model counts:
     receiver, its argument, its alias).
 - **Mutations versus reads.** A window holds its storage against mutation only, so reading inside one stays legal, as
   it is statically. Opening a writable window is checked as a mutation, so two writable windows through two handles
-  trap. <!-- test: shared_two_windows -->
+  trap, and so does a `parallel_for (ref …)` or a `parallel_spawn` beside one. <!-- test: shared_two_windows, shared_parfor_window, shared_parallel_spawn_window -->
 - **Calls.** A call on a value through a handle is no access of its own; its field accesses are. So
   `b.setTitle(t: …)` during `foreach (o in this.observers)` runs. A contract handle's value is checked the same way.
   <!-- test: shared_contract_reentry -->
@@ -2196,7 +2201,8 @@ What the model counts:
   <!-- test: shared_borrow_extent, onpanic_shared_borrow -->
 - **Fibers.** On an isolate that runs fibers — any code its entry, `main` included, reaches once it reaches a
   `spawn fiber` — a lasting access may not reach a **park**, a call that lets another fiber run: a `join`, a `Fiber`'s <!-- xfail: park_window_join, park_window_root, park_window_scope_close, park_window_fiber_drop -->
-  drop, a `scope`'s close, a socket call that would block — a read, a write, an accept, a connect (*Sockets on a <!-- xfail: park_window_socket_read -->
+  drop, a `scope`'s close, a `parallel_for`'s closing brace, a socket call that would block <!-- xfail: park_window_parfor -->
+  — a read, a write, an accept, a connect (*Sockets on a <!-- xfail: park_window_socket_read -->
   fiber*) — any `File` read or write, a standard stream's, `Process.wait()` and `Command.run()` (*Pipes and children <!-- xfail: park_window_file_read -->
   on a fiber*; whether a `File` holds a pipe is a run-time fact, so every one counts) — a channel's wait — a receive with nothing queued, a send into a full channel (*Channels*) — or a <!-- xfail: park_window_channel_recv -->
   `sleep`. Fibers share the thread's record, which ends accesses in the order they began; a fiber that <!-- xfail: park_window_sleep -->
@@ -2204,7 +2210,8 @@ What the model counts:
   a call that holds a field alike, and so is a call through a `fnptr` inside one, whose target could park. A call that <!-- xfail: park_window_fnptr -->
   only blocks the thread, such as `println`, is no park: no other fiber runs. A spawn is none either,
   so a window may spawn into a `scope` opened outside it, and an isolate that runs no fibers is not held to the rule. <!-- test: park_rule_allowed -->
-  Take what is needed out of the window and wait after it; a broadcast takes the handles out of the list first. Rust's
+  Take what is needed out of the window and wait after it; a broadcast takes the handles out of the list first, and a
+  `parallel_for` takes the container, with `std::memory`'s `replace`, and puts it back after the loop. Rust's <!-- test: parfor_shared_taken_out -->
   `RefCell` held across an `.await` panics at run time, and a lint (`await_holding_refcell_ref`) is all that warns.
 
 Rust's `Rc` forbids mutation without a `RefCell`, whose borrow flag panics on a conflicting `borrow_mut` for the whole
