@@ -2439,17 +2439,28 @@ private:
     void noteStaticFact(bool write, const std::vector<std::string>& place, const StaticRead& at);   // the body's, and its open spans'
     void recordStaticRead(const std::string& key, const std::string& name, int line);
     void recordStaticWrite(SharedExpression target, int atLine = 0);
+    // A place reached through a call: the callee, and the fields named past what it hands back. A path that ends in "[]"
+    // is somewhere inside what the rest names (past an index, or a handle's own `Deref`).
+    using PlaceCall = std::pair<std::string, std::vector<std::string>>;
     // A `fn ref` that hands out places into statics -> each place, rooted at its key, and the static's name; one that
-    // returns another's call -> those callees; a body, or a lend's window, -> each callee it writes a place of (first
-    // site). See resolvePlaceWrites.
+    // returns another's call -> those calls; a body, a fiber span (spanFacts) or a lend's window -> each call it writes a
+    // place of (first site), and a lend's window -> each call an alias opened before it is reached through. See
+    // resolvePlaceWrites.
     std::map<std::string, std::map<std::vector<std::string>, std::string>> _staticPlaceFns;
-    std::map<std::string, std::set<std::string>>                _placeFnChain;
-    std::map<std::string, std::map<std::string, StaticRead>>    _placeCallWrites;
-    std::map<int, std::map<std::string, StaticRead>>            _lendPlaceWrites;
+    std::map<std::string, std::set<PlaceCall>>                  _placeFnChain;
+    std::map<std::string, std::map<PlaceCall, StaticRead>>      _placeCallWrites;
+    std::map<int, std::map<PlaceCall, StaticRead>>              _lendPlaceWrites, _lendAliases;
+    // What a binding stands in past its operand (`_refBindingOperand`), by that operand's node: what a program iterator's
+    // `next()` hands a `foreach (ref …)`, and a handle's `Deref` a `match` through it.
+    std::map<const ASTNode*, std::set<PlaceCall>>               _operandCallees;
     void resolvePlaceWrites();
     std::vector<std::vector<std::string>> staticPlacesOf(SharedExpression target, const std::string& root, const std::string& key);
-    std::map<std::vector<std::string>, std::string> staticsHandedOut(const std::string& callee);
-    void placeCallees(SharedExpression place, std::set<std::string>& out);
+    std::map<std::vector<std::string>, std::string> staticsHandedOut(const PlaceCall& call);
+    void placeCallees(SharedExpression place, std::set<PlaceCall>& out);
+    void methodCallee(const std::string& holder, const std::string& method, const std::vector<std::string>& past, std::set<PlaceCall>& out);
+    void derefCallees(const std::vector<std::string>& chain, const std::vector<std::string>& past, std::set<PlaceCall>& out);
+    void recordPlaceCalls(const std::set<PlaceCall>& calls, int line);
+    void recordDerefWrite(const std::vector<std::string>& chain, int line);
     static SharedExpression placeBase(SharedExpression e);
     MethodInfo* staticMethodCalled(InvocationNode* ci);
     void checkForeignEntryStatics();

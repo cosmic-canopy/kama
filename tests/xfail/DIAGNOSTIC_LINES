@@ -1586,7 +1586,7 @@ onpanic_shared_input	onpanic_shared_input.kama:18:0 onpanic_shared_input.kama:18
 onpanic_spawn_job	onpanic_spawn_job.kama:8:0
 onpanic_static_borrow_alias	onpanic_static_borrow_alias.kama:14:0 onpanic_static_borrow_alias.kama:19:0 onpanic_static_borrow_alias.kama:25:0
 onpanic_static_ctor_write	onpanic_static_ctor_write.kama:8:0
-onpanic_static_ref_dispatch	onpanic_static_ref_dispatch.kama:15:0 onpanic_static_ref_dispatch.kama:17:0 onpanic_static_ref_dispatch.kama:19:0
+onpanic_static_ref_dispatch	onpanic_static_ref_dispatch.kama:21:0 onpanic_static_ref_dispatch.kama:23:0 onpanic_static_ref_dispatch.kama:25:0 onpanic_static_ref_dispatch.kama:27:0
 onpanic_static_ref_fn	onpanic_static_ref_fn.kama:7:0
 onpanic_static_ref_method	onpanic_static_ref_method.kama:14:0 onpanic_static_ref_method.kama:19:0
 onpanic_static_write	onpanic_static_write.kama:5:0
@@ -2004,8 +2004,10 @@ scope_op_field_leak	scope_op_field_leak.kama:8:36
 scope_op_field_on_type	scope_op_field_on_type.kama:7:28
 scope_op_on_ctor	scope_op_on_ctor.kama:10:14
 scope_op_on_value	scope_op_on_value.kama:14:21
+scope_static_lend_alias	scope_static_lend_alias.kama:16:0 scope_static_lend_alias.kama:17:0 scope_static_lend_alias.kama:18:0 scope_static_lend_alias.kama:19:0 scope_static_lend_alias.kama:20:0 scope_static_lend_alias.kama:21:0
 scope_static_lend_call	scope_static_lend_call.kama:32:0 scope_static_lend_call.kama:33:0 scope_static_lend_call.kama:34:0 scope_static_lend_call.kama:35:0 scope_static_lend_call.kama:36:0 scope_static_lend_call.kama:37:0 scope_static_lend_call.kama:38:0 scope_static_lend_call.kama:42:0 scope_static_lend_call.kama:44:0
 scope_static_lend_fiber	scope_static_lend_fiber.kama:22:0 scope_static_lend_fiber.kama:23:0 scope_static_lend_fiber.kama:24:0 scope_static_lend_fiber.kama:25:0 scope_static_lend_fiber.kama:26:0 scope_static_lend_fiber.kama:27:0 scope_static_lend_fiber.kama:28:0 scope_static_lend_fiber.kama:29:0 scope_static_lend_fiber.kama:30:0
+scope_static_lend_handle	scope_static_lend_handle.kama:34:0 scope_static_lend_handle.kama:35:0 scope_static_lend_handle.kama:36:0 scope_static_lend_handle.kama:37:0 scope_static_lend_handle.kama:38:0 scope_static_lend_handle.kama:39:0 scope_static_lend_handle.kama:40:0
 scope_static_lend_place	scope_static_lend_place.kama:29:0 scope_static_lend_place.kama:30:0 scope_static_lend_place.kama:31:0 scope_static_lend_place.kama:32:0 scope_static_lend_place.kama:33:0 scope_static_lend_place.kama:34:0 scope_static_lend_place.kama:35:0 scope_static_lend_place.kama:36:0 scope_static_lend_place.kama:37:0 scope_static_lend_place.kama:38:0 scope_static_lend_place.kama:39:0
 scope_static_lend_ref	scope_static_lend_ref.kama:16:0 scope_static_lend_ref.kama:20:0 scope_static_lend_ref.kama:24:0
 scoped_bound_wrong_contract	main.kama:11:11 main.kama:11:4

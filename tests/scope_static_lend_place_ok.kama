@@ -1,17 +1,61 @@
 // What stays legal beside a `scope` child that reads a module `static` (KR-735): a place a call hands out of another
 // static, of the receiver, or of a disjoint field, a read through one, and any write before the `spawn` or after the
 // `scope`. xfail/scope_static_lend_place holds what does not.
-import { std::concurrent::Isolate };
+import { std::concurrent::Isolate, std::concurrent::Fiber, std::collections::ConstView };
 type contract Grab for value { fn ref int32 grab(); }
-type value P implements Grab { int32 x; public ctor make() { this.x = 0; } public fn ref int32 grab() { return this.x; } }
+type contract Give for value { fn ref int32 given(); }
+type value P implements Grab, Give {
+    int32 x;
+    public ctor make() { this.x = 0; }
+    public fn ref int32 grab() { return this.x; }
+    public fn ref int32 given() { return this.x; }
+}
+type value Q implements Give { int32 x; public ctor make() { this.x = 0; } public fn ref int32 given() { return g; } }
 type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type value Handle implements Deref<Two>, DerefMut<Two> {
+    int32 x;
+    public ctor make() { this.x = 0; }
+    public const fn const ref Two deref() { return t; }
+    public fn ref Two derefMut() { return t; }
+}
 static int32 g = 0;
 static int32 h = 0;
 static Two t = Two.make();
+static InlineArray<int32>#(4) four = [1, 2, 3, 4];
 fn ref int32 ofG() { return g; }
 fn ref int32 ofH() { return h; }
 fn ref int32 ofB() { return t.b; }
+fn ref Two ofT() { return t; }
+fn ref InlineArray<int32>#(4) ofFour() { return four; }
+fn ref int32 via<T: Give>(ref T v) { return v.given(); }
 fn void child(const ref int32 c) { int32 v = c; }
+fn void childFour(const ref InlineArray<int32>#(4) c) { int32 v = c[0]; }
+fn void fiber() { scope { spawn child(c: ref g); } }
+
+// The fields named past the call count: a disjoint one is another place, through a handle or an alias too. A generic's
+// other instance is another function.
+fn int32 siblings() {
+    Handle d = Handle.make();
+    P p = P.make();
+    Q q = Q.make();
+    via(v: ref q) = 0;
+    int32 r = 0;
+    scope { spawn child(c: ref t.a); ofT().b = 5; }
+    scope { spawn child(c: ref t.a); d.b = d.b + d.a + 1; }
+    borrow ofT().b as x { scope { spawn child(c: ref t.a); x = x + 1; } }   // t.b is 7
+    scope { spawn child(c: ref g); via(v: ref p) = 2; }
+    borrow ofFour().view() as v { scope { spawn childFour(c: ref four); r = v[3]; } }   // two readers
+    return t.b + p.grab() + r;   // 7 + 2 + 4
+}
+
+// A write through a call outside the `scope` that runs a fiber is not beside what the fiber lends.
+fn int32 around() {
+    ofG() = 1;
+    scope { spawn fiber fiber(); }
+    ofG() = ofG() + 1;
+    return g;   // 2
+}
+
 fn uint8 main() {
     P p = P.make();
     Grab c = p;
@@ -26,5 +70,6 @@ fn uint8 main() {
         ofH() = ofH() + seen;
     }
     ofG() = ofG() + 5;
-    return cast<uint8>(g + h + t.b + c.grab());   // 6 + 21 + 3 + 4
+    const int32 first = g + h + t.b + c.grab();   // 6 + 21 + 3 + 4
+    return cast<uint8>(first + siblings() + around());
 }

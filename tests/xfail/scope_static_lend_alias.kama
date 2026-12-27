@@ -1,0 +1,25 @@
+// A module `static` lent to a `scope` child while an alias made before the child, through a call, may be a part of it: a
+// `borrow`, a window over a view, a `foreach (ref …)`. One over the static by name was refused at the `spawn` already;
+// through 0.9.1352 each of these built, and ThreadSanitizer reported the race. The positions are pinned in
+// DIAGNOSTIC_LINES. tests/scope_static_lend_place_ok.kama holds what stays legal. Must fail.
+import { std::concurrent::Isolate, std::collections::View, std::collections::ConstView };
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+static Two t = Two.make();
+static InlineArray<int32>#(4) four = [1, 2, 3, 4];
+fn ref Two ofT() { return t; }
+fn ref InlineArray<int32>#(4) ofFour() { return four; }
+fn void reads(const ref InlineArray<int32>#(4) c) { int32 v = c[0]; }
+fn void writes(ref InlineArray<int32>#(4) c) { c[0] = 2; }
+fn void readsOne(const ref int32 c) { int32 v = c; }
+fn void writesOne(ref int32 c) { c = 2; }
+fn void fill(View<int32> v) { v[0] = 1; }
+fn void written() { borrow ofFour().viewMut() as v { scope { spawn reads(c: ref four); v[0] = 1; } } }
+fn void handedOn() { borrow ofFour().viewMut() as v { scope { spawn reads(c: ref four); fill(v: v); } } }
+fn int32 readBack() { int32 s = 0; borrow ofFour().view() as v { scope { spawn writes(c: ref four); s = v[0]; } } return s; }
+fn void place() { borrow ofT() as x { scope { spawn readsOne(c: ref t.a); x.a = 1; } } }
+fn int32 placeRead() { int32 s = 0; borrow ofT() as x { scope { spawn writesOne(c: ref t.a); s = x.a; } } return s; }
+fn void looped() { foreach (ref int32 e in ofFour()) { scope { spawn reads(c: ref four); e = 4; } } }
+fn uint8 main() {
+    written(); handedOn(); int32 r = readBack(); place(); r = placeRead(); looped();
+    return 0;
+}

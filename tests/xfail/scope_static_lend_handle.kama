@@ -1,0 +1,44 @@
+// A module `static` a `scope` child reads by `const ref`, written beside it through a program's own handle, whose
+// `derefMut()` hands it out, or through the elements its own iterator yields: neither spells the call. Through 0.9.1352
+// each built, and ThreadSanitizer reported the race. The positions are pinned in DIAGNOSTIC_LINES.
+// tests/scope_static_lend_place_ok.kama holds what stays legal. Must fail.
+import { std::concurrent::Isolate };
+type contract Bumper for value { fn void bump(); }
+type value Two implements Bumper {
+    public int32 a;
+    public int32 b;
+    public ctor make() { this.a = 0; this.b = 0; }
+    public fn void bump() { this.a = this.a + 1; }
+}
+static Two t = Two.make();
+type value Handle implements Deref<Two>, DerefMut<Two> {
+    int32 x;
+    public ctor make() { this.x = 0; }
+    public const fn const ref Two deref() { return t; }
+    public fn ref Two derefMut() { return t; }
+}
+type value Each implements IteratorMut<int32> {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn bool hasNext() { return this.n < 3; }
+    public fn ref int32 next() { this.n = this.n + 1; return t.a; }
+}
+type value Few implements IterableMut<int32> {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn Each iterMut() { return Each.make(); }
+}
+fn void child(const ref int32 c) { int32 v = c; }
+fn void bumpTwo(ref Two x) { x.bump(); }
+fn void bumpAny(Bumper b) { b.bump(); }
+fn void field() { Handle d = Handle.make(); scope { spawn child(c: ref t.a); d.a = 1; } }
+fn void method() { Handle d = Handle.make(); scope { spawn child(c: ref t.a); d.bump(); } }
+fn void argument() { Handle d = Handle.make(); scope { spawn child(c: ref t.a); bumpTwo(x: ref d); } }
+fn void contracted() { Handle d = Handle.make(); scope { spawn child(c: ref t.a); bumpAny(b: d); } }
+fn void owned() { Owned<Handle> d = new Handle.make(); scope { spawn child(c: ref t.a); d.a = 1; } }
+fn void aliased() { Handle d = Handle.make(); scope { spawn child(c: ref t.a); borrow d.a as x { x = 1; } } }
+fn void iterated() { Few f = Few.make(); scope { spawn child(c: ref t.a); foreach (ref int32 e in f) { e = 5; } } }
+fn uint8 main() {
+    field(); method(); argument(); contracted(); owned(); aliased(); iterated();
+    return 0;
+}

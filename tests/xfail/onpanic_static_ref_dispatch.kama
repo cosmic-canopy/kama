@@ -1,6 +1,6 @@
 // A region's write of a module `static` through a place a call hands out, where the call dispatches through a contract,
-// runs a generic's instance or is a type's own `operator[]` (KR-735): through 0.9.1348 only a call that named its function
-// was followed, and a recovered panic left `g` half-written. The positions are pinned in DIAGNOSTIC_LINES. Must fail.
+// runs a generic's instance, is a type's own `operator[]`, or is the `derefMut()` a handle's field is written through
+// (KR-735): through 0.9.1348 only a call that named its function was followed, and a recovered panic left `g` half-written. The positions are pinned in DIAGNOSTIC_LINES. Must fail.
 type value Counters { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
 type contract Grab for value { fn ref Counters at(); }
 type value P implements Grab {
@@ -8,6 +8,12 @@ type value P implements Grab {
     public ctor make() { this.x = 0; }
     public fn ref Counters at() { return g; }
     public ref Counters operator[](int32 i) { return g; }
+}
+type value Handle implements Deref<Counters>, DerefMut<Counters> {
+    int32 x;
+    public ctor make() { this.x = 0; }
+    public const fn const ref Counters deref() { return g; }
+    public fn ref Counters derefMut() { return g; }
 }
 static Counters g = Counters.make();
 fn ref Counters any<T>(T v) { return g; }
@@ -17,4 +23,6 @@ fn void contracted(int32 d) { P p = P.make(); Grab c = p; c.at().a = 1; int32 x 
 fn void generic(int32 d) { any(v: d).a = 1; int32 x = 10 / d; any(v: d).b = 1; }
 @onPanic
 fn void indexed(int32 d) { P p = P.make(); p[0].a = 1; int32 x = 10 / d; p[0].b = 1; }
-fn uint8 main() { contracted(d: 0); generic(d: 0); indexed(d: 0); return 0; }
+@onPanic
+fn void handled(int32 d) { Handle q = Handle.make(); q.a = 1; int32 x = 10 / d; q.b = 1; }
+fn uint8 main() { contracted(d: 0); generic(d: 0); indexed(d: 0); handled(d: 0); return 0; }
