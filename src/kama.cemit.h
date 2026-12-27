@@ -6213,6 +6213,7 @@ private:
     // The signature a value of C type `ct` is called through — a `fnptr` type, or a `BindableFunctionPtr`'s — or
     // nullptr when `ct` is not callable.
     const SigInfo* calledSig(const std::string& ct) const;
+    const SigInfo* calleeSig(InvocationNode* inv);
     // Is this call's callee a bare name bound to a local or parameter? Then it is a call THROUGH that value and
     // never a function: the function tables answer a name the file cannot see (an `extern` is one global key,
     // a sibling's private function is resolved for its diagnostic), so they must not be asked.

@@ -53325,21 +53325,35 @@ void CEmitter::placeCallees(SharedExpression place, std::set<PlaceCall>& out)
     if (MethodInfo* mi = staticMethodCalled(ci)) out.insert({ mi->cName, past });
 }
 
+// The signature a call through an expression of `fnptr` type runs (`xs[0](…)`, `get()(…)`), null for any other callee.
+const SigInfo* CEmitter::calleeSig(InvocationNode* inv)
+{
+    if (!inv || !inv->expression || dynamic_cast<MemberAccessNode*>(inv->expression.get())) return nullptr;
+    std::string c = exprClass(inv->expression);
+    if (!isSigType(c)) c = typeOfExpr(inv->expression);
+    return isSigType(c) ? &_sigs.at(c) : nullptr;
+}
+
 // `Type::m()`: the method a qualified bare call names, the qualifier naming its type (nullptr for anything else).
 MethodInfo* CEmitter::staticMethodCalled(InvocationNode* ci)
 {
     if (!ci || ci->expression || !ci->identifier || !ci->identifier->value) return nullptr;
     if (!ci->identifier->qualifier || ci->identifier->qualifier->empty()) return nullptr;
     SharedStringList tq = std::make_shared<StringList>(ci->identifier->qualifier->begin(), ci->identifier->qualifier->end() - 1);
-    std::string cls = resolveUserName(*ci->identifier->qualifier->back(), tq->empty() ? SharedStringList() : tq);
+    // `T::of(…)` in `fn go<T: Maker>()` names the type bound to `T`, as `T::NAME` does (boundHeadType). Through 0.9.1371 it
+    // named none, so the call had no type (`T::of(w: 3).length()` was refused) and no rule about what it returns applied.
+    std::string cls = boundHeadType(ci->identifier.get(), resolveUserName(*ci->identifier->qualifier->back(), tq->empty() ? SharedStringList() : tq));
     // `Buf::<int32>::at(…)`: the turbofish on the qualifier names the instance, as the call itself resolves it.
     if (ci->identifier->qualifierGenericArgs && !ci->identifier->qualifierGenericArgs->empty() && !_classes.count(cls)
         && _genericTypeParams.count(cls))
         cls = genericTypeMangle(cls, ci->identifier->qualifierGenericArgs);
-    auto c = _classes.find(cls);
-    if (c == _classes.end()) return nullptr;
     ClassInfo* owner = nullptr;
-    return findMethod(&c->second, *ci->identifier->value, &owner);
+    auto c = _classes.find(cls);
+    if (c != _classes.end()) return findMethod(&c->second, *ci->identifier->value, &owner);
+    // ...a number's or an enum's, whose members are its adapters'.
+    auto ts = tq->empty() ? _typeSubst.find(*ci->identifier->qualifier->back()) : _typeSubst.end();
+    ClassInfo* pc = ts != _typeSubst.end() && ts->second ? primConformance(primKey(ts->second)) : nullptr;
+    return pc ? findMethod(pc, *ci->identifier->value, &owner) : nullptr;
 }
 
 // The parts of the static `root` that `target` names, at their widest nameable extent (an element is its container's, as
@@ -61810,6 +61824,9 @@ std::string CEmitter::callReceiverClass(SharedExpression receiver)
 
 std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
 {
+    // Any other expression of `fnptr` type, called (`handlers[i](x: 3)`, `pick()(x: 1)`), returns what its signature does.
+    // Through 0.9.1371 it had no type: `pick()(w: 5).length()` was refused.
+    if (const SigInfo* s = calleeSig(inv)) return s->retCType;
     // Method call `recv.method(args)` — call->expression is a MemberAccessNode.
     if (auto* ma = inv->expression ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr) {
         std::string method = (ma->identifier && ma->identifier->value) ? *ma->identifier->value : "";
@@ -61961,7 +61978,7 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
         auto prefix = std::make_shared<StringList>();
         for (size_t i = 0; i + 1 < inv->identifier->qualifier->size(); ++i)
             prefix->push_back((*inv->identifier->qualifier)[i]);
-        std::string cls = resolveUserName(*inv->identifier->qualifier->back(), prefix);
+        std::string cls = boundHeadType(inv->identifier.get(), resolveUserName(*inv->identifier->qualifier->back(), prefix));
         // `Union::Variant(field: v)` — a CONSTRUCTION, not a call, and it yields the enum. Read the same
         // way the emitter reads it (resolveVariantType, so a generic instance resolves through the
         // target-type context), and checked BEFORE the static-method arm because a variant and a static
@@ -61988,6 +62005,13 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
             MethodInfo* mi = findMethod(&_classes[cls], *inv->identifier->value, &owner);
             if (mi && mi->returnType) return cTypeInInstance(owner ? owner->name : cls, mi->returnType);
         }
+        else if (MethodInfo* mi = staticMethodCalled(inv))   // a number's or an enum's, through a type parameter
+            if (mi->returnType) {
+                ClassInfo* pc = primConformance(primKey(_typeSubst[*inv->identifier->qualifier->back()]));
+                ScopedStr _ts(_thisType, pc->name);
+                ScopedThis _tt(_typeSubst, pc->builtinTargetNode ? pc->builtinTargetNode : synthId(pc->name));
+                return cTypeInInstance(pc->name, mi->returnType);
+            }
         // A type's `comptime fn` — its declared return type, read where it was declared (KR-102).
         auto cm = _comptimeMethods.find(head + "::" + *inv->identifier->value);
         if (cm != _comptimeMethods.end() && cm->second.node) {

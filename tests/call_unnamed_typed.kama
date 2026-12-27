@@ -1,0 +1,17 @@
+// A call through a function value that is an element, or that another call returned, and a static of a type parameter: each
+// has the type its signature says, so a method is called on its result like any other. Through 0.9.1371 each of the three
+// was refused: "cannot resolve the receiver of `length` — its type is not known here".
+import { std::collections::DynamicArray };
+type contract Sf for resource { static fn DynamicArray<int32> of(int32 w); }
+type resource K implements Sf {
+    public ctor make() { }
+    public static fn DynamicArray<int32> of(int32 w) { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: w); return d; }
+}
+fn isize go<T: Sf>() { return T::of(w: 3).length(); }
+fnptr DynamicArray<int32> Mk(int32 w);
+fn DynamicArray<int32> mk(int32 w) { return K::of(w: w); }
+fn Mk maker() { return mk; }
+fn uint8 main() {
+    InlineArray<Mk>#(1) a = [mk];
+    return cast<uint8>(go::<K>() + a[0](w: 4).length() + maker()(w: 5).length());
+}
