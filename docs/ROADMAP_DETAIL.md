@@ -5935,8 +5935,12 @@ spelling, and the store fix folded away). The whole gate ran green on 2026-12-26
 the first three (native 4,616, the sanitizers 4,617, wasm 4,462, 139 guards; 1 h 35 min, with other work beside it), and
 under the memory sanitizer on the head replayed onto `244564be`'s parent (4,753, none failing). On the last head
 the native suite (4,618), the matrix (2,233 cells) and the generator at 2 moves (27,433 chains, 348 minimal) ran, none
-failing; no whole gate. `0.9.1463` came after. Origin's ROADMAP.md is at its
-ceiling of 260 lines, one free since a fixed row went, so the second row filed there needs one gone or the ceiling moved.
+failing; no whole gate. `0.9.1463` to `0.9.1465` came after. Then, origin having moved by nineteen commits, onto
+`79f9284e` with the same two fixes rebased on it, renumbered by nine (seven stops by hand: two lines where origin and the
+arc both changed how a `borrow` and a `parallel_for` take their operand's address, `map.kama`'s three iterators over
+origin's new tag test, and five in docs and lists; origin's new `groupAt` and nine files that named a retired type
+respelled). On that head the native suite (4,651), the matrix (2,253 cells), the generator at 2 moves (27,433 chains, 348
+minimal, as before) and the twelve packages (the same, error for error) ran, none failing; no whole gate.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
