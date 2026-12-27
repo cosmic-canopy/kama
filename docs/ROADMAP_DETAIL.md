@@ -4159,6 +4159,55 @@ has to belong to the `scope`, and to end only if it began. On an isolate that ru
 lend is refused there, as a window is. Built with KR-714, which needs the same hold for a view local.
 **Size:** M.
 
+<a id="s2-static-lend-renamed"></a>
+
+### A module `static` reached under another name is not held apart from the child it is lent to (KR-754)
+
+Found 2026-12-26 by the review of the `0.9.1349` change, which made a call that hands out a `static` count. Each predates it (`0.9.1331` builds all four), and ThreadSanitizer
+reports a race in each.
+
+```kama fragment
+static int32 g = 0;
+fn ref int32 ofG() { return g; }
+fn void through(ref int32 c) { scope { spawn child(c: ref g); c = 1; } }             // called as through(c: ref g)
+fn void lent() { borrow ofG() as e { scope { spawn childW(c: ref e); g = 1; } } }   // the lend itself is through a call
+fn void loop(const ref int32 f) { parallel_for (ref int32 e in four) { e = f; } }    // called as loop(f: ref four[0])
+fn void split() { scope { spawn fiber writer(); parallel_for (ref int32 e in ofT().rows) { e = 1; } } }
+```
+
+`checkStaticLends` compares places by the `static` they name. It follows a write through a call, a handle, an iterator and
+an alias opened before the `spawn`, since each is an expression in the body it judges. Two things it does not follow:
+
+1. **A parameter.** What `c` stands for is known only at the call. The same body is sound when it is handed anything else.
+2. **A lend whose own place a call hands out.** `noteStaticLend` asks the root's name, and `e` or `ofT()` names no `static`.
+
+**Fix (recommended):** the second first, since it needs no new analysis: keep the lend's calls beside its place, ask
+`staticsHandedOut` for them once every body is written, and judge each place it answers as a lend of its own, with the
+window's own text included (the body rule holds `e` there, not `g`). For the parameter, a fact per body, "lends or writes
+the `static` S beside its parameter `c`", met at each call that hands a part of S to `c`, through any chain of
+parameters. The refusal belongs at that call, as `checkViewArgOverlap` puts an argument overlap. **Size:** M.
+
+<a id="s2-foreach-ref-place"></a>
+
+### A `foreach (ref …)` over a collection a `fn ref` hands out is refused as a temporary (KR-756)
+
+Found 2026-12-26 by the same review.
+
+```kama fragment
+type resource AB { DynamicArray<int32> b; public fn ref DynamicArray<int32> bs() { return this.b; } }
+foreach (ref int32 e in x.bs()) { e = 1; }                       // refused: "… here is a temporary with no home"
+foreach (int32 e in x.bs()) { … }                                // builds, and so does `const ref` over a `const ref` place
+parallel_for (ref int32 e in x.bs(), chunks: 2) { e = 1; }       // builds
+borrow x.bs() as y { foreach (ref int32 e in y) { e = 1; } }     // builds
+```
+
+A free `fn ref` is refused the same way, and one that hands out an `InlineArray` is not. The writable program-iterator path
+asks `placePath` whether the operand is a place (`requirePlaceOperand`), and a call has no path; the other two paths ask
+`operandIsPlace`, which knows a call that hands one back.
+
+**Fix (recommended):** ask `operandIsPlace` there too, and take the operand's address as the other paths do
+(`operandAddr`). The loop already holds what the call roots at (`freezeLoopHost`). **Size:** S.
+
 <a id="s2-plain-write-inexact-window"></a>
 
 ### A write that frees nothing is refused beside a window whose mint names nothing narrower (KR-717)
@@ -4175,6 +4224,13 @@ A window that views its storage somewhere inside its roots (frozenWriteConflict,
 overlaps them, though a write of data that owns nothing (writesPlainOnly) frees and moves no buffer. SPEC grants the
 in-place exemption only to an operand named through names, fields and elements, so this is a widening to rule on,
 not a slip. The `match` arm's window already lets such a write through one of its parts.
+
+The same rule refuses two forms since `0.9.1351`, both sound, and both refused beside a window already:
+
+```kama fragment
+useP(q: half(v: v), k: set(x: ref v[0]))                                // `set` replaces an element that owns nothing
+parallel_for (ref int32 e in v, chunks: bump(v: v.slice(from: 0, count: 4)))   // `bump` adds one to an `int32` of `v`
+```
 
 **Fix (recommended):** a write that frees nothing does not meet a view's freeze, exact or not, beside a window or a
 loop: it moves no buffer, and a typed place of plain data cannot alias the pointer or length a view reads. A child's
@@ -4307,7 +4363,7 @@ it. **Size:** S?.
 
 <a id="s2-shared-contract-index"></a>
 
-### Indexing a `Shared` over a contract passes `kama check` and stops at clang (KR-725)
+### Indexing a `Shared` or an `Owned` over a contract passes `kama check` and stops at clang (KR-725)
 
 Found 2026-12-25 on the Mac by the adversarial review of `0.9.1335`'s index rule; reproduced on `0.9.1337` and `0.9.1331`.
 
@@ -4327,7 +4383,9 @@ fn uint8 main() {
 
 `kama check` answers OK; `kama build` stops at clang, "call to undeclared function
 `std__memory__Shared__kama_of__…Indexed…__get`". Over the class, `Shared<Bag> s`, the same index is refused in kama's
-words ("`std::memory::Shared<Bag>` has no `operator[]`, so it cannot be indexed"). Two tools disagree. Neighbours:
+words ("`std::memory::Shared<Bag>` has no `operator[]`, so it cannot be indexed"). Two tools disagree. An `Owned` does
+the same, read or written: over a contract declaring `ref int32 operator[](int32 i)`, `c[0]` calls an undeclared
+`…Owned…get` and `c[0] = 1` an undeclared `…Owned…set` (`0.9.1354`). Neighbours:
 KR-719 (`downgrade()` over a contract is not typed) and KR-680 (a contract value cannot be indexed).
 
 **Fix:** the class's refusal for the contract too, until KR-680 decides what indexing a contract means. **Size:** S.
