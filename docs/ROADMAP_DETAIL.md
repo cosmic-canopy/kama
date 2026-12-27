@@ -4568,6 +4568,37 @@ is refused for want of an `iterConst()`, and what it has is its values, `m.value
 "use `ref`" would send that reader to a second refusal. An xfail for an array, and one for a map with a move-only key.
 **Size:** S
 
+<a id="s2-const-holder-copy"></a>
+
+### A copy of a type that holds a handle writes through `const` (KR-741)
+
+Found 2026-12-26 on the Linux box, by the generator of KR-532's arc once it chained through a type that merely *holds* a
+handle. A `Shared<Pane>` copied out of a `const` place is judged by its own type; a type with a `Shared<Pane>` in a field
+is judged by the copy rule alone, which follows the place a copy is read from.
+
+```kama fragment
+type resource Frame implements Copyable<This>(bare: copy) {
+    Shared<Pane> pane;
+    public ctor copy(ref This source) { this.pane = copy source.pane; }
+    public fn void raise() { this.pane.raise(); }
+}
+fn void f(const ref DynamicArray<Frame> c) {
+    borrow c.view() as v { foreach (Frame x in v) { x.raise(); } }   // builds, and writes the caller's pane
+    Shared<Frame> h = new copy c[0]; h.raise();                      // the same
+    Frame y = copy c[0];                                             // refused, as it should be
+}
+```
+
+Built and run on `0.9.1344`: the pane reads 2 where it read 1, by a window's by-value `foreach`, by its iterator's
+`next()`, by `mine.addAll(items: v)`, and by `new copy`. All safe code. It is every type that holds a handle its type
+arguments do not name: a plain type, a generic with a handle field, a wrapper over `Shared<T>`, an enum with a handle
+payload, a type holding one of those, and a `Weak`'s holder too.
+
+Patching the rule adds an arm for each road a copy can take, and the next one stays open. The answer being ruled inside
+KR-532 is to give such a type a read-only form, as a handle has: read through `const`, a `Frame` is a `const Frame`, which
+never becomes a `Frame` again, so every road closes by ordinary typing. It was built on a spike and closes all of these.
+**Size:** M, inside KR-532.
+
 <a id="s2-increment-value"></a>
 
 ### Whether `++` and `--` are values (KR-728)
