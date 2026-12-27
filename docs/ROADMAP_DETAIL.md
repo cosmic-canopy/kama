@@ -4110,29 +4110,66 @@ nothing. Both holds now widen to every element, since a view a call made is ende
 
 <a id="s2-shared-handle-call-view"></a>
 
-### A write through another handle of a `Shared` object leaves a view a call made into it live (KR-714)
+### A write through another handle of a `Shared` object leaves a view a method or a call made into it live (KR-714)
 
-Found by the batch-1 review on 2026-12-24 (probes `k704_15`, `k704_17`). It predates the batch.
+Found by the batch-1 review on 2026-12-24 (probes `k704_15`, `k704_17`), and widened on 2026-12-27, when each form below was
+run on `0.9.1359`. All predate that batch.
 
 ```kama fragment
-Shared<Box> h = new Box.make();
-DynamicArray<Shared<Box>> row = DynamicArray.empty(); row.add(item: copy h); row.add(item: copy h);
-borrow row.viewMut() as v { View<int32> q = firstItems(v: v); int32 k = h.reset(); r = q[2] + k; }   // ASan
+type resource Box {
+    DynamicArray<int32> xs;
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 1; }
+}
+type resource W implements ViewableMut<View<int32>> {
+    Shared<Box> h;
+    public fn View<int32> viewMut() { return this.h.items().viewMut(); }
+}
+fn View<int32> firstItems(View<Shared<Box>> v) { return v[0].items().viewMut(); }
 ```
 
-`firstItems` returns `v[0].items().viewMut()`, the buffer of the `Box` both handles share. The compile-time rules see
-`h` and `v[0]` as two places, and only a run-time borrow can tell that they hold one object: a window over the same
-view (`borrow v[0].items().view() as w { h.reset(); … }`) takes one, as a window over anything reached
-through a `Shared` does, and stops with a clean panic. A view a call
-made takes none, so nothing stops the write.
+With `h` a second handle of the same `Box`, `v` a window over a list of handles to it, `use` an `fn int32 use(View<int32> q, int32 k)`:
 
-**Fix (recommended):** a view local whose roots reach through a `Shared` takes the run-time borrow a window takes, for
-its scope, as a `match` arm's window over a root reached through a `Shared` does. Size it against the borrow's cost on a hot loop first.
-**Size:** M.
+| Form | `0.9.1359` |
+|---|---|
+| `borrow w.viewMut() as q { int32 k = h.reset(); r = q[2] + k; }`, a granted mint through a `Shared` field | use after free (ASan) |
+| `View<int32> q = firstItems(v: v); int32 k = h.reset(); r = q[2] + k;` | use after free |
+| `use(q: firstItems(v: v), k: h.reset())` | use after free |
+| `View<int32> q = firstItems(v: v); sleep(…); r = q[2];`, a fiber calling `reset` meanwhile | use after free |
+| `borrow v[0].items().viewMut() as q { h.reset(); … }`, the caller naming the object itself | a clean panic; across the `sleep`, a compile error |
+| `View<int32> q = v[0].items().viewMut();` outside a window | a compile error |
+| `View<int32> q = firstItems(v: v); r = q[2]; h.reset();`, written after the last use | builds, and is sound |
+
+**The cause is KR-634's.** A hold needs the *object's* address, and the caller takes the one its own text names: `w`'s, or
+nothing for `v`. The view is in the `Box` the callee chose. "A view local whose roots reach through a `Shared` takes the
+run-time borrow a window takes", the fix written here on 2026-12-24, cannot be built as it stands, since where only the callee
+picks the object (`v[row2()]`) the caller has no place to hold.
+
+**Decisions, none ruled.**
+
+1. **How the caller learns the object.** KR-634 was ruled a summary per `ref`-returning method, read from its `return`s. It
+   extends to a view as it is for `this.h`, and not for an element whose index the callee computes. (a) The summary, and a
+   `return` it cannot name is refused at the method. (b) *Leaning to, unmeasured:* the callee hands the object back at run
+   time, as Swift's accessor does by keeping its own access open: before the `return` it writes the object to an
+   isolate-local, and the caller begins the access from it. It covers a computed index, a virtual method and a recursive
+   chain with no case refused, and costs a store per such call. It would replace KR-634's ruling, so it needs one.
+2. **How long a view local holds.** For the scope, as a window does, or to its last use. *Recommended: the last use.* The
+   compile-time rule ends such a view at a write and refuses the later *use*, never the write, so a hold for the scope would
+   panic in the last program of the table, which is sound. The cost is that the last use must be known before the view is
+   emitted, and in a loop it is the loop's end. `kama_hold_drop` already ends an access out of order.
+3. **On an isolate that runs fibers**, such a view open across a park is a compile error, as a window is. A source break.
+4. **What it may cost.** Measure before building: a loop whose body is one call-made view and one read, over a `Shared`
+   object and over a plain one, interleaved against the last commit. `0.9.708` paid 13% and 19% on loops whose whole body is one trivial
+   call, and nothing where no `Shared` is held.
+
+**Where:** `accessTargetOf` (the object a place is in), `enterAccess`/`beginAccess` (a window's hold), `viewRootPlaces` (a view's
+places), and `kama_access_begin`, `kama_hold_drop` in `kama_runtime.h`. KR-690 and KR-691 are the same hold missing at two
+more places: read them with it.
+**Size:** M–L.
 
 <a id="s2-shared-handle-child-borrow"></a>
 
-### A `spawn`ed child's borrow of a `Shared` object's field is not held against another handle (KR-753)
+### A child's borrow of a `Shared` object's field is not held against another handle (KR-753)
 
 Found 2026-12-26 on the Mac while giving `parallel_for` its run-time hold. It predates that change: `0.9.1348` breaks
 the same way.
@@ -4153,11 +4190,21 @@ The compile-time rule holds `this.items` until the `scope` joins, so `this.grow(
 place to it, and only a run-time hold can tell that both reach one object. A window over `this.items` takes one, and
 so do a `foreach`, a `parallel_for` and a `parallel_spawn` over it; a `spawn`'s `ref` or `const ref` argument takes none.
 
-**Fix (recommended):** the lend takes the hold a window takes, from the `spawn` to its `scope`'s join. The work is in the
-extent: a `spawn` may stand in a nested block (`if (big) { spawn … }`) whose C scope ends before the join, so the record
-has to belong to the `scope`, and to end only if it began. On an isolate that runs fibers the join is a park, so such a
-lend is refused there, as a window is. Built with KR-714, which needs the same hold for a view local.
-**Size:** M.
+Run on `0.9.1359` (2026-12-27), the other children break too. `spawn job read(xs: ref this.items)` in place of the
+`spawn` is the same use after free and race. A `spawn fiber` that opens `borrow xs.view() as w { sleep(…); t = w[2]; }` over what it was lent reads the freed buffer
+when `grow` runs during the `sleep`.
+
+**Fix (recommended):** two parts.
+
+1. A `spawn` and a `spawn job` take the hold a window takes, from the `spawn` to the `scope`'s join. Its extent is the
+   `scope`'s own: each must be a direct statement of its `scope`, and one in an `if`, a loop or a window is refused already. (This
+   section said otherwise until 2026-12-27.) On an isolate that runs fibers the join is a park, so the lend is a compile
+   error there, as a `parallel_for`'s is since `0.9.1350`.
+2. A `spawn fiber` cannot be answered at run time, because its lend always spans a park: handing it a place a `Shared` may
+   hold is a compile error. It may stand in a nested block or a loop, which a compile-time rule does not mind. The way out
+   is the one that message names, `replace` the container out of the object and put it back, or hand the fiber a handle.
+
+Both compile errors are source breaks. **Size:** M.
 
 <a id="s2-static-lend-renamed"></a>
 
