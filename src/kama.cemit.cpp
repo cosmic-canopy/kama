@@ -21648,6 +21648,12 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     // (the library class registered, then overwritten by the partner) built; `tests/shared_iface` is one (KR-15).
     if (_collections.count(mangled) && isSmartPtrClass(mangled)) return;
 
+    // Inner first, as scanTypeForCollections takes a type it reads: an argument that came through a parameter was read by
+    // no scan. Through 0.9.1370 a type that implemented `type contract Nx<T> { fn Optional<T> next(); }` at `View<int32>`
+    // had `Optional<View<int32>>` built before `View<int32>` was known to be a view, so returning one of a local built.
+    for (auto& c : concrete) if (c && c->genericArg && !_classes.count(cType(c))) scanTypeForCollections(c);
+    if (_genericTypeInsts.count(mangled)) return;   // the argument's own members named it
+
     // A library heap owner (`… implements HeapOwner<T>`) over a CONTRACT element is Rust's
     // `Box<dyn Trait>`: the type-erased `{obj,vtbl}` fat pointer + vtable dispatch/drop can't be safe
     // library code, so route this instance through the intrinsic interface-owner path (a smart pointer

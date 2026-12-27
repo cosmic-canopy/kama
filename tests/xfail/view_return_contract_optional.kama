@@ -1,0 +1,19 @@
+// An `Optional` of a view is a view wherever it is written, so one over a local may not be returned. Through 0.9.1370 a type
+// that implemented a generic contract at a view built `Optional<View<int32>>` before `View<int32>` was known to be one, so
+// `next` built, and `main` read the buffer it had freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View };
+type contract Nx<T> for resource { fn Optional<T> next(); }
+type resource Q implements Nx<View<int32>> {
+    int32 k;
+    public ctor make() { this.k = 0; }
+    public fn Optional<View<int32>> next() {
+        DynamicArray<int32> d = DynamicArray.empty();
+        for (int32 i = 0; i < 100; i++) { d.add(item: i); }
+        borrow d.viewMut() as q { return Optional::Some(value: q); }
+    }
+}
+fn uint8 main() {
+    Q z = Q.make(); int32 r = 0;
+    match (z.next()) { case Some(value: q): { r = q[50]; } case None: { } };
+    return cast<uint8>(r);
+}

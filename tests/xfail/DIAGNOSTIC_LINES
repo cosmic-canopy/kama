@@ -2505,6 +2505,7 @@ view_ref_operator	view_ref_operator.kama:8:4
 view_ref_param	view_ref_param.kama:12:4 view_ref_param.kama:7:0
 view_ref_this_operator	view_ref_this_operator.kama:8:4
 view_ref_this_param	view_ref_this_param.kama:8:0
+view_return_contract_optional	view_return_contract_optional.kama:12:34
 view_return_fresh_receiver	view_return_fresh_receiver.kama:9:46
 view_return_over_local	view_return_over_local.kama:3:85
 view_return_own_storage	view_return_own_storage.kama:11:46
