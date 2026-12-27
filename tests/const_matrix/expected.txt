@@ -258,3 +258,20 @@ own-raw.sh.give none a `give` out of a field or an element is refused with or wi
 own-raw.sh.derefMut none a `Shared` reached through a call is named first, with or without `const`
 own-loop.ow.give none a `give` out of a field or an element is refused with or without `const`
 own-loop.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+# KR-741: no form, so point h has nothing to check the read-only caller's walk with, and the copy rule refuses the body for
+#   both callers. The rule refuses `own.opt` too, at a handle: an `Optional<T>` a `const fn` of `this` handed back
+pointh.hold.elem.write none KR-741 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
+pointh.hold.elem.read none KR-741 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
+pointh.hold.loop.write none KR-741 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
+pointh.hold.loop.read none KR-741 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
+pointh.hold.nest.write none KR-741 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
+pointh.hold.nest.read none KR-741 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
+pointh.hold.opt.write none KR-741 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
+pointh.hold.opt.read none KR-741 the copy rule refuses the generic body for every caller: a `T` read through `this` and kept in a local
+pointh.own.opt.write none KR-532 the copy rule refuses the generic body for every caller; typing alone judges each right (*S4-6, prepared*)
+pointh.own.opt.read none KR-532 the copy rule refuses the generic body for every caller; typing alone judges each right (*S4-6, prepared*)
+# KR-746: std's own bodies are refused at such a key, in `floor`, `ceil` and the key iterators
+sortedkey.ceil.write none KR-746 std's `SortedMap` does not build at this key
+sortedkey.ceil.read none KR-746 std's `SortedMap` does not build at this key
+sortedkey.first.write none KR-746 std's `SortedMap` does not build at this key
+sortedkey.loop.write none KR-746 std's `SortedMap` does not build at this key
