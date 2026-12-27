@@ -4334,6 +4334,27 @@ one is the unsafe act. From a raw pointer the source already puts the `cast` in 
 bound and not cast. Inside one it stays, for an address looked up by name. A `cast` *from* a `fnptr` is not in question: handing
 one to a C header's typedef (`callback_qsort`) is how a callback crosses. An xfail for each row of the table. **Size:** S.
 
+<a id="s2-deref-only-contract"></a>
+
+### A type with `deref()` alone, lent as a contract, is written through it (KR-762)
+
+Found 2026-12-27 on the Linux box. `Guarded` implements `Deref<Leaf>` and has no `derefMut()`, so it hands its `Leaf` out as a
+`const ref`; `Leaf` implements `Src`, whose `raise()` is a plain `fn`. Built and run on `0.9.1360`:
+
+| program | answer |
+|---|---|
+| `lift(s: g)`, with `fn void lift(Src s) { s.raise(); }` | builds; the `Leaf` is changed |
+| `lift(s: t)`, `t` a handle with `derefMut()` over a `Guarded` | builds; the `Leaf` is changed |
+| `g.raise()` | refused: "through `deref()` — a read-only place" |
+| `liftRef(s: ref g)`, with `fn void liftRef(ref Leaf s)` | refused: "a read-only place, so `ref s` cannot borrow it for writing" |
+
+**Why.** SPEC (*Auto-deref*) has one rule for a `ref` argument and a contract value: a writable borrow through a read-only step
+is refused. `derefCoercionC` reports the read-only step, the `ref` argument asks for it, and `contractBorrowOf` does not.
+
+**Fix:** `contractBorrowOf` asks too, and refuses where the contract has a member that is not a `const fn`. An `immutable`
+object is lent as before, since nothing of it is ever written: a `Shared` over one has no `derefMut()` either. It is written
+with KR-532's arc, where the same question is asked of a read-only handle. **Size:** S.
+
 <a id="s2-plain-write-inexact-window"></a>
 
 ### A write that frees nothing is refused beside a window whose mint names nothing narrower (KR-717)
