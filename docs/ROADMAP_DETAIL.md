@@ -2350,7 +2350,8 @@ programs that show it are a defect of their own.
   | program | answer |
   |---|---|
   | `Leaf a = …; a = Leaf.make(x: 4);` | accepted, as it should be: a local of an immutable type is a place, as an `int32`'s is |
-  | `a.x = 4;`, and `this = Leaf.make(x: 0);` in a method of `Leaf` | refused |
+  | `this = Leaf.make(x: 0);` in a method of `Leaf` | refused |
+  | `a.x = 4;` | accepted, which is KR-733: through `0.9.1352` it builds and `a.x` reads 4. This table said "refused" until 2026-12-26, and nothing had run it |
   | `Shared<Leaf> s = new Leaf.make(x: 3); Shared<Leaf> b = s; b.derefMut() = Leaf.make(x: 9);` | accepted. Run: `s.x` reads 9 where it read 3 |
   | two isolates, each given a copy of one `Shared<Leaf>`: one loops on `s.derefMut() = Leaf.make(…)`, the other on `Leaf v = s.deref();` | accepted. Run under the thread sanitizer: *"data race … Read of size 8 … Previous write of size 8"* |
   | in a `const fn`, `Shared<Leaf> p = this.pt; p.derefMut() = Leaf.make(x: 9);`, called on a `const Holder` | accepted. Run: the holder reads 9 where it read 3 |
@@ -2358,7 +2359,8 @@ programs that show it are a defect of their own.
   | `v[0] = Leaf.make(x: 9);` through a `View<Leaf>` | accepted, as it should be |
   | the same through a `ConstView<Leaf>` | refused |
 
-- **Why.** `immutable` is a property of a type: a value's fields are never written after its constructor, and a method
+- **Why.** `immutable` is a property of a type: a value's fields are meant never to be written after its constructor
+  (KR-733 is where they are), and a method
   cannot assign `this`. A *place* of that type is still a place. A local, an element and what a handle points at can
   each be given another value, as an `int32` can, and `Shared.derefMut()` hands back that place as a `ref T`. The four
   rules read `immutable` as "the place never changes", which holds for a local nobody else reaches and not for a place
@@ -4128,6 +4130,35 @@ made takes none, so nothing stops the write.
 its scope, as a `match` arm's window over a root reached through a `Shared` does. Size it against the borrow's cost on a hot loop first.
 **Size:** M.
 
+<a id="s2-shared-handle-child-borrow"></a>
+
+### A `spawn`ed child's borrow of a `Shared` object's field is not held against another handle (KR-753)
+
+Found 2026-12-26 on the Mac while giving `parallel_for` its run-time hold. It predates that change: `0.9.1348` breaks
+the same way.
+
+```kama fragment
+type resource Box {
+    DynamicArray<int32> items;
+    public fn void grow() { for (int32 i = 0; i < 1000; i = i + 1) { this.items.add(item: i); } }
+    public fn void lend(Shared<Box> other) {
+        Atomic<int64> sum = Atomic.make(value: 0i64);
+        scope { spawn read(xs: ref this.items, out: ref sum); other.grow(); }   // ASan: the child reads the freed buffer
+    }
+}
+fn uint8 main() { Shared<Box> a = new Box.make(); a.lend(other: copy a); return 0; }
+```
+
+The compile-time rule holds `this.items` until the `scope` joins, so `this.grow()` there is refused. `other` is another
+place to it, and only a run-time hold can tell that both reach one object. A window over `this.items` takes one, and
+so do a `foreach`, a `parallel_for` and a `parallel_spawn` over it; a `spawn`'s `ref` or `const ref` argument takes none.
+
+**Fix (recommended):** the lend takes the hold a window takes, from the `spawn` to its `scope`'s join. The work is in the
+extent: a `spawn` may stand in a nested block (`if (big) { spawn … }`) whose C scope ends before the join, so the record
+has to belong to the `scope`, and to end only if it began. On an isolate that runs fibers the join is a park, so such a
+lend is refused there, as a window is. Built with KR-714, which needs the same hold for a view local.
+**Size:** M.
+
 <a id="s2-plain-write-inexact-window"></a>
 
 ### A write that frees nothing is refused beside a window whose mint names nothing narrower (KR-717)
@@ -4368,6 +4399,23 @@ constructor writes its base's `const` field), both with KR-532's arc.
 **Fix:** every field of an immutable type is a `const` field, and a `const` field's write is refused on every path a
 write takes (a member write through a handle's auto-deref included), with the constructor's own writes the one
 exception. An xfail per form. **Size:** S–M.
+
+**Ruled 2026-12-26 by the maintainer: a plain `fn` on a `type immutable` is refused, and its methods are written
+`const fn`.** The question was what a method that does not say `const` means there, since every field is read-only.
+Constructors, destructors and operators need no marker.
+
+| language | how a method of a read-only type is written |
+|---|---|
+| C# `readonly struct` | unmarked: "All other instance members except constructors are implicitly `readonly`" ([struct](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/builtin-types/struct)) |
+| D `immutable struct` | unmarked: "It has an equivalent effect as declaring each member of the struct as const, immutable or shared" ([struct](https://dlang.org/spec/struct.html)); in a mutable struct the method is marked, `void foo() immutable` ([const](https://dlang.org/spec/const3.html)) |
+| Swift `struct` | the other way round: "By default, the properties of a value type can't be modified from within its instance methods", and `mutating` opts in (the Swift book's *Methods*, `Methods.md` in swiftlang/swift-book) |
+| kama | marked, one spelling: a method that only reads is a `const fn` on every type |
+
+C# and D infer it. kama has already refused the same inference twice: a contract's `const fn` implemented by a plain
+`fn` is an error and not taken as `const`, and `Shared<const Leaf>` over an immutable `Leaf` is refused as a second
+spelling (KR-544). Inferring would leave two spellings of one method and make `fn` mean different things by its type. The
+sacrifice is a word on every method of an immutable type, and a source break for the types that omit it; the message names
+`const fn`, so each is one word to fix.
 
 <a id="s2-guard-alias-child"></a>
 
