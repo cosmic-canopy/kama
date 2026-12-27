@@ -1,15 +1,18 @@
-// M9 — pluggable hash finalizer. `Map<K,V>` uses `DefaultHasher` (splitmix64, the M8 default);
-// `Map<K,V,FastHasher>` / `Set<K,FastHasher>` swap in a cheaper single-multiply mixer via the named
-// type param. The finalizer changes only WHICH slot a key lands in, never lookup correctness, so both
-// hashers must round-trip identically across grows. The two choices produce DISTINCT monomorphs
-// (`Map_int32_int32_DefaultHasher` vs `Map_int32_int32_FastHasher`) — proof `H` is threaded + selected.
-import { std::collections::Map, std::collections::Set, std::collections::FastHasher };
+// M9 — pluggable hash finalizer. `Map<K,V>` uses `DefaultHasher`; `Map<K,V,Bare>` / `Set<K,Bare>` name a `Hasher` this
+// program declares, one multiply with nothing folded. The finalizer changes only WHICH slot a key lands in, never lookup
+// correctness, so both hashers must round-trip identically across grows. The two choices produce DISTINCT monomorphs
+// (`Map_int32_int32_DefaultHasher` vs `Map_int32_int32_Bare`) — proof `H` is threaded + selected.
+import { std::collections::Map, std::collections::Set, std::collections::Hasher };
+
+type value Bare implements Hasher, Sendable {
+    public static fn uint64 finish(uint64 raw) { return raw * 11400714819323198485ui64; }
+}
 
 fn uint8 main() {
     int32 r = 0;
 
     Map<int32, int32> strong = Map.empty();                 // DefaultHasher (filled by the default)
-    Map<int32, int32, FastHasher> fast = Map.empty();        // explicit FastHasher override — a distinct monomorph
+    Map<int32, int32, Bare> fast = Map.empty();              // explicit override — a distinct monomorph
     int32 i = 0;
     while (i < 100) { strong.put(key: i, value: i * i); fast.put(key: i, value: i * i); i = i + 1; }  // forces grows
     strong.put(key: 7, value: 999); fast.put(key: 7, value: 999);   // overwrite in both
@@ -34,8 +37,8 @@ fn uint8 main() {
     if (v7 == 999) { r = r + 5; }                     // overwrite took
     if (!fast.contains(key: 500)) { r = r + 5; }      // absent key
 
-    // FastHasher over STRING keys (FNV content hash + fibonacci finish) round-trips too.
-    Map<string, int32, FastHasher> byName = Map.empty();
+    // `Bare` over STRING keys (FNV content hash + fibonacci finish) round-trips too.
+    Map<string, int32, Bare> byName = Map.empty();
     byName.put(key: "one", value: 1); byName.put(key: "two", value: 2); byName.put(key: "three", value: 3);
     Optional<int32> s1 = byName.get(key: "one");
     Optional<int32> s2 = byName.get(key: "two");
@@ -46,7 +49,7 @@ fn uint8 main() {
     if (v1 + v2 + v3 == 6 && byName.length() == 3) { r = r + 10; }
 
     // Set threads H through its backing Map<K,Unit,H>.
-    Set<int32, FastHasher> s = Set.empty();
+    Set<int32, Bare> s = Set.empty();
     i = 0; while (i < 64) { s.add(key: i); s.add(key: i); i = i + 1; }   // duplicate adds are idempotent
     if (s.length() == 64 && s.contains(key: 7) && !s.contains(key: 64)) { r = r + 10; }
 

@@ -220,8 +220,7 @@ type adapter <string> implements Hashable {
 // — what every `length()`, `count()` and index is — the one type that could not be a `Map` key, be
 // `contains`-searched, be sorted or be interpolated. All four bodies below are width-agnostic (a widening
 // cast or a bare operator), so each takes them by being widened, with no body written.
-// The `Map`'s `Hasher::finish` supplies the avalanche; a well-behaved key sequence (0,1,2,…) maps to
-// consecutive slots under `FastHasher`, the bare multiply, which can be selected for exactly such keys.
+// The `Map`'s `Hasher::finish` supplies the avalanche.
 type adapter <int8, int16, int32, int64, isize> implements Hashable {
     public const fn uint64 hash() { int64 wide = cast<int64>(this); return bitcast<uint64>(wide); }
 }

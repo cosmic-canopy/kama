@@ -921,9 +921,10 @@ import; *no* compiler blessing). **`hash()` returns a cheap CONTENT hash**
 **avalanche/mixer is a separate, pluggable step** the `Map`/`Set` apply via their `H: Hasher` type
 parameter: `slot = H::finish(k.hash()) & (cap-1)`. `H` defaults to **`DefaultHasher`** (both halves of the word
 folded together around one multiply, DoS-*agnostic*: unseeded, so not for keys an attacker chooses), which holds up
-on counting, strided, packed and pointer-like keys. `Map<K, V, FastHasher>` swaps in the bare multiply, for ids a
-program numbers 0, 1, 2, … itself; on keys that are multiples of a power of two it can be a hundred times slower
-(the `Hasher` contract + both hashers live in `std::collections`). <!-- test: map_groups -->
+on counting, strided, packed and pointer-like keys. A program whose keys want another mix declares its own `Hasher`
+and names it: `Map<K, V, MyHasher>` (the contract and the default live in `std::collections`). `std` ships the one: a
+cheaper mix gains about 10% on a lookup and only for ids that count 0, 1, 2, …, and on keys that are multiples of a
+power of two it can take a hundred times as long. <!-- test: map_hasher -->
 `string` declares `Equatable` with an empty body, satisfied by its built-in `equals`; each
 integer's is scalar (a conformance on a **primitive** — `this` is the scalar itself). Floats get `Equatable`
 only (exact `==`) — intentionally not hash-keyable. A third prelude contract,

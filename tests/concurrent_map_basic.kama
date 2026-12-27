@@ -1,7 +1,11 @@
 // `ConcurrentMap` (KR-232) on one isolate: every method, the shard count's rounding, a one-shard map, another hasher.
 // Returns 0, or the number of the failed check.
-import { std::concurrent::ConcurrentMap, std::concurrent::cpuCount, std::collections::FastHasher, std::collections::Entry,
+import { std::concurrent::ConcurrentMap, std::concurrent::cpuCount, std::collections::Hasher, std::collections::Entry,
          std::collections::DynamicArray };
+
+type value Bare implements Hasher, Sendable {
+    public static fn uint64 finish(uint64 raw) { return raw * 11400714819323198485ui64; }
+}
 
 fn uint8 main() {
     ConcurrentMap<string, int64> m = ConcurrentMap.empty();
@@ -35,7 +39,7 @@ fn uint8 main() {
 
     // The count is rounded up to a power of two; fewer than one is one.
     ConcurrentMap<int64, int64> five = ConcurrentMap.withShards(count: 5);
-    ConcurrentMap<int64, int64, FastHasher> one = ConcurrentMap.withShards(count: 0);
+    ConcurrentMap<int64, int64, Bare> one = ConcurrentMap.withShards(count: 0);
     if (five.shardCount() != 8 || one.shardCount() != 1) { return 17; }
     five.reserve(n: 1000);
     int64 i = 0;

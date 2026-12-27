@@ -1,4 +1,4 @@
-export { Hasher, DefaultHasher, FastHasher };
+export { Hasher, DefaultHasher };
 
 // The pluggable hash FINALIZER (the `Map`/`Set` mixer, not the per-key content hash). A key's
 // `Hashable.hash()` produces a cheap content `uint64` (identity for integers, FNV-1a for strings);
@@ -31,13 +31,4 @@ type value DefaultHasher implements Hasher, Sendable {
         uint64 x = (raw ^ (raw >> 32ui64)) * 11400714819323198485ui64;
         return x ^ (x >> 32ui64);
     }
-}
-
-// An opt-in finalizer for keys that COUNT (ids handed out 0, 1, 2, …): a single Fibonacci multiply, nothing folded.
-// Such keys never share a slot, so building a map of them takes about 30% less time than the default's and a lookup
-// about 10% less. ⚠️ Any other key pattern can be ruinous: the low bits that pick a slot see only the key's own low bits, so keys
-// that are multiples of 4096, or an id in the high half of a word, land in a few slots and a build of 20,000 of them
-// takes a hundred times the default's. Select it (`Map<K,V,FastHasher>`) only for keys you number yourself.
-type value FastHasher implements Hasher, Sendable {
-    public static fn uint64 finish(uint64 raw) { return raw * 11400714819323198485ui64; }
 }
