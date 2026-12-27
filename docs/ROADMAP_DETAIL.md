@@ -4633,6 +4633,27 @@ the maps that build today, whose `return` gives the local away.
 caller sees it, and `floor` and `ceil` reach the child as `get` does there, through a `const fn` of the edge box, so each
 caller gets the key it may have. The key iterators need the same of the arc's typed iterators. **Size:** S, inside KR-532.
 
+<a id="s2-const-range-and-kind"></a>
+
+### A constant too wide for its destination is refused twice (KR-757)
+
+Found 2026-12-26 on the Windows box, beside the rule that a ternary's arms are one type. One mistake is told twice, and
+the two answers ask for different things.
+
+```kama fragment
+comptime int64 K = 5000000298i64;
+fn uint8 main() { int32 x = K; return 0; }
+```
+
+`0.9.1345` says "a local is declared `int32` (-2147483648 to 2147483647), so it cannot be initialized with 5000000298",
+then, at the same position, "a local is declared `int32`, so it cannot be initialized with an `int64`". A field, an
+argument and an assignment do the same, and a `static` says it four times. The literal itself,
+`int32 x = 5000000298i64;`, is refused once. **Cause:**
+`rejectInitKindMismatch` and `rejectValueKindMismatch` ask `rejectConstOutOfRange` and then `rejectNumericConversion`, and
+neither knows the other spoke; a literal is exempt from the second. **Fix:** the range check answers whether it refused,
+and the conversion is not asked after it. An initializer that is a `match` is told twice too, at the declaration and at
+the arm: `int32 x = match (o) { case Some(value: v): v; case None: 0; };` over an `Optional<int64>`. **Size:** S.
+
 <a id="s2-increment-value"></a>
 
 ### Whether `++` and `--` are values (KR-728)
