@@ -5950,7 +5950,8 @@ failing; no whole gate. `0.9.1463` to `0.9.1465` came after. Then, origin having
 arc both changed how a `borrow` and a `parallel_for` take their operand's address, `map.kama`'s three iterators over
 origin's new tag test, and five in docs and lists; origin's new `groupAt` and nine files that named a retired type
 respelled). On that head the native suite (4,651), the matrix (2,253 cells), the generator at 2 moves (27,433 chains, 348
-minimal, as before) and the twelve packages (the same, error for error) ran, none failing; no whole gate.
+minimal, as before) and the twelve packages (the same, error for error) ran, none failing. The whole gate then ran green on
+2026-12-27 on `0.9.1465` as it stands (native 4,651, the sanitizers 4,652, wasm 4,494, 139 guards; 1 h 15 min, alone).
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
