@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-758**
+**Next id: KR-761**
 
 **Three machines work this list** (the Mac, a Linux box and a Windows box). A row one of them is building starts with *Claimed: <machine>, <date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is released.
 
@@ -102,6 +102,9 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-753 | *Claimed: Mac, 2026-12-26, with KR-714: one run-time hold answers both.* **A `spawn`ed child's borrow of a `Shared` object's field is not held against another handle** — inside a method, `scope { spawn read(xs: ref this.items); other.grow(); }`, `other` a second handle of the same object, frees the buffer the child reads (ASan use after free, TSan race, `0.9.1352`); a `parallel_spawn` there panics cleanly since `0.9.1350` | M | [§2](ROADMAP_DETAIL.md#s2-shared-handle-child-borrow) |
 | KR-754 | *Claimed: Mac, 2026-12-27.* **A module `static` reached under another name is not held apart from the child it is lent to** — `through(c: ref g)`, whose body does `scope { spawn child(c: ref g); c = 1; }`, writes `g` through its parameter while the child reads it, and `borrow ofG() as e { scope { spawn childW(c: ref e); g = 1; } }` lends it through a call (TSan races, `0.9.1331` too) | M | [§2](ROADMAP_DETAIL.md#s2-static-lend-renamed) |
 | KR-756 | **A `foreach (ref …)` over a collection a `fn ref` hands out is refused as a temporary** — `foreach (ref int32 e in x.items())`, `items()` a `fn ref DynamicArray<int32>`, says the operand "is a temporary with no home"; the same loop by value or `const ref` builds, and so do a `parallel_for`, an `InlineArray`'s place and `borrow x.items() as y { … }` around it | S | [§2](ROADMAP_DETAIL.md#s2-foreach-ref-place) |
+| KR-758 | **An `Owned` over a contract, copied out of a field or an element, passes `kama check` and stops at clang** — with `DynamicArray<Owned<Eat>> d`, `Eat` a contract, `Owned<Eat> k = copy d[0];` emits a call to an undeclared `…copy`, and so does `= copy this.o`; from a local, as an argument or in an assignment it is refused, "an `Owned` is unique" (`0.9.1359`) | S | [§2](ROADMAP_DETAIL.md#s2-contract-owned-copy) |
+| KR-759 | **A `Shared` or a `Weak` over a contract is refused where one over a class is copied** — with `DynamicArray<Shared<Eat>> t`, `Eat` a contract, `t[0] = copy s;` is refused, "needs a `Copyable` `Shared<Eat>`", and a bare `Shared<Eat> v = this.s;` or `= d[0];` asks for a marker; over a class each builds and counts (`0.9.1359`) | S | [§2](ROADMAP_DETAIL.md#s2-contract-shared-copy) |
+| KR-760 | **An immutable generic takes no primitive or `string`, and `T: Immutable` on a type takes nothing** — `type immutable value G<T> { public T v; … }` is refused over `int32`, "has a mutable member `v` of type `int32_t`", and builds over an enum or an immutable type; `type value V<T: Immutable>` is refused over every argument, "type argument `T` … does not satisfy bound `Immutable`", where a function's `<T: Immutable>` takes an `int32` (`0.9.1359`) | S | [§2](ROADMAP_DETAIL.md#s2-immutable-generic) |
 
 ## NOW — the next features, in build order
 

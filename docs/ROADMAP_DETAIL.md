@@ -4208,6 +4208,61 @@ asks `placePath` whether the operand is a place (`requirePlaceOperand`), and a c
 **Fix (recommended):** ask `operandIsPlace` there too, and take the operand's address as the other paths do
 (`operandAddr`). The loop already holds what the call roots at (`freezeLoopHost`). **Size:** S.
 
+<a id="s2-contract-owned-copy"></a>
+
+### An `Owned` over a contract, copied out of a field or an element, stops at clang (KR-758)
+
+Found 2026-12-26 on the Linux box, beside a contract handle's reassignment (`0.9.1356`); measured on `0.9.1359`.
+
+```kama fragment
+type contract Eat for value, resource { const fn int32 n(); }
+DynamicArray<Owned<Eat>> d = …;
+Owned<Eat> k = copy d[0];      // `kama check`: OK; clang: call to undeclared function '…Owned…__copy'
+Owned<Eat> m = copy this.o;    // the same, `o` an `Owned<Eat>` field
+Owned<Eat> a = copy k;         // refused: "an `Owned` is unique — it can't be `copy`'d; use `give` to move it"
+```
+
+`d.add(item: copy d[0])` and `this.o = copy h.o` are refused as the last line is, and so is `copy d[0]` over a class.
+**Cause:** a local's declaration asks `isSmartPtrLValue`, which knows only a bare name, as the reassignment did (through
+`0.9.1355`), so a field or an element falls to the arm for a value with a `copy` of its own. **Fix:** the refusal the other
+sites give, asked of any source that names storage (`isNamedValue`). An xfail. **Size:** S.
+
+<a id="s2-contract-shared-copy"></a>
+
+### A `Shared` or a `Weak` over a contract is refused where one over a class is copied (KR-759)
+
+Found 2026-12-26 on the Linux box, beside KR-758; measured on `0.9.1359`. Over a class, `t[0] = copy s;`, `t[0] = copy d[0];` and
+a bare `Shared<Leaf> v = d[0];` build, and each takes a count. Over a contract:
+
+| program | answer |
+|---|---|
+| `t[0] = copy s;`, `t[0] = copy d[0];` over a `DynamicArray<Shared<Eat>>` or an `InlineArray` | refused: "`copy` into `t[0]` needs a `Copyable` `Shared<Eat>` — use `give` to move it" |
+| the same over a `Weak<Eat>` | refused the same way |
+| `Shared<Eat> v = d[0];`, `Shared<Eat> v = this.s;` | refused: "a collection hand-off must say `give` (move) or `copy` (deep)" |
+| `Shared<Eat> v = s;`, `Shared<Eat> v = copy d[0];`, `t.add(item: d[0]);`, `this.s = o.s;` | builds and counts |
+
+What works: `Shared<Eat> v = copy d[0]; t[0] = give v;`. **Cause:** the declaration's
+is KR-758's, `isSmartPtrLValue`; the element store's is not read. **Fix:** both take the count as the working forms do.
+A fixture under the sanitizer leg. **Size:** S.
+
+<a id="s2-immutable-generic"></a>
+
+### An immutable generic takes no primitive or `string`, and `T: Immutable` on a type takes nothing (KR-760)
+
+Found 2026-12-26 on the Linux box; measured on `0.9.1359`. Two causes, one subject.
+
+- **The field.** `type immutable value G<T> { public T v; … }` builds over an enum and over a `type immutable value`, and is
+  refused over `int32` ("has a mutable member `v` of type `int32_t` — every part … must itself be deeply immutable (a
+  primitive, …)"), and a `resource` one over `string` with the same words. **Cause:** `fieldTypeDeeplyImmutable` reads
+  `builtInVal` off the field's own node, which is the parameter `T` and has none, and then asks for a class named `int32_t`.
+  **Fix:** read the node through `_typeSubst` first, which its caller has set.
+- **The bound.** `type value V<T: Immutable> { public int32 v; … }` is refused over an `int32` and over an immutable type
+  alike: "type argument `T` for type parameter `T` does not satisfy bound `Immutable`", which names the template's own `T`.
+  `fn int32 f<T: Immutable>(T v)` takes an `int32`, a type's `<T: Sendable>` does too, and `when [T: Immutable]` on a type works
+  (`Shared`). **Fix:** a type's bound is asked of the argument, and a parameter that carries the bound satisfies it.
+
+A fixture with both, and an xfail that a mutable argument is still refused. **Size:** S.
+
 <a id="s2-plain-write-inexact-window"></a>
 
 ### A write that frees nothing is refused beside a window whose mint names nothing narrower (KR-717)
