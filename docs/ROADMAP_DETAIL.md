@@ -4977,7 +4977,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     field that is a handle): two, `0.9.1461`. A copy of the form out of a `const` place passed whatever else was in it;
     the copy rule asks now (`handleFormReach`). And what a `const fn` hands back through a `const` place was judged only
     where it was *kept*, so `s.get().raise()` wrote where `Frame f = s.get()` was refused; a contract's `const fn` called
-    through a handle was not judged at all. Both in safe code, **on origin's `0.9.1344` too, not filed yet**. 47 cells
+    through a handle was not judged at all. Both in safe code, on origin's `0.9.1344` too, where the rows of the
+    call-result and contract-result defects cover them: step 2 closed a result that *is* a handle, this one that *holds* one. 47 cells
     (`beside`, `handed`), two carriers in the generator, a fixture each way; 32 of KR-543's listed chains closed with it.
   - *What a generic call infers* from an argument read through `const`: one, `0.9.1462`, and **the arc's own**. A
     generic function that only reads could not be lent a `const` list's window: discovery bound `T` to the writable
@@ -5879,7 +5880,8 @@ at 2 moves ran again, and the whole gate ran green on 2026-12-26 (native 4,557, 
 139 guards; 2 h 05 min). Then, in session 26, onto
 `44a4739d`, renumbered by five (four emitter hunks by hand), with the fix that replay needed (`0.9.1457`), then the two
 it hid (`0.9.1458`, `0.9.1459`) and step 4's three (`0.9.1460` to `0.9.1462`). The whole gate ran green on the head under
-those three. Origin has moved since (`a9f31d1c`, `0.9.1345`, when last fetched): the next replay renumbers again.
+those three. Origin has moved since (`0c1e3fa4`: one emitter commit, `0.9.1345`, CI's sanitizer legs, and two filings, the
+last this box's): the next replay renumbers by one at least.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -6222,7 +6224,7 @@ parameter.
 `Pr<T> { Shared<T> s; }`, `Gf<T> { Shared<Leaf> s; T v; }`, a generic enum with a `Shared<Leaf>` payload, a type that
 holds one of these, a `Weak`, and, at `next()` alone, a type that has a form already (`Gf<Shared<Leaf>>`) or a mark
 (`@handleFor(T)` with a handle beside its pointer). Seven shapes by six steps: 26 of 41 writes accepted. Origin's
-`0.9.1344` accepts them too.
+`0.9.1344` accepts them too, and the class is filed and claimed there (2026-12-26; the row comes with the next replay).
 
 *Two answers.*
 
