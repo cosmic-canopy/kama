@@ -39282,7 +39282,9 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 if (SharedExpression in = view && !heldAtRunTime(ax, true) ? inlineViewBase(ax) : nullptr) {
                     if (placeCanMove(in, h.in, h.box, false, &h.own, &h.strict)) held.push_back(h);
                 } else {
-                    if (view) viewRootPlaces(ax, h.in); else elemPlaces(ax, h.in);
+                    // A view parameter it is made from included: through 0.9.1348 `useQ(q: firstOf(v: p), k: reset(x: ref
+                    // p[0]))` rooted nowhere, and `useQ` read the row `reset` freed (KR-716).
+                    if (view) viewRootPlaces(ax, h.in, /*params=*/true); else elemPlaces(ax, h.in);
                     h.exact = !view || viewReadsExactly(ax, h.in);
                     // A view through a `match` payload binding, a `foreach (ref …)` binding or a contract local reads what
                     // that stands for: through 0.9.1315 `useV(v: row.view(), k: reset(x: ref dd[0]))` in `foreach (ref …
@@ -40698,25 +40700,26 @@ std::set<std::string> CEmitter::byRefArgNames(InvocationNode* inv)
 //   a ternary, a `match` expression   -> every arm, since any may be the one yielded
 //   a `borrow` alias `v`              -> the place that window froze
 //   a by-value view PARAMETER         -> nothing — the caller's frame already bounds it, and the caller is
-//                                        where its aliasing was checked
+//                                        where its aliasing was checked. With `params`, its own name: what a
+//                                        write in this body may free under the view is a question of this body
 //
 // Plural, because one place cannot say "one of these" or "all of these". Through 0.9.720 this returned one
 // path and gave a free function's result none, so `g(v: firstHalf(xs: a.viewMut()), d: ref a)` was not refused
 // where the same call without `firstHalf` was, and `g` read the buffer it had grown (ASan: heap-use-after-free).
 // Nothing found means "nothing here can conflict", the same load-bearing signal `placePath` uses, so
 // `xfail/view_arg_aliases_ref` is the guard that this function did anything at all.
-void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out)
+void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out, bool params)
 {
     ASTNode* n = e.get();
     if (!n) return;
     auto push = [&](const std::vector<std::string>& p) { if (!p.empty()) out.push_back(p); };
-    if (auto* h = dynamic_cast<HandoffNode*>(n)) { viewRootPlaces(h->value, out); return; }
+    if (auto* h = dynamic_cast<HandoffNode*>(n)) { viewRootPlaces(h->value, out, params); return; }
     if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
         if (id->qualifier && !id->qualifier->empty()) return;   // `Optional::None`, an enum case: no storage
         if (id->value) {
             if (const std::vector<std::string>* r = frozenAliasRoot(*id->value)) { push(*r); return; }
-            if (_viewParams.count(*id->value)) return;
-            if (SharedExpression host = borrowPlaceHost(*id->value)) { viewRootPlaces(host, out); return; }   // its place
+            if (_viewParams.count(*id->value)) { if (params) push({ *id->value }); return; }
+            if (SharedExpression host = borrowPlaceHost(*id->value)) { viewRootPlaces(host, out, params); return; }   // its place
         }
         push(placePath(e));
         return;
@@ -40725,7 +40728,7 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
         auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
         if (ma && ma->expression && !namesViewType(std::dynamic_pointer_cast<IdentifierNode>(ma->expression))) {   // `View.make(…)` has no receiver to root at
             const size_t from = out.size();
-            viewRootPlaces(ma->expression, out);
+            viewRootPlaces(ma->expression, out, params);
             // A program's mint whose body names the field it views (`return this.items.view();`) roots there, below a
             // receiver that is its own place: `h.view()` views `[h, items]`, which `h.other = 5` leaves alone (KR-706).
             const std::string rc = exprClass(ma->expression);
@@ -40752,11 +40755,11 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
                 if (a->name && a->name->value && (byRef.count(*a->name->value) || (split && *a->name->value == "separator")))
                     elemPlaces(programIndexWhole(a->expression), out);
                 else if (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression))
-                    viewRootPlaces(a->expression, out);
+                    viewRootPlaces(a->expression, out, params);
             }
         return;
     }
-    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) { viewRootPlaces(t->LHS, out); viewRootPlaces(t->RHS, out); return; }
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) { viewRootPlaces(t->LHS, out, params); viewRootPlaces(t->RHS, out, params); return; }
     // A view a user operator hands back roots where a call's does (above): at its receiver, the method form's left operand
     // or a unary one's operand, and at its other operands, any of which the view-return rule lets it view. Only an
     // operator a type declares yields a view. Through 0.9.1285 it rooted nowhere, so `g(v: -w, w: ref w)` handed `g` a
@@ -40765,7 +40768,7 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
     if ((dynamic_cast<BinaryExpressionNode*>(n) || dynamic_cast<SimpleUnaryExpressionNode*>(n)) && isViewCType(exprClass(e))) {
         auto operand = [&](const SharedExpression& o) {
             if (!o) return;
-            if (isViewCType(exprClass(o))) viewRootPlaces(o, out); else elemPlaces(o, out);
+            if (isViewCType(exprClass(o))) viewRootPlaces(o, out, params); else elemPlaces(o, out);
         };
         if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) { operand(b->LHS); operand(b->RHS); }
         else operand(dynamic_cast<SimpleUnaryExpressionNode*>(n)->expression);
@@ -40776,9 +40779,9 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
         // call does: through 0.9.1313 `P::Both(v: match (a.viewMut().splitAt(…)) { case Halves(before: x, after: y): x; },
         // k: growArr(a: ref a))` rooted at no place and built.
         if (dynamic_cast<InvocationNode*>(m->subject.get()) || isViewCType(exprClass(m->subject)))
-            viewRootPlaces(m->subject, out);
+            viewRootPlaces(m->subject, out, params);
         else elemPlaces(m->subject, out);
-        if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) viewRootPlaces(av, out);
+        if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) viewRootPlaces(av, out, params);
         return;
     }
     // A place, an element's (`arr[0]` reads storage `arr[…]` owns), a field of one; an element a program's `operator[]`
@@ -42143,23 +42146,7 @@ void CEmitter::viewArgWritePlaces(SharedExpression arg, const std::string& ct, s
                 if (a && a->expression) viewArgWritePlaces(a->expression, typeOfExpr(a->expression), at, in, depth + 1);
         return;
     }
-    viewRootPlaces(arg, in);
-    std::function<void(const SharedExpression&, int)> params = [&](const SharedExpression& e, int d) {
-        if (!e || d > 16) return;
-        if (auto* pid = dynamic_cast<IdentifierNode*>(e.get())) {
-            if (pid->value && _viewParams.count(*pid->value)) in.push_back({ *pid->value });
-        } else if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) {
-            params(t->LHS, d + 1);
-            params(t->RHS, d + 1);
-        } else if (auto* c = dynamic_cast<InvocationNode*>(e.get())) {
-            if (auto* ma = dynamic_cast<MemberAccessNode*>(c->expression.get())) params(ma->expression, d + 1);
-            if (c->args)
-                for (auto& a : *c->args)
-                    if (a && a->expression && (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression)))
-                        params(a->expression, d + 1);
-        }
-    };
-    params(arg, 0);
+    viewRootPlaces(arg, in, /*params=*/true);
 }
 
 // The root a view-CONSTRUCTOR's borrowed pointer argument comes from, tracing through the safe

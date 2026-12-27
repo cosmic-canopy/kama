@@ -2336,6 +2336,8 @@ and an element a loop lets be written in place is still judged here: in `foreach
 A view a call hands back may be of anything its arguments reach, so an element written in place there is judged as
 moving it: `useV(v: crow0(rows: a.view()), k: reset(x: ref a[0]))` is refused, `crow0` handing back some row's view, <!-- xfail: view_argument_made_by_call -->
 while `bump(x: ref a[0][3])` beside it, which can move no buffer, builds. <!-- test: arg_place_later_write_ok -->
+A view a call makes from a view parameter `p` is held apart from a later write of `p`'s elements the same way: <!-- xfail: view_param_call_arg_order -->
+`useQ(q: firstOf(v: p), k: reset(x: ref p[0]))` is refused, through `0.9.1348` it read freed memory. <!-- test: view_param_call_arg_ok -->
 So are the parts of a split of such a view: in `match (crow0(rows: a.view()).splitAt(index: 1))`, `a[0] = mk()` is <!-- xfail: split_of_call_view -->
 refused in the arm, while a write through a part of data that owns nothing (`x[1] = 4`), which frees nothing, builds. <!-- test: alias_write_in_place_ok -->
 A split minted on a binding or an alias holds what that stands for, as a window over it would: in <!-- xfail: match_window_binding_mint -->

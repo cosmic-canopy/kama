@@ -5819,7 +5819,7 @@ private:
     // `places`, then every place each stands at through its bindings, each once; `info` gets one entry per place added.
     void holdAliasSubjects(std::vector<std::vector<std::string>>& places, std::vector<AliasSubject>* info = nullptr,
                            bool hold = false);
-    void viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);   // every place a VIEW may borrow
+    void viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out, bool params = false);   // every place a VIEW may borrow
     std::set<std::string> byRefArgNames(InvocationNode* inv);   // a call's `ref`/`const ref`/`out` arguments, by name
     bool callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, bool* writesReceiver);   // the callee's, resolved
     bool argWrites(const ArgumentNode* a, const std::vector<ParamSig>* ps);   // a `ref`/`out`/contract argument written

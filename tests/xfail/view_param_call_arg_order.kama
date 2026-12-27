@@ -1,0 +1,14 @@
+// A view a call makes from a view PARAMETER is judged beside a later argument's write, as one made from a local is
+// (KR-716): through 0.9.1348 it rooted nowhere, and `useQ` read the row `reset` or `clear` freed (ASan). The positions are
+// pinned in DIAGNOSTIC_LINES. tests/view_param_call_arg_ok.kama holds what stays legal. Must fail.
+import { std::collections::DynamicArray, std::collections::View };
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn int32 useQ(View<int32> q, int32 k) { return q[2] + k; }
+fn int32 reset(ref DynamicArray<int32> x) { x = DynamicArray.empty(); return 0; }
+fn int32 clear(View<DynamicArray<int32>> p) { p[0] = DynamicArray.empty(); return 0; }
+fn int32 element(View<DynamicArray<int32>> p) { return useQ(q: firstOf(v: p), k: reset(x: ref p[0])); }
+fn int32 whole(View<DynamicArray<int32>> p) { return useQ(q: firstOf(v: p), k: clear(p: p)); }
+fn int32 chosen(View<DynamicArray<int32>> p, View<DynamicArray<int32>> o, bool b) {
+    return useQ(q: (b ? firstOf(v: p) : firstOf(v: o)), k: reset(x: ref o[0]));
+}
+fn uint8 main() { return 0; }

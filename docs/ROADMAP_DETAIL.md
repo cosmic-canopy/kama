@@ -4151,27 +4151,6 @@ more shapes (a write of another field inside it), which reach the same emission.
 **Fix (recommended):** emit the window's receiver as the argument path does, with no address taken of `this`.
 **Size:** S.
 
-<a id="s2-param-call-view-arg-order"></a>
-
-### A view a call made from a view parameter, as an earlier argument, is judged beside no later write (KR-716)
-
-Found by the batch-1 review on 2026-12-24 (probe `k704_23`). It predates the batch, and the `ref` spelling breaks the
-same way.
-
-```kama fragment
-fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
-fn int32 f(View<DynamicArray<int32>> p) { return useQ(q: firstOf(v: p), k: reset(x: ref p[0])); }   // ASan
-```
-
-viewRootPlaces gives a by-value view parameter no root, because its caller's frame bounds it, which is right for the
-window rule's question (how long may this live) and wrong for the argument rule's (what may a later write reach). So
-`firstOf(v: p)` roots nowhere and the argument rule finds nothing `reset` could free. `p[0].view()` in the same place
-is refused, because exactViewPlace names a view parameter's own place.
-
-**Fix (recommended):** the argument rule reads a view parameter a call's view is made from as a root of that view,
-somewhere inside it, as viewArgWritePlaces (0.9.1330) already does for a writable view handed on. Each spelling becomes
-an xfail case. **Size:** S.
-
 <a id="s2-plain-write-inexact-window"></a>
 
 ### A write that frees nothing is refused beside a window whose mint names nothing narrower (KR-717)

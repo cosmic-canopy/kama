@@ -2455,6 +2455,7 @@ view_mint_grant_free_fn	view_mint_grant_free_fn.kama:17:51
 view_optional_field	view_optional_field.kama:4:0
 view_out_param	view_out_param.kama:7:0
 view_owns	view_owns.kama:3:0
+view_param_call_arg_order	view_param_call_arg_order.kama:10:53 view_param_call_arg_order.kama:12:11 view_param_call_arg_order.kama:9:55
 view_param_repoint	view_param_repoint.kama:5:45
 view_param_store	view_param_store.kama:9:4
 view_receiver_arg_write	view_receiver_arg_write.kama:14:23
