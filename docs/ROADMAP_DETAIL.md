@@ -4964,7 +4964,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   - *The generator is slower than when it was tuned:* about 50 ms of `kama check` a chain, 17 ms on 2026-12-17, the same
     on `0.9.1451` and here. Not looked into; its last phase now stops at a step's first control that builds.
 - **Origin's two new `const` rows, run here:** of KR-733's four accepted writes one is refused (through a `Shared` of an
-  immutable type) and three still build; KR-739 answers as filed. Neither is claimed.
+  immutable type) and three still build; KR-739 answers as filed. Both are claimed since (2026-12-26).
 - **The whole gate on step 3's head ran green** (`0.9.1459` and the instruments): native 4,609, the
   sanitizers 4,610, wasm 4,455, 139 guards.
 - **The order's step 4, the directions no probe had tried, run** (`.scratch/kr532/probes/s28`). Four defects fixed,
@@ -5001,7 +5001,34 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   And a `SortedMap` keyed by such a type builds nowhere: KR-746, filed and claimed. 22 matrix cells (`pointh.hold.*`,
   `pointh.own.*`, `pointh.copy.taker.bound` and `.gate`, `sortedkey.*`): 2,233 in all.
 - **Filed on origin, docs alone:** KR-741, KR-746 (this box's, with the arc), and four defects that are not about `const`:
-  KR-742 to KR-745, unclaimed.
+  a contract handle's reassignment, claimed and fixed here (next item), and KR-743 to KR-745, unclaimed.
+- **Two fixes sent to origin ahead of the arc, and one held back** (the maintainer's yes, 2026-12-26).
+  - *A contract handle's reassignment* (`0.9.1356`): a handle to a contract assigned from a field, an element or a returned place took no
+    count of its own, a use after free in safe code. 141 programs (source by handle by marker) under ASan: 17 used freed
+    memory before it, none after. The 1,844 programs of the corpus that both compilers accept
+    emit the same C but one, the store fix's own new fixture.
+  - *The raw-slot store* (`0.9.1355`): `p[0] = give v` skipped the `const` rules. It was this arc's own commit,
+    which now carries only its cells and SPEC's words, the code and both fixtures being origin's.
+  - *Held back: the `const fn` result that could be written through* (`0.9.1461` here). Sending it was recommended, and the
+    recommendation was wrong: origin's rule can only be patched to refuse legal code too (`m.fresh().bump()` over a handle the
+    `const fn` has just made builds and runs on origin and here, `probes/s28/fresh`). What tells the two apart is the
+    arc's typing. Those are the call-result and contract-result defects, whose rows on origin already say that today's
+    rule is not patched first.
+- **What a function value's bind did not ask, fixed here (`0.9.1463`), and none of it about `const`.** Found beside KR-739, all on
+  origin too (`.scratch/kr532/probes/s30/k739`). In safe code: a function that returns a place bound to a `fnptr` that
+  returns a value, whose call read the address as the value; a `give fn` bound over `ref`, or with its object, dropped the
+  object twice; an `out` parameter stood in for a `ref` one and the other way round (a list leaked, an unfilled `slot`
+  read); a `static fn` bound with an object was handed it as its first argument; a private or protected method was called
+  from outside its type. And refused for nothing: any method of a generic type whose result names the parameter. A bind
+  now resolves a method one way for both kinds and asks what a call asks. **The privacy half refuses programs that built:**
+  six fixtures and SPEC's own example bound a method with no `public`; none of the twelve packages does. Origin has the
+  defects still: the commit goes there without its `const fnptr` lines, if the maintainer says so.
+  - *Not changed, a question:* `Base::area` over a `virtual` method calls `Base`'s own, whatever the object is (C++'s
+    pointer to a virtual member dispatches). Only the type family can name one, virtual methods being protected.
+- **KR-739 waits for S4-6's forms.** Over a `const ref` receiver a `const fn` must bind as a read-only caller calls it. For
+  a generic that is its read-only form's result (the bind has it, `memberResultCType` over `_constFormOf`). A concrete
+  `const fn Frame get() { return copy this.f; }` has none until S4-6's commit 1, and binding it would hand a `const ref`
+  caller a writable `Frame`: the same route is open today through a `const fnptr` (`bind.result.holder`, listed under KR-741).
 - **What the probing says about method.** The generator had 27,000 chains and none with a type that merely *holds* a
   handle, so it was green over the largest class found since step 1: a carrier is what an instrument is blind to, not
   a step. And probing the *answer's* edges before writing the brief found half the class outside the first answer, and
@@ -5889,10 +5916,15 @@ at 2 moves ran again, and the whole gate ran green on 2026-12-26 (native 4,557, 
 `44a4739d`, renumbered by five (four emitter hunks by hand), with the fix that replay needed (`0.9.1457`), then the two
 it hid (`0.9.1458`, `0.9.1459`) and step 4's three (`0.9.1460` to `0.9.1462`). The whole gate ran green on the head under
 those three. Then onto `0c1e3fa4` at that session's end, renumbered by one (origin's runtime headers and CI's sanitizer
-legs, no emitter change; one hunk by hand, a comment in `channel.kama`), onto `761a240a` (KR-742 to KR-745 filed) and
-`244564be` (KR-746 filed), docs alone, no renumbering. The whole gate ran green on 2026-12-26 on the head as it stood before
-those three (native 4,616, the sanitizers 4,617, wasm 4,462, 139 guards; 1 h 35 min, with other work beside it). Origin's ROADMAP.md is at its
-ceiling of 260 lines since KR-746, so the next row filed there needs one gone or the ceiling moved; the held one has 249.
+legs, no emitter change; one hunk by hand, a comment in `channel.kama`), onto `761a240a` (four defects filed that are not about `const`) and
+`244564be` (KR-746 filed), docs alone, no renumbering, and onto `af07452e`, origin's head with this box's two fixes
+(`0.9.1355`, `0.9.1356`), renumbered by two (two hunks by hand: SPEC's sentence on the read-only raw pointer in the arc's
+spelling, and the store fix folded away). The whole gate ran green on 2026-12-26 on the head as it stood before
+the first three (native 4,616, the sanitizers 4,617, wasm 4,462, 139 guards; 1 h 35 min, with other work beside it), and
+under the memory sanitizer on the head replayed onto `244564be`'s parent (4,753, none failing). On the last head
+the native suite (4,618), the matrix (2,233 cells) and the generator at 2 moves (27,433 chains, 348 minimal) ran, none
+failing; no whole gate. `0.9.1463` came after. Origin's ROADMAP.md is at its
+ceiling of 260 lines, one free since a fixed row went, so the second row filed there needs one gone or the ceiling moved.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -5907,10 +5939,12 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 3. `sh tools/check-const-matrix.sh` (90 s) and `KAMA_CONST_CHAINS_JOBS=12 sh tools/check-const-chains.sh` (3 min 15 s;
    far longer at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
-4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
+4. Fix any open defect this box claims before the order below, since a defect comes before a feature: KR-733
+   (S to M), claimed 2026-12-26 and not started, needs nothing of the forms. KR-739 (S) does: it follows S4-6's commit 1,
+   as its item 6 (session 26's record says why). KR-746 is S4-6's commit 3.
 
-**Nothing next in the order waits on the maintainer.** S4-6 was ruled on 2026-12-26 (*S4-6, prepared* is its build map; its
-commit 2 cuts most of R6 earlier than S4-8 says, which was put back on 2026-12-26). Point h was ruled on 2026-12-19. The rest is put when the step it
+**Nothing next in the order waits on the maintainer.** S4-6 was ruled on 2026-12-26 (*S4-6, prepared* is its build map),
+and so was its commit 2's timing, most of R6 cut with the forms and not after step 5. Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
 decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-const-audit) 2 and 3 (the call-result defect closes
 with step 2, KR-543's first half with step 1).
@@ -6306,9 +6340,9 @@ programs: it refuses a generic body that is right (*S4-6, prepared*, commit 2).
   write `const Frame` as a type argument (R1). *Recommended;* opening R1 is its own question, and nothing here needs it.
 - **S4-8: R6 is measured again after step 5, and deleted if the types refuse all it refuses.** *Recommended.*
 
-**Ruled 2026-12-26: S4-6, S4-7 and S4-8 as recommended.** One refinement since, put back to the maintainer and not a
-change of S4-8's end: all of R6 but its raw-pointer half goes with S4-6, since the forms make it wrong rather than
-merely idle; the raw-pointer half waits for step 5, as ruled.
+**Ruled 2026-12-26: S4-6, S4-7 and S4-8 as recommended.** One refinement was put back the same day and approved: all of
+R6 but its raw-pointer half goes with S4-6, since the forms make it wrong rather than merely idle; the raw-pointer half
+waits for step 5, as ruled. Option (a) of point h's decision 2 goes with it.
 
 **S4-6, prepared (2026-12-26).** The spike's 240 lines mapped onto `dev`, and what probing it found. It is
 `proto/kr532-plain` in `../kama-plain`, five commits on `ff1ec05f9`; `KAMA_PROTO_PLAINFORM_OFF=1` takes the forms out,
@@ -6336,7 +6370,10 @@ from this list, not by merging: the spike copies classes where the real one shou
    once there, and typed on as the plain type.
 6. **One rule a handle does not need.** A `const fn` cannot spell `const Frame` (R1), so `const fn Frame get() { return copy
    this.f; }` stands, and the *call* is typed by the receiver: `const Frame` through a `const` one. In
-   `rejectClassIdentityMismatch`, for a value read through `this` alone.
+   `rejectClassIdentityMismatch`, for a value read through `this` alone. A bind is such a call: onto a `const fnptr`
+   (`BindableFunctionPtr.bind`, cell `bind.result.holder`), and over a `const ref` receiver, which is **KR-739**: in
+   `checkFnPtrBind`, a `const fn`'s receiver matches `const ref` as well as `ref`, its result then its form's; a method
+   that is not `const`, and one gated `when [T: nonconst]`, which the form lacks, still match `ref` alone.
 7. **Bounds.** A form meets a contract every member of which is a `const fn` (`contractAllConst`) but `Copyable`, whose
    constructor makes the plain type. Hashing, comparing, formatting and serializing a `const Frame` all run (`v/`). Where
    its argument's form fails a bound (`Bx<T: Wr>`, `Wr` writes), the instance is marked itself, or its own body is refused
