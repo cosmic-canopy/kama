@@ -15021,8 +15021,16 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             int handoff = 0;   // 0 none, 1 give, 2 copy
             if (auto* h = dynamic_cast<HandoffNode*>(rhs.get())) { handoff = h->isGive ? 1 : 2; rhs = h->value; }
             bool rhsLval = isSmartPtrLValue(rhs);
-            if (handoff && !rhsLval)
+            // A field, an element or a place a call hands back is a named source too, whose owner keeps its handle: a
+            // `Shared`/`Weak` takes a count of its own, and an `Owned` may not leave it. Through 0.9.1354 it was taken for
+            // a fresh handle, which brings its count, so `this.e = o.e` left one count for two holders (KR-742).
+            const bool rhsPlace = !rhsLval && isSmartPtrExpr(rhs) && isNamedValue(rhs.get());
+            const bool rhsMoved = rhsPlace && (handoff == 1 || (handoff == 0 && knd == CollKind::Owned));
+            if (handoff && !rhsLval && !rhsPlace)
                 unsupported("`give`/`copy` apply to a named value — a fresh `new`/constructor/call result needs no marker", n);
+            if (rhsPlace && handoff == 2 && knd == CollKind::Owned)
+                unsupported("an `Owned` is unique — it can't be `copy`'d; use `give` to move it", n);
+            const std::string mv = rhsMoved ? moveOnlySource(rhs, n->line) : std::string();
             std::string src = emitExpression(rhs);                  // evaluate the RHS once
             line(n->line);
             // Step 4: self-assignment (`a = a`) would release a's pointee, then "copy" it
@@ -15034,6 +15042,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             if (!rhsLval) {
                 const std::string tv = "kama_hsv" + std::to_string(_tempCounter++);
                 indent(depth); *_out << ty << " " << tv << " = " << src << ";\n";
+                if (rhsPlace && !rhsMoved && knd != CollKind::Owned) {   // counted before the old one is dropped: it may be the same
+                    indent(depth); *_out << tv << ".kama_ctrl->" << (knd == CollKind::Weak ? "kama_weak" : "kama_strong") << "++;\n";
+                }
+                if (!mv.empty()) {   // a consuming method's own field, the one place a handle may be moved out of
+                    indent(depth); *_out << smartPtrInvalidate(src, knd, isInterface(_classes[ty].collElemClass)) << "\n";
+                    markMoved(mv); emitMoveClear(mv, depth);
+                }
                 src = tv;
             }
             if (rhsLval) { indent(depth); *_out << "if (&" << b << " != &(" << src << ")) {\n"; d2 = depth + 1; }

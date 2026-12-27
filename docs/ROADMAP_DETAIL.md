@@ -4610,38 +4610,6 @@ inside KR-532, is to give such a type a read-only form, as a handle has: read th
 never becomes a `Frame` again, so every road closes by ordinary typing. It was built on a spike and closes all of these.
 **Size:** M, inside KR-532.
 
-<a id="s2-contract-handle-reassign"></a>
-
-### A handle to a contract, assigned from a field or an element, takes no count (KR-742)
-
-Found 2026-12-26 on the Linux box, from a copy constructor's refused `this.e = copy source.e;`. The bare spelling builds,
-and is a use after free in safe code.
-
-```kama fragment
-type contract Eat for resource { const fn int32 n(); }
-type resource Sk {
-    Shared<Eat> e;
-    public ctor make(Shared<Eat> e) { this.e = give e; }
-    public fn void take(ref Sk o) { this.e = o.e; }        // no count taken
-}
-Sk a = Sk.make(e: new Eb.make());
-{ Sk b = Sk.make(e: new Eb.make()); a.take(o: ref b); }    // frees the object `a.e` names
-int32 r = a.n();                                           // reads it
-```
-
-Run under AddressSanitizer on `0.9.1345`, each a use after free: a `Shared<Eat>` field taken from a field, in a method
-and in a constructor; a local taken from one (`k = o.e`) and from an element (`k = a[0]`, a `DynamicArray<Shared<Eat>>`);
-a `Weak<Eat>` field; and an `Owned<Eat>` field, which leaves the object two owners. Over a class (`Shared<Eb>`) the count is taken
-and the program runs, and `Owned<Eb>` is refused ("cannot `give` out of a field/element"). `copy` written out is refused
-in both places, "`give`/`copy` apply to a named value", which `o.e` and `a[0]` are.
-
-What works: a local or a parameter as the source, and `Shared<Eat> k = copy o.e; this.e = give k;`.
-
-**Cause:** the assignment statement's arm for a handle asks `isSmartPtrLValue` whether its source is named, which knows
-only a bare identifier. A field or an element is taken for a fresh handle, which brings its own count. Every other
-hand-off asks `isNamedValue`. **Fix:** ask that here too, with an `Owned` refused through `moveOnlySource` as a class's is.
-A fixture that runs each source under the sanitizer leg, and an xfail for the `Owned`. **Size:** S.
-
 <a id="s2-region-cast-steps"></a>
 
 ### Two writes through one pointer cast out of `this` recover half-written (KR-743)

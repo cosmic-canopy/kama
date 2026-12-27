@@ -1,0 +1,62 @@
+// A handle over a contract assigned from a field, an element or a place a call hands back takes a count of its own, as it
+// does from a local and as a handle over a class does. Through `0.9.1354` it was taken for a fresh handle, so two holders
+// shared one count and the first to go freed the object under the other: an object is dropped once here, by its last holder.
+// The source is read once (`k = d[next(…)]`), its object counted before the old one is dropped (`this.e = this.e`), and a
+// `give fn` moves its own field out.
+import { std::memory::Owned, std::memory::Shared, std::memory::Weak, std::collections::DynamicArray };
+static int32 gone = 0;
+type contract Eat for resource { const fn int32 n(); }
+type resource Eb implements Eat {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    ~Eb() { gone = gone + 1; }
+    public const fn int32 n() { return this.v; }
+}
+type resource Sk implements Copyable<This>(bare: copy) {
+    Shared<Eat> e;
+    Weak<Eat> w;
+    public ctor make(Shared<Eat> e) { this.e = give e; this.w = this.e.downgrade(); }
+    public ctor copy(ref This source) { this.e = copy source.e; this.w = copy source.w; }
+    public fn void take(ref Sk o) { this.e = o.e; this.w = o.w; }
+    public fn void takeCopy(ref Sk o) { this.e = copy o.e; this.w = copy o.w; }
+    public fn void same() { this.e = this.e; this.e = copy this.e; this.w = this.w; }
+    public fn ref Shared<Eat> at() { return this.e; }
+    public const fn int32 n() { return this.e.n(); }
+    public const fn int32 up() { return match (this.w.tryUpgrade()) { case Some(value: x): x.n(); case None: 0; }; }
+}
+type resource Box {
+    Owned<Eat> e;
+    public ctor make(Owned<Eat> e) { this.e = give e; }
+    public give fn Owned<Eat> into() { Owned<Eat> k = new Eb.make(v: 1); k = give this.e; return give k; }
+}
+fn isize next(ref int32 calls) { calls = calls + 1; return 0; }
+fn int32 fields() {   // 2 * 4
+    Sk a = Sk.make(e: new Eb.make(v: 1));
+    { Sk b = Sk.make(e: new Eb.make(v: 2)); a.take(o: ref b); }
+    int32 r = a.n() + a.up();
+    { Sk b = Sk.make(e: new Eb.make(v: 2)); a.takeCopy(o: ref b); }
+    a.same();
+    return r + a.n() + a.up();
+}
+fn int32 places() {   // 2 * 4, and one read of the index
+    int32 calls = 0;
+    Shared<Eat> k = new Eb.make(v: 1);
+    { DynamicArray<Shared<Eat>> d = DynamicArray.empty(); d.add(item: new Eb.make(v: 2)); k = d[next(calls: ref calls)]; }
+    int32 r = k.n();
+    { DynamicArray<Shared<Eat>> d = DynamicArray.empty(); d.add(item: new Eb.make(v: 2)); k = copy d[0]; }
+    r = r + k.n();
+    { Sk b = Sk.make(e: new Eb.make(v: 2)); k = b.at(); }
+    r = r + k.n();
+    { Sk b = Sk.make(e: new Eb.make(v: 2)); Sk c = b; k = c.at(); }
+    return r + k.n() + calls - 1;
+}
+fn int32 consumed() { Box b = Box.make(e: new Eb.make(v: 2)); Owned<Eat> k = give b.into(); return k.n(); }   // 2
+fn uint8 main() {
+    int32 r = fields();                         // 8, three objects
+    if (gone != 3) { return cast<uint8>(100 + gone); }
+    r = r + places();                           // 16, five more
+    if (gone != 8) { return cast<uint8>(120 + gone); }
+    r = r + consumed();                         // 18, two more
+    if (gone != 10) { return cast<uint8>(140 + gone); }
+    return cast<uint8>(r + 24);                 // 42
+}

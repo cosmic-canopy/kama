@@ -1,0 +1,22 @@
+// An `Owned` over a contract does not leave a field, an element or a place a call hands back by being assigned, as one over
+// a class does not: its owner would keep it too. Through `0.9.1354` it built, and both dropped the object.
+import { std::memory::Owned, std::memory::Shared, std::collections::DynamicArray };
+type contract Eat for resource { const fn int32 n(); }
+type resource Eb implements Eat { int32 v; public ctor make() { this.v = 7; } public const fn int32 n() { return this.v; } }
+type resource Sk {
+    Owned<Eat> e;
+    Shared<Eat> s;
+    public ctor make(Owned<Eat> e, Shared<Eat> s) { this.e = give e; this.s = give s; }
+    public fn ref Owned<Eat> at() { return this.e; }
+    public fn void bare(ref Sk o) { this.e = o.e; }                 // -> REJECT
+    public fn void given(ref Sk o) { this.e = give o.e; }           // -> REJECT
+    public fn void copied(ref Sk o) { this.e = copy o.e; }          // -> REJECT: unique
+    public fn void shared(ref Sk o) { this.s = give o.s; }          // -> REJECT: a `Shared` is copied out, not moved
+    public const fn int32 n() { return this.e.n() + this.s.n(); }
+}
+fn uint8 main() {
+    Owned<Eat> k = new Eb.make();
+    { DynamicArray<Owned<Eat>> d = DynamicArray.empty(); d.add(item: new Eb.make()); k = d[0]; }           // -> REJECT
+    { Sk b = Sk.make(e: new Eb.make(), s: new Eb.make()); k = b.at(); }                                     // -> REJECT
+    return cast<uint8>(k.n());
+}

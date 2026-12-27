@@ -1793,7 +1793,9 @@ retain, and **`give` still moves the handle** — the ref transfers and the sour
 argument and drops it at function end — `fn int32 use(Owned<T> p)` consumes it (`use(p: give x)`), `fn int32
 peek(Shared<T> s)` retains it (`peek(s: x)`, `x` stays valid). A handle given on some paths only is dropped on the <!-- test: contract_handle_give_ok -->
 others, since the `give` empties it. A store into a handle builds its value before it drops the old one, so <!-- test: handle_store_reads_target -->
-`p = pass(q: give n, k: p.get(k: 0))` reads `p` first.
+`p = pass(q: give n, k: p.get(k: 0))` reads `p` first. A field, an element and a place a call hands back are named values <!-- test: contract_handle_reassign -->
+as a local is: over a class or a contract, `this.h = o.h` counts for a `Shared` or a `Weak`, and is refused for an <!-- xfail: contract_owned_reassign -->
+`Owned`, which a field may not lose.
 
 ```kama fragment
 Owned<Counter> b = give a;   // explicit move (a consumed)

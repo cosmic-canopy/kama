@@ -598,6 +598,7 @@ contract_operator_form_missing	contract_operator_form_missing.kama:6:0
 contract_operator_mismatch	contract_operator_mismatch.kama:11:0
 contract_operator_receiver_moved	contract_operator_receiver_moved.kama:17:14
 contract_operator_unsafe	contract_operator_unsafe.kama:3:0
+contract_owned_reassign	contract_owned_reassign.kama:11:36 contract_owned_reassign.kama:12:37 contract_owned_reassign.kama:13:38 contract_owned_reassign.kama:14:38 contract_owned_reassign.kama:19:85 contract_owned_reassign.kama:20:58
 contract_owned_unserializable	contract_owned_unserializable.kama:9:0
 contract_param_mismatch	contract_param_mismatch.kama:7:0
 contract_public_cross_file	main.kama:11:0
