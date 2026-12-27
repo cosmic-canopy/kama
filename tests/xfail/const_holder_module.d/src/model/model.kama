@@ -1,0 +1,15 @@
+import { std::memory::Shared };
+export { Leaf, Frame };
+type resource Leaf {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type resource Frame implements Copyable<This>(bare: copy) {
+    Shared<Leaf> s;
+    public ctor make(Shared<Leaf> s) { this.s = give s; }
+    public ctor copy(ref This source) { this.s = copy source.s; }
+    public fn void poke() { this.s.bump(); }
+    public const fn int32 look() { return this.s.get(); }
+}

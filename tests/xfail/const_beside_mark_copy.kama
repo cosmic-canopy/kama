@@ -1,6 +1,7 @@
 // A marked type's read-only form is read-only at what its marked parameters point at, and says nothing of what else the
 // type holds: a `K` it does not mark, a field that is a handle. So a copy of the form out of a `const` place is refused
-// where that rest reaches a writable handle. Through 0.9.1460 every copy of a form passed, and in safe code `Tag<const
+// where that rest reaches a writable handle: its form is read-only there too, `Shared<const Pane>` for the `K`, and the type
+// itself for the field. Through 0.9.1460 every copy of a form passed, and in safe code `Tag<const
 // int32, Shared<Pane>> k = t; k.name().raise();` raised the pane of a `const ref` tag.
 import { std::collections::DynamicArray, std::memory::Shared };
 type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public fn void raise() { this.n = this.n + 1; } }

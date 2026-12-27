@@ -1,8 +1,7 @@
-// KR-532's option (a): only a handle's read-only form is held writable. A copyable `Sink` shares the consumer it was
-// built over; a copy of it out of a `const` place is typed `Sink<Shared<const Pane>>`, which takes a read-only handle
-// and gives it to that consumer, which writes. Held writable, as it was from point b until this rule, it ran and
-// `p.rank()` answered 2 where the pane was built 1, lent only `const`. Held `const`, `c.send` is not `const` and is
-// refused there instead.
+// A copyable `Sink` shares the consumer it was built over, so a copy of it that takes read-only handles would give them to
+// one that writes. Held as a `Sink<Shared<const Pane>>`, as it once was, it ran and `p.rank()` answered 2 where the pane was
+// built 1, lent only `const`. The handle to that consumer is one its type argument does not name, so what comes out of the
+// `const` place is a `const Sink<…>`, and no `Sink` a program can write takes it.
 import { std::memory::Shared };
 type resource Pane {
     int32 order;

@@ -976,7 +976,7 @@ void CEmitter::buildDefSites()
     // collections, tagged-union backings, extern FFI structs — none is a user `type` declaration.
     for (auto& kv : _classes) {
         ClassInfo& ci = kv.second;
-        if (ci.isGenericInst || ci.isIntrinsicColl || ci.isVariant || ci.isExternStruct || !ci.node) continue;
+        if (ci.isGenericInst || ci.isIntrinsicColl || ci.isVariant || ci.isExternStruct || !ci.node || _constInstOf.count(kv.first)) continue;
         const SymKind k = typeKindOf(ci);
         const CompilationUnit* unit = unitOfDecl(ci.node);
         std::string bare = bareOf(ci.node->name, kv.first);
@@ -1429,7 +1429,7 @@ void CEmitter::buildConformances()
     for (auto* table : { &_classes, &_genericTypes })
         for (auto& kv : *table) {
             const ClassInfo& ci = kv.second;
-            if (ci.isGenericInst || ci.isIntrinsicColl || ci.isExternStruct || ci.isOpaqueParam) continue;
+            if (ci.isGenericInst || ci.isIntrinsicColl || ci.isExternStruct || ci.isOpaqueParam || _constInstOf.count(kv.first)) continue;
             auto& out = _typeConformances[kv.first];
             if (table == &_genericTypes) { templateConformances(kv.first, ci, out); continue; }
             // An instance argument resolves in the type's own scope, as linkBases resolved the conformance.
@@ -3475,7 +3475,7 @@ void CEmitter::addNamesInScope(const QueryCtx& qc, const std::vector<QueryBindin
 
     for (auto& kv : _classes) {
         if (kv.second.isGenericInst || kv.second.isIntrinsicColl || kv.second.isVariant
-            || kv.second.isExternStruct) continue;                     // not names anyone can spell
+            || kv.second.isExternStruct || _constInstOf.count(kv.first)) continue;   // not names anyone can spell
         emit(bareNameOf(kv.first), CompletionKind::Type, "", "");
     }
     for (auto& kv : _genericTypes)     emit(bareNameOf(kv.first), CompletionKind::Type, "", "");

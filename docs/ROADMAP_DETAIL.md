@@ -5001,7 +5001,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   handle is refused by the copy rule for every caller, so cutting the rule is part of the answer and not a tidying after it.
   And a `SortedMap` keyed by such a type builds nowhere: KR-746, filed and claimed. 22 matrix cells (`pointh.hold.*`,
   `pointh.own.*`, `pointh.copy.taker.bound` and `.gate`, `sortedkey.*`): 2,233 in all.
-- **Filed on origin, docs alone:** KR-741, KR-746 (this box's, with the arc), and four defects that are not about `const`:
+- **Filed on origin, docs alone:** two of this box's, with the arc (S4-6's, and KR-746), and four defects that are not about `const`:
   a contract handle's reassignment, claimed and fixed here (next item), and KR-743 to KR-745, unclaimed.
 - **Two fixes sent to origin ahead of the arc, and one held back** (the maintainer's yes, 2026-12-26).
   - *A contract handle's reassignment* (`0.9.1356`): a handle to a contract assigned from a field, an element or a returned place took no
@@ -5037,7 +5037,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **KR-739 waits for S4-6's forms.** Over a `const ref` receiver a `const fn` must bind as a read-only caller calls it. For
   a generic that is its read-only form's result (the bind has it, `memberResultCType` over `_constFormOf`). A concrete
   `const fn Frame get() { return copy this.f; }` has none until S4-6's commit 1, and binding it would hand a `const ref`
-  caller a writable `Frame`: the same route is open today through a `const fnptr` (`bind.result.holder`, listed under KR-741).
+  caller a writable `Frame`: the same route is open today through a `const fnptr` (`bind.result.holder`, open until S4-6).
 - **A field its type makes read-only is written by its constructors alone** (`0.9.1464`, claimed on origin 2026-12-26). Every
   field of a `type immutable` type is a `const` field now (`ClassInfo::fieldIsConst`), and the `const`-field check finds a
   field down a `Deref` chain as a read does, so one is not written through a `Shared` or an `Owned`. With the arc's
@@ -6301,7 +6301,7 @@ parameter.
 `Pr<T> { Shared<T> s; }`, `Gf<T> { Shared<Leaf> s; T v; }`, a generic enum with a `Shared<Leaf>` payload, a type that
 holds one of these, a `Weak`, and, at `next()` alone, a type that has a form already (`Gf<Shared<Leaf>>`) or a mark
 (`@handleFor(T)` with a handle beside its pointer). Seven shapes by six steps: 26 of 41 writes accepted. Origin's
-`0.9.1344` accepts them too, and the class is filed as KR-741.
+`0.9.1344` accepts them too, and the class was filed there.
 
 *Two answers.*
 
@@ -6379,7 +6379,7 @@ waits for step 5, as ruled. Option (a) of point h's decision 2 goes with it.
 `KAMA_PROTO_COPY_OFF=1` the copy rule, `KAMA_PROTO_PLAINFORM_SAY=1` names each holder and form. Build it on `dev` by hand
 from this list, not by merging: the spike copies classes where the real one should add to them.
 
-*Commit 1, the forms.*
+*Commit 1, the forms* (built: its record is below).
 1. **Who has one.** A type or template that can be copied (`Copyable`, a `type value`, an enum with payloads) and holds, by
    value and at any depth, a writable handle that no type parameter of its own names. The holders are found by the types
    their fields are *written* with, to a fixed point, before `openInstances` makes any instance (`registerPlainForms`,
@@ -6440,7 +6440,8 @@ fn` of the edge box (`getIn`); these four want the same (tried: `floorIn` and th
 commit 2 in). The key iterators' two bodies copy a key out of a read-only node, as the value iterators do under their
 casts: they close with step 5, whose typed iterators must carry `K` as well as `V`. KR-746 leaves then.
 
-*What leaves with commit 1:* 35 `plain.*` lines of `expected.txt`, the five `sh.frame.*` lines of `holes.txt`, KR-741.
+*What leaves with commit 1:* 35 `plain.*` lines of `expected.txt`, the five `sh.frame.*` lines of `holes.txt`, and
+the row S4-6 was filed as.
 *What it needs written:* cells for item 7's shapes and for a holder in another module; an accepted and a refused fixture for
 each of the seven shapes' plainest (`plain`, `gen`, `enum`), and one with an adapter in another module; SPEC's sentence
 beside the handle's, with its markers.
@@ -6475,6 +6476,27 @@ for a form lent as a contract was accepted, and so was the plain case under it, 
 - *Why no instrument saw it.* The matrix and the generator had no contract and no base class as a destination: an axis, not
   a cell. The matrix has it now (group `as`, 29 cells, its 23 writes accepted by `0.9.1465`); the generator does not.
 - *Instruments:* no fixture verdict, package error, chain or line of the corpus's C moved.
+
+**Built: S4-6's commit 1, the forms (2026-12-27, `0.9.1467`).** By the map above, on `dev`, by hand. What the build added to it:
+- *Three holes no cell had,* each a write accepted with the forms on. All three came of asking a second question of one road:
+  not only "is the value read-only" but "is what is reached through it".
+  - `Owned<Wrt> o = new copy c;` boxed a `const Im` behind a contract that writes (`plain.box.*`).
+  - `match (first(v: v)) { case Held(l: x): x.bump(); }` bound the payload of a call's result writable: a call names no place,
+    so only the subject's own type says it (`plain.match.*`).
+  - `boxed(x: first(v: v)).poke()` called through a handle whose element is the form (`plain.made.box.call`). That handle is
+    a writable `Shared<T>`, `T` a `const Frame`, and stays one: a generic may refill its own box or sort its own list, so
+    folding it into `Shared<const Frame>` would refuse right code.
+- *Reads it refused first,* now accepted: `==`, `<` and the rest over a form, with either operand plain; a `?:` between a form and
+  its type; `new give x` of a generic's own `T` into its own `Shared<T>`; a `Shared<const Square>` as a `Shared<const Shape>`
+  where the base holds the handle.
+- *One mistake is one error.* A declaration's error was said again about its form (`const Ring`), and on `dev` since the
+  handles' forms (three graph fixtures printed two errors where origin prints one). The key one error is counted by leaves
+  `const` out, and the suite holds every refused fixture to it.
+- *One file of the corpus's C differs,* in the order of two functions (`ser_graph_enum`), and in nothing else.
+- *Not done here, as the map says:* the copy rule still refuses reads that typing accepts (its third commit), among them a
+  `Bg<T>` read through its `const fn T get()`.
+- *A control for every probe.* Of 77 probes that were refused as wanted, 25 were refused by a parse error in the probe. The
+  matrix has controls, which caught two such cells the same day; a probe set needs them as much.
 
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
@@ -7744,36 +7766,6 @@ receiver is `const ref`, so it matches a `const ref` signature and, as any `cons
 method that is not `const` still matches only `ref`. An xfail for the non-`const` method over a `const ref` signature, and
 a test fixture for both forms. **Size:** S
 
-<a id="s2-const-holder-copy"></a>
-
-### A copy of a type that holds a handle writes through `const` (KR-741)
-
-Found 2026-12-26 on the Linux box, by the generator of KR-532's arc once it chained through a type that merely *holds* a
-handle. A `Shared<Pane>` copied out of a `const` place is judged by its own type; a type with a `Shared<Pane>` in a field
-is judged by the copy rule alone, which follows the place a copy is read from.
-
-```kama fragment
-type resource Frame implements Copyable<This>(bare: copy) {
-    Shared<Pane> pane;
-    public ctor copy(ref This source) { this.pane = copy source.pane; }
-    public fn void raise() { this.pane.raise(); }
-}
-fn void f(const ref DynamicArray<Frame> c) {
-    borrow c.view() as v { foreach (Frame x in v) { x.raise(); } }   // builds, and writes the caller's pane
-    Shared<Frame> h = new copy c[0]; h.raise();                      // the same
-    Frame y = copy c[0];                                             // refused, as it should be
-}
-```
-
-Built and run on `0.9.1344`: the pane reads 2 where it read 1, by a window's by-value `foreach`, by its iterator's
-`next()`, by `mine.addAll(items: v)`, and by `new copy`. All safe code. It is every type that holds a handle its type
-arguments do not name: a plain type, a generic with a handle field, a wrapper over `Shared<T>`, an enum with a handle
-payload, a type holding one of those, and a `Weak`'s holder too.
-
-Patching the rule adds an arm for each road a copy can take, and the next one stays open. The answer, ruled 2026-12-26
-inside [KR-532](#s2-const-plain-holders) is to give such a type a read-only form, as a handle has: read through `const`, a `Frame` is a `const Frame`, which
-never becomes a `Frame` again, so every road closes by ordinary typing. It was built on a spike and closes all of these.
-**Size:** M, inside KR-532.
 
 <a id="s2-adapter-unnamed-instance"></a>
 
@@ -7815,7 +7807,7 @@ may not be kept so. The program cannot avoid it: the two are members of every su
 As a `Map`'s key the same type builds and runs. Declaring `cc` `const` moves the refusal to the `return cc`, and refuses
 the maps that build today, whose `return` gives the local away.
 
-**The fix** is in KR-532's arc: the type has a read-only form (KR-741), a `const fn` of a generic type is checked as each
+**The fix** is in KR-532's arc: the type has a read-only form (S4-6), a `const fn` of a generic type is checked as each
 caller sees it, and `floor` and `ceil` reach the child as `get` does there, through a `const fn` of the edge box, so each
 caller gets the key it may have. The key iterators need the same of the arc's typed iterators. **Size:** S, inside KR-532.
 

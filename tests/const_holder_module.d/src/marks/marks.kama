@@ -1,0 +1,10 @@
+import { holders::model::Frame };
+export { Marks, marked, marking };
+// The adapter gives `Frame` its members in a third module, and its read-only form has them too.
+type contract Marks for resource { const fn int32 twice(); fn void write(); }
+type adapter <Frame> implements Marks {
+    public const fn int32 twice() { return this.look() * 2; }
+    public fn void write() { this.poke(); }
+}
+fn int32 marked<T: Marks>(const ref T x) { return x.twice(); }
+fn void marking<T: Marks>(ref T x) { x.write(); }

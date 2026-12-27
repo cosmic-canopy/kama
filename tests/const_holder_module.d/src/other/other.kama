@@ -1,0 +1,10 @@
+import { std::memory::Shared, holders::model::Leaf };
+export { Frame };
+// Another `Frame`, whose read-only form is its own: the two are told apart by their modules, as the types are.
+type resource Frame implements Copyable<This>(bare: copy) {
+    Shared<Leaf> a;
+    Shared<Leaf> b;
+    public ctor make(Shared<Leaf> a, Shared<Leaf> b) { this.a = give a; this.b = give b; }
+    public ctor copy(ref This source) { this.a = copy source.a; this.b = copy source.b; }
+    public const fn int32 both() { return this.a.get() + this.b.get(); }
+}

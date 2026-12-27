@@ -2063,6 +2063,7 @@ private:
         // The read-only forms (KR-532's R3) the walk registered beside its instances, whole: an entry may be patched
         // (a `Weak`'s form named by its `Shared`'s), not only added.
         std::map<std::string, std::string> constFormOf, constInstOf;
+        std::set<std::string> ownForms;
         std::set<std::string> readOnlyAfterPlain, contractHandleInsts, contractFormAfter;
     };
     ProbeSnapshot _probeSnap;
@@ -4909,8 +4910,29 @@ private:
     // through a `const` place is typed with it (constFormIfReadOnly) and every copy of it is checked as types are.
     std::map<std::string, std::string> _constFormOf;   // a plain handle instance -> its read-only form
     std::set<const ASTNode*> _r3Busy;
+    // S4-6 (KR-532): a type that can be copied and holds a writable handle none of its type arguments names (`Frame {
+    // Shared<Leaf> s; }`, `Gf<T> { Shared<Leaf> s; T v; }`) has a read-only form too, and nothing in its name's arguments can
+    // say it, so the form is the type's own name marked at the end. `_holders` are such types and templates, by the types
+    // their fields are written with; `_ownForms` the forms, a set of its own since a last argument's form ends so as well
+    // (`Optional<const Frame>`).
+    std::set<std::string> _holders;
+    std::set<std::string> _ownForms;
+    void registerPlainForms();
+    void fileOwnForm(const std::string& cls);
+    static bool copiesOut(const ClassInfo& ci) { return !ci.isBorrow && (ci.copyable || ci.kind == TypeKind::Value || !ci.variants.empty()); }
+    bool writtenHolds(const SharedIdentifier& t, const std::string& owner, const std::vector<std::string>& own,
+                      const std::vector<SharedIdentifier>* conc);
+    bool anyFieldHolds(const std::string& owner, const ClassInfo& ci, const std::vector<std::string>& own,
+                       const std::vector<SharedIdentifier>* conc);
+    std::string readOnlyFormName(const std::string& tmpl, const std::string& mangled, std::vector<SharedIdentifier>& form, bool& own);
+    bool ownFormTyped(SharedExpression e);
+    void boxOwnForm(std::string& octy, const std::string& owner, bool held, int line);
+    bool rejectOwnFormAs(const std::string& itf, const std::string& form, const std::string& what, int line);
+    std::string stripOwnForms(const std::string& name) const;   // `name` with every own form in it named as its type
+    bool ownFormsOnly(const std::string& form, const std::string& cls) const { return form != cls && stripOwnForms(form) == cls; }
+    std::set<const ASTNode*> _constHandOff;   // a hand-off that may take a type's own form as the type (checkConstCopy)
     void registerReadOnlyForm(const std::string& tmpl, const std::string& mangled, const std::vector<SharedIdentifier>& concrete);
-    bool readOnlyFormArgs(const std::string& tmpl, const std::string& mangled, std::vector<SharedIdentifier>& form);
+    bool readOnlyFormArgs(const std::string& tmpl, const std::string& mangled, std::vector<SharedIdentifier>& form, bool* unmet = nullptr);
     SharedIdentifier constFormType(SharedIdentifier t);   // point b: a type argument's read-only form, or itself
     // A handle over a contract is no generic type's instance (registerSmartPtr makes its type-erased C), yet it has a
     // template and arguments a read-only form is made from, as a generic contract's instance has.
@@ -6616,6 +6638,7 @@ private:
     bool resolveTypeMemberFn(IdentifierNode* id, FnPtrTarget& out);
     MethodInfo* typeMemberNamed(IdentifierNode* id, std::string& cls, ClassInfo*& owner);
     std::string memberResultCType(const std::string& ownerCls, const MethodInfo& mi);
+    std::string readOnlyCallersResult(const std::string& cls, const std::string& name, std::string retC, std::string& why);
     std::string methodValueRefusal(const std::string& cls, const MethodInfo& mi, ClassInfo* owner, const std::string& name);
     void checkFnPtrBind(const std::string& sigCName, const FnPtrTarget& t, int line);
     void checkFnPtrValueBind(const std::string& dstCType, SharedExpression value, int line);

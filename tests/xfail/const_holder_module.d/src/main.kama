@@ -1,0 +1,10 @@
+// The same through `const`: what an adapter in another module adds to a type that holds a handle writes through no read-only
+// form of it, called, or behind the bound its contract is. Through 0.9.1466 each built and wrote the caller's leaf.
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::View, holders::model::Leaf, holders::model::Frame,
+         holders::marks::Marks, holders::marks::marking };
+
+fn T first<T: Copyable<T>>(View<const T> v) { foreach (T x in v) { return give x; } panic(msg: "empty"); }
+fn void through<T: Marks>(T x) { x.write(); }
+fn void each(View<const Frame> v) { foreach (Frame x in v) { marking(x: ref x); } }     // REJECT
+fn void bound(View<const Frame> v) { through(x: first(v: v)); }                         // REJECT
+fn uint8 main() { return 0; }

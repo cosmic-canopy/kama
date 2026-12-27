@@ -1,0 +1,14 @@
+// A mistake in the declaration of a type that holds a handle is said once. The type's read-only form is a second instance of
+// it, and each check over the declared types met both: while the form was being built, the three mistakes here printed six
+// errors, three of them about a `const Ring` and a `const Dot` nobody wrote.
+import { std::memory::Shared };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } }
+type contract Sized for value { const fn int32 size(); }
+type resource Ring implements Copyable<This>(bare: copy), Sized {               // REJECT
+    Shared<Leaf> s;
+    public ctor make() { Shared<Leaf> l = new Leaf.make(); this.s = give l; }
+    public ctor copy(ref This source) { this.s = copy source.s; }
+    public const fn int32 size() { return 1; }
+}
+type immutable value Dot { Shared<Leaf> s; public ctor make(Shared<Leaf> s) { this.s = give s; } }  // REJECT
+fn uint8 main() { return 0; }

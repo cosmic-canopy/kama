@@ -1,0 +1,126 @@
+// A type that HOLDS a handle has a read-only form, as the handle itself does: a `Frame` copied out of a `const` place is a
+// `const Frame`, and what it holds is a `Shared<const Leaf>`. Everything here only reads, through each road such a value
+// takes: a window's `foreach`, an iterator, a generic that never says `const`, a box, a payload, a `?:` beside a writable
+// one, a comparison, a hash, a contract that only reads, and a handle to a derived class taken as its base's. A plain type,
+// a generic and an enum each. Returns 57.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared, std::memory::Owned };
+
+type resource Leaf {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 get() { return this.n; }
+    public fn void bump() { this.n = this.n + 1; }
+}
+fn Shared<Leaf> leaf(int32 n) { Shared<Leaf> l = new Leaf.make(n: n); return l; }
+
+type contract Reads for resource { const fn int32 look(); }
+
+type resource Frame implements Copyable<This>(bare: copy), Equatable<This>, Comparable<This>, Hashable, Reads {
+    Shared<Leaf> s;
+    public ctor make(int32 n) { this.s = leaf(n: n); }
+    public ctor copy(ref This source) { this.s = copy source.s; }
+    public fn void poke() { this.s.bump(); }
+    public const fn int32 look() { return this.s.get(); }
+    public const fn Shared<const Leaf> held() { return this.s; }
+    public const fn bool equals(const ref This other) { return this.s.get() == other.s.get(); }
+    public const fn Ordering compareTo(const ref This other) {
+        if (this.s.get() < other.s.get()) { return Ordering::Less; }
+        return this.s.get() == other.s.get() ? Ordering::Equal : Ordering::Greater;
+    }
+    public const fn uint64 hash() { return 7; }
+    public int32 operator+(int32 n) { return this.s.get() + n; }
+}
+// generic, with a handle its argument does not name
+type resource Pair<T> implements Copyable<This>(bare: copy) when [T: Copyable<T>] {
+    Shared<Leaf> s;
+    T v;
+    public ctor make(Shared<Leaf> s, T v) { this.s = give s; this.v = give v; }
+    public ctor copy(ref This source) when [T: Copyable<T>] { this.s = copy source.s; this.v = copy source.v; }
+    public const fn int32 look() { return this.s.get(); }
+}
+type enum Slot implements Equatable<This> {
+    Empty, Held(Shared<Leaf> l);
+    public const fn int32 look() { return match (this) { case Empty: 0; case Held(l: x): x.get(); }; }
+    public const fn bool equals(const ref This other) { return this.look() == other.look(); }
+}
+
+// a holder with a derived class
+type virtual(maxDepth: 1) resource Shape implements Copyable<This>(bare: copy) {
+    Shared<Leaf> s;
+    public ctor make(int32 n) { this.s = leaf(n: n); }
+    public ctor copy(ref This source) { this.s = copy source.s; }
+    public const fn int32 look() { return this.s.get(); }
+    protected virtual fn int32 sides() { return 0; }
+}
+type final resource Square extends Shape {
+    public ctor make(int32 n) { this.base = Shape.make(n: n); }
+    protected override fn int32 sides() { return 4; }
+}
+
+// neither says `const`: what it hands back is what the window it was given holds
+fn T first<T: Copyable<T>>(View<const T> v) { foreach (T x in v) { return give x; } panic(msg: "empty"); }
+fn bool same<T: Equatable<T>>(const ref T a, const ref T b) { return a == b; }
+fn uint64 hashed<T: Hashable>(const ref T a) { return a.hash(); }
+fn Shared<T> boxed<T>(T x) { Shared<T> h = new give x; return h; }
+fn int32 drawn(Shared<const Shape> s) { return s.look(); }
+fn int32 seen(const Reads r) { return r.look(); }
+
+fn int32 frames(const ref DynamicArray<Frame> c, const ref Frame m) {
+    int32 r = 0;
+    borrow c.view() as v {
+        foreach (const ref Frame x in v) { r = r + x.look() + x.held().get(); }                 // 1 + 1
+        borrow v.iterator() as it {
+            match (it.next()) { case Some(value: x): r = r + x.look(); case None: r = 100; };   // 1
+        }
+        r = r + first(v: v).look() + (first(v: v) + 1);                                         // 1 + 2
+        const Frame x = first(v: v);
+        if (x == x && x != m && m != x && x < m && m > x && x <= x) { r = r + 1; }              // 1
+        if (first(v: v) != m && m > first(v: v)) { r = r + 1; }                                 // 1
+        if (!x.equals(other: m) && !m.equals(other: x)) { r = r + 1; }                          // 1
+        if (!same(a: x, b: m) && !same(a: m, b: x) && same(a: x, b: x)) { r = r + 1; }          // 1
+        if (hashed(a: x) == 7 && x.hash() == 7) { r = r + 1; }                                  // 1
+        r = r + seen(r: x);                                                                     // 1
+    }
+    const Shared<Frame> kept = new copy c[0];
+    Owned<Reads> reads = new copy c[0];
+    const Shared<Frame> made = boxed(x: first(v: c.view()));
+    const Frame either = r > 100 ? Frame.make(n: 50) : first(v: c.view());
+    return r + kept.look() + reads.look() + made.look() + either.look();                        // 1 + 1 + 1 + 1
+}
+fn int32 pairs(const ref DynamicArray<Pair<int32>> c) {
+    int32 r = 0;
+    borrow c.view() as v {
+        foreach (const ref Pair<int32> x in v) { r = r + x.look(); }                                // 4
+        r = r + first(v: v).look();                                                             // 4
+    }
+    return r;
+}
+fn int32 slots(const ref DynamicArray<Slot> c, const ref Slot m) {
+    int32 r = 0;
+    borrow c.view() as v {
+        foreach (const ref Slot x in v) { const Slot y = copy x; match (y) { case Empty: r = 100; case Held(l: q): r = r + q.get(); }; }   // 6
+        r = r + first(v: v).look();                                                             // 6
+        if (first(v: v) == m && m == first(v: v) && first(v: v) != Slot::Empty) { r = r + 1; }  // 1
+    }
+    return r;
+}
+fn int32 shapes(const ref Shared<Square> q, View<const Shape> v) {
+    const Shared<Shape> kept = copy q;
+    return drawn(s: copy q) + kept.look() + drawn(s: boxed(x: first(v: v)));                    // 5 + 5 + 4
+}
+
+fn uint8 main() {
+    DynamicArray<Frame> fs = DynamicArray.empty(); fs.add(item: Frame.make(n: 1));
+    Frame m = Frame.make(n: 2);
+    DynamicArray<Pair<int32>> ps = DynamicArray.empty(); ps.add(item: Pair::<int32>.make(s: leaf(n: 4), v: 1));
+    DynamicArray<Slot> ss = DynamicArray.empty(); ss.add(item: Slot::Held(l: leaf(n: 6)));
+    Slot sm = Slot::Held(l: leaf(n: 6));
+    int32 r = frames(c: fs, m: m) + pairs(c: ps) + slots(c: ss, m: sm);
+    Shared<Square> q = new Square.make(n: 5);
+    DynamicArray<Shape> hs = DynamicArray.empty(); hs.add(item: Shape.make(n: 4));
+    r = r + shapes(q: q, v: hs.view());
+    // ...and a place held writable still hands out one that writes
+    borrow fs.viewMut() as v { foreach (Frame x in v) { x.poke(); x.poke(); } }
+    first(v: fs.view()).poke();
+    return cast<uint8>(r + fs[0].look() + 2);
+}

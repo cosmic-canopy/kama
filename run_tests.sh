@@ -1336,7 +1336,8 @@ xfail_one() {
     # when the program imported a name from a sibling file, and nothing here could see it: a `.msg` is a substring,
     # and DIAGNOSTIC_LINES records each position once. Held to kama's own lines, those that start `kama:` or name a
     # `.kama` position: the C compiler's are not, since clang prints a source line again under each note about it.
-    dup=$(LC_ALL=C grep -E '^kama:|\.kama:[0-9]+:' "$err" | LC_ALL=C sort | LC_ALL=C uniq -d | head -1)
+    # `const ` is left out: a type and its read-only form are two instances of one declaration, and one mistake in it.
+    dup=$(LC_ALL=C grep -E '^kama:|\.kama:[0-9]+:' "$err" | LC_ALL=C sed 's/const //g' | LC_ALL=C sort | LC_ALL=C uniq -d | head -1)
     if [ -n "$dup" ]; then
         { echo "FAIL xfail/$name (rejected, but prints the same line twice)"; echo "    $dup"; } >"$out"
         echo FAIL >"$res"; return

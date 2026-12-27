@@ -1,1 +1,1 @@
-whose object the caller's handles share. A copy out of a `const` place stays read-only
+a `Tag<const int32, std::memory::Shared<const Pane>>` is read-only: what it points at is read through it and never written

@@ -1,6 +1,6 @@
-// A marked type whose bound its read-only form fails has no form, and is a type all the same. `T: DerefMut<Leaf>` is
-// met by a `Shared<Leaf>` and not by the `Shared<const Leaf>` the form is over, so `Sink<Shared<Leaf>>` has no
-// read-only form: a `const` one is held as the plain type, and the copy rule judges it (R6).
+// A marked type whose bound its read-only form fails is a type all the same. `T: DerefMut<Leaf>` is met by a
+// `Shared<Leaf>` and not by the `Shared<const Leaf>` its form would be over, so a `Sink<Shared<Leaf>>` read through
+// `const` is marked itself, and its body is never checked over an argument that fails the bound.
 // Through 0.9.1455 the form was registered and failed the bound there, against a program that named no such type:
 // "type argument `Shared<const Leaf>` for type parameter `T` does not satisfy bound `DerefMut<Leaf>`", at no line.
 // A marked `Copyable` resource had it since the forms were built, a marked value since 0.9.1453.

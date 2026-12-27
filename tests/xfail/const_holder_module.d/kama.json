@@ -1,0 +1,12 @@
+{
+  "name": "holders",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "modules": {
+    ".": { "visibility": "internal" },
+    "model": { "visibility": "internal" },
+    "other": { "visibility": "internal" },
+    "marks": { "visibility": "internal" }
+  }
+}

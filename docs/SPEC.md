@@ -7618,12 +7618,23 @@ narrows to and a `Win<const Shared<Leaf>>` does not. That form narrows to the de
 down a read-only argument allows (GUT's covariance where the result is read-only): nothing is stored through it, so <!-- test: const_view_form_ok -->
 what it holds may be read as its read-only form, and a container's `view()` reaches a reader that spells the deep
 `View<const Shared<Leaf>>`. A generic body's own `Win<const T>` is the template's type, so it reaches no parameter
-spelled over a type, as its `Win<T>` reaches no `Win<int32>`. Read through a `const` place it is the deep form. A type whose bounds its read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) <!-- xfail: const_form_typeparam_ro_read -->
-has none. An `Owned` has none, since it never leaves
-a `const` place, so what a call through a `const` one reaches is read through that place: a generic's `const fn` called <!-- xfail: const_owned_reach -->
+spelled over a type, as its `Win<T>` reaches no `Win<int32>`. Read through a `const` place it is the deep form. A type <!-- xfail: const_form_typeparam_ro_read -->
+whose bounds that form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) is marked itself, as the types below are. An
+`Owned` has none, since it never leaves a `const` place, so what a call through a `const` one reaches is read through that place: a generic's `const fn` called <!-- xfail: const_owned_reach -->
 through a `const Owned<Box<Shared<Leaf>>>` hands back a `Shared<const Leaf>`. A generic contract over handles has one as <!-- test: const_owned_read -->
 well: borrowed `const ref`, held `const`, or reached through a read-only handle, a `Source<Shared<Leaf>>` is a
 `Source<Shared<const Leaf>>`, and its `const fn T get()` hands out a read-only handle.
+
+**So has every type that holds a handle its type arguments do not name.** The type is then marked itself: a `Frame` with a
+`Shared<Leaf>` in a field, read through a `const` place, is a `const Frame`, and so are a generic with such a field, an
+enum with a handle in a payload, and a type that holds one of these. A `const Frame` is read as a `Frame` is: its `const <!-- test: const_holder_ok -->
+fn`s are called, a handle read out of it is a `Shared<const Leaf>`, it is compared, hashed and formatted, and it is lent or
+boxed as a contract whose members are all `const fn`s. It never becomes a `Frame` again, whichever road it took: a by-value <!-- xfail: const_holder_plain, const_holder_generic, const_holder_enum -->
+`foreach`, an iterator's `next()`, `new copy`, a function that hands back its `T`, or a box or a list that function made of <!-- xfail: const_holder_generic -->
+one. The members an adapter gives `Frame` are its members too, in whichever module the adapter is. No program writes the <!-- test: const_holder_module --> <!-- xfail: const_holder_module -->
+type, since `const` is a type argument for a handle and a raw pointer only: a `const` local or parameter and a `const ref`
+hold it, and a `const fn Frame get()` hands a `Frame` to a caller that holds its object writable and a `const Frame` to one
+that reads it through `const`. A type that cannot be copied has no such form, as an `Owned` has none.
 
 What has no read-only form is judged by its type instead, through its fields, variants and type arguments: a type with
 a `Shared` field, a generic type whose bounds rule a form out, and a writable view `@handleFor` does not mark. A `Locked<T>` (each write is made under

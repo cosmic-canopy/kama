@@ -1,0 +1,32 @@
+// A plain type that holds a handle, read through `const`: a copy of it is a `const Frame`, read-only as the handle it holds
+// is. Through 0.9.1466 each of these built and wrote the caller's leaf, in safe code: the type said nothing, and the rule
+// that followed its copies by where they were read lost the trail at a window's `foreach`, at an iterator, and through a
+// generic that never says `const`. `made` and `index` write through a box and a list a generic built around one. `field`
+// and `ownWrite` were refused already, and must stay so.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared, std::memory::Owned };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn void bump() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+fn Shared<Leaf> leaf() { Shared<Leaf> l = new Leaf.make(); return l; }
+type contract Pokes for resource { fn void poke(); }
+type resource Frame implements Copyable<This>(bare: copy), Pokes {
+    Shared<Leaf> s;
+    public ctor make() { this.s = leaf(); }
+    public ctor copy(ref This source) { this.s = copy source.s; }
+    public fn void poke() { this.s.bump(); }
+}
+type resource Kept { const Frame f; public ctor make() { this.f = Frame.make(); } public const fn Frame get() { return this.f; } }    // REJECT
+fn T first<T: Copyable<T>>(View<const T> v) { foreach (T x in v) { return give x; } panic(msg: "empty"); }
+fn Shared<T> boxed<T>(T x) { Shared<T> h = new give x; return h; }
+fn DynamicArray<T> listed<T: Copyable<T>>(View<const T> v) { DynamicArray<T> d = DynamicArray.empty(); d.addAll(items: v); return d; }
+fn void each(View<const Frame> v) { foreach (Frame x in v) { x.poke(); } }                              // REJECT
+fn void next(const ref DynamicArray<Frame> c) {
+    borrow c.iterator() as it { match (it.next()) { case Some(value: x): x.poke(); case None: { } }; }  // REJECT
+}
+fn void helper(View<const Frame> v) { first(v: v).poke(); }                                             // REJECT
+fn void kept(View<const Frame> v) { Frame x = first(v: v); x.poke(); }                                  // REJECT
+fn void owned(View<const Frame> v) { Owned<Pokes> x = new copy v[0]; x.poke(); }                        // REJECT
+fn void filled(View<const Frame> v) { DynamicArray<Frame> d = DynamicArray.empty(); d.addAll(items: v); } // REJECT
+fn void made(View<const Frame> v) { boxed(x: first(v: v)).poke(); }                                     // REJECT
+fn void index(View<const Frame> v) { listed(v: v)[0].poke(); }                                          // REJECT
+fn void field(const ref Kept k) { Frame x = k.get(); x.poke(); }                                        // REJECT
+fn void ownWrite(const ref Frame f) { Frame x = copy f; x.poke(); }                                     // REJECT
+fn uint8 main() { return 0; }

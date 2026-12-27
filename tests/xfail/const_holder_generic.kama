@@ -1,0 +1,20 @@
+// A generic that holds a handle its type arguments do not name has a read-only form of its own too, beside those its
+// arguments have: `Pair<int32>` copied out of a `const` place is a `const Pair<int32>`. Through 0.9.1466 `each`, `helper`
+// and `next` built and wrote the caller's leaf.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared, std::memory::Owned };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn void bump() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+fn Shared<Leaf> leaf() { Shared<Leaf> l = new Leaf.make(); return l; }
+type resource Pair<T> implements Copyable<This>(bare: copy) when [T: Copyable<T>] {
+    Shared<Leaf> s;
+    T v;
+    public ctor make(Shared<Leaf> s, T v) { this.s = give s; this.v = give v; }
+    public ctor copy(ref This source) when [T: Copyable<T>] { this.s = copy source.s; this.v = copy source.v; }
+    public fn void poke() { this.s.bump(); }
+}
+fn T first<T: Copyable<T>>(View<const T> v) { foreach (T x in v) { return give x; } panic(msg: "empty"); }
+fn void each(View<const Pair<int32>> v) { foreach (Pair<int32> x in v) { x.poke(); } }                  // REJECT
+fn void helper(View<const Pair<int32>> v) { first(v: v).poke(); }                                       // REJECT
+fn void next(const ref DynamicArray<Pair<int32>> c) {
+    borrow c.iterator() as it { match (it.next()) { case Some(value: x): x.poke(); case None: { } }; }  // REJECT
+}
+fn uint8 main() { return 0; }
