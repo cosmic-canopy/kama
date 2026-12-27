@@ -4044,7 +4044,7 @@ private:
     bool isSmartPtrHandoffMismatch(const std::string& dstTy, SharedExpression src);
     bool rejectHandleKindMismatch(const std::string& dstCType, SharedExpression value, const char* what, int line);
     void refuseHandleMismatch(const std::string& dstCType, SharedExpression value, const char* what, int line);
-    void emitRefusedValue(SharedExpression value, const std::string& dstCType);
+    void emitRefusedValue(SharedExpression value, const std::string& dstCType, int depth);
     // A move-only VALUE — a destructible class value that isn't a smart-ptr/collection/
     // extern struct. It MOVES on hand-off (its dtor is suppressed) and is never silently copied.
     bool isMoveOnlyValue(const std::string& cls) const;

@@ -3407,21 +3407,27 @@ void CEmitter::refuseHandleMismatch(const std::string& dstCType, SharedExpressio
 
 // A value its destination refused, lowered as a value alone: what is wrong inside it is still said, and nothing is of how it
 // is handed over (its `give`, its `copy`, its shape), which would refuse one mistake twice. The program is refused, so what
-// this writes is never compiled.
-void CEmitter::emitRefusedValue(SharedExpression value, const std::string& dstCType)
+// this writes is never compiled, but it is read: the graph walks take what a body calls from its text, and through 0.9.1364
+// a `return` whose value was refused hid every call in it (`main` no longer reached the allocation it calls into).
+void CEmitter::emitRefusedValue(SharedExpression value, const std::string& dstCType, int depth)
 {
+    auto lower = [&](const SharedExpression& e) {
+        ScopedBool hoist(_hoistOK, true);
+        const size_t held = _hoisted.size();
+        const std::string c = emitExpression(e);
+        for (size_t i = held; i < _hoisted.size(); ++i) { indent(depth); *_out << _hoisted[i] << "\n"; }
+        _hoisted.resize(held);
+        indent(depth); *_out << "(void)(" << c << ");\n";
+    };
     if (auto* h = dynamic_cast<HandoffNode*>(value.get())) value = h->value;
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(value.get())) {   // each arm alone: a `?:` hands its arms over
-        emitExpression(t->condition);
-        for (auto& arm : { t->LHS, t->RHS }) emitRefusedValue(arm, dstCType);
+        lower(t->condition);
+        for (auto& arm : { t->LHS, t->RHS }) emitRefusedValue(arm, dstCType, depth);
         return;
     }
     if (dynamic_cast<ObjectCreationNode*>(value.get())) { indexOnly([&] { emitExpression(value); }); return; }   // a value nowhere
     ScopedStr _tm(_matchTargetCType, dstCType), _tv(_variantTargetType, dstCType);
-    ScopedBool hoist(_hoistOK, true);
-    const size_t held = _hoisted.size();
-    emitExpression(value);
-    _hoisted.resize(held);
+    lower(value);
 }
 
 // The last word of both hand-off rules, asked where nothing above it spoke: a value whose type is known, a destination
@@ -13468,7 +13474,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     if (d->initializer) indexOnly([&] { emitExpression(d->initializer); });
                     return;
                 }
-                if (refusedInits.count(d.get())) { emitRefusedValue(d->initializer, ty); return; }
+                if (refusedInits.count(d.get())) { emitRefusedValue(d->initializer, ty, depth); return; }
                 if (isConstDecl) {
                     if (!d->initializer)
                         unsupported("a const must be initialized (it is immutable)", n);
@@ -47921,7 +47927,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
         const long attempts = _diagAttempts;
         rejectValueKindMismatch(dstCType, v, what, line);
         rejectContractNonConformance(dstCType, v, what, line);     // the branch that rule leaves to a contract
-        if (_diagAttempts != attempts) { emitRefusedValue(v, dstCType); return; }
+        if (_diagAttempts != attempts) { emitRefusedValue(v, dstCType, depth); return; }
     }
     // A value into a handle it is not (`return DeError.make(…);` from a fn returning `Owned<Error>`): boxed or widened,
     // the conversion every by-value position makes (emitIntoHandle), which settles the hand-off itself.
