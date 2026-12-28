@@ -1,0 +1,20 @@
+// A comparison is a call of `equals` or `compareTo`, so it holds the field it is made on as that call does: on an isolate
+// that runs fibers one that waits is refused. Through 0.9.1370 `this.r == q` built, and `reset` freed the row `equals` was
+// reading while it slept (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::memory::Shared, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+type resource Row implements Equatable<This> { DynamicArray<int32> xs;
+    public ctor make(int32 n) { this.xs = DynamicArray.empty(); this.xs.add(item: n); }
+    public const fn bool equals(const ref Row other) { borrow this.xs.view() as a { sleep(d: Duration.fromMillis(ms: 20)); return a[0] == other.xs[0]; } }
+}
+type resource Box { Row r;
+    public ctor make() { this.r = Row.make(n: 1); }
+    public fn void reset() { this.r = Row.make(n: 7); }
+    public const fn bool same(const ref Row q) { return this.r == q; }   // ERROR
+}
+fn void run(Shared<Box> b, ref int32 r) { Row q = Row.make(n: 1); if (b.same(q: q)) { r = 1; } }
+fn void beside(Shared<Box> b) { sleep(d: Duration.fromMillis(ms: 5)); b.reset(); }
+fn uint8 main() {
+    Shared<Box> a = new Box.make(); int32 r = 0;
+    scope { spawn fiber run(b: copy a, r: ref r); spawn fiber beside(b: copy a); }
+    return cast<uint8>(r);
+}

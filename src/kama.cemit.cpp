@@ -6836,8 +6836,12 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
         // Two leaves through their root's member see each other as the root: the derived-to-base step a `ref Shape`
         // parameter takes, which the class vtable then dispatches on.
         const std::string up = cmOwner && cmOwner != &ci->second ? "(" + cmOwner->name + "*)" : "";
-        std::string call = cm->cName + "(" + (ci->second.isScalarEnum() ? emitExpression(lhs) : up + addrOfOperand(lhs, lc, line))
-                                     + ", " + up + addrOfOperand(rhs, rc, line) + ")";
+        // Emitted as the call it is, so its operands are held and ordered as that call's are: through 0.9.1370 this built
+        // the C by hand, and `this.r == q`, in an object a `Shared` holds, let another fiber free `r` while `equals` waited
+        // (ASan heap-use-after-free) where `this.r.equals(other: q)` was refused.
+        const OperatorCallJudge judged(*this, lhs, lc, cm, { rhs }, line);
+        const std::string self = ci->second.isScalarEnum() ? emitExpression(lhs) : up + addrOfOperand(lhs, lc, line);
+        std::string call = emitOperatorCall(judged, cm, lhs, self, line);
         switch (token) {
             case EQEQ:  return call;
             case NOTEQ: return "(!" + call + ")";

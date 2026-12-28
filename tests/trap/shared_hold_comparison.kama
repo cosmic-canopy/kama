@@ -1,0 +1,13 @@
+// The left operand of `==` is held while the right one runs, as the receiver of `.equals(other: …)` is: `grow` moves the
+// rows `b.at(i: 0)` is one of. Through 0.9.1370 the comparison took no hold.
+import { std::collections::DynamicArray, std::memory::Shared };
+type resource Row implements Equatable<This> { DynamicArray<int32> xs;
+    public ctor make(int32 n) { this.xs = DynamicArray.empty(); this.xs.add(item: n); }
+    public const fn bool equals(const ref Row other) { return this.xs[0] == other.xs[0]; }
+}
+type resource Box { DynamicArray<Row> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make(n: 1)); }
+    public fn ref Row at(int32 i) { return this.rows[i]; }
+    public fn Row grow() { for (int32 i = 0; i < 100; i++) { this.rows.add(item: Row.make(n: i)); } return Row.make(n: 1); }
+}
+fn uint8 main() { Shared<Box> b = new Box.make(); Shared<Box> c = copy b; if (b.at(i: 0) == c.grow()) { return 1; } return 0; }

@@ -2169,7 +2169,8 @@ What the model counts:
   calls itself (`return n.last(k: k - 1)`) is in as many objects as it is long, which only the run knows, so a use that
   would hold them is refused: walk the chain in a loop, one handle at a time. A chain of `Owned`s is in one. <!-- xfail: handback_shared_chain --> <!-- test: shared_handback_ok -->
 - **Accesses that last until a call or an assignment begins.** A place reached before something else runs (*Functions*)
-  is held while it runs: a compound assignment's place over its right side, a user operator's included, and over the
+  is held while it runs: a compound assignment's place over its right side, a user operator's included, a comparison's <!-- test: shared_hold_comparison -->
+  left operand over its right one (`a == b` is `a.equals(other: b)`), and over the
   arguments after it a place a `ref`, `const ref` or contract argument hands the callee, what a view argument reads (a
   view a constructor or an enum case builds included, `Win.over(v: a.view())`, `Optional::Some(value: a.view())`), a
   bare `string` a read-only intrinsic is handed, an element receiver and a view receiver. A place is held in each
@@ -2275,7 +2276,7 @@ What the model counts:
   on a fiber*; whether a `File` holds a pipe is a run-time fact, so every one counts) — a channel's wait — a receive with nothing queued, a send into a full channel (*Channels*) — or a <!-- xfail: park_window_channel_recv -->
   `sleep`. Fibers share the thread's record, which ends accesses in the order they began; a fiber that <!-- xfail: park_window_sleep -->
   parked inside one would let another change what it holds. It is a compile error naming the chain, for a window and <!-- xfail: park_call_access -->
-  a call that holds a field alike, one over what a call hands back included, <!-- xfail: park_window_handback -->
+  a call that holds a field alike, a comparison and one over what a call hands back included, <!-- xfail: park_window_handback, park_window_comparison -->
   and so is a call through a `fnptr` inside one, whose target could park. A call that <!-- xfail: park_window_fnptr -->
   only blocks the thread, such as `println`, is no park: no other fiber runs. A spawn is none either,
   so a window may spawn into a `scope` opened outside it, and an isolate that runs no fibers is not held to the rule. <!-- test: park_rule_allowed -->
