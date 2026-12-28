@@ -5990,7 +5990,10 @@ types, fixed in `0.9.1472`: the last word of the hand-off rules refused a narrow
 let through, and the count of a cell's writes took a cast to `UnsafePtr<const T>` for one, so a panic in a `Map` key's `hash` ended the
 process where origin recovers. (`View.splitAt` ended it as well, before the replay too.) On `0.9.1472`: native 4,702, the
 matrix (2,357 cells), the generator at 322 minimal, as before the replay, and no fixture's verdict or package moved but by origin's own
-commits. The bodies that run with recovery off are origin's, over the 828 `std` fixtures that a region can call.
+commits. The bodies that run with recovery off are origin's, over the 828 `std` fixtures that a region can call. The rest of the gate ran on
+that head too, on 2026-12-27: the sanitizers 4,703, wasm 4,545, and 139 of the 140 guards. The other, `check-scan-parity`, fails on
+origin's own head as well, since `ea6cddd9c`: it read only `dynamic_cast` out of the emitter, whose node tests are `nodeCast` now. It is
+fixed in a commit of its own on top, and passes on both trees.
 The next session starts from it.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
