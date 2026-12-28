@@ -7,7 +7,7 @@
 #     scanExprForCollections / scanStmtForCollections   -> collection + generic-TYPE instances
 #     scanExprForGenerics    / scanStmtForGenerics      -> generic-FUNCTION instantiations
 #
-# They are separate `dynamic_cast` ladders over the same tree, so they drift, and drift is invisible:
+# They are separate ladders of node tests over the same tree, so they drift, and drift is invisible:
 # whichever pass is missing an arm simply never learns about anything written inside that shape, and the
 # consequence surfaces far away, as a diagnostic naming the wrong cause or as generated C that only the C
 # compiler refuses. Measured on 0.9.99, the generics half was missing three kinds its sibling had —
@@ -47,10 +47,11 @@ trap 'kama_rm_tree "$tmp"' EXIT
 
 fail=0
 
-# The node kinds one function's `dynamic_cast<X*>` ladder tests. Read from the function body only — awk
-# stops at the closing brace in column 1, which is this file's style throughout.
+# The node kinds one function's ladder tests, by name: `nodeCast<X*>` (the AST's own test), or `dynamic_cast<X*>`. Read from
+# the function body only — awk stops at the closing brace in column 1, which is this file's style throughout.
 kinds() {
-    awk "/^void CEmitter::$1\\(/,/^}/" "$SRC" | grep -oE 'dynamic_cast<[A-Za-z_]+\*>' | sort -u
+    awk "/^void CEmitter::$1\\(/,/^}/" "$SRC" | grep -oE '(nodeCast|dynamic_cast)<[A-Za-z_]+\*>' \
+        | sed -E 's/.*<([A-Za-z_]+)\*>/\1/' | sort -u
 }
 
 # ⚠️ The derivation is this guard's only oracle, so prove it reads something before trusting a clean
@@ -72,14 +73,13 @@ check_pair() {
     report_only "$(comm -13 "$tmp/a" "$tmp/b")" "$b" "$a"
 }
 
-# $1 = newline-separated `dynamic_cast<X*>` spellings only `$2` visits; `$3` is the walk that lacks them.
+# $1 = newline-separated node kinds only `$2` visits; `$3` is the walk that lacks them.
 # One `for` over the word-split list: no pipe, so no subshell, so `fail=1` set here is the one the caller
 # reads. (A `while read` on the right of a pipe cannot set it — that is how a guard reports and still
 # exits 0.) `if`, not `&&`, for the same reason the caller spells its two directions out: a false `&&`
 # list is a non-zero statement and `set -e` ends the script on it.
 report_only() {
-    for kind in $1; do
-        k=$(printf '%s' "$kind" | sed -E 's/dynamic_cast<([A-Za-z_]+)\*>/\1/')
+    for k in $1; do
         if printf '%s\n' "$EXEMPT" | grep -qx "$3:$k"; then continue; fi
         echo "check-scan-parity: FAIL — $2 visits $k and $3 does not." >&2
         echo "  The two walks answer the same question over the same tree; a shape only one enters is" >&2
@@ -105,14 +105,14 @@ check_pair scanStmtForCollections scanStmtForGenerics
 #   written in one (tests/xfail/interp_hole_operator), and a place is registered where it was declared.
 # - BaseAccessNode: only `base.field` lowers; `base[…]` is refused at emission, so its list never reaches C.
 LEAVES="BooleanNode CharNode NullNode StringNode ZeroValueNode ThisAccessNode ThisHandleNode InterpolatedStringNode BaseAccessNode"
-awk '/^std::string CEmitter::emitExpressionNode\(/,/^}/' "$SRC" | grep -oE 'dynamic_cast<[A-Za-z_]+\*>\(n\)' \
-    | sed -E 's/dynamic_cast<([A-Za-z_]+)\*>.*/\1/' | sort -u > "$tmp/emitted"
+awk '/^std::string CEmitter::emitExpressionNode\(/,/^}/' "$SRC" | grep -oE '(nodeCast|dynamic_cast)<[A-Za-z_]+\*>\(n\)' \
+    | sed -E 's/.*<([A-Za-z_]+)\*>.*/\1/' | sort -u > "$tmp/emitted"
 if [ ! -s "$tmp/emitted" ]; then
     echo "check-scan-parity: FAIL — derived an EMPTY node set for emitExpressionNode; it was renamed or reshaped." >&2
     fail=1
 fi
 for walk in scanExprForCollections scanExprForGenerics; do
-    kinds "$walk" | sed -E 's/dynamic_cast<([A-Za-z_]+)\*>/\1/' > "$tmp/walk"
+    kinds "$walk" > "$tmp/walk"
     for k in $(comm -23 "$tmp/emitted" "$tmp/walk"); do
         if printf '%s\n' "$EXEMPT" | grep -qx "$walk:$k"; then continue; fi
         case " $LEAVES " in *" $k "*) continue ;; esac
