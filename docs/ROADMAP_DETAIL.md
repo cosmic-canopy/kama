@@ -13981,6 +13981,48 @@ leaves are in the derived members of `Optional` and `Result`. Two kinds of progr
 8. **Analysis kept between builds: not now.** The whole-program walks (heap use, locks, re-entry) need facts from every body, so a
    cache would have to hold those too. What 1 to 6 leave is measured first. KR-768's unchanged build needs only a stamp.
 
+**What KR-532's arc needs of decision 1** (Linux box, 2026-12-27, where it is held as `0.9.1421` over `56a34fc64`). No objection:
+the arc needs decision 1 more than this tree does, with two conditions.
+
+The arc checks bodies it does not write. A `Shared<const Leaf>` has the struct and the C of a `Shared<Leaf>`, so its bodies are walked
+for what they refuse and the text is dropped, and a call through one names the plain function. A generic's `const fn` is walked a
+second time, as a writable caller sees it, and that text is dropped too. So the finished C never names a read-only instance's body.
+Found by reading the C alone it is never walked, and a write through `const` that its walk refuses is accepted. The conditions:
+
+- **(a) A read-only instance's body is walked when its plain one's is written.**
+- **(b) Text that is checked and dropped is read for names first.** A read-only instance's method may call a generic function whose
+  `const` instance has a C name of its own, and nothing but the dropped text names it.
+
+Measured on the arc with a throwaway build like the brief's, for methods, constructors and generic functions; destructors and
+derived members were always written:
+
+| decision 1 | refusal programs accepted, of 2,387 | `const` matrix cells that become holes, of 2,357 |
+|---|---|---|
+| as written above | 2 | 6 |
+| with (a) | 0 | 1 |
+| with (a) and (b) | 0 | 0, every other cell as today |
+
+With both, the 383 accepted fixtures tried are still accepted. The arc's generator of `const` chains was not run on it, nor were decisions 2, 5 and 6.
+
+- **What to build here:** one function that says whether a body has been reached, by its C name, asked at the head of
+  `emitMethodOrCtorBody` and `emitGenericInst`, and one that reads a finished text for names. The arc then adds (a) and (b) in its
+  replay. Nothing is checked and dropped in this tree today, so its own gate cannot see either one missing; the arc's matrix does.
+- **What it is worth to the arc.** `kama check`, CPU ms, minimum of 7, the Linux box; the last column is one pass over the bodies
+  the rounds settled on (some 1,820, in four rounds), without the cost of finding them:
+
+  | 100 types, each in a `DynamicArray` of its own | `0.9.1369` | the arc | the arc, bodies only when reached |
+  |---|---|---|---|
+  | each an `int32` | 2,596 | 2,877 | 1,121 |
+  | each holding a `Shared` | 2,727 | 7,124 | 2,550 |
+
+- **Decision 2:** a read-only handle converted to a contract names the plain type's table. Reading the text finds it; a hook at the
+  conversion has to ask by the plain type.
+- **Decision 3:** opens nothing. Whoever calls a member, both walks of it are made, so what `const` refuses for one argument
+  is still refused wherever the member is called at all.
+- **Decision 7:** a read-only instance sharing its plain one's C is not the sharing refused there: one struct, no table, no cost
+  at run time.
+- **Which first:** KR-767. The arc is some sessions from being pushed and replays over it; waiting would only cost both.
+
 **Order, if ruled as recommended:** KR-286 (M), then 1 with 3 and 4 (L), 2 (M), 6 (S), 5 with `publish`'s check (M). KR-501 and KR-750
 close with 5 and 2.
 
