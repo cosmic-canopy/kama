@@ -6005,7 +6005,8 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    Then origin's new and changed fixtures before anything else (`git diff --name-only --diff-filter=AM <old base>
    origin/dev -- tests`, through `./dev fixture`): a clean textual replay failed 20 of 22 of them in session 25 and 30
    of 152 in session 26. Then the whole native suite: origin's std broke an old fixture there, which those did not show.
-   **KR-767 was starting on the Windows box when this was written, KR-286 first.** If its decision 1 has landed, an instance's
+   **KR-767 is ruled and being built on the Windows box; its first part, inner calls solved as written, is under this arc
+   (`0.9.1370`).** If its decision 1 has landed, an instance's
    body is written only when the C names it, and a clean replay opens holes that no fixture of origin's shows: add the two rules of
    *What KR-532's arc needs of decision 1* before running anything, and let the matrix (six cells) and the refusal programs (two)
    say they work. `throwaway-reached.patch` in `.scratch/kr532/tools` has both rules as they were measured. If it has not landed,
