@@ -14989,6 +14989,28 @@ since it answers from what the compiler resolved and a renderer outside the comp
 `kama doc` renderer, whose shape, and whether the registry hosts its output, wants its own brief. Beside KR-40.
 Whether a symbol is exported shipped in `0.9.897` (`exported` on every query result); the doc comment stays here.
 
+<a id="s10-flag-prefix"></a>
+
+### The built-in flags' names (KR-783)
+
+Ruled in direction 2026-12-28 by the maintainer ("internal flags probably should start with KAMA_ to be explicit and
+apparent"); the brief comes before any code. A `@compileFor` gate names a flag kama derives (`OS_WINDOWS`, `HOSTED`,
+`FILE_WATCH`, `CPU_TIME`) and one a project declares (`AUDIO_WAV`) in the same spelling, so a reader cannot tell whose it is. A
+project that declares a built-in's name is refused, so each flag kama adds after 1.0 can break a program that was right. The
+language already keeps `kama` for itself in a project's name, in the C it writes and in the environment.
+**Counted 2026-12-28 over tracked files:** 1,171 gates in kama source name a built-in (517 here, 654 in the projects built on
+kama), and about 660 `compileFor` entries sit in manifests. The change is mechanical, and breaks every one of them.
+**What the brief must weigh:**
+- what the field does, read and not recalled: Rust's `cfg` names, Go's build tags, Zig's `builtin`, Swift's `#if os()`, C#'s
+  predefined symbols;
+- `DEBUG` and `RELEASE`, which are also values of `BUILD_TYPE` that a project extends and inherits from;
+- the names that are not flags and stand beside them: `HOST`, `MACOS` and the other built-in targets, `TARGET`, `BUILD_TYPE`
+  and `OUTPUT` with its values;
+- whether `OS_`, `ARCH_`, `ABI_` and `CC_`, which kama already keeps whole, take it too (recommended: yes, one rule and no
+  exception);
+- how a project moves: an error that names the new spelling, and a rewrite command or none.
+`KAMA_TEST` (KR-747) is born with the prefix, so until this ships it is the only one that has it.
+
 <a id="s10-test-command"></a>
 
 ### `kama test` (KR-747)
@@ -15103,9 +15125,8 @@ fn void aTriangleDraws(ref Device d) { … }          // lent the value either w
   rstest's word and says when, not what follows from it. There is no wider choice to leave room for: a value cannot
   outlive its process, and a server outside the program stays a script's (decision 10).
 - *Not known:* how many of the six suites would write `shared`, since what each of their values costs to make is
-  unmeasured. And the group with no value (decision 10's `void` set-up, a process shared for the start-up cost
-  alone) now reads as `@testFixture(shared: true) fn void …`, which is the weakest spelling here; the plan session
-  weighs whether that case wants its own word on `@test`.
+  unmeasured. The group with no value read as `@testFixture(shared: true) fn void …`, the weakest spelling here, and the
+  plan session refused it.
 
 Sources: <https://docs.pytest.org/en/stable/how-to/fixtures.html>,
 <https://docs.rs/rstest/latest/rstest/attr.fixture.html>,
@@ -15120,14 +15141,61 @@ Sources: <https://docs.pytest.org/en/stable/how-to/fixtures.html>,
 <https://xunit.net/docs/shared-context>,
 <https://raw.githubusercontent.com/swiftlang/swift-testing/main/Sources/Testing/Testing.docc/OrganizingTests.md>,
 <https://pkg.go.dev/testing> (the page came back cut short; the *Subtests* and *Main* sections were read whole).
-**The next session opens in plan mode** (maintainer, 2026-12-28), to dig into what the brief has not weighed before
-any code: how a shared process with no value is written; what each of the six suites' shared values costs to make, measured; what
-ends a shared fixture's value (rstest never drops its own), and a set-up that answers `Err`; test-only imports in a file
-`kama build` also reads (3); which operands `assert` can print (5); the shape of `unless:` beside a group (12); how
-`refused/` states its expected error (13); the environment variable's name, and a workspace with several executables
-(14); how the runner and a built test program talk; a process start on Windows, unmeasured; what `kama query`, the
-language server, `kama seed` and the shipped `agents/` pages gain or must stop saying ("`tests/` is one program");
-sanitizer runs; examples in a package's docs as tests; and which suite is moved first as the proof.
+**The plan session, 2026-12-28.** It read the compiler, the browser runner and the suites for what the brief had not
+weighed. Six points were the maintainer's and are ruled; the rest follow from how the compiler works.
+
+| ruled 2026-12-28 | what it says | what it replaces |
+|---|---|---|
+| code that exists only for tests | a built-in flag, on only under `kama test` and only for the project being tested; `file @compileFor(KAMA_TEST);` gives a test its own imports, and dev-dependencies resolve there | the limit decision 3 was unsure of |
+| a `@testFixture` that returns `void` | refused: a fixture makes a value. Global start-up returns a guard whose destructor shuts it down. What a process costs to start is the platform's, so the runner decides it and not the source | the `void` group of decision 10 |
+| what a tests project is | `"kind": "tests"`, with no `entry`. `kama build` and `kama run` point at `kama test`, `kama publish` refuses it, and a workspace build passes over it. A suite with its own `main` stays `"executable"` | — |
+| a program the compiler must refuse | `@test(refused: "text")`: the function never runs, so it takes any parameters, and the first error it gives must hold the text | decision 13's `refused/` directory |
+| the program a project builds | `std::test::program(name: "tool")`, a path; `name` is a literal, and an unknown one is an error naming the known ones. The program is built only when a test names it. A program of another project is listed in the manifest, `"programs": { "tool": ".." }` | decision 14's environment variable |
+| the built-in flags' names | every one takes the prefix `KAMA_`, as KR-783 with a brief of its own; `KAMA_TEST` has it from the start | — |
+
+*Why each, and what it gives up:*
+- **The flag.** Without it a test beside the code shares its file's imports with `kama build`, so a private helper whose test
+  needs a dev-dependency had no home, and two packages here already declare a flag of their own for test code. Rust's
+  `#[cfg(test)]` "tells Rust to compile and run the test code only when you run `cargo test`, not when you run `cargo
+  build`"; in Go "build ignores files that end in '_test.go'"; Zig answers `@import("builtin").is_test`. *Given up:* a program
+  can be written to behave differently under test.
+- **Refusals by attribute.** The brief said such a program "is in no build". It need not be: the compiler already judges each
+  function body, and all three refused programs in the package that has the most of them are mistakes inside a body. A
+  marked comment (rustc's own `//~ ERROR`) was offered and refused by the maintainer: a comment is not checked against
+  anything, and KR-40, which would change that, is not designed. *Given up:* a mistake outside a body (a type's
+  declaration, an import) still needs a program and a script.
+- **The program's path.** One environment variable meant every `kama test` of an executable project built two programs, and
+  could not answer a `tests/` project beside the tool it tests, which is how the one command-line suite here is laid out. Cargo sets
+  `CARGO_BIN_EXE_<name>` for the package's own binaries only. *Given up:* a std module of one function.
+
+*What follows from how the compiler works:*
+- `build`, `run` and `transpile` drop `@test` and `@testFixture` functions before analysis. `check`, `query` and the language
+  server keep them, so a test has errors and hover. A `refused:` test is left out of all of them; `kama test` judges it.
+- All refusals are judged in one extra analysis, each error matched to the function it is written in. A test with no error of
+  its own is analyzed alone, since a generic's error is reported at its template. One analysis per test would not do: one of
+  a large package took 5 to 17 s on a busy machine.
+- A fixture's value is dropped when its test ends, or when the last test of a shared one does, and a panic in that drop is a
+  failure. A set-up that answers `Err` fails its tests with that error, and a shared one is tried once. The test takes the
+  value as `ref T` or `const ref T`, or as `T` when it is not shared. `unless:` is asked before the value is made.
+- `assert` prints the sides of a comparison that is the whole condition, when both can be formatted, and does not repeat a
+  literal. Only the project under test is built so; std's objects are the ones every build shares.
+- The runner gives the program the test's number and a random word as arguments, removed before `args()` sees them, and the
+  program says with that word when each test begins and ends. A test that calls `exit(0)` halfway is a failure and not a pass.
+  A process writes its output to a file, so one it leaves behind cannot hold the runner.
+- A test runs in the project's folder, as Go's do ("from within the corresponding package's source code directory"), with
+  nothing on its standard input.
+- The status is 0 when every test passed; 1 for a failure, a filter that matches nothing, or a project with no test; 2 when
+  the program did not build. In a workspace every member runs, and one with no test is not a failure.
+- `kama test file.kama` works, by the operand rule every verb has. A sanitizer needs nothing: `--cc "clang
+  -fsanitize=address"`, and its report is one failed test.
+
+*Still unmeasured:* a process start on Windows (the command's own guard prints it on CI), and what the six shared values cost to
+make. *Not in this row:* phones and boards (8), and two filed beside it. **KR-784**, examples in a package's docs run as tests, as
+rustdoc runs them. **KR-785**, a "run test" button in the editors over `kama test --list --json`.
+
+Sources read 2026-12-28 for the above: <https://doc.rust-lang.org/book/ch11-03-test-organization.html>,
+<https://doc.rust-lang.org/cargo/reference/environment-variables.html>, <https://pkg.go.dev/cmd/go>,
+<https://ziglang.org/documentation/master/> and <https://rustc-dev-guide.rust-lang.org/tests/ui.html>.
 
 **The problem.** A suite is one program written by hand. A group its `main` forgets is dropped in silence. One panic
 hides every test after it. A failed `assert` prints its condition and not the two values. A suite that needs its own
@@ -15213,7 +15281,8 @@ alone, so a test of a private helper can live nowhere else. `kama build` does no
 them; `kama check` still checks them. A `tests/` project beside a package stays an ordinary project with its own
 `kama.json`, and `kama test` over a workspace runs both.
 *The sacrifice, and I am unsure here:* a file's imports are at its top, so a test that needs a dev-dependency cannot sit in a file
-`kama build` also reads. It goes in the `tests/` project.
+`kama build` also reads. It goes in the `tests/` project. *(Answered by the plan session: it goes in a file gated
+`file @compileFor(KAMA_TEST);`.)*
 
 **4. Several at once by default?** *Recommended: yes, as many as the machine has cores, `--jobs <n>` to change it.* A
 process each makes this safe for everything but what lives outside the program, such as a fixed port or a fixed file
@@ -15272,8 +15341,8 @@ fn Result<Device, GpuError> device() { … }          // runs once each time the
 fn void aTriangleDraws(ref Device d) { … }          // lent the value; a group's tests run one after another
 ```
 
-There is no string to misspell, and the parameter is checked against what the function returns. A group whose function
-returns `void` shares the process and nothing else, so there is one form. Decision 9 holds: only a test in a group
+There is no string to misspell, and the parameter is checked against what the function returns. (A function that returns
+`void` was to share the process and nothing else; the plan session refuses it.) Decision 9 holds: only a test in a group
 takes a parameter, and it is the group's value.
 *What a failure costs: the group's process.* SPEC (*An isolate that panics*): a child lent a `ref` has its panic raised
 again by the `scope` that lent it, "so the frame that lent them is abandoned too". A test lent the value therefore
@@ -15350,14 +15419,15 @@ fails. Go: "Tests or benchmarks may be skipped at run time with a call to T.Skip
 Swift's shape, and it is the one a group can use, where a test that ended itself would end the group's process.
 *The sacrifice:* a test cannot decide halfway through that it does not apply.
 
-**13. A program the compiler must refuse.** Three projects keep programs that must not build, as this repo's own
+**13. A program the compiler must refuse.** *(Replaced by the plan session: `@test(refused: "text")`.)* Three projects keep programs that must not build, as this repo's own
 `tests/xfail/` does, and a library whose safety is a compile error has no other way to test it. Such a program cannot
 be a `@test`: it is in no build. *Recommended: `kama test` checks each file under the tests project's `refused/` with
 `kama check` and holds its first error to the text the file states.* rustdoc's `compile_fail` "tells rustdoc that the
 compilation should fail. If it compiles, then the test will fail".
 *The sacrifice:* a directory name the command knows. *Unsure:* whether it ships with the command or right after.
 
-**14. The built program, and words for the tests.** A test of a tool or a server starts it from outside. Cargo sets
+**14. The built program, and words for the tests.** *(The path is `std::test::program(name:)` since the plan session; the words
+after `--` stand.)* A test of a tool or a server starts it from outside. Cargo sets
 `CARGO_BIN_EXE_<name>`, "the absolute path to a binary target's executable", "only set when running an integration
 test or benchmark". *Recommended: `kama test` builds the project's own executable first and gives each test its path
 in one environment variable, and passes what follows `--` to every test*, as `kama run` passes it to a program.

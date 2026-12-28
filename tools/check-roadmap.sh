@@ -34,7 +34,9 @@ RD="$ROOT/docs/ROADMAP_DETAIL.md"
 #   stood at 253 of 250: 178 one-line rows, 68 of them defects, beside the headings and the notes on reading each table.
 # 260 -> 270 (2026-12-26): the Mac's rows and the Linux box's met in one list on a rebase again, and it stood at 263 of
 #   260: 188 one-line rows, 70 of them defects.
-MAX_LINES=270
+# 270 -> 280 (2026-12-28): the plan session for `kama test` filed three features beside it and the list stood at 272 of 270,
+#   every row one line.
+MAX_LINES=280
 
 fail() { echo "check-roadmap: FAIL — $1" >&2; exit 1; }
 
