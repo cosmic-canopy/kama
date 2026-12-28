@@ -4184,6 +4184,39 @@ a method returned, and of no other index into a call's result. That is right for
 temporary. **Fix (recommended):** root an index into a call that returns a view where `viewReturnRoot` roots the view itself. The
 hand-back record already covers the case where that view is in an object behind a `Shared`. **Size:** S.
 
+<a id="s2-checked-call-argument-leak"></a>
+
+### A value given to a call that a check refuses is never dropped (KR-780)
+
+Found 2026-12-28 on the Linux box: `./dev test san` fails `shared_operands_bound` there, a LeakSanitizer report of 1,200 bytes, in
+40 of 40 runs of `0.9.1375`.
+
+```kama fragment
+fn int32 lend(ref Box b, const ref int32 c) { Box old = replace(place: ref b, with: Box.make()); return c; }
+@onPanic(recover: 1) fn int32 refused() {
+    Shared<Box> h = new Box.make(); Shared<Box> o = copy h;
+    return lend(b: ref h, c: o.at(i: 0));     // panics, as it must: `replace` would free what `c` points at. The new `Box` leaks
+}
+```
+
+**The cause.** An owned argument is on the recovery's list until the call takes it. Where a check stands between the arguments and
+the call, `spillArgs` puts the arguments in temporaries first, and reading an owned one into its temporary is what clears
+its entry (`kama_aa3 = (kama__fe[1] = 0, kama_seqarg1); kama_access_check(…); replace(kama_aa2, kama_aa3)`). A check that
+panics then finds it on no list. Two checks were measured, 20 recovered panics each:
+
+| the check | the program | leaks | since |
+|---|---|---|---|
+| `kama_access_check`, for `replace` and `swap` | `replace(place: ref b, with: x)`, `x` fresh, a local or a parameter | yes | `0.9.1374` |
+| `kama_args_distinct`, two `ref` elements that are one | `two(a: ref rows[i], b: ref rows[j], n: Box.make())` with `i == j` | yes | older (`0.9.1370` has it) |
+| none: a later argument panics | `pass(b: Box.make(), n: boom())` | no | |
+
+Without a region the process ends, so nothing is lost. A short program can hide it: the block's address is still in a dead stack
+slot, where LeakSanitizer finds it, so a probe repeats the panic.
+
+**Fix (recommended, not built):** the temporary takes the value and its entry stays; the entry is cleared after the last check, in the
+call's own argument (`kama_access_check(…); replace(kama_aa2, (kama__fe[1] = 0, kama_aa3))`). The entry points at the argument's first home, which
+still holds the bytes. Its fixture is the table's two leaking rows, each repeated. **Size:** S.
+
 <a id="s2-frame-check-contract-handle"></a>
 
 ### `./dev test frames` fails on 34 fixtures, for a handle over a contract that is given away (KR-777)
@@ -4867,6 +4900,35 @@ the C-family habit with no safety gain.
   declarable, a contract's included. Follows from D2.
 
 **Size:** S (D1 alone, or 2), M (3, the grammar's four artifacts; 4, the corpus rewrite).
+
+<a id="s2-operator-unary-operand"></a>
+
+### A unary operator cannot name its operand (KR-781)
+
+Raised 2026-12-28 on the Linux box, from a program whose expression nodes each hold a `Shared`. Run on `0.9.1375`, `Node` a
+`type resource` with a `Shared<Leaf> leaf` and `Copyable<This>(bare: copy)`:
+
+| spelling | answer |
+|---|---|
+| `Node operator+(Node a, Node b) { … copy a.leaf … }` | builds, and the result writes the shared `Leaf` |
+| `Node operator+(Node rhs) { … copy this.leaf … }` | refused: "cannot copy `this.leaf` into the argument `leaf` — it is read through a `const` place" |
+| `Node operator-() { … copy this.leaf … }` | refused, the same words |
+| `static Node operator-(Node a) { … copy a.leaf … }` | refused: "an operator's form comes from its arity … so `static` says nothing; drop it" |
+| `fn Node neg() { … copy this.leaf … }`, a method | builds |
+
+The refusals of `this` are right: an operator reads its receiver through `const`, and a writable handle copied out of a `const` place is what
+KR-532 closes. A binary operator has a way to say the other thing, its form with both operands explicit, which takes them by
+value. A unary one has not, because one parameter always means the binary method, so `-x` on such a type is left to a method
+with a name.
+
+**Elsewhere.** C# writes every operator as a `static` member with its operands explicit, so the count alone tells unary from
+binary; Swift does too, and marks the unary one `prefix`. Rust's `Neg::neg(self)` takes the operand by value. In C++ a free `Node operator-(Node a)` does.
+
+**Recommended (not prototyped): `static Node operator-(Node a)`** is the unary form with its operand explicit, for `-`, `!` and `~`.
+`static` then says something, that `this` is not an operand, where today it is refused as saying nothing; the operand is an argument
+as a binary one's is, moved or copied under the same rule. What to settle with it: whether `static` with two parameters is
+then allowed as a second spelling of today's free form (**no**: one way), and that a type declaring both unary forms is a duplicate.
+KR-729's `const ref` operand applies to it unchanged. **Size:** S.
 
 <a id="s2-operator-const-ref-operand"></a>
 
