@@ -14900,7 +14900,7 @@ Sources, read 2026-12-27: <https://doc.rust-lang.org/rustc/tests/index.html>,
 <https://doc.rust-lang.org/cargo/reference/cargo-targets.html>, <https://nexte.st/docs/design/how-it-works/>, Zig's
 `lib/std/Build.zig`, and the pages named above.
 
-#### The brief, 2026-12-27: nine decisions, none ruled yet
+#### The brief, 2026-12-27: eleven decisions, one ruled
 
 **The problem.** A suite is one program written by hand. A group its `main` forgets is dropped in silence. One panic
 hides every test after it. A failed `assert` prints its condition and not the two values. A suite that needs its own
@@ -14951,8 +14951,8 @@ runner starts that one program once per test and hands it the test's name.
 *The sacrifice:* time. A thousand tests cost about 1.1 seconds of starts here when run in parallel, and nextest calls process creation
 "quite slow on Windows". Tests cannot share one expensive set-up either.
 
-*A hybrid, asked 2026-12-27: a process each, and tests that ask for it share one.* *Recommended: yes, asked for in the
-source.* `@test(group: "gpu")` puts every test naming that group in one process, each in its own isolate behind an
+*A hybrid, asked 2026-12-27: a process each, and tests that ask for it share one.* **Ruled 2026-12-28: yes, asked for in
+the source.** What a group's tests run in is reopened by the count in decision 10. `@test(group: "gpu")` puts every test naming that group in one process, each in its own isolate behind an
 `@onPanic` entry, one after another. The runner stays a process apart and the group's program tells it each test it
 starts, so when that process dies or hangs the runner fails that one test and starts the group again at the next. A
 panic in a destructor, a crash in C and a hang still cost one test. What a group gives up is the fresh start: its tests
@@ -14972,9 +14972,7 @@ Sources, read 2026-12-27: <https://pkg.go.dev/cmd/go>, <https://docs.gradle.org/
 *The sacrifice:* two ways for a test to run, and a test in a group can pass or fail by what ran before it. A runner
 flag instead of an attribute would make one test pass or fail by how it was started, so it is the source that says.
 *Not measured:* a process start on Windows, which decides how much a group is worth there.
-*Open:* whether a group also has a set-up function whose value each test is lent (one device, one connection). That
-wants a count of the suites that build one costly thing and use it in many tests, and it takes the parameter that
-decision 9 keeps for property tests.
+*Whether a group also has a value its tests are lent* was counted on 2026-12-28 and is decision 10.
 
 **2. How a test is marked.** *Recommended: `@test` on a free function that takes nothing and returns `void` or
 `Result<Unit, E>`.* It sits where `@onPanic` and `@noheap` do, it can be searched for, and a misspelled one is an error.
@@ -15023,6 +15021,53 @@ phones after it, boards as their own row.
 **9. Property tests** (a test given random inputs, shrunk to the smallest that fails; Blood builds them in).
 *Recommended: a row of its own after this ships.* Until then a `@test` with parameters is an error, which keeps
 `@test fn void roundTrips(uint64 seed)` free to mean exactly that. *The sacrifice:* a project that wants them writes the loop itself for now.
+
+**10. What a group's tests share, and what a failure in one costs.** Counted 2026-12-28 over the 19 suites of the 17
+projects read (two have a unit suite and an integration suite), by which values their test functions are handed and
+where those values are made:
+
+| what the suite's tests share | suites |
+|---|---|
+| nothing: each test makes what it needs (a world, an audio context, a headless window, its own server on an isolate) | 11 |
+| a server outside the program, started by a script; each test opens its own connection | 2 |
+| one costly value made once and used by many checks: a GPU device (2), a UI context (2), a font library, a loaded level and its physics world | 6 |
+
+*Recommended: a group is named by the function that makes its value, and its tests are lent that value.*
+
+```kama fragment
+@testGroup
+fn Result<Device, GpuError> device() { … }          // runs once each time the group's process starts
+
+@test(group: device)
+fn void aTriangleDraws(ref Device d) { … }          // lent the value; a group's tests run one after another
+```
+
+There is no string to misspell, and the parameter is checked against what the function returns. A group whose function
+returns `void` shares the process and nothing else, so there is one form. Decision 9 holds: only a test in a group
+takes a parameter, and it is the group's value.
+*What a failure costs: the group's process.* SPEC (*An isolate that panics*): a child lent a `ref` has its panic raised
+again by the `scope` that lent it, "so the frame that lent them is abandoned too". A test lent the value therefore
+cannot be contained by an isolate: the value it may have half-written has to go with it. The runner starts the group
+again at the next test and the value is made again. *Recommended: that is the rule for every group*, so a group's tests
+run in one isolate and the hybrid needs no isolate at all. It is also what decision 8 gives a phone.
+**This changes what was ruled on decision 1, an isolate each, so it is to rule.** The other way is two kinds of group,
+an isolate each where no value is lent: new `static`s for each test and no restart after a failure, for two behaviours
+under one attribute.
+*The sacrifice:* a failed test in a group costs a start and the set-up again; a group's `static`s are not new for
+each test; `@testGroup` is a second attribute.
+*The two database suites need none of this.* What they share is the server, so they keep the script that starts it,
+and the tests that restart it say `alone: true`.
+*Not measured:* what making each of the six values costs.
+
+**11. A test that has to wait for a frame.** Found by the same count. Six of the 19 suites run some of their tests on
+the frame loop (`run(app: …)`), and three are written as a stage machine there: about 1,070 `stage ==` branches, 567
+in a GPU suite, 437 in a renderer's and 68 in an audio suite's browser runs. A device request, a frame and a read-back
+finish later, and a page cannot block to wait: fibers do not run on wasm yet (SPEC, *Tasks that differ*: "wasm, until
+fibers run there"; KR-3). A `@test` that runs to its end cannot hold these tests, in a group or out of one.
+*No recommendation yet:* it wants its own reading, of how a test waits on a fiber natively against how it steps in a
+page. *Recommended for now: it does not hold the command back.* Those suites keep their own `main` under `kama run`,
+which decision 7 allows, until this is ruled.
+*The sacrifice:* the suites with the most to gain from a group are the last to move.
 
 Nothing here breaks a program: a suite with its own `main` keeps working under `kama run`.
 
