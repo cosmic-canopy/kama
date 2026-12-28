@@ -1,0 +1,13 @@
+// What a body allocates is filed under that body. A generic enum's `copy` duplicates the string it holds, and through
+// 0.9.1376 that was filed under the enum's destructor, the body written before it in the instance: a `@noheap` function
+// that only drops a `Msg<int32>` was refused, naming the destructor. A plain enum's was filed right.
+type enum Msg<T> { Text(string s), Num(T n) }
+
+@noheap fn int32 read(Msg<int32> m) { return match (m) { case Num(n: n): n; case Text(s: s): 3; }; }
+
+fn uint8 main() {
+    Msg<int32> a = Msg::<int32>::Text(s: "x");
+    Msg<int32> b = copy a;
+    int32 kept = match (b) { case Num(n: n): n; case Text(s: s): 4; };
+    return truncate<uint8>(read(m: give a) + read(m: Msg::<int32>::Num(n: 5)) + kept);
+}

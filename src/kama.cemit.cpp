@@ -19094,9 +19094,9 @@ void CEmitter::noteBakedLayout(SharedIdentifier t, int64_t size, int64_t align, 
         for (char c : f) { if (c == '\\' || c == '"') at += '\\'; at += c; }
         at += "\"\n";
     }
-    _fileScopeHelpers.push_back(at + "_Static_assert(sizeof(" + ct + ") == " + n + " && _Alignof(" + ct + ") == " + a
+    _fileScopeHelpers.push_back({ "", at + "_Static_assert(sizeof(" + ct + ") == " + n + " && _Alignof(" + ct + ") == " + a
         + ", \"kama: `" + cEscapeStringBody(kamaTypeText(t)) + "` was folded as " + n + " bytes aligned to " + a + " on "
-        + arch + ", and this C compiler lays it out differently: kama's layout model of the target is wrong\");\n");
+        + arch + ", and this C compiler lays it out differently: kama's layout model of the target is wrong\");\n" });
 }
 
 // Every atomic cell a program instantiates (an `Atomic<T>`, a `Shared` whose count is atomic) asks the C compiler, once per C
@@ -19106,9 +19106,9 @@ void CEmitter::noteBakedLayout(SharedIdentifier t, int64_t size, int64_t align, 
 void CEmitter::noteAtomicCell(const std::string& ct, const std::string& what)
 {
     if (!_atomicCellsAsserted.insert(ct).second) return;
-    _fileScopeHelpers.push_back("#if !defined(KAMA__ATOMIC_MASKS)\n_Static_assert(__atomic_always_lock_free(sizeof(" + ct
+    _fileScopeHelpers.push_back({ "", "#if !defined(KAMA__ATOMIC_MASKS)\n_Static_assert(__atomic_always_lock_free(sizeof(" + ct
         + "), 0), \"kama: " + cEscapeStringBody(what) + " needs a lock-free atomic of its width, and this target has none: "
-        "kama masks interrupts in its place only on a bare-metal Arm M-profile, RISC-V or Xtensa core\");\n#endif\n");
+        "kama masks interrupts in its place only on a bare-metal Arm M-profile, RISC-V or Xtensa core\");\n#endif\n" });
 }
 
 // The compile-time integer value of a comptime argument expression: an integer literal (any
@@ -19823,7 +19823,7 @@ void CEmitter::emitComptimeAssert(ComptimeAssertNode* a)
         // One instantiation's worth is enough: a generic type's members are re-walked per instance, and a
         // monomorph reached twice would otherwise repeat its assert verbatim. Keyed on the emitted text, so
         // two DIFFERENT instances (`Fixed<16>` / `Fixed<24>`) still each get theirs.
-        if (_staticAsserts.insert(s).second) _fileScopeHelpers.push_back(s);
+        if (_staticAsserts.insert(s).second) _fileScopeHelpers.push_back({ "", s });
         return;
     }
 
@@ -19852,10 +19852,11 @@ void CEmitter::emitComptimeAssert(ComptimeAssertNode* a)
         for (auto& kv : _typeSubst) {
             if (_comptimeSubst.count(kv.first) || !kv.second) continue;
             std::string t = qualifiedName(kv.second);
+            if (_opaqueDisplay.count(t)) continue;   // judged as written: `T` stands for itself
             if (!t.empty()) binds += (binds.empty() ? "" : ", ") + kv.first + " = " + t;
         }
         for (auto& kv : _comptimeSubst)
-            binds += (binds.empty() ? "" : ", ") + kv.first + " = " + std::to_string(kv.second.value);
+            if (!kv.second.probe) binds += (binds.empty() ? "" : ", ") + kv.first + " = " + std::to_string(kv.second.value);
         ctFail(("assertion failed: " + (condText.empty() ? std::string("<condition>") : condText)
                 + (message.empty() ? std::string() : " — " + message)
                 + (binds.empty()   ? std::string() : " [with " + binds + "]")).c_str(), a);
@@ -22713,7 +22714,7 @@ std::string CEmitter::intrinsicContractVtbl(const std::string& key, const std::s
         _intrinsicVtblsHeader.insert(sym);
         _intrinsicVtblsHeaderText += renderIntrinsicContractVtbl(key, cn);
     } else if (_intrinsicVtblsModule.insert(sym).second)
-        _fileScopeHelpers.push_back(renderIntrinsicContractVtbl(key, cn));
+        _fileScopeHelpers.push_back({ sym, renderIntrinsicContractVtbl(key, cn) });
     return sym;
 }
 
@@ -24543,6 +24544,8 @@ void CEmitter::emitGenericInst(const GenericInst& gi, bool prototypeOnly)
     auto tit = _generics.find(gi.templateKey);
     if (tit == _generics.end()) return;
     FunctionDeclarationNode* tmpl = tit->second;
+    HeldBody held(*this, gi.mangledName, isRootBody(tmpl->attributes));
+    if (!held) return;
 
     // M6 B3: this body is the TEMPLATE's source, re-walked once per instantiation, so every use-site it
     // records belongs to the template's unit — never the instantiation's use site, which would scatter one
@@ -24669,6 +24672,7 @@ void CEmitter::sandboxWalk(const std::function<void()>& walk, bool report)
     std::ostringstream sink;
     std::ostream* savedOut = _out;
     const ProbeSnapshot savedSnap = _probeSnap;
+    const auto savedUnscanned = _probeUnscanned;   // what this walk scans, it registers in a sandbox that is erased
     const bool savedScan = _strictNumericScan, savedFailed = _ctFailed;
     ClassInfo* savedClass = _currentClass;
     _out = &sink;
@@ -24679,6 +24683,7 @@ void CEmitter::sandboxWalk(const std::function<void()>& walk, bool report)
     probeSandboxEnd();
     if (report) --_ctCheck; else --_indexWalk;
     _probeSnap = savedSnap;
+    _probeUnscanned = savedUnscanned;
     _strictNumericScan = savedScan;
     _ctFailed = savedFailed;
     _currentClass = savedClass;
@@ -24930,10 +24935,6 @@ void CEmitter::probeSandboxEnd()
             if (_genericInsts.count(it->second)) ++it; else it = kv.second.erase(it);
     eraseNew(_typeConsts,             _probeSnap.typeConsts);
     _genericContractInsts = _probeSnap.contractInsts;
-    _opaqueDisplay.clear();          // diagnostics render eagerly, so nothing needs this past the walk
-    _probeSigIds.clear();            // ...nor the opaques' names, nor what the walk left unscanned
-    _probeUnscanned.clear();
-    _probeRootInst.clear();
     // The two ORDER vectors are append-only registration logs; a probe can only have pushed onto the end.
     if (_genericTypeInstOrder.size() > _probeSnap.typeInstOrder)
         _genericTypeInstOrder.resize(_probeSnap.typeInstOrder);
@@ -25423,6 +25424,12 @@ void CEmitter::checkTemplatesAsWritten()
 
     _probingTemplate = false;
     probeSandboxEnd();         // every opaque type and every instance built over one goes here
+    // The walk's own, and not a sandbox's to clear: one opened inside it (sandboxWalk) ends while they are in use. Cleared
+    // there, a signature's id went to the next signature too, whose `DynamicArray<T>` then had what the first one's bound gave it.
+    _opaqueDisplay.clear();    // diagnostics render eagerly, so nothing needs this past the walk
+    _probeSigIds.clear();      // ...nor the opaques' names, nor what the walk left unscanned
+    _probeUnscanned.clear();
+    _probeRootInst.clear();
     _out = savedOut;
     _nsCtx = savedCtx;
     _typeSubst = savedSubst;
@@ -25620,20 +25627,14 @@ std::string CEmitter::substSig()
     return s;
 }
 
-// Which instantiation `call` routes to from HERE. An exact substitution match first (a call inside a
-// generic type's member, discovered once per instantiation); then the unsubstituted entry, which is where
-// every ordinary call lands; then a lone entry, for a call discovered outside a substitution and emitted
-// inside one (a generic FUNCTION template's body, whose own params bind at emit time).
+// Which instantiation `call` routes to from HERE. An exact substitution match first (a call inside a generic body,
+// discovered once per instantiation of it); then the unsubstituted entry, which is where every ordinary call lands.
 std::string CEmitter::callInstOf(const InvocationNode* call)
 {
     auto ci = _callInst.find(call);
     if (ci == _callInst.end() || ci->second.empty()) return "";
     auto si = ci->second.find(substSig());
     if (si == ci->second.end()) si = ci->second.find("");
-    // The lone-entry fallback assumes the one recording is THIS walk's. A template walked as written binds
-    // opaque parameters no instance recorded, so a lone entry there is a real instantiation's (`inner<int32>`
-    // for `inner(x: t)`), and taking it reports the opaque `T` against `int32`. The probe infers its own.
-    if (si == ci->second.end() && ci->second.size() == 1 && !_probingTemplate) si = ci->second.begin();
     return si == ci->second.end() ? "" : si->second;
 }
 
@@ -30553,7 +30554,7 @@ void CEmitter::addFileScopeHelper(const std::string& key, const std::string& ahe
         _headerHelpersAhead += ahead;
         _headerHelpersAfter += def;
     } else if (_moduleHelperKeys.insert(key).second) {
-        _fileScopeHelpers.push_back(ahead + def);
+        _fileScopeHelpers.push_back({ key, ahead + def });
     }
 }
 
@@ -54049,6 +54050,156 @@ std::vector<CEmitter::CBody> CEmitter::parseCBodies(const std::string& s, bool e
     return bodies;
 }
 
+// KR-767 — see the header for the whole of it. A body something other than the C reaches: foreign code enters a
+// `@foreignEntry` by a route no text shows, and the linker keeps what `@section` places.
+bool CEmitter::isRootBody(const SharedAttributeList& attrs) const
+{
+    return attrs && (hasAttr(attrs, "foreignEntry") || hasAttr(attrs, "section"));
+}
+
+bool CEmitter::bodyReached(const std::string& cName, bool root)
+{
+    if (!_held) return true;
+    auto it = _heldBodies.find(cName);
+    if (it == _heldBodies.end()) {   // met for the first time, as its instance is declared: nothing is read yet
+        HeldBodyInfo& b = _heldBodies[cName];
+        b.inst = (size_t)(_held - _heldInsts.data());
+        if (root) noteNamed(cName);
+        return false;
+    }
+    if (it->second.state != BodyState::Named) return false;
+    it->second.state = BodyState::Written;
+    return true;
+}
+
+void CEmitter::noteNamed(const std::string& cName)
+{
+    auto it = _heldBodies.find(cName);
+    if (it == _heldBodies.end()) {
+        // A constructor's in-place form and a method's checked twin are written with the body they are named for.
+        for (const char* form : { "__into", "__kama_checked" }) {
+            const size_t n = strlen(form);
+            if (cName.size() > n && cName.compare(cName.size() - n, n, form) == 0) { noteNamed(cName.substr(0, cName.size() - n)); return; }
+        }
+        return;
+    }
+    if (it->second.state != BodyState::Waiting) return;
+    it->second.state = BodyState::Named;
+    HeldInst& h = _heldInsts[it->second.inst];
+    if (!h.due) { h.due = true; _dueInsts.push_back(it->second.inst); }
+}
+
+// Every use of a name in `text`, which is what computeUnreached reads: any identifier, but for one outside every brace and
+// followed by `(`, which is a prototype's or a definition's own. Reading a use that is none writes a body nothing runs.
+void CEmitter::readNames(const std::string& t, size_t from)
+{
+    if (_heldBodies.empty()) return;
+    auto identChar = [](char c) { return isalnum((unsigned char)c) || c == '_'; };
+    const size_t n = t.size();
+    int depth = 0;
+    std::string id;
+    for (size_t i = from; i < n; ) {
+        const char c = t[i];
+        if (c == '"' || c == '\'') { ++i; while (i < n && t[i] != c) { if (t[i] == '\\') ++i; ++i; } ++i; continue; }
+        if (c == '/' && i + 1 < n && t[i + 1] == '*') { const size_t e = t.find("*/", i + 2); i = e == std::string::npos ? n : e + 2; continue; }
+        if (c == '/' && i + 1 < n && t[i + 1] == '/') { while (i < n && t[i] != '\n') ++i; continue; }
+        if (c == '{') ++depth; else if (c == '}') { if (depth > 0) --depth; }
+        if (!identChar(c)) { ++i; continue; }
+        size_t e = i; while (e < n && identChar(t[e])) ++e;
+        id.assign(t, i, e - i);
+        i = e;
+        if (depth == 0) { while (e < n && isspace((unsigned char)t[e])) ++e; if (e < n && t[e] == '(') continue; }
+        noteNamed(id);
+    }
+}
+
+CEmitter::HeldBody::HeldBody(CEmitter& em, const std::string& cName, bool root)
+    : e(em), inst(em._held), write(em.bodyReached(cName, root))
+{
+    if (!inst) return;
+    slot = e._heldAt++;
+    if (!write) return;
+    text.reset(new std::ostringstream);
+    sink.reset(new FactSink(e, text.get()));
+    facts = e._pendingFacts.size();
+    savedOut = e._out;
+    e._out = text.get();
+    e._held = nullptr;       // what its emission writes is part of it
+    e._tempCounter = 0;      // ...and its temporaries are numbered from 0, whatever was written before it
+}
+
+CEmitter::HeldBody::~HeldBody()
+{
+    if (!text) return;
+    e._out = savedOut;
+    e._held = inst;
+    if (inst->bodies.size() <= slot) inst->bodies.resize(slot + 1);
+    inst->bodies[slot] = text->str();
+    if (e._pendingFacts.size() > facts) e.resolvePendingFacts(text.get(), inst->bodies[slot], /*last=*/false);
+    e.readNames(inst->bodies[slot]);
+}
+
+// Declares an instance's bodies where its text would have had them. A type's vtables are written here, ahead of them.
+void CEmitter::holdInst(const GenericInst* fn, const GenericTypeInst* type)
+{
+    HeldInst h;
+    h.fn = fn; h.type = type; h.homed = _emitHomed;
+    _heldInsts.push_back(h);
+    ScopedPtr<HeldInst> _h(_held, &_heldInsts.back());
+    _heldAt = 0;
+    if (fn) emitGenericInst(*fn, /*prototypeOnly=*/false); else emitGenericTypeInst(*type, /*phase=*/2);
+    _heldInsts.back().at = (size_t)_out->tellp();
+}
+
+void CEmitter::walkHeld(HeldInst& h)
+{
+    ScopedPtr<HeldInst> _h(_held, &h);
+    ScopedBool _homed(_emitHomed, h.homed), _home(_emittingHome, h.homed);
+    _heldAt = 0;
+    if (h.fn) emitGenericInst(*h.fn, /*prototypeOnly=*/false); else emitGenericTypeInst(*h.type, /*phase=*/3);
+}
+
+// Round by round, and in declaration order within one, so what a body is refused for is said in the order it was before.
+void CEmitter::writeReachedBodies(const std::string& headerAhead, const std::string& headerBodies, std::vector<ModuleText>& mods)
+{
+    readNames(headerAhead);
+    readNames(headerBodies);
+    for (const ModuleText& m : mods) {
+        readNames(m.statics);
+        for (const FileHelper& h : m.helpers) readNames(h.text);
+        readNames(m.body);
+    }
+    // Written as the header's bodies are: they are in no module (see emitHomedBodies for the ones a unit holds).
+    ScopedFlag _hp(_inHeaderPass);
+    RefUnitScope _ru(this, nullptr);
+    std::string* const grown[] = { &_intrinsicVtblsHeaderText, &_headerConstsText, &_headerHelpersAhead, &_headerHelpersAfter };
+    size_t read[] = { 0, 0, 0, 0 };
+    for (;;) {
+        for (int i = 0; i < 4; ++i) { readNames(*grown[i], read[i]); read[i] = grown[i]->size(); }
+        if (_dueInsts.empty()) break;
+        std::vector<size_t> due;
+        due.swap(_dueInsts);
+        std::sort(due.begin(), due.end());
+        for (size_t i : due) { _heldInsts[i].due = false; walkHeld(_heldInsts[i]); }
+    }
+    if (!mods.empty())   // a layout one of them folded is checked in the first unit, as the header's are
+        for (FileHelper& h : _fileScopeHelpers) mods[0].helpers.push_back(std::move(h));
+    _fileScopeHelpers.clear();
+}
+
+std::string CEmitter::withHeldBodies(const std::string& text, bool homed) const
+{
+    std::string out;
+    size_t at = 0;
+    for (const HeldInst& h : _heldInsts) {
+        if (h.homed != homed) continue;
+        out.append(text, at, h.at - at);
+        at = h.at;
+        for (const std::string& b : h.bodies) out += b;
+    }
+    return out.append(text, at, std::string::npos);
+}
+
 // KR-130 — the functions this program never reaches, so a build need not compile them. Closure pruning keeps or
 // drops whole FILES; a file that is reached kept every function in it, and a dependency's uncalled `unused` was
 // compiled frame and all — a consumer's `-Wframe-larger-than` was failed by code it never calls.
@@ -58858,11 +59009,15 @@ void CEmitter::emitClassDefinitions(ClassInfo& ci)
         // other (emitGenericTypeInst phase 2).
         if (mi.isSynthSer || mi.isSynthDe || mi.isSynthBag || mi.isSynthFormat || mi.isSynthCmp || mi.isSynthBytes
             || mi.isSynthMerge) {
-            emitSynthBody(ci, kv.first, mi);
+            // A serde pair over the graph is several functions that name one another by names of their own.
+            HeldBody held(*this, mi.cName, mi.cName.empty() || ((mi.isSynthSer || mi.isSynthDe) && ci.reachesPointer));
+            if (held) emitSynthBody(ci, kv.first, mi);
             continue;
         }
         // an operator has no `node`; emit its body from `opDecl` (free form: no self).
         if (mi.isOperator) {
+            HeldBody held(*this, mi.cName, isRootBody(mi.opDecl->attributes));
+            if (!held) continue;
             auto* d = mi.opDecl->operatorDeclarator.get();
             line(mi.opDecl->line);
             // a place-returning `ref T operator[]` emits `T* Class__op_index(Class* self, …)`; its
@@ -58877,6 +59032,23 @@ void CEmitter::emitClassDefinitions(ClassInfo& ci)
             _returnIsConstPlace = false;
             continue;
         }
+        // A participant's hand-written `serialize` becomes the TWIN — the body is emitted once, under the
+        // name that carries the graph — and `X__serialize` is then synthesized as the root driver below.
+        // Emitting it under its own name as well would leave a second, callable, WRONG symbol: the same
+        // body with no graph writes each pointee inline, losing identity and looping on a cycle.
+        const bool wtwin = (kv.first == "serialize"   && graphTwinNeeded(ci, /*write=*/true));
+        const bool rtwin = (kv.first == "deserialize" && graphTwinNeeded(ci, /*write=*/false));
+        // A marked DELEGATE gets a SECOND body, under the twin name, with the table live. Both are needed
+        // and neither is dead: the plain one is what a non-graph program calls (the same container
+        // serialized with no `Shared` in sight), the twin is what a graph copy routes to. `serialize` above
+        // is the case that does NOT double up — its plain name is taken over by the synthesized root
+        // driver, so emitting the author's body under it too would leave a second, callable, WRONG symbol.
+        const bool wdel = graphDelegateNeeded(ci, mi, /*write=*/true);
+        const bool rdel = graphDelegateNeeded(ci, mi, /*write=*/false);
+        const std::string bodyName = wtwin ? kamaMember(ci.name, "serializeInto")
+                                   : rtwin ? kamaMember(ci.name, "deserializeFrom") : mi.cName;
+        HeldBody held(*this, bodyName, wdel || rdel || isRootBody(mi.node->attributes));
+        if (!held) continue;
         line(mi.node->line);
         // a place-returning `fn ref T m(…)` emits `T* Class__m(Class* self, …)`; its `return e`
         // addresses the place (the ReturnNode path, gated on `_returnIsPlace`) — same as `operator[]`.
@@ -58895,30 +59067,15 @@ void CEmitter::emitClassDefinitions(ClassInfo& ci)
         // `self->__vptr` store). But it DOES construct — its bare local of the return type is the object
         // being built, so const fields written on it (`r.id = id`) must be allowed. Flag it. #M8d.2
         _inNamedCtorBody = mi.isCtor;
-        // A participant's hand-written `serialize` becomes the TWIN — the body is emitted once, under the
-        // name that carries the graph — and `X__serialize` is then synthesized as the root driver below.
-        // Emitting it under its own name as well would leave a second, callable, WRONG symbol: the same
-        // body with no graph writes each pointee inline, losing identity and looping on a cycle.
-        const bool wtwin = (kv.first == "serialize"   && graphTwinNeeded(ci, /*write=*/true));
-        const bool rtwin = (kv.first == "deserialize" && graphTwinNeeded(ci, /*write=*/false));
         {
             ScopedStr _gp(_serGraphArg, wtwin ? "g" : "");
             ScopedStr _gq(_deGraphArg,  rtwin ? "g" : "");
             ScopedStr _gs(_serGraphSink, wtwin ? serdeSinkParamName(mi, true)  : "");
             ScopedStr _gt(_deGraphSink,  rtwin ? serdeSinkParamName(mi, false) : "");
             ScopedNoHeap _ci(_ctorInto, ctorBuildsInto(ci, mi, kv.first) && !wtwin && !rtwin);   // ScopedFlag's conditional twin
-            emitMethodOrCtorBody(wtwin ? kamaMember(ci.name, "serializeInto")
-                                       : rtwin ? kamaMember(ci.name, "deserializeFrom") : mi.cName,
-                                 ret.c_str(), mi.node->params, mi.node->body, ci, mi.isConst, mi.isStatic,
+            emitMethodOrCtorBody(bodyName, ret.c_str(), mi.node->params, mi.node->body, ci, mi.isConst, mi.isStatic,
                                  mi.isUnsafe, kv.first.c_str(), mi.node->attributes);
         }
-        // A marked DELEGATE gets a SECOND body, under the twin name, with the table live. Both are needed
-        // and neither is dead: the plain one is what a non-graph program calls (the same container
-        // serialized with no `Shared` in sight), the twin is what a graph copy routes to. `serialize` above
-        // is the case that does NOT double up — its plain name is taken over by the synthesized root
-        // driver, so emitting the author's body under it too would leave a second, callable, WRONG symbol.
-        const bool wdel = graphDelegateNeeded(ci, mi, /*write=*/true);
-        const bool rdel = graphDelegateNeeded(ci, mi, /*write=*/false);
         if (wdel || rdel) {
             line(mi.node->line);
             ScopedStr _gp(_serGraphArg, wdel ? "g" : "");
@@ -58936,18 +59093,24 @@ void CEmitter::emitClassDefinitions(ClassInfo& ci)
     // belongs in the table and its `root` slot is an id (and a cycle through it closes); a participant
     // cannot, so its root carries its value inline. Same fork on the way back in.
     if (graphTwinNeeded(ci, /*write=*/true)) {
-        if (ci.isGraphNode) emitGraphSerializeDefinition(ci); else emitGraphRootDriver(ci);
+        HeldBody held(*this, kamaMember(ci.name, "graph_write"), /*root=*/true);
+        if (!held) {} else if (ci.isGraphNode) emitGraphSerializeDefinition(ci); else emitGraphRootDriver(ci);
     }
-    if (graphTwinNeeded(ci, /*write=*/false)) {
+    if (graphTwinNeeded(ci, /*write=*/false)) if (HeldBody held{ *this, kamaMember(ci.name, "graph_read"), /*root=*/true }) {
         emitGraphWireElements(ci);
         // A hand-written NODE's own `deserialize` keeps the author's by-value signature — it is what fills
         // a shell — so the handle root is a SEPARATE synthesized entry point rather than a retarget of it.
         if (ci.isGraphNode) emitGraphHandleRootReader(ci); else emitGraphReadRootDriver(ci);
     }
-    if (ci.destructible || ci.closesWindow)
-        emitDtorDefinition(ci);
-    if (variantNeedsCopyFn(ci)) emitVariantCopy(ci);   // beside its drop — or alone, for a dtor-less enum
-    if (ci.isGraphNode) {
+    if (ci.destructible || ci.closesWindow) {
+        HeldBody held(*this, kamaMember(ci.name, "dtor"), ci.dtorNode && isRootBody(ci.dtorNode->attributes));
+        if (held) emitDtorDefinition(ci);
+    }
+    if (variantNeedsCopyFn(ci)) {   // beside its drop — or alone, for a dtor-less enum
+        HeldBody held(*this, copyFn(ci.name));
+        if (held) emitVariantCopy(ci);
+    }
+    if (ci.isGraphNode) if (HeldBody held{ *this, kamaMember(ci.name, "graph_node"), /*root=*/true }) {
         emitGraphNodeHelpers(ci);   // visitEdges / writeNode / wireEdges
         emitGraphReadInto(ci);      // `K____readInto`: pass 1, shared by the shell reader and by nesting
     }
@@ -63653,7 +63816,8 @@ void CEmitter::emitGraphReadRootDriver(ClassInfo& ci)
 }
 
 // emit one specialized generic-type instance under its binding. phase 0 = struct typedef+body,
-// 1 = ctor/dtor/method prototypes, 2 = bodies. Mirrors emitGenericInst: all specialized class
+// 1 = ctor/dtor/method prototypes, 2 = vtables and bodies, 3 = the bodies a held instance still owes (KR-767).
+// Mirrors emitGenericInst: all specialized class
 // functions are header-`static` (every module includes the header), so `_emitStaticClass` is set here.
 void CEmitter::emitGenericTypeInst(const GenericTypeInst& gi, int phase)
 {
@@ -63661,7 +63825,7 @@ void CEmitter::emitGenericTypeInst(const GenericTypeInst& gi, int phase)
     // the prototypes (phase 1) still emit, so every later reference to this instance resolves and the one
     // rejection stays one rejection; the BODIES do not, because walking `Map<K,V>` with a `K` that has no
     // `hash` can only produce consequences of a mistake already reported. See registerGenericTypeInst.
-    if (phase == 2 && _boundFailedInsts.count(gi.mangledName)) return;
+    if (phase >= 2 && _boundFailedInsts.count(gi.mangledName)) return;
     auto cit = _classes.find(gi.mangledName);
     if (cit == _classes.end()) return;
     ClassInfo& ci = cit->second;
@@ -63695,7 +63859,7 @@ void CEmitter::emitGenericTypeInst(const GenericTypeInst& gi, int phase)
     // A member some value names makes the instance one definition (KR-420): its prototypes take external linkage, and
     // its bodies are the home unit's (emitHomedBodies), not every unit's copy. The struct is unaffected.
     const bool homed = isHomedClass(ci.name);
-    if (phase == 2 && homed && !_emittingHome) { _typeSubst.clear(); _comptimeSubst.clear(); _nsCtx = savedCtx; return; }
+    if (phase >= 2 && homed && !_emittingHome) { _typeSubst.clear(); _comptimeSubst.clear(); _nsCtx = savedCtx; return; }
     _emitStaticClass = !(homed && phase >= 1);
     // M7: the type's own `comptime assert`s, once per instantiation and with THIS instance's const args
     // bound — so `Fixed<24>` can fail while `Fixed<16>` passes, and the diagnostic names which.
@@ -63710,7 +63874,10 @@ void CEmitter::emitGenericTypeInst(const GenericTypeInst& gi, int phase)
     // (`Serializer s = this`), referencing the `static const C__kama_as_I` vtable — which has no forward decl for a
     // header-inline instance, so it must be defined first. Vtable slots reference only method PROTOTYPES
     // (phase 1), so this order is safe. (Free fns emit later, so they never hit the ordering hazard.)
-    else { emitClassInterfaceVtables(ci); emitClassDefinitions(ci); }   // `static` C__kama_as_I vtables (e.g. List<int32> as Serializable)
+    else {
+        if (phase == 2) emitClassInterfaceVtables(ci);   // `static` C__kama_as_I vtables (e.g. List<int32> as Serializable)
+        emitClassDefinitions(ci);
+    }
     // Its `comptime` constants and `comptime fn`s, with the member BODIES and under the same binding — per
     // instance, and for an uninstantiated template under the probe, which walks this phase alone (KR-102).
     if (phase == 2 && tmplIt != _genericTypes.end()) {
@@ -69743,7 +69910,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
 
 // All DECLARATIONS (the shared header): typedefs, enums, struct/vtable types,
 // interface types, collection/smart-pointer macros, and every prototype.
-void CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>& units)
+std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>& units)
 {
     std::vector<ClassInfo*> classes = topoOrderClasses();       // base before derived (no generic instances)
     std::vector<ClassInfo*> ordered = unifiedStructOrder();     // all struct bodies, by-value-dep order
@@ -70203,15 +70370,14 @@ void CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>& units
             emitGenericInst(kv.second, /*prototypeOnly=*/true);
         }
         *_out << "\n";
-        for (auto& kv : _genericInsts) if (!isHomedInst(kv.first)) emitGenericInst(kv.second, /*prototypeOnly=*/false);
+        for (auto& kv : _genericInsts) if (!isHomedInst(kv.first)) holdInst(&kv.second, nullptr);
     }
 
     // A contract box's serde members (KR-408), after every implementor's prototype and the prelude enums' vtables a
     // failure boxes through; declared, with the box's `Serializable` vtable, beside the graph resolvers above.
     emitContractBoxSerde(/*protos=*/false);
     // specialized generic-type instance BODIES (ctor/method/dtor), `static`, in the header.
-    for (const std::string& m : _genericTypeInstOrder)
-        emitGenericTypeInst(_genericTypeInsts[m], /*phase=*/2);
+    for (const std::string& m : _genericTypeInstOrder) holdInst(nullptr, &_genericTypeInsts[m]);
 
     // Non-generic prelude types (e.g. Chars): the prelude is collect-only, so no module emits their
     // bodies — emit prototype + definition static-inline here (struct went out above with the others).
@@ -70289,10 +70455,15 @@ void CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>& units
         _emitStaticClass = false;
     }
     _out = headerOut;
+    return headerBodies.str();
+}
+
+void CEmitter::finishHeaderContent(const std::string& bodies)
+{
     *_out << _intrinsicVtblsHeaderText;
     *_out << _headerConstsText;   // the private constants a header body read — see noteHeaderConst
     *_out << _headerHelpersAhead;   // what a header body's helpers declare — see addFileScopeHelper
-    *_out << headerBodies.str();
+    *_out << withHeldBodies(bodies, /*homed=*/false);
     *_out << _headerHelpersAfter;
 }
 
@@ -70590,12 +70761,12 @@ void CEmitter::emitHomedBodies()
     _nsCtx = savedCtx;
     // ...and a generic function's instances some value names, whose prototypes the header gave external linkage.
     // emitGenericInst sets the template's own context, as it does in the header.
-    for (auto& kv : _genericInsts) if (isHomedInst(kv.first)) emitGenericInst(kv.second, /*prototypeOnly=*/false);
+    for (auto& kv : _genericInsts) if (isHomedInst(kv.first)) holdInst(&kv.second, nullptr);
     // ...and a whole class whose member some value names: a generic type's instance (its own context, as the header's
     // phase 2 sets it) and a prelude type (its declaring file's), vtables first as there, all with external linkage.
     ScopedBool _home(_emittingHome, true);
     for (const std::string& m : _genericTypeInstOrder)
-        if (isHomedClass(m)) emitGenericTypeInst(_genericTypeInsts[m], /*phase=*/2);
+        if (isHomedClass(m)) holdInst(nullptr, &_genericTypeInsts[m]);
     for (auto& kv : _classes) {
         ClassInfo& pci = kv.second;
         if (!pci.preludeStatic || pci.isVariant || pci.isScalarEnum() || pci.isGenericInst || !isHomedClass(kv.first)) continue;
@@ -70610,8 +70781,9 @@ void CEmitter::emitHomedBodies()
     _nsCtx = savedCtx;
 }
 
-void CEmitter::emitModuleContent(SharedCompilationUnit unit)
+CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, bool runtimeSlots)
 {
+    ModuleText held;
     _nsCtx = _unitCtx[unit.get()];   // resolve this file's body references in its scope
     // M3: attribute every body use-site recorded below to this unit. Outside a scope like this one
     // recordRef sees nullptr and drops the record — header/prelude type refs are covered by
@@ -70645,11 +70817,15 @@ void CEmitter::emitModuleContent(SharedCompilationUnit unit)
         std::ostream* svd = _out; _out = &moduleStatics;
         for (auto& decl : *unit->codeDeclarationList)
             if (auto* mv = dynamic_cast<ModuleVariableDeclaration*>(decl.get()))
-                if (!mv->isComptime || (!moduleVarExported(mv) && !_headerConstDecls.count(mv)))
-                    emitModuleStaticDecl(mv);
+                if (!mv->isComptime || (!moduleVarExported(mv) && !_headerConstDecls.count(mv))) {
                     // an EXPORTED `comptime` is defined in the shared header instead, so that other
                     // translation units can see it at all — see emitHeaderContent — and so is a private one
-                    // a generic body reads, since that body is in the header (noteHeaderConst)
+                    // a generic body reads, since that body is in the header (noteHeaderConst): one written
+                    // after this leaves the unit again (flushModuleContent)
+                    const size_t from = (size_t)moduleStatics.tellp();
+                    emitModuleStaticDecl(mv);
+                    if (mv->isComptime) held.constants.push_back({ mv, from, (size_t)moduleStatics.tellp() });
+                }
         _out = svd;
     }
     // vtable instances + interface vtables first (referenced by ctor bodies).
@@ -70757,23 +70933,45 @@ void CEmitter::emitModuleContent(SharedCompilationUnit unit)
             *_out << "\n";
         }
     }
-    if (_homeUnits && unit.get() == _homeUnit) emitHomedBodies();   // after the unit's own: their context is restored
-    // Restore the real stream, emit any `isolate` trampolines this module produced (they must precede the
-    // bodies that reference them), then the buffered bodies.
+    held.home = _homeUnits && unit.get() == _homeUnit;
+    if (held.home) emitHomedBodies();   // after the unit's own: their context is restored
+    if (runtimeSlots) emitRuntimeSlotDefinitions();   // no entry TU — see the definition
     _out = savedModuleOut;
-    if (_entryPending) { _entryOut = savedModuleOut; _entryPending = false; }   // emitPoolBeforeMain appends to it
+    held.entry = _entryPending; _entryPending = false;
     // Each buffer's facts are resolved against its OWN text, before it is flushed: a recorded position means
     // nothing once the text is concatenated into another stream, and two buffers can hold the same offset
     // (KR-75). Both are resolved here, while the buffers still exist and are still distinguishable.
-    resolvePendingFacts(&moduleStatics, moduleStatics.str(), /*last=*/false);
-    resolvePendingFacts(&moduleBody, moduleBody.str(), /*last=*/false);
+    held.statics = moduleStatics.str();
+    held.body = moduleBody.str();
+    resolvePendingFacts(&moduleStatics, held.statics, /*last=*/false);
+    resolvePendingFacts(&moduleBody, held.body, /*last=*/false);
+    held.helpers.swap(_fileScopeHelpers);
+    // Every helper is `static`: the next module's TU needs its own definitions — unless it is the SAME unit.
+    // A native release build concatenates the modules' C in this order, so a helper an earlier module defined
+    // precedes every later use, and defining it again was "redefinition of '__kama_iso_…'" in clang.
+    if (!_oneTranslationUnit) _moduleHelperKeys.clear();
+    return held;
+}
+
+// One module's C onto its stream, once the header is finished: the `isolate` trampolines and other helpers ahead of the
+// bodies that name them, and its file-scope statics ahead of both.
+void CEmitter::flushModuleContent(ModuleText& m)
+{
+    if (m.entry) _entryOut = _out;   // emitPoolBeforeMain appends to it
+    // What a generic body in the header came to define for every unit.
+    for (size_t i = m.constants.size(); i-- > 0; )
+        if (_headerConstDecls.count(m.constants[i].decl))
+            m.statics.erase(m.constants[i].from, m.constants[i].to - m.constants[i].from);
+    m.helpers.erase(std::remove_if(m.helpers.begin(), m.helpers.end(), [&](const FileHelper& h) {
+        return !h.key.empty() && (_intrinsicVtblsHeader.count(h.key) || _headerHelperKeys.count(h.key)); }), m.helpers.end());
+    if (m.home) m.body = withHeldBodies(m.body, /*homed=*/true);
     // The FFI headers this TU needs, derived from the text about to be written (KR-77). Emitted BEFORE any of
     // it, and after the `#include "<name>.gen.h"` the caller already wrote, so a declaration this module calls
     // is in scope by the time the call appears. Helpers count: they are this TU's text too.
     {
-        std::string text = moduleStatics.str();
-        for (auto& h : _fileScopeHelpers) text += h;
-        text += moduleBody.str();
+        std::string text = m.statics;
+        for (auto& h : m.helpers) text += h.text;
+        text += m.body;
         // ⚠️ THE FEATURE MACROS LEAD, ahead of this TU's own FFI headers. They select which implementation
         // `kama_runtime.h` compiles, and a runtime header pulled in first would include it with them UNSET —
         // its include guard then makes the shared header's own `#define`s arrive too late to matter. Measured:
@@ -70802,14 +71000,9 @@ void CEmitter::emitModuleContent(SharedCompilationUnit unit)
         emitUnitIncludes(text);
         if (!_moduleHeaderName.empty()) { *_out << "#include \"" << _moduleHeaderName << "\"\n\n"; }
     }
-    *_out << moduleStatics.str();   // file-scope statics precede the bodies that reference them
-    for (auto& h : _fileScopeHelpers) *_out << h;
-    _fileScopeHelpers.clear();
-    // Every helper is `static`: the next module's TU needs its own definitions — unless it is the SAME unit.
-    // A native release build concatenates the modules' C in this order, so a helper an earlier module defined
-    // precedes every later use, and defining it again was "redefinition of '__kama_iso_…'" in clang.
-    if (!_oneTranslationUnit) _moduleHelperKeys.clear();
-    *_out << moduleBody.str();
+    *_out << m.statics;   // file-scope statics precede the bodies that reference them
+    for (auto& h : m.helpers) *_out << h.text;
+    *_out << m.body;
 }
 
 // FFI: emit a C `#include` per `extern "<header>";` directive, deduped.
@@ -71010,9 +71203,13 @@ int CEmitter::emit(SharedCompilationUnit unit)
     collectProgram({unit});
     emitIncludes({unit});           // FFI #include directives
     _discoveryClosed = true;
-    { ScopedFlag _hp(_inHeaderPass); emitHeaderContent({unit}); }
-    emitModuleContent(unit);
-    if (_slotsInFirstUnit && !_funcs.count("kama_main")) emitRuntimeSlotDefinitions();   // no entry TU — see the definition
+    std::string headerBodies;
+    { ScopedFlag _hp(_inHeaderPass); headerBodies = emitHeaderContent({unit}); }
+    std::vector<ModuleText> mods;
+    mods.push_back(emitModuleContent(unit, _slotsInFirstUnit && !_funcs.count("kama_main")));
+    writeReachedBodies(_emittedC, headerBodies, mods);
+    finishHeaderContent(headerBodies);
+    flushModuleContent(mods[0]);
     checkTemplatesAsWritten();   // LAST — see the header; both entry points call it, so check == build
     buildCallGraph();                 // every body is written: read the graph the three walks below share
     computeReentry();                 // KR-211: which callees can meet a call access, over the same graph
@@ -71098,11 +71295,22 @@ int CEmitter::emitProgram(const std::vector<SharedCompilationUnit>& units,
     // Buffering is what makes "scan, then write includes, then write the text" possible in one pass.
     std::ostringstream headerBody;
     FactSink headerSink(*this, &headerBody);
+    std::ostream* const headerOut = _out;
+    _out = &headerBody;
+    std::string headerBodies;
+    { ScopedFlag _hp(_inHeaderPass); headerBodies = emitHeaderContent(units); }
+    // Every module's text is held too, until the generic instances' bodies the program names are written (KR-767).
+    const std::string headerPath = _sourcePath;
+    std::vector<ModuleText> mods;
+    for (size_t i = 0; i < units.size(); ++i) {
+        _sourcePath = sourcePaths[i];   // #line in this module points to its own source
+        mods.push_back(emitModuleContent(units[i], i == 0 && _slotsInFirstUnit && !_funcs.count("kama_main")));
+    }
     {
-        std::ostream* savedHeaderOut = _out;
-        _out = &headerBody;
-        { ScopedFlag _hp(_inHeaderPass); emitHeaderContent(units); }
-        _out = savedHeaderOut;
+        ScopedStr _sp(_sourcePath, headerPath);
+        writeReachedBodies(headerBody.str(), headerBodies, mods);
+        finishHeaderContent(headerBodies);
+        _out = headerOut;
         // A fact recorded while this buffer was the sink resolves against THIS text, before it is flushed —
         // exactly as emitModuleContent does, and for the same reason (KR-75): a position means nothing once
         // the text is concatenated into another stream.
@@ -71114,7 +71322,6 @@ int CEmitter::emitProgram(const std::vector<SharedCompilationUnit>& units,
 
     for (size_t i = 0; i < units.size(); ++i) {
         _out = capturedModules[i].get();
-        _sourcePath = sourcePaths[i];   // #line in this module points to its own source
         *_out << "/* Generated by kama. Do not edit. */\n";
         // ⚠️ The `#include "<name>.gen.h"` is written by emitModuleContent, not here, and AFTER this TU's own
         // FFI headers (KR-77). A system header has to come first: `kama_isolate.h` pulls `<unistd.h>`, and
@@ -71123,8 +71330,7 @@ int CEmitter::emitProgram(const std::vector<SharedCompilationUnit>& units,
         // must be seen at the first declaration. Emitting the derived includes after the shared header
         // reproduced exactly that on `global_allocator_serde`.
         _moduleHeaderName = headerName;
-        emitModuleContent(units[i]);
-        if (i == 0 && _slotsInFirstUnit && !_funcs.count("kama_main")) emitRuntimeSlotDefinitions();   // no entry TU
+        flushModuleContent(mods[i]);
     }
     checkTemplatesAsWritten();   // LAST — see the header; both entry points call it, so check == build
     buildCallGraph();                 // every body is written: read the graph the three walks below share

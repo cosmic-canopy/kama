@@ -13845,10 +13845,18 @@ or an exported C symbol names. The larger answer, emitting only what a program r
 
 <a id="s9-instance-cost"></a>
 
-### Every generic instance is written whole, called or not (KR-767)
+### A program pays for tables nothing uses and for std's own bodies (KR-767)
 
 **Briefed 2026-12-27, and all 8 decisions ruled as recommended the same day.** KR-501 (what an import loads) and KR-750 (unused functions handed
 to clang) are the same question asked of a dependency's code and of the C compiler, so the decisions below cover all three.
+
+**Shipped in `0.9.1377`: decisions 1, 3 and 4.** An instance's body is written once something reaches it. `kama check` against
+`0.9.1370`, minimum of 7, interleaved, on a Windows box that was also building something else, so only the ratios say anything:
+42% of the time at 100 instances, 49% at 30, `alloc` 85%, `map` 92%, `math` 95%. The C of 1,644 programs, compared
+function by function, is the old C less whole functions, tables and declarations that nothing left in it names: 28.5% of the
+text, instances in a header several files share among them, which the old cut did not reach. Of 2,546 refusal fixtures 2,545
+are still refused, and the other is of the second kind named below. **What is left:** decision 2, then 6, then 5. The rest of
+this section is the brief as it was ruled on.
 
 **Where it stands, `0.9.1369`, Windows box.** `kama check` of a generated project of `n` value types, each held by a
 `DynamicArray` of its own: 0.26 s at 5 instances, 0.76 s at 30, 2.3 s at 100, 4.8 s at 200. That is after two fixes that
@@ -13885,8 +13893,11 @@ still refused,** one of them with a follow-on error fewer. (With no instance's b
 generic once with its parameters opaque, settles 1,713 of the 1,722 uses in std that depend on a parameter, and the 9 it
 leaves are in the derived members of `Optional` and `Result`. That count left out a call
 whose type arguments are inferred, which the walk did not solve through `0.9.1369`. It solves every one in std since
-`0.9.1370`, so what it leaves is still those 9. One kind of program does change:
-- `Holder<int64>`, where a method nobody calls holds `comptime assert(cond: sizeof(T) <= 4, …)`: refused today, built then.
+`0.9.1370`, so what it leaves is still those 9. Two kinds of program do change, both by decision 3 (the second was found when
+it was built, by the one fixture of 2,546 that it accepted):
+- `Holder<int64>`, where a method nobody calls holds `comptime assert(cond: sizeof(T) <= 4, …)`: refused before, built now.
+- `Box<Handle>`, whose derived `deserialize` cannot be written because its `@skip T` field has no default for a `Handle`: refused
+  before, and now only where something reads one. Rust's derive refuses it in the same place.
 
 **What others do** (read 2026-12-27).
 - **C++** instantiates a member of a class template only when it is used: "unless the member is used in the program, it is
@@ -13898,7 +13909,7 @@ whose type arguments are inferred, which the walk did not solve through `0.9.136
 
 **Decisions.**
 
-1. **An instance's body is written when something reaches it.** *Recommended.* The program's own bodies are written first, and
+1. **An instance's body is written when something reaches it.** *Shipped `0.9.1377`, with 3 and 4.* The program's own bodies are written first, and
    each finished text is read for the names of bodies not yet written, the way `computeUnreached` reads the whole today.
    Text cannot miss a way of naming a function, where a hook at each call site can. Bodies go to buffers and come out in
    today's order, so for this decision alone **the gate is exact: the C clang receives stays byte-identical**, less the
@@ -13907,13 +13918,13 @@ whose type arguments are inferred, which the walk did not solve through `0.9.136
    does change. It is most of KR-750: the 144 functions `math` hands clang are mostly held by tables nobody uses. *Sacrifice:*
    each way a table is reached must be found (a conversion, a boxed error, a serde sink); one missed is C that does not
    build, not a wrong program. The alternative KR-750 lists, declaring the folded file's functions `static`, helps clang and not `kama check`.
-3. **What only a type argument decides is refused where the member is called.** *Recommended,* as in C++ and Rust. What an
+3. **What only a type argument decides is refused where the member is called.** *Shipped `0.9.1377`,* as in C++ and Rust. What an
    uncalled member hides is then only what the argument decides, never a plain mistake: the as-written walk reports those
    since `0.9.1370`. The other answer, `kama check` walking everything while `kama build` does not, keeps the wait in the editor and lets the two
    disagree.
 4. **A `comptime assert` in a member's body is judged for each instance that reaches it; the type's own, for every instance, as
-   now.** *Recommended.* Rust leaves the first open ("If the const block expression is not executed at runtime, it may or may
-   not be evaluated", the Reference, *const blocks*); kama's rule would be definite, and SPEC's "once per instantiation" is reworded to say it.
+   now.** *Shipped `0.9.1377`.* Rust leaves the first open ("If the const block expression is not executed at runtime, it may or may
+   not be evaluated", the Reference, *const blocks*); kama's rule is definite, and SPEC's *Generics* says it.
 5. **A fetched package's and std's ordinary bodies are written when reached too (KR-501).** *Recommended:* `math` 291 ms to 146. The project's own files,
    its workspace members and its `path` dependencies are still judged whole, since nobody else has judged them.
    *It needs one thing first:* `kama publish` does not run `kama check`, so a package can be published with a body that does not
@@ -13951,9 +13962,15 @@ derived members were always written:
 
 With both, the 383 accepted fixtures tried are still accepted. The arc's generator of `const` chains was not run on it, nor were decisions 2, 5 and 6.
 
-- **What to build here:** one function that says whether a body has been reached, by its C name, asked at the head of
-  `emitMethodOrCtorBody` and `emitGenericInst`, and one that reads a finished text for names. The arc then adds (a) and (b) in its
-  replay. Nothing is checked and dropped in this tree today, so its own gate cannot see either one missing; the arc's matrix does.
+- **What was asked for:** one function that says whether a body has been reached, by its C name, and one that reads a finished
+  text for names. The arc then adds (a) and (b) in its replay. Nothing is checked and dropped in this tree today, so its own gate
+  cannot see either one missing; the arc's matrix does.
+- **What `0.9.1377` has for it:** `bodyReached(cName, root)` answers the first and `readNames(text)` is the second. (a) goes in
+  `noteNamed`, which marks a body as named: mark the read-only twin with the plain one. (b) is `readNames` on a text before it is
+  dropped. The question is asked through `HeldBody`, one body's own stream, at the head of `emitGenericInst` and, for a type's
+  members, in `emitClassDefinitions` ahead of each one's set-up. It is not at the head of `emitMethodOrCtorBody`, as was asked:
+  a derived member, a destructor and an enum's copy are bodies too, and none of them passes there. A body's temporaries are
+  numbered from 0, so its text does not depend on what was written before it.
 - **What it is worth to the arc.** `kama check`, CPU ms, minimum of 7, the Linux box; the last column is one pass over the bodies
   the rounds settled on (some 1,820, in four rounds), without the cost of finding them:
 

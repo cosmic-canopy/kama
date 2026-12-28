@@ -983,6 +983,7 @@ generate_zero_kama_value	generate_zero_kama_value.kama:4:0
 generic_arith_unsat	generic_arith_unsat.kama:13:14
 generic_arity	generic_arity.kama:4:0 generic_arity.kama:4:34
 generic_bare_use	generic_bare_use.kama:4:18 generic_bare_use.kama:4:26
+generic_bound_after_comptime_local	generic_bound_after_comptime_local.kama:19:71
 generic_bound_refused_once	generic_bound_refused_once.kama:10:22
 generic_bound_unsat	generic_bound_unsat.kama:11:23
 generic_ctor_incomplete_field	generic_ctor_incomplete_field.kama:11:0
@@ -1001,6 +1002,8 @@ generic_infer_literal_narrow	generic_infer_literal_narrow.kama:6:14
 generic_infer_std_import	generic_infer_std_import.kama:8:14
 generic_instance_mismatch	generic_instance_mismatch.kama:11:4
 generic_literal_fold_oob	generic_literal_fold_oob.kama:7:13
+generic_member_assert_as_written	generic_member_assert_as_written.kama:7:30
+generic_member_assert_called	generic_member_assert_called.kama:8:21
 generic_resource_uam	generic_resource_uam.kama:10:23
 generic_return_only	generic_return_only.kama:3:17 generic_return_only.kama:6:14
 generic_static_call_narrow	generic_static_call_narrow.kama:5:18
@@ -1544,6 +1547,7 @@ noheap_fnptr_bind_arg	noheap_fnptr_bind_arg.kama:9:37
 noheap_fnptr_call	noheap_fnptr_call.kama:5:52
 noheap_foreach_copy	noheap_foreach_copy.kama:8:0
 noheap_generic_bound_alloc	noheap_generic_bound_alloc.kama:10:0
+noheap_generic_enum_copy	noheap_generic_enum_copy.kama:4:0
 noheap_generic_method_name	noheap_generic_method_name.kama:15:0
 noheap_heap_extern	noheap_heap_extern.kama:14:0
 noheap_interp	noheap_interp.kama:2:43
@@ -2097,7 +2101,7 @@ ser_field_no_generate	ser_field_no_generate.kama:2:25
 ser_merge_graph	ser_merge_graph.kama:8:0
 ser_merge_not_record	ser_merge_not_record.kama:15:36 ser_merge_not_record.kama:17:36 ser_merge_not_record.kama:19:36
 ser_skip_no_value	ser_skip_no_value.kama:9:10
-ser_skip_no_value_generic	ser_skip_no_value_generic.kama:9:10
+ser_skip_no_value_generic	ser_skip_no_value_generic.kama:11:10
 ser_unmarked_field	ser_unmarked_field.kama:5:4
 serialize_isize_field	serialize_isize_field.kama:13:0
 shadow_enclosing	shadow_enclosing.kama:4:6

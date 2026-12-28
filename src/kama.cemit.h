@@ -1581,7 +1581,10 @@ private:
     // module's bodies (a body takes the address of a trampoline, which C requires defined earlier in the
     // TU). Drained per module in emitModuleContent; deduped per module by _moduleHelperKeys (one trampoline per
     // distinct entry fn in each module that spawns it, however many sites do).
-    std::vector<std::string> _fileScopeHelpers;
+    // `key` names what the text defines, "" for a layout check: the header may turn out to define it too (KR-767), and a
+    // module then leaves its copy out.
+    struct FileHelper { std::string key, text; };
+    std::vector<FileHelper> _fileScopeHelpers;
     // What `_fileScopeHelpers` already holds for THIS module — an isolate trampoline (`iso:<entry>`), a bindable
     // release thunk (`bind:<owner>`). Every helper is `static`, so it is deduped PER MODULE and cleared with the
     // drain: a program-wide set once left the second module that spawned a worker without its trampoline.
@@ -3867,7 +3870,50 @@ private:
     bool validateGenericArgs(const std::string& tmpl, const char* kind,
                              const std::vector<std::string>& params, SharedIdentifierList args,
                              const std::vector<SharedIdentifier>& bound, int line);
-    void emitGenericTypeInst(const GenericTypeInst& gi, int phase);   // 0=struct typedef, 1=protos, 2=bodies
+    void emitGenericTypeInst(const GenericTypeInst& gi, int phase);   // 0=struct typedef, 1=protos, 2=vtables + bodies, 3=bodies
+
+    // KR-767 — a generic instance's body is written once something names it. An instance is declared whole, its vtables
+    // included, and its bodies wait (holdInst) while the program's own are written. Each finished text is then read for the
+    // names of the bodies still waiting (readNames), and one it names is written and read in turn (writeReachedBodies).
+    // Reading the C misses no way of naming a function, where a hook at each call site could. A body goes to a text of its
+    // own and comes out in the place it always had (withHeldBodies).
+    struct HeldInst {
+        const GenericInst*       fn = nullptr;     // a generic function's instance, or
+        const GenericTypeInst*   type = nullptr;   // a generic type's
+        bool                     homed = false;    // the home unit holds it (KR-420), not the header
+        size_t                   at = 0;           // where in that text its bodies go
+        bool                     due = false;      // a body of it was named since it was last walked
+        std::vector<std::string> bodies;           // in the order its members are walked
+    };
+    enum class BodyState : char { Waiting, Named, Written };
+    struct HeldBodyInfo { size_t inst = 0; BodyState state = BodyState::Waiting; };
+    std::vector<HeldInst>                         _heldInsts;
+    std::unordered_map<std::string, HeldBodyInfo> _heldBodies;     // every body that waits or waited, by C name
+    std::vector<size_t>                           _dueInsts;
+    HeldInst*                                     _held = nullptr;  // the instance being walked; null: a body is written where it stands
+    size_t                                        _heldAt = 0;      // the next body's place in it
+    // May the body `cName` be written now? Always, outside a held instance. In one, once: when a finished text has named it.
+    // `root`: no text will, so it is named as it is met.
+    bool bodyReached(const std::string& cName, bool root = false);
+    void noteNamed(const std::string& cName);
+    void readNames(const std::string& text, size_t from = 0);
+    // One body of an instance. False where the body is not to be written now; else, in a held instance, its text's own
+    // stream for this scope, read for names at its end.
+    struct HeldBody {
+        CEmitter& e; HeldInst* inst; size_t slot = 0; bool write; std::ostream* savedOut = nullptr;
+        std::unique_ptr<std::ostringstream> text;
+        std::unique_ptr<FactSink> sink;   // an allocation is filed under the function of this text it stands in
+        size_t facts = 0;                 // ...where one was recorded since
+        HeldBody(CEmitter& em, const std::string& cName, bool root = false);
+        ~HeldBody();
+        explicit operator bool() const { return write; }
+    };
+    bool isRootBody(const SharedAttributeList& attrs) const;   // reached by something no C text shows
+    void holdInst(const GenericInst* fn, const GenericTypeInst* type);
+    void walkHeld(HeldInst& h);
+    struct ModuleText;
+    void writeReachedBodies(const std::string& headerAhead, const std::string& headerBodies, std::vector<ModuleText>& mods);
+    std::string withHeldBodies(const std::string& text, bool homed) const;
 
     // Generic CONTRACTS: discover `Iterator<int32>` uses, build one specialized InterfaceInfo each
     // (registered in _interfaces so the vtable-emit loop picks it up), emit under subst.
@@ -6427,8 +6473,24 @@ private:
     // Multi-file: collect a whole program, then emit declarations (shared
     // header) and definitions (per module) separately.
     void collectProgram(const std::vector<SharedCompilationUnit>& units);
-    void emitHeaderContent(const std::vector<SharedCompilationUnit>& units);  // typedefs/structs/protos/macros
-    void emitModuleContent(SharedCompilationUnit unit);                       // this file's vtables + defs
+    // Typedefs, structs, prototypes and macros. Returns the region that holds bodies, which is finished, and written by
+    // finishHeaderContent, once the generic instances' bodies are (writeReachedBodies).
+    std::string emitHeaderContent(const std::vector<SharedCompilationUnit>& units);
+    void finishHeaderContent(const std::string& bodies);
+    // One file's vtables and definitions, held until the header is finished: what a generic body in the header turns out to
+    // define for every unit (a private constant, a primitive's vtable, a helper) this unit leaves out, and the includes a
+    // unit needs are read from its finished text.
+    struct ModuleText {
+        std::string statics;
+        struct Constant { ModuleVariableDeclaration* decl; size_t from, to; };
+        std::vector<Constant> constants;       // the file's private `comptime`s, as ranges of `statics`
+        std::vector<FileHelper> helpers;
+        std::string body;
+        bool entry = false;                    // it holds `main`, whose pool call is defined at its end (emitPoolBeforeMain)
+        bool home = false;                     // ...and the homed instances' bodies
+    };
+    ModuleText emitModuleContent(SharedCompilationUnit unit, bool runtimeSlots);
+    void flushModuleContent(ModuleText& m);
     // MCU step 1: module-level `static`. `declOnly` emits the header's `extern` declaration of a MUTABLE
     // static (nothing for a `comptime`); the default emits the definition — see the definition for why
     // a mutable static has external linkage.

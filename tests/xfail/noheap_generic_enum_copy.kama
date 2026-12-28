@@ -1,0 +1,5 @@
+// The other half of tests/noheap_generic_enum_drop: a generic enum's `copy` does allocate, and the message says which body.
+// Through 0.9.1376 it named the destructor, which allocates nothing.
+type enum Msg<T> { Text(string s), Num(T n) }
+@noheap fn int32 twin(const ref Msg<int32> m) { Msg<int32> c = copy m; return 1; }
+fn uint8 main() { Msg<int32> a = Msg::<int32>::Text(s: "x"); return truncate<uint8>(twin(m: a)); }

@@ -729,7 +729,7 @@ program reaches: a file nothing imports is never read, and within a file it does
 point reaches is never compiled (`tools/check-function-prune.sh`). The entry points are `main`, every
 `expose fn` and `@foreignEntry` body, and whatever is handed out as a value or through a vtable. So the
 download is the only cost the unused modules have, and a consumer's `-Wframe-larger-than` judges only code it
-runs. `kama transpile` writes the whole translation. A package big enough for the download to matter is a
+runs. `kama transpile` keeps every ordinary function, and the generic instances' bodies the program reaches. A package big enough for the download to matter is a
 package that wants splitting by scope.
 
 ### Publishing

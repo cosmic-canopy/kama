@@ -1,0 +1,21 @@
+// A generic type is judged as written with stand-ins for its parameters, shared by the templates whose bounds are the same.
+// A member with a `comptime` local opens a walk of its own inside that one, and through 0.9.1370 the end of it forgot whose
+// stand-in was whose: `Third`'s `T` was given `First`'s, `DynamicArray<T>` had the `contains` that `Equatable` brings, and
+// `Third`, which declares no bound, was accepted. Without `Second` it was refused.
+import { std::collections::DynamicArray };
+type value First<T: Equatable<T>> {
+    T v;
+    public ctor of(T v) { this.v = give v; }
+    public const fn bool within(const ref DynamicArray<T> xs) { return xs.contains(item: this.v); }
+}
+type value Second<T> {
+    T v;
+    public ctor of(T v) { this.v = give v; }
+    public fn int32 three() { comptime int32 N = 3; return N; }
+}
+type value Third<T> {
+    T v;
+    public ctor of(T v) { this.v = give v; }
+    public const fn bool within(const ref DynamicArray<T> xs) { return xs.contains(item: this.v); }
+}
+fn uint8 main() { return 0; }

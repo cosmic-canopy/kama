@@ -1,0 +1,12 @@
+// An assert in a member's body that reads no parameter is a mistake whatever the instance, so it is judged where it is
+// written, called or not (KR-767). The message names no instance: through 0.9.1370 it was judged in one, `[with T = int64]`.
+type value Holder<T> {
+    T v;
+    public ctor of(T v) { this.v = v; }
+    public fn T get() { return this.v; }
+    public fn int32 never() { comptime assert(cond: 1 > 2, msg: "reads no parameter"); return 1; }
+}
+fn uint8 main() {
+    Holder<int64> h = Holder.of(v: 7);
+    return truncate<uint8>(h.get());
+}

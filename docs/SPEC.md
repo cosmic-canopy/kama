@@ -1237,7 +1237,7 @@ written. `--no-heap` proves the PROGRAM, and a program is what its **entry point
 nobody calls builds, and so does a stdlib module whose error paths allocate, merely imported. <!-- test: noheap_flag_unreached_helper, noheap_flag_import_uuid, noheap_flag_import_json, noheap_flag_import_hex -->
 What a no-heap object promises follows: the reached program never allocates. A build compiles only that
 reached program, so an unreached body is not in the object at all (*docs/packages.md*); a `kama transpile`
-output, which keeps everything, may still name `malloc` in one. Every no-heap and bare-metal compile gets one
+output, which keeps every ordinary function, may still name `malloc` in one. Every no-heap and bare-metal compile gets one
 section per function, so the board's link drops unreached code with `--gc-sections` (*docs/targets.md*).
 
 **`@noheap` is transitive**, which is what makes it a proof rather than a lint: a `@noheap` body may not <!-- xfail: noheap_transitive_new, noheap_transitive_deep, noheap_transitive_method -->
@@ -3136,8 +3136,8 @@ Mat4 m = v;             // error — unrelated types; convert explicitly, or tak
 Mat4 p = m * v;         // error — `Mat4 * Vec4` needs an operator declared for that pair
 ```
 
-The rule holds inside a generic body too: `fn f<T>(T x) { Mat4 m = x; }` is judged per instantiation,
-and is an error exactly when `T` is bound to something other than `Mat4`. <!-- xfail: class_identity_generic_fn, class_identity_generic_type -->
+The rule holds inside a generic body too: `fn f<T>(T x) { Mat4 m = x; }` is judged in each instance the
+program calls, and is an error exactly when `T` is bound to something other than `Mat4`. <!-- xfail: class_identity_generic_fn, class_identity_generic_type -->
 (`tests/xfail/class_identity_value.kama`, `class_identity_operator`, `class_identity_generic_fn`,
 `class_identity_generic_type`.)
 
@@ -8471,9 +8471,12 @@ fn void render() {
 ```
 
 - **Three scopes: module, type member, statement.** A `comptime assert` in a **generic** — type or
-  function — is checked **once per instantiation**, with that instance's arguments bound, so the failure
-  names the use site (`assertion failed: F > 0 && F < 32 … [with F = 40]`). That is what lets a generic
-  reject a bad argument instead of miscompiling. A member assert has no visibility: `public` on one is an
+  function — is checked **per instance**, with that instance's arguments bound, so the failure
+  names the use site (`assertion failed: F > 0 && F < 32 … [with F = 40]`). That is what lets a generic <!-- xfail: comptime_assert_generic_false -->
+  reject a bad argument instead of miscompiling. A type's own assert is checked for **every** instance. One in a
+  body, a member's or a function's, is checked for each instance whose body the program reaches: `Holder<int64>` <!-- xfail: generic_member_assert_called -->
+  builds although its `small()` asserts four bytes, until something calls `small()` on it. One that reads no <!-- test: generic_member_assert_uncalled -->
+  parameter is checked where it is written, called or not. A type's own has no visibility: `public` on one is an <!-- xfail: generic_member_assert_as_written -->
   error.
 - **`msg:` must be a plain string LITERAL** — stricter than the runtime `assert`, which takes any string
   expression. The reason is the second lowering below, whose message has to be a literal; one rule for
@@ -8776,6 +8779,12 @@ fn uint8 main() {
   parameter, so its types resolve, and judges nothing by the value; each instance does, at the use site that
   chose the argument, naming it.
 
+  **An instance's body is written, and judged for its arguments, once the program reaches it**, as in C++ and Rust: a
+  `DynamicArray<Vec3>` that is only filled and read costs one declaration for each member it never calls, in `kama check`,
+  in the editor and in the C. So what only an argument decides about a member is refused where the program calls the member, <!-- xfail: generic_member_assert_called, ser_skip_no_value_generic -->
+  through however many generic bodies, and a member nobody calls refuses nothing. A type's fields, its own <!-- test: generic_member_assert_uncalled -->
+  `comptime assert`s, its bounds and its conformances are judged for every instance.
+
   A conversion through a parameter is judged where it is written too: `cast<T>(…)` and `try cast<T>(…)` need
   `T: Castable<T>`, and `truncate<T>(…)` needs `T: Truncatable<T>` (see *The three conversion verbs*), so the walk <!-- test: cast_bound -->
   checks it against the bound as it checks a member call.
@@ -8811,7 +8820,7 @@ fn uint8 main() {
     runtime name, so a rebinding would be discarded rather than shadowed — the one case kama's general
     shadowing rules do not already cover.
   - Const parameters pair with **[`comptime assert`](#compile-time-assertions--comptime-assert-)**, which is
-    checked once per instantiation with that instance's arguments bound: a generic states its own invariant
+    checked for every instance with that instance's arguments bound: a generic states its own invariant
     over its own parameters, and a bad instantiation is rejected at the use site, naming the arguments that <!-- xfail: constgen_arity, constgen_count -->
     broke it. `sizeof` folding (above) is what lets that invariant mention a type parameter's width.
   - A generic **`enum`** may not declare members at all, so a const parameter there could never be read; <!-- xfail: enum_field -->
@@ -10900,10 +10909,10 @@ collection elements and `Owned`/`Optional` payloads alike — and enum variant p
   whose data is already stored is marked so that older records still read (`tests/ser_num_evolve`). It needs <!-- test: ser_num_evolve -->
   a declared value to keep: an initializer, or a type whose default is its value. So does a `@deprecated` field, <!-- xfail: ser_field_default_no_value -->
   and a `@skip` field, which is never on the wire and keeps its declared value on every read. A field of the three <!-- xfail: ser_deprecated_no_value, ser_skip_no_value -->
-  with no value to keep is refused, in each instance of a generic type, where its `T` is known: `Box<int32>`'s <!-- xfail: ser_skip_no_value_generic -->
-  `@skip T` keeps zero, and `Box<Handle>`'s has nothing to keep. A key that arrives twice keeps its last value,
-  unless the read is strict (below). A record that needs different handling for old data implements
-  `Deserializable` by hand.
+  with no value to keep is refused; in a generic type, in each instance the program reads, where its `T` is known: <!-- xfail: ser_skip_no_value_generic -->
+  `Box<int32>`'s `@skip T` keeps zero, and `Box<Handle>`'s has nothing to keep, so it can be written and not read. <!-- test: generic_member_assert_uncalled -->
+  A key that arrives twice keeps its last value, unless the read is strict (below). A record that needs different
+  handling for old data implements `Deserializable` by hand.
 - **A key no field claims is skipped — unless the READ is strict.** Skipping is what lets an older reader load a <!-- test: de_strict -->
   newer writer's data. A hand-written file wants the opposite, so a reader made with `strict: true` refuses the
   first such key with a `DeError` of kind `UnknownField` naming it: ``unknown field `server.prot` ``. The read

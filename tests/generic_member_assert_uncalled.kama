@@ -1,0 +1,33 @@
+// A generic instance's member is written once something reaches it, and what only its type argument decides is judged
+// then (KR-767): `Holder<int64>` breaks `small`'s `comptime assert`, nobody calls it there, and the program builds.
+// `Holder<int32>` keeps it and is called. Through 0.9.1370 every member of every instance was judged, so `Holder<int64>`
+// was refused. The called twin is tests/xfail/generic_member_assert_called.
+type value Holder<T> {
+    T v;
+    public ctor of(T v) { this.v = v; }
+    public fn T get() { return this.v; }
+    public fn int32 small() { comptime assert(cond: sizeof(T) <= 4, msg: "small holds four bytes"); return 1; }
+    // Reached by nothing but `alsoUncalled`, which nothing reaches either.
+    public fn int32 viaFree() { return four::<T>(); }
+    public fn int32 alsoUncalled() { return this.viaFree(); }
+}
+fn int32 four<T>() { comptime assert(cond: sizeof(T) == 4, msg: "four bytes"); return 4; }
+
+// What a derived member cannot do for one argument is judged the same way: a `Handle` has no default, so `Box<Handle>`
+// cannot be read back, and it is only written here. The read is tests/xfail/ser_skip_no_value_generic.
+@generate(Serializable, Deserializable)
+type resource Handle { @field int32 fd; public ctor open(int32 fd) { this.fd = fd; } ~Handle() { } }
+@generate(Serializable, Deserializable)
+type resource Box<T> {
+    @field int32 port;
+    @skip T t;
+    public ctor make(int32 port, T t) { this.port = port; this.t = give t; }
+    public const fn int32 number() { return this.port; }
+}
+
+fn uint8 main() {
+    Holder<int64> wide = Holder.of(v: 30);
+    Holder<int32> narrow = Holder.of(v: 7);
+    Box<Handle> b = Box::<Handle>.make(port: 4, t: Handle.open(fd: 3));
+    return truncate<uint8>(wide.get() + cast<int64>(narrow.get() + narrow.small() + narrow.alsoUncalled()) + cast<int64>(b.number()));
+}

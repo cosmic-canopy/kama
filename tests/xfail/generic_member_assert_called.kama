@@ -1,0 +1,14 @@
+// The called half of tests/generic_member_assert_uncalled: a member's own `comptime assert` is judged for each instance
+// that reaches it, through however many generic bodies, and the message names the instance. `Holder<int32>` passes.
+type value Holder<T> {
+    T v;
+    public ctor of(T v) { this.v = v; }
+    public fn int32 small() { return four::<T>(); }
+}
+fn int32 four<T>() { comptime assert(cond: sizeof(T) == 4, msg: "four bytes"); return 4; }
+
+fn uint8 main() {
+    Holder<int32> narrow = Holder.of(v: 7);
+    Holder<int64> wide = Holder.of(v: 7);
+    return truncate<uint8>(narrow.small() + wide.small());
+}
