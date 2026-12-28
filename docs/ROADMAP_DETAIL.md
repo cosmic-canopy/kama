@@ -13987,6 +13987,29 @@ With both, the 383 accepted fixtures tried are still accepted. The arc's generat
   at run time.
 - **Which first:** KR-767. The arc is some sessions from being pushed and replays over it; waiting would only cost both.
 
+**Where decision 2 starts** (read in the code 2026-12-28, nothing built or measured yet). A conversion names its table,
+`C__kama_as_I`, so a table can wait as a body does: held under that name, written when a finished text names it, then read in
+turn for the methods in its slots and the parents' tables a refining contract's points at.
+
+- **The writer is also the judge.** `emitClassInterfaceVtables` reports a missing method or constructor, one that is not
+  `public`, and a `const fn` or `@noheap` the contract asks for, as it writes. Those hold for every conformance, converted to or
+  not, so the check comes out of the writer first and runs for all of them.
+- **A declaration reads as a use.** `emitHeaderContent` declares every table ahead (`extern const V Name;`, or a tentative
+  `static const`), and `readNames` passes over a name outside every brace only where a `(` follows. Left so, every table is
+  named at once.
+- **Six callers, in four places:** a generic instance's (ahead of its bodies, `emitGenericTypeInst`), prelude enums and prelude
+  classes (`emitHeaderContent`), prelude classes with a home unit (`emitHomedBodies`), and a module's own types and enums. A
+  scalar receiver's slot thunks go with its table. A primitive's or `string`'s table (`intrinsicContractVtbl`) is written on
+  demand already.
+- **Not writing one is half of it.** `computeUnreached` takes every name outside a body as a root, so a table that is written,
+  because an ordinary function nobody calls converts to it, still holds its methods. It has to be followed from the bodies that
+  name it. Ordinary functions are written whole until decision 5, so without this half KR-750 stays open.
+- **What names tables in bulk:** the graph resolvers (`emitPolyContractResolvers`) list every implementor of a contract that a graph
+  edge has. They are header text, so those tables are written wherever that contract is on an edge, as now.
+- **What reads tables:** `readVtableInstances` takes the tables in the C as every target a contract call can have. A table nothing
+  converts to is no target, so the no-heap, lock and frame walks may refuse less. Look at what stops being refused.
+- **Left out:** a class hierarchy's own table (`emitVtableInstance`), which its constructor names.
+
 **Order, as ruled:** 1 with 3 and 4 (L), then 2 (M), 6 (S), 5 with `publish`'s check (M). KR-501 and KR-750
 close with 5 and 2.
 
