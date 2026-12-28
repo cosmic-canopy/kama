@@ -4883,6 +4883,9 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
 - **For step 5:** the copy rule is one question (`writesPastForm`), and it is where the general half of KR-543 is asked. The
   two key iterators' casts are all that refuses a `SortedMap` keyed by a holder. `.scratch/kr532/probes/b24/gen.py` builds every
   generic container of std over a holder (18 programs): run it on the typed route before the matrix.
+- **Two defects filed on origin on the maintainer's yes, neither about `const`:** KR-770 (`match (copy x)` moves `x`) and
+  KR-771 (inside a handle type, a generic call infers from the pointee's field, which refuses every `Shared` over a handle).
+  Both unclaimed. Measuring each before filing found it wider than it was reported.
 - **What building it says about method.** A generator that starts from the corpus's shapes does not build std's own
   containers over a new kind of element; doing that by hand found a false refusal the matrix, the generator, 4,046
   fixtures and twelve packages had all passed (`0.9.1469`'s last item).
@@ -4905,7 +4908,7 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
 - **Left by it, stricter than it must be:** a region still refuses a `const ref` input that holds a writable `Shared`,
   though nothing writes through it under deep `const`. Relaxing that wants its own argument (steps 5 and 6).
 - **Two defects of origin's recovery rule, found by those probes and not this arc's** (both on origin's `0.9.1344`; filed
-  2026-12-26 as KR-743 and KR-744): in a type's own `unsafe const fn`, (1) two writes through ONE pointer made by
+  2026-12-26 and closed there since, `0.9.1363`): in a type's own `unsafe const fn`, (1) two writes through ONE pointer made by
   `cast<UnsafePtr<T>>(addr(of: this.p))` count as one step, so `q[0].a = 5; fault(); q[0].b = 5;` recovers with the pair
   half-written (exit 40, 134 wanted), where SPEC says a step is one operation that writes a cell; (2) `cellWritablePtr`
   searches the C type for the letters `const`, so the same body over a pointer field recovers half-written for a type
@@ -5024,7 +5027,7 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
   And a `SortedMap` keyed by such a type builds nowhere: KR-746, filed and claimed. 22 matrix cells (`pointh.hold.*`,
   `pointh.own.*`, `pointh.copy.taker.bound` and `.gate`, `sortedkey.*`): 2,233 in all.
 - **Filed on origin, docs alone:** two of this box's, with the arc (S4-6's, and KR-746), and four defects that are not about `const`:
-  a contract handle's reassignment, claimed and fixed here (next item), and KR-743 to KR-745, unclaimed.
+  a contract handle's reassignment, claimed and fixed here (next item), two of crash recovery's step count, closed there since, and KR-745, unclaimed.
 - **Two fixes sent to origin ahead of the arc, and one held back** (the maintainer's yes, 2026-12-26).
   - *A contract handle's reassignment* (`0.9.1356`): a handle to a contract assigned from a field, an element or a returned place took no
     count of its own, a use after free in safe code. 141 programs (source by handle by marker) under ASan: 17 used freed
@@ -5976,12 +5979,19 @@ with the function-pointer fix pushed ahead of it, onto origin's `638ede54`, renu
 `exprTypeNode`'s words on a `?:`, which both sides added to, twice, and the bind fix folded to its `const fnptr` part). On that
 head, but for three docs commits of origin's under it, the native suite (4,663), the matrix (2,253 cells), the generator at 2 moves (27,433 chains, 348 minimal) and the twelve
 packages ran, none failing and nothing moved. The whole gate then ran green on 2026-12-27 on that head itself (native
-4,663, the sanitizers 4,664, wasm 4,506, 139 guards; split over two worktrees). S4-6's six commits (`0.9.1466` to
-`0.9.1471`) are on top of it, over docs commits of origin's (`cb876289d`), and the whole gate ran green on the
-last of them the same day (native 4,679, the sanitizers 4,680, wasm 4,522, 139 guards; split the same way), with the
-matrix (2,357 cells) and the generator at 2 moves (27,433 chains, 322 minimal).
-**Origin has moved since,** by five commits to `f6e4237a2`, three of them in the emitter (a value given to a destination of another type, a refusal said once, the `onpanic` walk's writes through a pointer): the next
-session replays onto it first. A trial merge conflicts in `kama.cemit.cpp`, `VERSION` and the two roadmap files alone.
+4,663, the sanitizers 4,664, wasm 4,506, 139 guards; split over two worktrees). S4-6's six commits went on top
+of it, over docs commits of origin's (`cb876289d`), and the whole gate ran green on the last of them the same day, as it stood
+before the replay below (native 4,679, the sanitizers 4,680, wasm 4,522, 139 guards; split the same way). Then, the same
+evening, with KR-770 and KR-771 filed ahead of it, onto origin's `56a34fc64`, renumbered by nine (four emitter hunks by
+hand: a local's initializer refused once, twice, `nodeCast`, and the words over the read-only pointer in the `onpanic` walk;
+no other line differs). Of origin's 22 new or changed fixtures one failed, which writes through a pointer read out of
+`const this` and has its cast written out now, and three named the retired pointer. The suite then found two of origin's new rules meeting the arc's
+types, fixed in `0.9.1472`: the last word of the hand-off rules refused a narrowing over a contract's handle that the rule before it had
+let through, and the count of a cell's writes took a cast to `UnsafePtr<const T>` for one, so a panic in a `Map` key's `hash` ended the
+process where origin recovers. (`View.splitAt` ended it as well, before the replay too.) On `0.9.1472`: native 4,702, the
+matrix (2,357 cells), the generator at 322 minimal, as before the replay, and no fixture's verdict or package moved but by origin's own
+commits. The bodies that run with recovery off are origin's, over the 828 `std` fixtures that a region can call.
+The next session starts from it.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -6032,7 +6042,7 @@ waiting programs, its whole gate green.
    route's argument, is written (*The typed route's argument*), and its step 3's instruments are written and bite-tested
    (*Done in a twenty-sixth session*), and its step 4's directions run. S4-6, ruled 2026-12-26
    (*Plain types that hold a handle*), is built (*Done in a twenty-seventh session*). **What comes next** is the order's
-   step 5, the prototype.
+   step 5, the prototype, by *Step 5, mapped*.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -6164,7 +6174,7 @@ rule is `romaybe` restricted to the types that have both sides.
 then E2 corrected on `dev` with the native suite and the sanitizers. **Done (`0.9.1455`):** the native suite on it,
 and both legs on `0.9.1456`, the head it sits under, in the gate started there. Steps 2 to 6 stand. Step 2, the argument, is written (*The typed route's argument*, below), and step 3's
 instruments are written and bite-tested, and step 4's directions run (*Done in a twenty-sixth session*). S4-6,
-which step 4 found (*Plain types that hold a handle*, below), is built. **What comes next is step 5.**
+which step 4 found (*Plain types that hold a handle*, below), is built. **What comes next is step 5,** by *Step 5, mapped*.
 
 **The typed route's argument (2026-12-25), the order's step 2.** Written before any of its code. Each claim that names
 a probe was run on `0.9.1456` (`.scratch/kr532/probes/s25c/`, and step 4's 35 probes again, of which only `r02b` and
@@ -6297,6 +6307,49 @@ deep form back to the shallow one, and do not need S3's sentence to hold.
 *Not taken, and why:* by-value mints as plain `fn`s (finding 6, (L): 184 fixtures, and `values()` gone from a `const`
 map); no by-value container iterators ((L'): containers stop being `Iterable<T>` to generic code, a change to the
 language surface); the loop read-only through a shallow form (finding 3: it reverses decision 7's second part).
+
+**Step 5, mapped (2026-12-27).** Read on `dev` at `0.9.1472`, the arc replayed onto origin's `56a34fc64`. Nothing of it is
+built. What each rule of the argument above needs, and where it goes; the names are functions of `kama.cemit.cpp`.
+- **What stands already.** E2 (`shallowAtHandleParam`) reads a *marked* type's `UnsafePtr<T>` field as `T` says, where the
+  instance's form has the member too (`_bodyInForm`). Point h checks a generic's `const fn` twice: the writable caller's
+  walk first, its C dropped (`_emittingMutView`), then the read-only caller's, which is the one emitted (`bindReadView`,
+  `_readView`). It runs where an *unmarked* parameter has a read-only form (`pointHApplies`), so not at `int32`, and not for a
+  borrow type.
+- **1. Romaybe at the pointer.** Four places, one question: does the template have a field spelled `UnsafePtr<P>`, `P` a parameter
+  it does not mark? (The field test is `shallowAtHandleParam`'s, turned round. Ask it once, of the template.)
+  - `pointHApplies` answers yes for such an instance too, an `int32` one included. `scanReadViews` asks it as well, so the
+    forms the read walk names are found before `openInstances()`.
+  - In the writable caller's walk, a read from `this` through that field is as `T` says. In the read-only caller's it is read
+    through `const`, as today.
+  - In the read-only caller's walk the *result* is the result's own form, and at `int32` binding `T` does not give it:
+    `constFormType(int32)` is `int32`, so `cType(Iter<T>)` is the plain `Iter<int32>`, where `Iter<const int32>` is wanted
+    (`_constFormOf` has it). This is the part with no precedent in the code, and the first thing to prototype.
+  - At the call, `constFnTypeParamResult` already says that a result which names a parameter is read-only through a `const`
+    receiver, and `constFormIfReadOnly` types it. Whether they reach a plain `Iter<int32>` and a bare `UnsafePtr<T>` result
+    is the second thing to run (`route.raw.*`, `route.it.*`).
+- **2. A shallow form names no constructor** (S4-3's second half). `rejectConstTypeArgs` and `constArgRefusal` judge a spelled `const`
+  argument today, and let it stand at a marked parameter. The refusal goes where the spelling is a constructor's own type
+  (`isGenericDotCtorCall`) and the argument is `const` over a type parameter: `Mk::<const T>.over(…)`. `Mk::<const Leaf>` with a
+  type written out is the deep form and stays. The three `route.shallow.ctor.*` cells flip from accepted to refused.
+- **3. `p68e`:** a borrow type that is not marked is left out of point h (`owner.isBorrow`). Lifting that alone was tried and is not
+  enough (*Done in a twenty-sixth session*); a field of a *marked* type over the parameter (`Win<T> { View<T> v; }`) has to be
+  walked as the pointer field is. `genview.field.handle` flips.
+- **4. The casts that go,** once 1 holds and each by-value iterator is marked over `UnsafePtr<T>`: `view.kama:16`,
+  `dynamic_array.kama:24`, `inline_dynamic_array.kama:22`, `fixed_array.kama:12`, `deque.kama:23`, `slot_map.kama:63`, `map.kama:85`,
+  `:104` and `:214`, `sorted_map.kama:269` and `:287`. The two of `sorted_map.kama` also copy a `K` out of a read-only node: that is
+  what is left of KR-746, and those iterators mark `K` beside `V`.
+- **What must move in the matrix, and nothing else:** the 46 lines of `expected.txt` that say the typed route is not built (21
+  `own-loop`, 14 `own-raw`, 11 `route`), the three `route.shallow.ctor.*`, `genview.field.handle`, and the four `sortedkey.*` with their
+  controls. A write accepted that none of these explains stops the step (*When to stop and bring it back*).
+- **What to measure it against:** the runs tagged `s39` in `.scratch/kr532/runs` are this head's (fixtures, packages, C, the
+  generator's dump). `kama check`'s CPU is the measure that can sink it: point h then walks every `const fn` of every
+  `DynamicArray`, `Map` and `Deque` instance twice.
+- **KR-767 meets this, and its brief does not know it.** It proposes that an instance's body be written only when something
+  reaches it, found by reading the finished C for names. A read-only form has no C of its own: a call through `const` is
+  written under the plain member's name. So "is this form's member reached" cannot be read off the C, and the form's walk
+  is what refuses a body that hands a read-only caller something writable. Skipping a form's walk because no text names it
+  would open this arc's holes again. If KR-767 is ruled first, its decision 1 has to count a call through a form as reaching
+  the form's member. Its measure of the unwritten bodies was taken without this arc's second walk, which it would make cheaper.
 
 <a id="s2-const-plain-holders"></a>
 **Plain types that hold a handle (2026-12-26): ruled the same day, B.** Found by the order's step 4 and by the generator's
@@ -6950,8 +7003,8 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   with KR-746 found on the way. The count stands: five to six. **Again on 2026-12-27:** the read-only field defect closed, two
   replays, and one fix held back that cannot go ahead of the arc. S4-6 is not started, so it stands: five to six.
   **Again the same day, session 27:** S4-6 built whole, with the two defects that waited on it. Four to five more: the typed
-  route two (a replay, its prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, KR-727's brief and the
-  push one to two.
+  route two (its prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, KR-727's brief and the
+  push one to two. **Again at its end:** replayed, and step 5 mapped. It stands: four to five.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
