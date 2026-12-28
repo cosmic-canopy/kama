@@ -4147,7 +4147,7 @@ form narrowing to the deep one and never back (*Done in a twenty-second session*
 | S1, F does not reach a handle's own template: its form's members take R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); probed and built in `0.9.1444`, since R5 requires it; put to the maintainer as built |
 | point h leaves a borrow type out: a generic view's `const fn T` hands a writable caller only a read-only handle (`p68e`, `genview.field.handle`) | step 4 | found 2026-12-25 (*Done in a twenty-third session*); to probe with `p41`'s question before either is put |
 | S4-1 again: E2 as ruled is unsound where an instance has no read-only form; its corrected shape, and the `Deref` step it leaves open (S4-5) | step 4 | **ruled 2026-12-25** on the condition that it is production grade, and built in `0.9.1455` with S4-5 (*Done in a twenty-fifth session*) |
-| S4-3, the typed rule for a by-value iterator as built (romaybe at the pointer; a shallow form made only by narrowing), and S4-4, the mark's name | step 4 | to put with the prototype and its measurements (*Step 4, ruled*); S4-1 (E2) and S4-2 (the typed route, the casts as its fallback) ruled 2026-12-25 |
+| S4-3, the typed rule for a by-value iterator as built (romaybe at the pointer; a shallow form made only by narrowing), and S4-4, the mark's name | step 4 | **put 2026-12-28, waiting for the maintainer** (*The typed route, built as a prototype*); S4-1 (E2) and S4-2 (the typed route, the casts as its fallback) ruled 2026-12-25 |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
@@ -4864,6 +4864,38 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   lines explain nothing: the `const`-field getter defect's `*.pin.mutref.*`, the raw-pointer copy defect's `*.rawfirst.*` and the two new.
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
+
+**Done in a twenty-eighth session (2026-12-28).**
+The arc replayed onto origin's `443b65dd0`, step 5 prototyped and judged, and two defects fixed. The rule is
+not on `dev`: its brief is *The typed route, built as a prototype*, and S4-3 and S4-4 wait for the maintainer.
+- **Replayed onto origin's `443b65dd0`, renumbered by one** (`0.9.1421`..`0.9.1472`): there a generic body's inner calls are
+  solved as written (`0.9.1370`, KR-767's first part). The arc's `scanReadViews` went to the end of `scanTypeInst`, and origin's
+  `seedParamTypes` keeps the arc's `const` of a parameter. 5,151 fixtures common with the last head unmoved, the
+  generator and the twelve packages identical.
+- **`0.9.1473`: a read-only value put into the place that holds one, refused by clang and not by `kama check`.** Four shapes
+  of one gap, on origin too: a `Shared<Leaf>` copied from an element of a `const` list into a contract's or a base's handle
+  (`const Shared<Named> n = copy all[0];`), the same out of an `InlineArray`, an array literal's and a fill's elements, and a read-only raw
+  pointer as a payload or an element. One of the arc's own beside
+  them: an instance named only as another's argument (`InlineArray<Shared<const X>>`) did not register its plain twin.
+- **`0.9.1474`: a `SortedMap` whose value holds a handle, copied, was no C.** The assertion that checks a node's size named the read-only
+  form by the compiler's internal byte. The arc's own (since `0.9.1467`), and none of the instruments could see it: the matrix and the
+  fixture check stop at `kama check`, and the 18 programs that build std's containers over a holder were only ever *checked*.
+  `tests/const_holder_containers.kama` builds and runs them now.
+- **The matrix guard checks its programs side by side** (`KAMA_CONST_MATRIX_JOBS`, 4 by
+  default): 42 s at 6 jobs, and its dump is the serial one's, answer for answer.
+- **The prototype, `proto/kr532-route`,** is seven increments, two corrections to *Step 5, mapped*, and
+  one fallback taken:
+  - which `const fn` is walked twice is asked of its *result*, not of the type's fields. The field test misses std's
+    forwarders and `InlineDynamicArray`, and would walk every `const fn` of every container;
+  - the constructor refusal follows the mint, since std's four `view()` bodies named a shallow form's constructor;
+  - `SortedMap` is the second special case, and takes the ruled fallback.
+- **What the bite test found:** ten wrong versions of the rule. Two were let through by the matrix and the generator both and caught only by
+  attack programs written for the route; those are cells now, on `dev`, listed with today's answers. One wrong version changed
+  nothing, which showed the code it broke did nothing, so it went.
+- **For the next replay:** origin moved by thirteen commits while this session's last run went (`e91796bc5`, `0.9.1375`, five of them in the
+  emitter), so the next session opens with one, renumbered by five. A trial merge stops at eight places in `kama.cemit.cpp` and one in SPEC.
+  Two of the five are on this arc's ground: a comparison is now the call it stands for (`0.9.1375`), and a call through an unnamed function
+  value has a type (`0.9.1371`). KR-767's decision 1 has not landed.
 
 **Done in a twenty-seventh session (2026-12-27).**
 S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What each commit added to the map is in its
@@ -5995,7 +6027,11 @@ that head too, on 2026-12-27: the sanitizers 4,703, wasm 4,545, and 139 of the 1
 origin's own head as well, since `ea6cddd9c`: it read only `dynamic_cast` out of the emitter, whose node tests are `nodeCast` now. It
 is fixed on origin (`83c43e4e6`) and passes on both trees. Last, the same night, onto origin's `ce8957679`, which is that fix and this arc's word in
 KR-767's brief: no hunk by hand, and the compiler, std, the tests and the tools are byte for byte the ones the gate ran on, so only
-the matrix and the doc guards ran again. The next session starts from it.
+the matrix and the doc guards ran again. Then, on 2026-12-28, onto origin's `443b65dd0`, renumbered by one, for its `0.9.1370`: a
+generic body's inner calls are solved as written (hunks by hand in `kama.cemit.cpp`, SPEC and this file; `scanReadViews` is called at the end of
+`scanTypeInst`, and `seedParamTypes` keeps a parameter's `const`). Nothing moved but by origin's own commits. `0.9.1473` and `0.9.1474`
+came after. On `0.9.1473` native 4,715, the generator at 2 moves (27,433 chains, none moved), 5,159 fixtures and the twelve packages. The whole gate on `0.9.1474` was started that night and had not ended when this was written.
+The next session opens with a replay (*Done in a twenty-eighth session*, its last item).
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -6010,7 +6046,7 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    body is written only when the C names it, and a clean replay opens holes that no fixture of origin's shows: add the two rules of
    *What KR-532's arc needs of decision 1* before running anything, and let the matrix (six cells) and the refusal programs (two)
    say they work. `throwaway-reached.patch` in `.scratch/kr532/tools` has both rules as they were measured. If it has not landed,
-   step 5's prototype does not wait for it: what it settles is what is accepted and refused, and its time is judged with that patch.
+   the rule does not wait for it: the prototype was run with that patch on top, and the matrix answers the same.
 2. `./dev build`, and `kama --version` names the new head. A gate worktree gets `tree-sitter-kama/node_modules` copied
    from the main tree (a copy, not a link: the ignore rule matches a directory), or `check-treesitter` passes unrun.
 3. `sh tools/check-const-matrix.sh` (90 s) and `KAMA_CONST_CHAINS_JOBS=12 sh tools/check-const-chains.sh` (3 min 15 s;
@@ -6051,8 +6087,9 @@ waiting programs, its whole gate green.
    session*); *E2, corrected* was ruled the same day and is built (`0.9.1455`), and the order's step 2, the typed
    route's argument, is written (*The typed route's argument*), and its step 3's instruments are written and bite-tested
    (*Done in a twenty-sixth session*), and its step 4's directions run. S4-6, ruled 2026-12-26
-   (*Plain types that hold a handle*), is built (*Done in a twenty-seventh session*). **What comes next** is the order's
-   step 5, the prototype, by *Step 5, mapped*.
+   (*Plain types that hold a handle*), is built (*Done in a twenty-seventh session*). The order's step 5, the prototype,
+   is built and judged (*Done in a twenty-eighth session*). **What comes next** is the maintainer's word on S4-3 and S4-4
+   (*The typed route, built as a prototype*), then the order's step 6.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -6318,8 +6355,8 @@ deep form back to the shallow one, and do not need S3's sentence to hold.
 map); no by-value container iterators ((L'): containers stop being `Iterable<T>` to generic code, a change to the
 language surface); the loop read-only through a shallow form (finding 3: it reverses decision 7's second part).
 
-**Step 5, mapped (2026-12-27).** Read on `dev` at `0.9.1472`, the arc replayed onto origin's `56a34fc64`. Nothing of it is
-built. What each rule of the argument above needs, and where it goes; the names are functions of `kama.cemit.cpp`.
+**Step 5, mapped (2026-12-27).** Read on `dev` at `0.9.1472`, the arc replayed onto origin's `56a34fc64`. Prototyped since, and
+corrected in two places (*The typed route, built as a prototype*, below). What each rule of the argument above needs, and where it goes; the names are functions of `kama.cemit.cpp`.
 - **What stands already.** E2 (`shallowAtHandleParam`) reads a *marked* type's `UnsafePtr<T>` field as `T` says, where the
   instance's form has the member too (`_bodyInForm`). Point h checks a generic's `const fn` twice: the writable caller's
   walk first, its C dropped (`_emittingMutView`), then the read-only caller's, which is the one emitted (`bindReadView`,
@@ -6363,6 +6400,136 @@ built. What each rule of the argument above needs, and where it goes; the names 
   only when reached it is 2.6 and 1.1. This step gives the plain values the second walk too, so measure them first: if it is
   built before KR-767 lands, expect them to go the way of the first number. The probes are `v.kama` and `h.kama` in
   `.scratch/kr532/probes`, the throwaway build `throwaway-reached.patch` in `.scratch/kr532/tools`.
+
+<a id="s2-const-typed-route"></a>
+**The typed route, built as a prototype (2026-12-28): S4-3, S4-4 and what they leave, for a ruling.** Every claim that names a
+program was run on the prototype (`proto/kr532-route`, never merged) and on `dev` at `0.9.1473`.
+
+*The problem.* A container's `const fn iterator()` serves two callers. One holds the container writable and should get
+the iterator that yields writable handles; the other holds it `const` and must not. The body reads `this` through
+`const` either way, so it has only the read-only pointer to give. Std gets out of it with a cast in every by-value
+iterator, eleven of them. A program that writes its own container has to write the cast too, and then nothing checks it.
+
+    // today, in std and in a program's own container alike
+    type view RingIter<T: Copyable<T>> implements Iterator<T> {
+        UnsafePtr<const T> data; …
+        public unsafe fn Optional<T> next() { …; UnsafePtr<T> d = cast<UnsafePtr<T>>(this.data); return Optional::Some(value: copy d[p]); }
+    }
+
+    // with the route
+    @handleFor(T) type view RingIter<T: Copyable<T>> implements Iterator<T> {
+        UnsafePtr<T> data; …
+        public unsafe fn Optional<T> next() { …; return Optional::Some(value: copy this.data[p]); }
+    }
+    public unsafe const fn RingIter<T> iterator() { return RingIter::<T>.make(data: this.data, …); }
+
+*The rule as built (S4-3).*
+1. **A `const fn` whose result can carry the type's own pointer hands each caller its own.** Its result says
+   `UnsafePtr<T>`, or a marked type at `T`, at any depth (`Optional<RingIter<T>>`). A caller that holds the object
+   writable gets it as written. One that holds it `const` gets the read-only form: `UnsafePtr<const T>`, `RingIter<const T>`.
+2. **Its body is checked once for each,** as point h already does for a `T` that has a form, and must pass both. Only
+   such a member is walked twice, so the cost follows the signature and not the type.
+3. **In the read-only check, a marked type's constructor given the read-only pointer makes the read-only form.** So one line
+   mints both iterators.
+4. **`Mk::<const T>.make(…)` over a type parameter is refused.** That form is read-only slots of writable handles, and
+   only narrowing an `Mk<T>` may make one.
+5. **A contract that fixes the result cannot be implemented by such a member.** `const fn UnsafePtr<int32> raw()` promises the
+   writable pointer to everyone; the contract names its own parameter (`const fn UnsafePtr<E> raw()`) instead.
+6. **A built-in inline array's `dataPtr()` follows rule 1,** since nothing else about it differs from a member written in kama.
+
+Operators are outside it: SPEC says an operator's caller never holds what it returns as `const`, so an `operator+` that returns
+the type's own pointer is refused where it is declared, as today.
+
+*What it costs a program.* Nothing in the corpus or the twelve packages had to change: 5,159 fixtures and 12 packages give the
+verdicts they gave. One line of std did, and a program that does the same will: **a type that is not generic and forwards an
+iterator from a `const fn` says it is read-only.** `Events` (`std::net`) had
+`const fn DynamicArrayIter<Event> iterator() { return this.list.iterator(); }`; it now says `DynamicArrayIter<const Event>`, and the
+refusal names the line and the type. `foreach` over it is unchanged. It is the honest type: every caller of that member gets a
+read-only iterator, since nothing in its signature lets the caller say otherwise.
+
+*Built and measured,* the branch being `dev` at `0.9.1473` and the route:
+
+| Instrument | Result |
+|---|---|
+| matrix (2,381 cells, and 3 written since) | 47 refused reads build: the 46 lines the map lists and `genview.field.handle`. The three `route.shallow.ctor.*` writes are refused. No write is newly accepted, and no other cell moves |
+| generator (27,433 chains, 2 moves) | 44 move, all a raw pointer held as an *element* (below); no other |
+| generator, 3 moves | 401,733 chains: every minimal hole (864) is explained by a filed row, none refused by the C compiler, none crashed |
+| attack programs written against the route (41) | 38 as wanted; 3 have no control on `dev` either |
+| every fixture's `kama check`, the twelve packages | no verdict moves (5,159 and 12) |
+| native suite | 4,716 passed, 0 failed |
+| sanitizers | the 853 fixtures whose C the route changes, built with ASan and UBSan: 831 clean, and 22 my script cannot run (child processes, linked libraries), on `dev` either; the native suite runs those |
+| std's containers over a holder (18 programs) | 16 build and run; the two keyed by a holder in a `SortedMap` or `SortedSet` wait for KR-746, as on `dev` |
+| emitted C, 1,689 programs | 850 differ, all accounted for: the pointer's `const` and the cast that is gone, `dataPtr()`'s result, and `view()` built and then assigned where it was built in place (the real build keeps it in place) |
+
+*Bite test:* ten deliberately wrong versions of the rule. Five turn an instrument red, two of them only the attack programs until their cells were
+written; two stop std from building; one fails closed; one is the same rule in other words; one showed that a piece of
+code did nothing, and it is gone.
+
+*Pros.*
+- A program's own container is written with a mark and a plain field, no cast, and the compiler checks it. A misuse is refused
+  at the line that does it.
+- Nine of std's eleven casts go, and `const fn UnsafePtr<T> raw()` can be written at all: today it is refused for every caller.
+- No new syntax, and nothing at run time. One body, one C function, both callers.
+- Generic code reads the result through a contract the same way (`const fn UnsafePtr<E> raw()`), so an abstraction does not
+  lose it.
+
+*Cons.*
+- It is the most intricate rule in the `const` checker. Six rules on one idea, 204 net lines in the emitter
+  (std loses 19).
+- It adds a second check of the members it reaches. `kama check`, user time, `dev` against `dev` with the route: 71.7 s to 74.2 s over
+  140 fixtures; 100 types each in a `DynamicArray` of its own, 2.81 s to 3.09 s for plain values and 6.93 s to 7.56 s for a holder of a
+  `Shared` (origin: 2.47 s and 2.62 s). With KR-767's decision 1 under it (its throwaway build, the
+  two rules this arc adds to it included) the two are 1.26 s and 2.83 s, and all 2,381 cells of the matrix answer the same.
+- The signature reads `RingIter<T>` where a `const` caller gets `RingIter<const T>`. It has to be taught; SPEC says it once, at
+  *A `const fn` that returns the type's own pointer*.
+- It stops short in four places, each strict and none unsound. A body that hands its pointer to a generic *function* and returns
+  what that gives back is refused (`return same(p: this.d)`), since a bare `T` never binds a `const`; a method works. An
+  `Optional<UnsafePtr<T>>` result is not typed per caller, since a raw pointer has no form one level down. An operator is outside it.
+  And a marked type over raw pointers cannot `return` one of its elements (`fn T peek()` at `T` = `UnsafePtr<int32>`), though it can
+  hand it on as an argument, which is how `next()` builds its `Optional<T>`. That one `dev` has today, and it goes with KR-543's general half.
+
+*What stays as it is.* `SortedMap`'s two casts, by the fallback you ruled (S4-2). Its iterators point at tree nodes
+(`UnsafePtr<BTreeNode<K, V, A>>`), not at a `V`, and typing them needs the mark to reach through another type's fields: the
+second special case the fallback names. They are sound today, their constructors are private, and what is left of KR-746 stays
+filed with them. And **a value that holds a raw pointer, copied whole out of a `const` place** is still writable: KR-543's general
+half (decision 9). **The route widens who meets it.** A program's own container of raw pointers (`Bag<UnsafePtr<int32>>`) could not
+have its by-value iterator at all; now it can, and copies an element out writable, as std's `DynamicArray<UnsafePtr<int32>>`
+does today. 44 of the generator's 27,433 chains go from refused to written through for it, each one the twin of a chain std
+already has and listed under KR-543. They are `unsafe` code to the last one, and decision 9 closes both together.
+
+*Would someone else do it differently?* D's `inout` and Javari's `romaybe` are this rule (*Invariant 2*, above). C++ and
+Rust are not, because their `const` stops at a pointer. In C++ `T* raw() const { return d; }` hands a caller holding `const Bag<int>&` the
+writable pointer, unasked. The pair `begin()`/`begin() const` answers it by hand, or since C++23 one member over the caller's own
+type (`auto begin(this Self&& self)`): it types each caller as this rule does, refuses the same write, and emits the body once
+for each kind of caller, where kama emits one (each compiled, clang 18). Rust writes `iter` and
+`iter_mut`. A pair of members is what std has for `ref` (`iterMut`, `iterConst`), and is not enough here: a by-value `foreach` has
+one spelling, and what it yields has to follow the caller.
+
+*Decisions.*
+1. **S4-3: build the rule as above** in the real compiler. **Recommended.** The alternative is to keep the eleven casts, with each
+   comment saying why its cast is sound; a program's own container then keeps needing one that nothing checks.
+2. **When: now, or after KR-767's decision 1 lands on origin.** **Recommended: now.** The map feared the second check's price, and it is
+   a tenth on the worst program written for it. KR-767 takes that back whichever comes first, and the two were run together.
+3. **S4-4: the mark's name.** `@handleFor(T)` reads as *smart pointer*, and with the route nine of the fourteen types that carry it
+   are iterators. **Recommended: `@pointsTo(T)`**, which says the rule to follow: *mark a type that points at a `T`, not one that
+   holds a `T`*. It fits `Shared`, `View` and an iterator alike. The rename touches fourteen marks in std, one in the prelude, 33
+   test files and nine lines of SPEC, and is cheapest in the same commit as the rule, before any package marks an iterator.
+   `@refersTo` says the same less plainly.
+4. **An inline array's `dataPtr()`** then hands a writable caller the writable pointer. `dataPtrMut()` stays, since `DynamicArray` and
+   `FixedArray` keep the pair. Whether those pairs should fold into one routed member each is worth asking *after* the rule has been
+   lived with, and is not proposed here.
+
+*Where it goes, for the build* (functions of `kama.cemit.cpp`; the prototype's diff against `dev` is the pattern, written again by
+hand and not merged). `pointHApplies` asks the member's declared result as well (`resultCarriesPointer`), and its borrow-type exclusion
+goes, which closes `p68e`. `shallowAtHandleParam` reads the pointer as `T` says in the writable walk. `exprIsConstRawPtr` and
+`callReturnTypeRaw` type the call by its receiver (`memberResultNamesParam`), a contract's member too (`contractResultCarries`).
+`emitDotOnTypeCtorCall` makes the deep form in the read-only walk and refuses a shallow form's constructor (`madeShallow`).
+`checkConformanceSignature` refuses the contract that fixes the result. `registerFixed` and `registerStorage` give `dataPtr()` its result.
+Four traps the prototype fell into, each a cell or a fixture now:
+- a raw pointer's `return` is cast to the plain C type, or `check` passes what the C compiler refuses (`const_typed_route`);
+- a member that calls another of its own type's is one of its read-only callers, though it is not walked twice itself;
+- a form's slot of raw pointers may be handed on as an argument, and nowhere else: a wider exemption let `route.elem.peek.form` write;
+- `view()` must stay built in place: the prototype builds it and assigns it, at 3,258 sites of the corpus C.
 
 <a id="s2-const-plain-holders"></a>
 **Plain types that hold a handle (2026-12-26): ruled the same day, B.** Found by the order's step 4 and by the generator's
@@ -7017,7 +7184,9 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   replays, and one fix held back that cannot go ahead of the arc. S4-6 is not started, so it stands: five to six.
   **Again the same day, session 27:** S4-6 built whole, with the two defects that waited on it. Four to five more: the typed
   route two (its prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, KR-727's brief and the
-  push one to two. **Again at its end:** replayed, and step 5 mapped. It stands: four to five.
+  push one to two. **Again at its end:** replayed, and step 5 mapped. It stands: four to five. **Again on 2026-12-28,
+  session 28:** a replay, two fixes, and the typed route prototyped and put. Three to four more: the rule, the rename and the
+  gate one, steps 5 and 6 one, KR-727's brief and the push one to two.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
