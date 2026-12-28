@@ -4147,7 +4147,7 @@ form narrowing to the deep one and never back (*Done in a twenty-second session*
 | S1, F does not reach a handle's own template: its form's members take R5's parameters | step 3, every read-only mint | found 2026-12-23 (*Step 3, prepared*); probed and built in `0.9.1444`, since R5 requires it; put to the maintainer as built |
 | point h leaves a borrow type out: a generic view's `const fn T` hands a writable caller only a read-only handle (`p68e`, `genview.field.handle`) | step 4 | found 2026-12-25 (*Done in a twenty-third session*); to probe with `p41`'s question before either is put |
 | S4-1 again: E2 as ruled is unsound where an instance has no read-only form; its corrected shape, and the `Deref` step it leaves open (S4-5) | step 4 | **ruled 2026-12-25** on the condition that it is production grade, and built in `0.9.1455` with S4-5 (*Done in a twenty-fifth session*) |
-| S4-3, the typed rule for a by-value iterator as built (romaybe at the pointer; a shallow form made only by narrowing), and S4-4, the mark's name | step 4 | **put 2026-12-28, waiting for the maintainer** (*The typed route, built as a prototype*); S4-1 (E2) and S4-2 (the typed route, the casts as its fallback) ruled 2026-12-25 |
+| S4-3, the typed rule for a by-value iterator as built (romaybe at the pointer; a shallow form made only by narrowing), and S4-4, the mark's name | step 4 | **ruled 2026-12-28:** S4-3 as built (its decisions 1, 2 and 4), S4-4 keeps `@handleFor` (*The typed route, built as a prototype*); S4-1 (E2) and S4-2 (the typed route, the casts as its fallback) ruled 2026-12-25 |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
@@ -4867,7 +4867,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 
 **Done in a twenty-eighth session (2026-12-28).**
 The arc replayed onto origin's `443b65dd0`, step 5 prototyped and judged, and two defects fixed. The rule is
-not on `dev`: its brief is *The typed route, built as a prototype*, and S4-3 and S4-4 wait for the maintainer.
+not on `dev` yet: its brief is *The typed route, built as a prototype*. **Ruled at its end:** S4-3 as recommended, the rule goes on `dev` after
+the replay, and S4-4 the other way, the mark stays `@handleFor`.
 - **Replayed onto origin's `443b65dd0`, renumbered by one** (`0.9.1421`..`0.9.1472`): there a generic body's inner calls are
   solved as written (`0.9.1370`, KR-767's first part). The arc's `scanReadViews` went to the end of `scanTypeInst`, and origin's
   `seedParamTypes` keeps the arc's `const` of a parameter. 5,151 fixtures common with the last head unmoved, the
@@ -6089,8 +6090,8 @@ waiting programs, its whole gate green.
    route's argument, is written (*The typed route's argument*), and its step 3's instruments are written and bite-tested
    (*Done in a twenty-sixth session*), and its step 4's directions run. S4-6, ruled 2026-12-26
    (*Plain types that hold a handle*), is built (*Done in a twenty-seventh session*). The order's step 5, the prototype,
-   is built and judged (*Done in a twenty-eighth session*). **What comes next** is the maintainer's word on S4-3 and S4-4
-   (*The typed route, built as a prototype*), then the order's step 6.
+   is built and judged (*Done in a twenty-eighth session*). **What comes next** is the order's step 6, the rule on `dev`:
+   S4-3 is ruled, and the mark keeps its name (*The typed route, built as a prototype*, its *Decisions*).
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -6152,9 +6153,9 @@ sessions; `kama check` walks more `const fn` bodies twice (to measure: CPU over 
   cannot be made sound without a second special case (*When to stop and bring it back*), the eleven casts stay as std's
   own acts, each comment saying why it is sound. They are sound today, so nothing is exposed meanwhile.
 - **S4-3, to put with the prototype: the typed rule as built,** with its measurements and its mapping onto D's `inout`
-  and Javari's type-argument mutability (`readonly List<mutable Date>`). Not ruled until then.
-- **S4-4, to put with it: the mark's name.** `@handleFor` reads as a smart pointer, and every iterator or view a
-  program writes over its own storage would carry it. A name that says the rule (`@pointsTo(T)`, `@refersTo(T)`) costs
+  and Javari's type-argument mutability (`readonly List<mutable Date>`). **Ruled 2026-12-28: build it.**
+- **S4-4, put with it: the mark's name. Ruled 2026-12-28: `@handleFor` stays.** The case against it was that it reads as a smart pointer, and every iterator or view a
+  program writes over its own storage would carry it, where a name that says the rule (`@pointsTo(T)`, `@refersTo(T)`) costs
   six marks in std and the prelude, with their fixtures and SPEC's sentences. And the refusal a missing mark gets (`q02`'s) must name the mark.
 
 **E2, corrected (2026-12-25): ruled the same day on a condition, and built (`0.9.1455`).** The ruling: "If your
@@ -6403,7 +6404,7 @@ corrected in two places (*The typed route, built as a prototype*, below). What e
   `.scratch/kr532/probes`, the throwaway build `throwaway-reached.patch` in `.scratch/kr532/tools`.
 
 <a id="s2-const-typed-route"></a>
-**The typed route, built as a prototype (2026-12-28): S4-3, S4-4 and what they leave, for a ruling.** Every claim that names a
+**The typed route, built as a prototype (2026-12-28): S4-3, S4-4 and what they leave, ruled the same day.** Every claim that names a
 program was run on the prototype (`proto/kr532-route`, never merged) and on `dev` at `0.9.1473`.
 
 *The problem.* A container's `const fn iterator()` serves two callers. One holds the container writable and should get
@@ -6506,16 +6507,15 @@ for each kind of caller, where kama emits one (each compiled, clang 18). Rust wr
 `iter_mut`. A pair of members is what std has for `ref` (`iterMut`, `iterConst`), and is not enough here: a by-value `foreach` has
 one spelling, and what it yields has to follow the caller.
 
-*Decisions.*
-1. **S4-3: build the rule as above** in the real compiler. **Recommended.** The alternative is to keep the eleven casts, with each
+*Decisions, ruled 2026-12-28.*
+1. **S4-3: build the rule as above** in the real compiler. **Ruled: yes.** The alternative is to keep the eleven casts, with each
    comment saying why its cast is sound; a program's own container then keeps needing one that nothing checks.
-2. **When: now, or after KR-767's decision 1 lands on origin.** **Recommended: now.** The map feared the second check's price, and it is
+2. **When: now, or after KR-767's decision 1 lands on origin.** **Ruled: now.** The map feared the second check's price, and it is
    a tenth on the worst program written for it. KR-767 takes that back whichever comes first, and the two were run together.
-3. **S4-4: the mark's name.** `@handleFor(T)` reads as *smart pointer*, and with the route nine of the fourteen types that carry it
-   are iterators. **Recommended: `@pointsTo(T)`**, which says the rule to follow: *mark a type that points at a `T`, not one that
-   holds a `T`*. It fits `Shared`, `View` and an iterator alike. The rename touches fourteen marks in std, one in the prelude, 33
-   test files and nine lines of SPEC, and is cheapest in the same commit as the rule, before any package marks an iterator.
-   `@refersTo` says the same less plainly.
+3. **S4-4: the mark's name. Ruled: `@handleFor(T)` stays.** `@pointsTo(T)` was recommended, since nine of the fourteen std types that carry
+   the mark are iterators with the route, and *handle* was thought to say *smart pointer*. The maintainer's answer: an iterator is a kind of handle to the
+   data under it, and reads as a handle or a pointer in other languages too. Open only to a better name, and none is known. SPEC says the rule
+   where it introduces the mark: *mark a type that points at a `T`, not one that holds a `T`*.
 4. **An inline array's `dataPtr()`** then hands a writable caller the writable pointer. `dataPtrMut()` stays, since `DynamicArray` and
    `FixedArray` keep the pair. Whether those pairs should fold into one routed member each is worth asking *after* the rule has been
    lived with, and is not proposed here.
