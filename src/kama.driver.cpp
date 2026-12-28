@@ -19752,9 +19752,8 @@ static int kamaMain(int argc, char** argv)
         if (!dirExists(outDir) && !makeDirs(outDir)) {
             fprintf(stderr, "kama: cannot create output directory %s\n", outDir.c_str()); return 1;
         }
-        if (!dirExists(genDir) && !makeDirs(genDir)) {
-            fprintf(stderr, "kama: cannot create %s, where a build writes its generated C\n", genDir.c_str()); return 1;
-        }
+        const std::string cacheRoot = dirName(genDir);
+        if (!dirExists(cacheRoot)) makeDirs(cacheRoot);   // for the lock; the one below says so when it cannot be made
         // A project's build holds this from here, before any generated file is written, until the build's files are gone:
         // at the end of a build, and before a run starts its program (KR-433). It sits beside the object cache,
         // `.kama-cache/<stem>.lock`, in the `out/` the build has just made, as Cargo's sits in `target/`. A loose file is
@@ -19763,7 +19762,12 @@ static int kamaMain(int argc, char** argv)
         // the generated files before it lets the next kama in.
         BuildLock buildLock;
         if (!projectOutDir.empty() && !noCache && !runTemp && !stopsAtObject)
-            buildLock.take(outDir + "/.kama-cache/" + baseName(stripExtension(outPath)) + ".lock", outDir);
+            buildLock.take(genDir + ".lock", outDir);
+        // Made once the lock is held: the build this one waited for removes the directory when it leaves no object in it.
+        // (Through 0.9.1378 it was made before, so every build that waited on a program of one file failed.)
+        if (!dirExists(genDir) && !makeDirs(genDir)) {
+            fprintf(stderr, "kama: cannot create %s, where a build writes its generated C\n", genDir.c_str()); return 1;
+        }
         std::vector<std::string> cFiles;     // .c to compile
         std::vector<std::string> genFiles;   // generated files to remove afterwards
         // RAII, not a call at the bottom, because the bottom is only reached on the SUCCESS path.

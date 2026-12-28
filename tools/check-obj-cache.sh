@@ -170,6 +170,19 @@ got=$(rewritten "$TMP/c/out")
 if [ -z "$got" ]; then ok "four runs of one project at once all pass and leave a whole cache ($waited waited)"
 else bad "after four runs at once, the next one recompiled: $got"; fi
 
+# 6c. ...and builds of a program of ONE file, which leaves no object, so the build that ends removes its directory while
+#     the others wait for the lock. Through 0.9.1378 each of those then failed to write its C there.
+mkdir -p "$TMP/one/src"
+printf '{ "name": "one", "version": "0.1.0", "kind": "executable", "entry": "src/one.kama", "modules": { ".": { "visibility": "internal" } } }\n' > "$TMP/one/kama.json"
+printf 'fn uint8 main() { return 0; }\n' > "$TMP/one/src/one.kama"
+for k in 1 2 3 4; do ( rc=0; "$KAMA" build "$TMP/one/kama.json" >"$TMP/one$k.log" 2>&1 || rc=$?; echo "$rc" > "$TMP/one$k.rc" ) & done
+wait
+one=0
+for k in 1 2 3 4; do
+    [ "$(cat "$TMP/one$k.rc")" = 0 ] || { one=1; sed 's/^/    /' "$TMP/one$k.log" >&2; bad "build $k of four at once of a one-file project failed"; }
+done
+[ "$one" = 1 ] || ok "four builds at once of a one-file project all pass"
+
 # 7. `--no-cache` keeps a run wholly private (KR-433): nothing is written into the project.
 cp -R "$TMP/p" "$TMP/n" && kama_rm_tree "$TMP/n/out" "$TMP/n/.kama-cache"
 run n --no-cache
