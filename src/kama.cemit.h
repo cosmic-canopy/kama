@@ -4048,6 +4048,8 @@ private:
     std::vector<HeldInst>                         _heldInsts;
     std::unordered_map<std::string, HeldBodyInfo> _heldBodies;     // every body that waits or waited, by C name
     std::vector<size_t>                           _dueInsts;
+    std::unordered_map<std::string, std::vector<std::string>> _heldForms;   // a plain body -> its read-only forms' (KR-532)
+    std::string                                   _droppedC;       // what was checked and dropped (DiscardC): read for names too
     HeldInst*                                     _held = nullptr;  // the instance being walked; null: a body is written where it stands
     size_t                                        _heldAt = 0;      // the next body's place in it
     // May the body `cName` be written now? Always, outside a held instance. In one, once: when a finished text has named it.
@@ -5002,6 +5004,7 @@ private:
         ~DiscardC() {
             if (!saved) return;
             --e._discarding;
+            if (!e._probingTemplate) e._droppedC += sink.str();   // only this text may name a body it calls (KR-767)
             e._out = saved;
             e._tempCounter = temps;
             if (e._landSpans.size() > spans) e._landSpans.erase(e._landSpans.begin() + (std::ptrdiff_t)spans, e._landSpans.end());

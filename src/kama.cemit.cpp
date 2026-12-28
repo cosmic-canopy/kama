@@ -57225,6 +57225,13 @@ bool CEmitter::bodyReached(const std::string& cName, bool root)
     if (it == _heldBodies.end()) {   // met for the first time, as its instance is declared: nothing is read yet
         HeldBodyInfo& b = _heldBodies[cName];
         b.inst = (size_t)(_held - _heldInsts.data());
+        // A read-only form's body is checked once its plain instance's is written: no C names the form (KR-532).
+        if (hasConstMark(cName)) {
+            const std::string plain = eraseConstMark(cName);
+            _heldForms[plain].push_back(cName);
+            auto p = _heldBodies.find(plain);
+            root = root || (p != _heldBodies.end() && p->second.state != BodyState::Waiting);
+        }
         if (root) noteNamed(cName);
         return false;
     }
@@ -57258,14 +57265,18 @@ void CEmitter::noteNamed(const std::string& cName)
     it->second.state = BodyState::Named;
     HeldInst& h = _heldInsts[it->second.inst];
     if (!h.due) { h.due = true; _dueInsts.push_back(it->second.inst); }
+    auto forms = _heldForms.find(cName);
+    if (forms != _heldForms.end()) for (const std::string& f : forms->second) noteNamed(f);
 }
 
 // Every use of a name in `text`, which is what computeUnreached reads: any identifier, but for one outside every brace and
 // followed by `(`, which is a prototype's or a definition's own. Reading a use that is none writes a body nothing runs.
+// A read-only form's mark is part of its name here, since only the build's own stream drops it (EmitCapture), and the name
+// is its plain instance's, whose C it is (KR-532).
 void CEmitter::readNames(const std::string& t, size_t from)
 {
     if (_heldBodies.empty()) return;
-    auto identChar = [](char c) { return isalnum((unsigned char)c) || c == '_'; };
+    auto identChar = [](char c) { return isalnum((unsigned char)c) || c == '_' || c == kConstMark; };
     const size_t n = t.size();
     int depth = 0;
     std::string id;
@@ -57280,7 +57291,7 @@ void CEmitter::readNames(const std::string& t, size_t from)
         id.assign(t, i, e - i);
         i = e;
         if (depth == 0) { while (e < n && isspace((unsigned char)t[e])) ++e; if (e < n && t[e] == '(') continue; }
-        noteNamed(id);
+        noteNamed(eraseConstMark(id));
     }
 }
 
@@ -57304,6 +57315,11 @@ CEmitter::HeldBody::~HeldBody()
     if (!text) return;
     e._out = savedOut;
     e._held = inst;
+    if (e._discarding) {   // a read-only form's: checked, and its C is its plain instance's (KR-532)
+        e._pendingFacts.resize(facts);
+        e.readNames(text->str());
+        return;
+    }
     if (inst->texts.size() <= slot) inst->texts.resize(slot + 1);
     inst->texts[slot] = text->str();
     if (e._pendingFacts.size() > facts) e.resolvePendingFacts(text.get(), inst->texts[slot], /*last=*/false);
@@ -57390,10 +57406,12 @@ void CEmitter::writeReachedBodies(const std::string& headerAhead, const std::str
     // Written as the header's bodies are: they are in no module (see emitHomedBodies for the ones a unit holds).
     ScopedFlag _hp(_inHeaderPass);
     RefUnitScope _ru(this, nullptr);
-    std::string* const grown[] = { &_intrinsicVtblsHeaderText, &_headerConstsText, &_headerHelpersAhead, &_headerHelpersAfter };
-    size_t read[] = { 0, 0, 0, 0 };
+    std::string* const grown[] = { &_intrinsicVtblsHeaderText, &_headerConstsText, &_headerHelpersAhead, &_headerHelpersAfter, &_droppedC };
+    size_t read[] = { 0, 0, 0, 0, 0 };
+    // A form no plain body answers for is checked whatever the C names.
+    for (auto& f : _heldForms) if (!_heldBodies.count(f.first)) for (const std::string& n : f.second) noteNamed(n);
     for (;;) {
-        for (int i = 0; i < 4; ++i) { readNames(*grown[i], read[i]); read[i] = grown[i]->size(); }
+        for (int i = 0; i < 5; ++i) { readNames(*grown[i], read[i]); read[i] = grown[i]->size(); }
         if (_dueInsts.empty()) break;
         std::vector<size_t> due;
         due.swap(_dueInsts);
