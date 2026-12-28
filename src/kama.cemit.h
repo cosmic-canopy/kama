@@ -2197,7 +2197,8 @@ private:
     // `reported`: the gate already refused this site where it was written (only a `@noheap` body does), so the
     // walk must not say it again. Every other fact is the walk's to report — if a root reaches it.
     struct AllocSite { std::string what; int line = 0; std::string file; bool indirect = false; bool reported = false; };
-    struct CallEdge  { int line = 0; std::string via; };   // `via`: the slot a dispatched hop went through (KR-39)
+    // `via`: the slot a dispatched hop went through (KR-39); `named`: the body names the function too.
+    struct CallEdge  { int line = 0; std::string via; bool named = false; };
     // KR-39: every vtable instance the emitted C defines, read back — V -> slot -> the functions installed there.
     struct SlotTarget { std::string fn; std::string via; };   // `via` renders the hop: `Shape.area [Sq]`
     std::map<std::string, std::map<std::string, std::vector<SlotTarget>>> _vtblSlots;
@@ -2878,6 +2879,11 @@ private:
     bool _pruneUnreached = false;                                    // KR-130 — see setPruneUnreached
     std::set<std::string> _unreached;                                // emitted functions no root reaches
     void computeUnreached();
+    // Every table in the C, a contract's and a class's own, by name: what its slots hold and which tables it points at
+    // (readVtableInstances). A build follows one from the bodies that name it.
+    struct CTable { size_t start = 0, close = 0; };                  // its first character, and one past its `};`
+    std::vector<std::pair<std::string, CTable>> _tablesInC;          // in the order they stand; a unit may repeat one
+    static bool tableAt(const std::string& text, size_t lineStart, size_t lineEnd, std::string& type, std::string& name, size_t& close);
     // KR-211: the functions that may reach a `Shared` value by a path they were not handed — a mutable handle's
     // dereference, an indirect call, a foreign function — directly or through a call. Read by elideCallAccesses.
     std::set<std::string> _mayReenter;
@@ -3934,15 +3940,18 @@ private:
                              const std::vector<SharedIdentifier>& bound, int line);
     void emitGenericTypeInst(const GenericTypeInst& gi, int phase);   // 0=struct typedef, 1=protos, 2=vtables + bodies, 3=bodies
 
-    // KR-767 — a generic instance's body is written once something names it. An instance is declared whole, its vtables
-    // included, and its bodies wait (holdInst) while the program's own are written. Each finished text is then read for the
-    // names of the bodies still waiting (readNames), and one it names is written and read in turn (writeReachedBodies).
+    // KR-767 — a generic instance's body, and any type's table for a contract, is written once something names it. An
+    // instance is declared whole and its bodies wait (holdInst) while the program's own are written. Each finished text is
+    // then read for the names still waiting (readNames), and what it names is written and read in turn (writeReachedBodies).
     // Reading the C misses no way of naming a function, where a hook at each call site could. A body goes to a text of its
     // own and comes out in the place it always had (withHeldBodies).
     struct HeldInst {
         const GenericInst*       fn = nullptr;     // a generic function's instance, or
-        const GenericTypeInst*   type = nullptr;   // a generic type's
+        const GenericTypeInst*   type = nullptr;   // a generic type's, or
+        ClassInfo*               tables = nullptr; // a type that is no instance, whose tables alone wait
         bool                     homed = false;    // the home unit holds it (KR-420), not the header
+        bool                     inHeader = false; // `static`, as what the header copies into every unit is
+        int                      unit = -1;        // the unit whose text it stands in, -1 the header
         size_t                   at = 0;           // where in that text its bodies go
         bool                     due = false;      // a body of it was named since it was last walked
         std::vector<std::string> bodies;           // in the order its members are walked
@@ -3971,11 +3980,17 @@ private:
         explicit operator bool() const { return write; }
     };
     bool isRootBody(const SharedAttributeList& attrs) const;   // reached by something no C text shows
-    void holdInst(const GenericInst* fn, const GenericTypeInst* type);
+    void holdInst(const GenericInst* fn, const GenericTypeInst* type, ClassInfo* tables = nullptr);
     void walkHeld(HeldInst& h);
     struct ModuleText;
     void writeReachedBodies(const std::string& headerAhead, const std::string& headerBodies, std::vector<ModuleText>& mods);
-    std::string withHeldBodies(const std::string& text, bool homed) const;
+    std::string withHeldBodies(const std::string& text, int unit) const;
+    int _heldUnit = -1, _unitsHeld = 0;                            // the unit being written, -1 the header; how many so far
+    // Each table's declaration ahead of the header's bodies, and where they go: only a table that was written is declared.
+    // A `static const V T;` nothing completes is a table of zeros, so a use this missed would crash instead of not building.
+    std::vector<std::pair<std::string, std::string>> _tableDecls;
+    size_t _tableDeclsAt = 0;
+    std::string finishedHeader(const std::ostringstream& text);
 
     // Generic CONTRACTS: discover `Iterator<int32>` uses, build one specialized InterfaceInfo each
     // (registered in _interfaces so the vtable-emit loop picks it up), emit under subst.
@@ -4731,7 +4746,9 @@ private:
     }
     std::string ifaceSlotSig(SharedParameterList params);     // "(void* self, T a, ...)"
     void emitInterfaceTypes(InterfaceInfo& ii);               // vtbl struct + fat-pointer struct
-    void emitClassInterfaceVtables(ClassInfo& ci);            // the C__kama_as_I instances
+    void emitClassInterfaceVtables(ClassInfo& ci);            // the C__kama_as_I instances, each once something names it
+    void checkInterfaceConformance(ClassInfo& ci);            // ...and what every conformance owes its contract, named or not
+    std::vector<std::string> interfaceTablesOf(const ClassInfo& ci);   // the contracts those are for, a parent's first
     // (I){ (void*)&<obj>, &<C>__as_I } — wrap a concrete lvalue as an interface value
     std::string fatPointer(const std::string& iface, const std::string& concrete, const std::string& addrExpr);
     // `site` is the method-NAME identifier at the call, for the reference index (M6 B3c) — the same
@@ -6581,7 +6598,7 @@ private:
         std::vector<FileHelper> helpers;
         std::string body;
         bool entry = false;                    // it holds `main`, whose pool call is defined at its end (emitPoolBeforeMain)
-        bool home = false;                     // ...and the homed instances' bodies
+        int unit = -1;                         // which one, as HeldInst says it
     };
     ModuleText emitModuleContent(SharedCompilationUnit unit, bool runtimeSlots);
     void flushModuleContent(ModuleText& m);

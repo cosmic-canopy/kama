@@ -1307,11 +1307,14 @@ Where the compiler **cannot** see the callee, the target must **declare** the pr
 otherwise rejected rather than assumed harmless: a `fnptr` or bound function pointer has no knowable <!-- xfail: noheap_fnptr_call -->
 target at all. A **contract member** or **`virtual` method** is different. It is dispatched through a slot, but a
 slot holds only a function some vtable the program builds installed there, and a build sees every one of them, so
-a call through it is an edge to **every implementer the program defines** — the class-hierarchy analysis that
-whole-program C++ compilers and Java JITs use. The call is legal exactly when each of those is, and the refusal <!-- test: noheap_contract_member, noheap_contract_two -->
+a call through a contract is an edge to **every implementer the program converts to that contract**, and one through a
+class to every override in its hierarchy. The call is legal exactly when each of those is, and the refusal <!-- test: noheap_contract_member, noheap_contract_two -->
 names the slot it went through and the implementer that allocates: `` `total` -> `Area.area [Blob]` -> <!-- xfail: noheap_contract_impl_slot -->
-`Blob::area` -> … ``. The proof is over the program as built, so adding an implementer that allocates
-refuses every `@noheap` call through that slot, naming it. Marking the **contract member** `@noheap` states the <!-- xfail: noheap_contract_impl -->
+`Blob::area` -> … ``. A contract value comes only from a conversion, so an implementer nothing converts is no target,
+however much it allocates when it is called on its own type; Rust builds a vtable at the same point. What counts is any <!-- test: noheap_unconverted_implementer -->
+conversion in a body kama writes, a plain function's whether or not it is called: an argument, a box, a stored value, an
+`.as<T>()` that names the type, and a graph edge or a box whose data may name it. The proof is over the program as built, so converting an
+implementer that allocates refuses every `@noheap` call through that slot, naming it. Marking the **contract member** `@noheap` states the <!-- xfail: noheap_contract_impl -->
 promise once instead: every implementation is then checked against it, exactly as `const fn` already works
 on a contract ([tests/noheap_contract.kama](../tests/noheap_contract.kama)). A generic body bound by the <!-- xfail: noheap_generic_bound_alloc -->
 contract (`fn measure<T: Area>(T x)`) calls each instance directly, and its chain names the instance as
@@ -8890,6 +8893,10 @@ fn uint8 main() {
   through however many generic bodies, and a member nobody calls refuses nothing. A type's fields, its own <!-- test: generic_member_assert_uncalled -->
   `comptime assert`s, its bounds and its conformances are judged for every instance.
 
+  A conformance's vtable, of a generic instance or of any other type, is written the same way, where something converts to
+  the contract, so a type pays for no contract it is never held as. What it owes the contract is judged either way: a
+  missing member, or one that breaks a promise the contract makes, is refused with no conversion in the program. <!-- xfail: enum_missing_contract_method, noheap_contract_impl -->
+
   A conversion through a parameter is judged where it is written too: `cast<T>(…)` and `try cast<T>(…)` need
   `T: Castable<T>`, and `truncate<T>(…)` needs `T: Truncatable<T>` (see *The three conversion verbs*), so the walk <!-- test: cast_bound -->
   checks it against the bound as it checks a member call.
@@ -9777,8 +9784,8 @@ a program that runs fibers, is a wait its landing cannot yet leave (KR-502 step 
 stream's is one, and so is each wait whose Windows arm parks on a handle it holds: a child process's (its exit, its <!-- xfail: onpanic_boundary_fiber_child -->
 captured output), a `File`'s (a pipe, a FIFO, a terminal opened by path), a name's lookup (`resolve`, <!-- xfail: onpanic_boundary_fiber_file, onpanic_boundary_fiber_resolve -->
 `connectHost`) and `sendFile`'s. The refusal reads every target's arm of the C runtime at once, so it holds on each <!-- xfail: onpanic_boundary_fiber_sendfile -->
-target until the last arm can leave the wait, and it follows a call through a contract to every type that implements
-it: `writeAll` takes any `Writer`, a `File` among them, so it is refused too, where a socket's own `write` is not. <!-- xfail: onpanic_boundary_fiber_writeall -->
+target until the last arm can leave the wait, and it follows a call through a contract to every type the program converts
+to it: `writeAll` takes any `Writer`, and `std::fs` hands it a `File`, so it is refused too, where a socket's own `write` is not. <!-- xfail: onpanic_boundary_fiber_writeall -->
 
 #### The stack ✅
 
@@ -9909,7 +9916,7 @@ inside it. A lend made in a fiber has beside it the code that started the fiber,
 the fiber waits, and that fiber's siblings, itself among them when two of it may run at once. A held `Fiber` may be
 moved anywhere and started more than once, so it is live wherever its isolate's code reaches, and a lend made in one
 has all of that isolate's code beside it. The graph is the one a lock window is judged over: a contract call reaches
-every implementer, and a `fnptr` call every function bound to its signature. What it cannot see is C that calls back
+every implementer the program converts, and a `fnptr` call every function bound to its signature. What it cannot see is C that calls back
 into kama.
 
 **Sendability applies to every argument**, exactly as it does to a channel element: each argument's type must
@@ -10598,7 +10605,8 @@ waits on anything, and taking a lock blocks only for as long as some other secti
 - **No wait:** the window may reach no `@parks` function — a channel's `send` or `recv`, a join (a `scope`'s close, an <!-- xfail: lock_window_sleep, lock_window_parks_chain, lock_window_scope_join, lock_window_isolate_drop -->
   `Isolate`'s drop), `sleep`, the poller, a file, a socket, DNS, stdio, a child process, the print family or a log <!-- xfail: lock_window_println, lock_window_log -->
   line. The walk is the one `--no-heap` runs, so a refusal names its chain (`drain` -> `Receiver.recv` ->
-  `Receiver.recvInto`), and a call through a contract is judged against every implementer. Take what you need out <!-- xfail: lock_window_contract_call -->
+  `Receiver.recvInto`), and a call through a contract is judged against every implementer the program converts to it, as <!-- xfail: lock_window_contract_call -->
+  `@noheap` judges one. Take what you need out <!-- test: noheap_unconverted_implementer -->
   of the window, and wait after it.
 - **No other lock:** a lock window inside another is refused, since two isolates taking `a` then `b` and `b` then `a` <!-- xfail: lock_window_nested_lock -->
   would deadlock. Several locks are taken together, in one `borrow`: <!-- test: locked_two_locks -->

@@ -1,0 +1,45 @@
+// A contract call can run the implementers something the program holds converts to that contract, and no other (KR-767):
+// `Blob.area` allocates and `Wire.put` waits, but no `Blob` is ever an `Area` here and no `Wire` a `Sink`, so neither can
+// be what a slot holds. Each is called on its own type, which the walks judge where it is called. Through 0.9.1377 both
+// calls were refused, naming them. Hand `total` a `Blob` and it is refused again: tests/xfail/noheap_contract_impl_slot,
+// and tests/xfail/lock_window_contract_call for the lock window. Returns 18.
+import { std::collections::DynamicArray, std::concurrent::Locked, std::time::sleep, std::time::Duration };
+type contract Area for resource { fn int32 area(); }
+type resource Sq implements Area {
+    int32 s;
+    public ctor make(int32 s) { this.s = s; }
+    public fn int32 area() { return this.s * this.s; }
+}
+type resource Blob implements Area {
+    DynamicArray<int32> seen;
+    public ctor make() { this.seen = DynamicArray.empty(); }
+    public fn int32 area() { this.seen.add(item: 1); return 5; }
+}
+@noheap fn int32 total(Area a) { return a.area(); }
+
+type contract Sink for resource { fn void put(int32 n); }
+type resource Mem implements Sink {
+    int32 last;
+    public ctor make() { this.last = 0; }
+    public fn void put(int32 n) { this.last = n; }
+    public const fn int32 got() { return this.last; }
+}
+type resource Wire implements Sink {
+    public ctor make() { }
+    public fn void put(int32 n) { sleep(d: Duration.fromMillis(ms: 1i64)); }
+}
+type value Counter implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn void feed(Sink s, int32 n) { s.put(n: n); }
+
+fn uint8 main()
+{
+    Sq s = Sq.make(s: 2);
+    Blob b = Blob.make();
+    int32 own = b.area();
+    Locked<Counter> c = Locked.make(value: Counter.make(n: 9));
+    Mem mem = Mem.make();
+    Wire wire = Wire.make();
+    wire.put(n: 1);
+    borrow c.lock().value() as m { feed(s: mem, n: m.n); }
+    return cast<uint8>(total(a: s) + own + mem.got());   // 4 + 5 + 9
+}

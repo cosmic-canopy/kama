@@ -53936,7 +53936,7 @@ void CEmitter::rejectIfNoHeap(const char* what, int line)
 // The escape hatch is `@noheap` ON THE SIGNATURE — a `@noheap fnptr`, whose every bind is checked against
 // the promise, so the call through it is provable and never reaches here. This gate is what makes that
 // declaration necessary rather than decorative. A contract member or `virtual` slot never reaches here: the call
-// graph resolves it to every implementer the program defines (KAMA_SLOT, kama_runtime.h).
+// graph resolves it to every implementer the program converts and every override (KAMA_SLOT, kama_runtime.h).
 void CEmitter::rejectNoHeapIndirect(const char* what, int line)
 {
     if (_probingTemplate) return;
@@ -54207,10 +54207,16 @@ void CEmitter::noteNamed(const std::string& cName)
 {
     auto it = _heldBodies.find(cName);
     if (it == _heldBodies.end()) {
-        // A constructor's in-place form and a method's checked twin are written with the body they are named for.
-        for (const char* form : { "__into", "__kama_checked" }) {
-            const size_t n = strlen(form);
-            if (cName.size() > n && cName.compare(cName.size() - n, n, form) == 0) { noteNamed(cName.substr(0, cName.size() - n)); return; }
+        // A body can define more than the function it is held for: a constructor its in-place form, a method its checked
+        // twin, and a derived `mergeFrom`, or a box's `deserialize`, the step a holder's merge calls.
+        static const struct { const char *form, *with, *orWith; } kForms[] = {
+            { "__into", "", "" }, { "__kama_checked", "", "" }, { "____mergeStep", "__mergeFrom", "__deserialize" } };
+        for (auto& k : kForms) {
+            const size_t n = strlen(k.form);
+            if (cName.size() <= n || cName.compare(cName.size() - n, n, k.form) != 0) continue;
+            const std::string type = cName.substr(0, cName.size() - n);
+            noteNamed(type + (_heldBodies.count(type + k.with) ? k.with : k.orWith));
+            return;
         }
         return;
     }
@@ -54270,15 +54276,21 @@ CEmitter::HeldBody::~HeldBody()
     e.readNames(inst->bodies[slot]);
 }
 
-// Declares an instance's bodies where its text would have had them. A type's vtables are written here, ahead of them.
-void CEmitter::holdInst(const GenericInst* fn, const GenericTypeInst* type)
+// Declares an instance's bodies and tables, or the tables of a type that is none, where its text would have had them.
+void CEmitter::holdInst(const GenericInst* fn, const GenericTypeInst* type, ClassInfo* tables)
 {
+    if (tables) {
+        checkInterfaceConformance(*tables);
+        if (interfaceTablesOf(*tables).empty()) return;
+    }
     HeldInst h;
-    h.fn = fn; h.type = type; h.homed = _emitHomed;
+    h.fn = fn; h.type = type; h.tables = tables; h.homed = _emitHomed; h.inHeader = _emitStaticClass; h.unit = _heldUnit;
     _heldInsts.push_back(h);
     ScopedPtr<HeldInst> _h(_held, &_heldInsts.back());
     _heldAt = 0;
-    if (fn) emitGenericInst(*fn, /*prototypeOnly=*/false); else emitGenericTypeInst(*type, /*phase=*/2);
+    if (fn) emitGenericInst(*fn, /*prototypeOnly=*/false);
+    else if (type) emitGenericTypeInst(*type, /*phase=*/2);
+    else emitClassInterfaceVtables(*tables);
     _heldInsts.back().at = (size_t)_out->tellp();
 }
 
@@ -54287,7 +54299,18 @@ void CEmitter::walkHeld(HeldInst& h)
     ScopedPtr<HeldInst> _h(_held, &h);
     ScopedBool _homed(_emitHomed, h.homed), _home(_emittingHome, h.homed);
     _heldAt = 0;
-    if (h.fn) emitGenericInst(*h.fn, /*prototypeOnly=*/false); else emitGenericTypeInst(*h.type, /*phase=*/3);
+    if (h.fn) { emitGenericInst(*h.fn, /*prototypeOnly=*/false); return; }
+    if (h.type) { emitGenericTypeInst(*h.type, /*phase=*/3); return; }
+    const ClassInfo& ci = *h.tables;
+    const NsCtx saved = _nsCtx;
+    _nsCtx = NsCtx{}; _nsCtx.scope = ci.scope; _nsCtx.usings = ci.usings; _nsCtx.symbolAliases = ci.symbolAliases;
+    restoreFileRung(_nsCtx, ci.declFile);
+    {
+        ScopedStr _cu(_collectingUnitPath, ci.declFile);
+        ScopedBool _st(_emitStaticClass, h.inHeader);
+        emitClassInterfaceVtables(*h.tables);
+    }
+    _nsCtx = saved;
 }
 
 // Round by round, and in declaration order within one, so what a body is refused for is said in the order it was before.
@@ -54318,17 +54341,31 @@ void CEmitter::writeReachedBodies(const std::string& headerAhead, const std::str
     _fileScopeHelpers.clear();
 }
 
-std::string CEmitter::withHeldBodies(const std::string& text, bool homed) const
+std::string CEmitter::withHeldBodies(const std::string& text, int unit) const
 {
     std::string out;
     size_t at = 0;
     for (const HeldInst& h : _heldInsts) {
-        if (h.homed != homed) continue;
+        if (h.unit != unit) continue;
         out.append(text, at, h.at - at);
         at = h.at;
         for (const std::string& b : h.bodies) out += b;
     }
     return out.append(text, at, std::string::npos);
+}
+
+// The header's text once everything in it is written: what was recorded against it is resolved by its positions, and then
+// the tables that were written are declared.
+std::string CEmitter::finishedHeader(const std::ostringstream& header)
+{
+    std::string text = header.str();
+    resolvePendingFacts(&header, text, /*last=*/false);
+    std::string decls;
+    for (auto& d : _tableDecls) {
+        auto it = _heldBodies.find(d.first);
+        if (it != _heldBodies.end() && it->second.state == BodyState::Written) decls += d.second;
+    }
+    return text.insert(_tableDeclsAt, decls);
 }
 
 // KR-130 — the functions this program never reaches, so a build need not compile them. Closure pruning keeps or
@@ -54340,24 +54377,29 @@ std::string CEmitter::withHeldBodies(const std::string& text, bool homed) const
 //   - `main`, and every body the host or the toolchain reaches by symbol — `KAMA_EXPORT` (`expose fn`, which
 //     `@interrupt` and `@linkName` require) or `__attribute__` (a section, a constructor) — and every
 //     `@foreignEntry` body: the entry points `--no-heap` judges a program by;
-//   - a name used OUTSIDE every body — a vtable's initializer, a macro that defines functions over it — other
-//     than a prototype, which is a name followed by `(`;
+//   - a name used OUTSIDE every body — a static's initializer, a macro that defines functions over it — other
+//     than a prototype, which is a name followed by `(`, and a table's declaration;
 //   - a name a runtime header mentions, since the runtime calls into the program by name (`kama_main`).
+// A table is a node as a function is: a body or a static that names it reaches it, and it reaches the functions in its
+// slots and the tables it points at. A call through a slot reaches nothing by itself: the object it is made on was given its
+// table where something named it.
 // A program with no root at all is a translation, not a program, and nothing is pruned.
 void CEmitter::computeUnreached()
 {
     _unreached.clear();
     if (!_pruneUnreached || _unsupported > 0) return;
     const std::vector<CBody>& bodies = emittedBodies();
-    std::set<std::string> defined;
+    std::set<std::string> defined, tables;
     for (const CBody& b : bodies) defined.insert(b.name);
+    for (auto& tb : _tablesInC) tables.insert(tb.first);
     std::set<std::string> roots;
     for (const CBody& b : bodies) if (b.entry) roots.insert(b.name);
     for (auto& kv : _foreignEntryFns) roots.insert(kv.first);   // `@foreignEntry`: entered from foreign code, as `--no-heap` roots it
     auto identChar = [](char c) { return isalnum((unsigned char)c) || c == '_'; };
-    // Every identifier of `t` in [from, to) that names a defined function, skipping literals and comments;
-    // `callsToo` false: one followed by `(` is a prototype or a definition, not a use.
-    auto harvest = [&](const std::string& t, size_t from, size_t to, bool callsToo) {
+    // Every identifier of `t` in [from, to) that names a defined function or a table, skipping literals and comments;
+    // `callsToo` false: one followed by `(` is a prototype or a definition, not a use. A table right after a word is
+    // declared there (`extern const V Name;`), and a use of one takes its address.
+    auto harvest = [&](const std::string& t, size_t from, size_t to, bool callsToo, std::set<std::string>& into) {
         for (size_t i = from; i < to; ) {
             const char c = t[i];
             if (c == '"' || c == '\'') { const char q = c; ++i; while (i < to && t[i] != q) { if (t[i] == '\\') ++i; ++i; } ++i; continue; }
@@ -54369,17 +54411,40 @@ void CEmitter::computeUnreached()
                 const std::string id = t.substr(i, e - i);
                 if (defined.count(id)) {
                     size_t f = e; while (f < to && isspace((unsigned char)t[f])) ++f;
-                    if (callsToo || f >= to || t[f] != '(') roots.insert(id);
+                    if (callsToo || f >= to || t[f] != '(') into.insert(id);
+                } else if (tables.count(id)) {
+                    size_t p = i; while (p > from && isspace((unsigned char)t[p - 1])) --p;
+                    if (p == from || !identChar(t[p - 1])) into.insert(id);
                 }
             }
             i = e;
         }
     };
-    size_t at = 0;
-    for (const CBody& b : bodies) { harvest(_emittedC, at, b.open, false); at = b.close + 1; }
-    harvest(_emittedC, at, _emittedC.size(), false);
-    for (const CHeader& h : _headerTexts) harvest(h.text, 0, h.text.size(), true);
+    std::map<std::string, std::set<std::string>> names;   // what a table holds, and the tables a body names
+    size_t at = 0, nt = 0;
+    auto outside = [&](size_t to) {
+        for (; nt < _tablesInC.size() && _tablesInC[nt].second.start < to; ++nt) {
+            const CTable& tb = _tablesInC[nt].second;
+            harvest(_emittedC, at, tb.start, false, roots);
+            harvest(_emittedC, _emittedC.find('{', tb.start), tb.close, false, names[_tablesInC[nt].first]);
+            at = tb.close;
+        }
+        harvest(_emittedC, at, to, false, roots);
+    };
+    for (const CBody& b : bodies) { outside(b.open); at = b.close + 1; }
+    outside(_emittedC.size());
+    for (const CHeader& h : _headerTexts) harvest(h.text, 0, h.text.size(), true, roots);
     if (roots.empty()) return;
+    static const std::string kLane = "__kama_";   // in every table's name
+    size_t nb = 0;
+    for (size_t p = 0; (p = _emittedC.find(kLane, p)) != std::string::npos; ) {
+        size_t s = p; while (s > 0 && identChar(_emittedC[s - 1])) --s;
+        while (p < _emittedC.size() && identChar(_emittedC[p])) ++p;
+        while (nb < bodies.size() && bodies[nb].close < s) ++nb;
+        if (nb == bodies.size() || bodies[nb].open > s) continue;
+        const std::string id = _emittedC.substr(s, p - s);
+        if (tables.count(id)) names[bodies[nb].name].insert(id);
+    }
     std::set<std::string> reached;
     std::vector<std::string> work(roots.begin(), roots.end());
     while (!work.empty()) {
@@ -54387,17 +54452,38 @@ void CEmitter::computeUnreached()
         if (!reached.insert(f).second) continue;
         if (defined.count(frameDropName(f))) work.push_back(frameDropName(f));   // its frame names it, linked or not
         auto it = _callEdges.find(f);
-        if (it != _callEdges.end()) for (auto& e : it->second) if (!reached.count(e.first)) work.push_back(e.first);
+        if (it != _callEdges.end())
+            for (auto& e : it->second)
+                if ((e.second.via.empty() || e.second.named) && !reached.count(e.first)) work.push_back(e.first);
+        auto held = names.find(f);
+        if (held != names.end()) for (const std::string& n : held->second) if (!reached.count(n)) work.push_back(n);
     }
     for (const std::string& d : defined) if (!reached.count(d)) _unreached.insert(d);
+    for (const std::string& t : tables) if (!reached.count(t)) _unreached.insert(t);
 }
 
 std::string CEmitter::pruneUnreached(const std::string& text)
 {
     if (_unreached.empty()) return text;
     std::string out;
-    size_t at = 0;
+    size_t at = 0, ls = 0;
+    // The unreached tables, and their declarations, that stand before `to`.
+    auto cutTables = [&](size_t to) {
+        std::string type, name;
+        while (ls < to) {
+            size_t le = text.find('\n', ls); if (le == std::string::npos) le = text.size();
+            size_t close;
+            if (tableAt(text, ls, le, type, name, close) && _unreached.count(name)) {
+                out.append(text, at, ls - at);
+                at = le = close;
+                if (at < text.size() && text[at] == '\n') ++at;
+            }
+            ls = le + 1;
+        }
+    };
     for (const CBody& b : parseCBodies(text, /*entryBodies=*/false)) {
+        cutTables(b.open);
+        ls = std::max(ls, b.close);
         if (!_unreached.count(b.name) || b.close < at) continue;
         size_t from = std::max(b.start, at);   // two unreached in a row: this one starts where the last cut ended
         // A body's text starts right after the previous `}` — at the line break, which stays: what follows the cut
@@ -54421,6 +54507,7 @@ std::string CEmitter::pruneUnreached(const std::string& text)
         at = b.close + 1;
         if (at < text.size() && text[at] == '\n') ++at;
     }
+    cutTables(text.size());
     out.append(text, at, std::string::npos);
     return out;
 }
@@ -54882,61 +54969,75 @@ void CEmitter::buildCallGraph()
     reportUnprovenSharedCalls();   // KR-395: read by the same scan, so a build and a check both refuse
 }
 
+// `[static |extern ]const <Owner>__kama_vtbl Name`, whose text ends at `close`: `= {` to its `};`, or a declaration's `;`.
+bool CEmitter::tableAt(const std::string& t, size_t ls, size_t le, std::string& type, std::string& name, size_t& close)
+{
+    size_t at = ls;
+    if (t.compare(at, 7, "static ") == 0 || t.compare(at, 7, "extern ") == 0) at += 7;
+    if (t.compare(at, 6, "const ") != 0) return false;
+    const size_t ty = at + 6, sp = t.find(' ', ty);
+    if (sp == std::string::npos || sp >= le) return false;
+    static const std::string kVtbl = kamaMember("", "vtbl");
+    if (sp - ty <= kVtbl.size() || t.compare(sp - kVtbl.size(), kVtbl.size(), kVtbl) != 0) return false;
+    size_t e = sp + 1; while (e < le && (isalnum((unsigned char)t[e]) || t[e] == '_')) ++e;
+    if (e + 1 == le && t[e] == ';') close = le;
+    else if (e + 4 == le && t.compare(e, 4, " = {") == 0) {
+        const size_t c = t.find("\n};", le);
+        if (c == std::string::npos) return false;
+        close = c + 3;
+    } else return false;
+    type.assign(t, ty, sp - ty);
+    name.assign(t, sp + 1, e - sp - 1);
+    return !name.empty();
+}
+
 // KR-39 — every vtable instance in the emitted C: a file-scope `[static ]const V Name = { .slot = …, … };`, as the three
 // vtable emitters write it (a contract's `Impl__kama_as_C`, an intrinsic's thunked one, a class hierarchy's `Class__kama_vtable`).
 // Each `.slot = <cast>&fn` entry installs `fn` in `slot` of every `V`; `0` installs nothing. Sound because it is the
 // whole program's callee set — a duplicated per-TU `static const` instance only repeats the same entries.
 void CEmitter::readVtableInstances(const std::string& t)
 {
-    _vtblSlots.clear(); _slotsByField.clear();
+    _vtblSlots.clear(); _slotsByField.clear(); _tablesInC.clear();
     auto identChar = [](char c) { return isalnum((unsigned char)c) || c == '_'; };
     for (size_t ls = 0; ls < t.size(); ) {
         size_t le = t.find('\n', ls); if (le == std::string::npos) le = t.size();
-        const std::string line = t.substr(ls, le - ls);
-        size_t at = 0;
-        if (line.compare(0, 7, "static ") == 0) at = 7;
-        if (line.compare(at, 6, "const ") == 0 && line.size() > 4 && line.compare(line.size() - 3, 3, "= {") == 0) {
-            std::istringstream hs(line.substr(at + 6));
-            std::string type, name;
-            hs >> type >> name;
-            size_t body = le + 1, close = t.find("\n};", le);
-            if (!type.empty() && !name.empty() && close != std::string::npos) {
-                // A contract's table type and a class root's are both `<Owner>__kama_vtbl`; an instance is
-                // `<Impl>__kama_as_<C>` or `<Class>__kama_vtable` (KR-318).
-                const std::string vtbl = kamaMember("", "vtbl"), asC = kamaMember("", "as_"), cls = kamaMember("", "vtable");
-                if (type.size() > vtbl.size() && type.compare(type.size() - vtbl.size(), vtbl.size(), vtbl) == 0) {
-                    std::string owner = type.substr(0, type.size() - vtbl.size());
-                    std::string impl = name;
-                    size_t as = name.find(asC);
-                    if (as != std::string::npos) impl = name.substr(0, as);
-                    else if (name.size() > cls.size() && name.compare(name.size() - cls.size(), cls.size(), cls) == 0)
-                        impl = name.substr(0, name.size() - cls.size());
-                    const std::string entries = t.substr(body, close - body);
-                    int depth = 0; size_t from = 0;
-                    auto take = [&](const std::string& e) {
-                        size_t dot = e.find('.'), eq = e.find('=');
-                        if (dot == std::string::npos || eq == std::string::npos || eq < dot) return;
-                        std::string field = e.substr(dot + 1, eq - dot - 1);
-                        while (!field.empty() && field.back() == ' ') field.pop_back();
-                        size_t amp = e.rfind('&');
-                        if (amp == std::string::npos) return;   // `0`, a size, a type name: nothing runs
-                        size_t s0 = amp + 1; while (s0 < e.size() && e[s0] == ' ') ++s0;
-                        size_t s1 = s0; while (s1 < e.size() && identChar(e[s1])) ++s1;
-                        const std::string fn = e.substr(s0, s1 - s0);
-                        if (fn.empty()) return;
-                        const std::string member = field.compare(0, 2, "k_") == 0 ? field.substr(2) : field;
-                        const std::string via = demangleForDisplay(owner) + "." + member + " [" + demangleForDisplay(impl) + "]";
-                        _vtblSlots[type][field].push_back({ fn, via });
-                        _slotsByField[field].push_back({ fn, via });
-                    };
-                    for (size_t i = 0; i < entries.size(); ++i) {
-                        const char c = entries[i];
-                        if (c == '(') ++depth; else if (c == ')') --depth;
-                        else if ((c == ',' || c == '\n') && depth == 0) { take(entries.substr(from, i - from)); from = i + 1; }
-                    }
-                    take(entries.substr(from));
-                }
+        std::string type, name;
+        size_t close;
+        if (tableAt(t, ls, le, type, name, close) && close != le) {
+            _tablesInC.push_back({ name, CTable{ ls, close } });
+            // A contract's table type and a class root's are both `<Owner>__kama_vtbl`; an instance is
+            // `<Impl>__kama_as_<C>` or `<Class>__kama_vtable` (KR-318).
+            const std::string vtbl = kamaMember("", "vtbl"), asC = kamaMember("", "as_"), cls = kamaMember("", "vtable");
+            std::string owner = type.substr(0, type.size() - vtbl.size());
+            std::string impl = name;
+            size_t as = name.find(asC);
+            if (as != std::string::npos) impl = name.substr(0, as);
+            else if (name.size() > cls.size() && name.compare(name.size() - cls.size(), cls.size(), cls) == 0)
+                impl = name.substr(0, name.size() - cls.size());
+            const std::string entries = close - 3 > le ? t.substr(le + 1, close - 3 - (le + 1)) : std::string();
+            int depth = 0; size_t from = 0;
+            auto take = [&](const std::string& e) {
+                size_t dot = e.find('.'), eq = e.find('=');
+                if (dot == std::string::npos || eq == std::string::npos || eq < dot) return;
+                std::string field = e.substr(dot + 1, eq - dot - 1);
+                while (!field.empty() && field.back() == ' ') field.pop_back();
+                size_t amp = e.rfind('&');
+                if (amp == std::string::npos) return;   // `0`, a size, a type name: nothing runs
+                size_t s0 = amp + 1; while (s0 < e.size() && e[s0] == ' ') ++s0;
+                size_t s1 = s0; while (s1 < e.size() && identChar(e[s1])) ++s1;
+                const std::string fn = e.substr(s0, s1 - s0);
+                if (fn.empty()) return;
+                const std::string member = field.compare(0, 2, "k_") == 0 ? field.substr(2) : field;
+                const std::string via = demangleForDisplay(owner) + "." + member + " [" + demangleForDisplay(impl) + "]";
+                _vtblSlots[type][field].push_back({ fn, via });
+                _slotsByField[field].push_back({ fn, via });
+            };
+            for (size_t i = 0; i < entries.size(); ++i) {
+                const char c = entries[i];
+                if (c == '(') ++depth; else if (c == ')') --depth;
+                else if ((c == ',' || c == '\n') && depth == 0) { take(entries.substr(from, i - from)); from = i + 1; }
             }
+            take(entries.substr(from));
         }
         ls = le + 1;
     }
@@ -55299,7 +55400,8 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             if (!r.call && declared.count(r.name)) continue;
             int at = r.line;
             if (drops != _dropSiteLines.end()) { auto d = drops->second.find(r.name); if (d != drops->second.end()) at = d->second; }
-            out.emplace(r.name, CallEdge{ at, r.via });
+            CallEdge& edge = out.emplace(r.name, CallEdge{ at, r.via }).first->second;
+            if (r.via.empty()) edge.named = true;
             if (k < refIn.size()) for (int rg : refIn[k]) _lockRegionEdges[rg].emplace(r.name, CallEdge{ at, r.via });
             if (k < landIn.size()) for (int sp : landIn[k]) _landEdges[sp].insert(r.name);
             if (k < lendIn.size()) for (int w : lendIn[k]) _lendEdges[w].emplace(r.name, CallEdge{ at, r.via });
@@ -57860,30 +57962,32 @@ void CEmitter::emitInterfaceTypes(InterfaceInfo& ii)
     *_out << "struct " << ii.name << " { void* kama_obj; const " << kamaMember(ii.name, "vtbl") << "* kama_vtbl; };\n\n";
 }
 
-// For each interface C implements, a static const I__kama_vtbl C__kama_as_I mapping interface
-// methods to the class's matching methods (cast to the type-erased slot signature).
-void CEmitter::emitClassInterfaceVtables(ClassInfo& ci)
+// The contracts a type has a table for. A refining contract's vtable points at its parents' (`kama_up_<P>`), so each
+// parent's comes first.
+std::vector<std::string> CEmitter::interfaceTablesOf(const ClassInfo& ci)
 {
-    // A refining contract's vtable points at its parents' (`kama_up_<P>`), so each parent's is emitted first.
     std::vector<std::string> ordered;
-    {
-        const std::vector<std::string> declared = contractsToEmitFor(ci);
-        std::set<std::string> placed;
-        std::function<void(const std::string&)> place = [&](const std::string& c) {
-            if (placed.count(c)) return;
-            placed.insert(c);
-            for (const std::string& a : refinedAncestors(c))
-                if (std::find(declared.begin(), declared.end(), a) != declared.end()) place(a);
-            ordered.push_back(c);
-        };
-        for (const std::string& c : declared) place(c);
-    }
-    for (auto& ifn : ordered) {
+    const std::vector<std::string> declared = contractsToEmitFor(ci);
+    std::set<std::string> placed;
+    std::function<void(const std::string&)> place = [&](const std::string& c) {
+        if (placed.count(c)) return;
+        placed.insert(c);
+        for (const std::string& a : refinedAncestors(c))
+            if (std::find(declared.begin(), declared.end(), a) != declared.end()) place(a);
         // An impl-block conformance dispatches statically (monomorphized) — no fat-pointer vtable.
         // EXCEPTION (Model C): a poly-DISPATCH contract (base `Error`, an enum-implemented contract) DOES
         // get a `<Impl>__kama_as_<C>` vtbl even then, so an enum can be dispatched dynamically + boxed.
-        bool staticOnly = contractIsStaticOnlyFor(ci, ifn);
-        if (staticOnly && !isPolyDispatchContract(ifn)) continue;
+        if (!contractIsStaticOnlyFor(ci, c) || isPolyDispatchContract(c)) ordered.push_back(c);
+    };
+    for (const std::string& c : declared) place(c);
+    return ordered;
+}
+
+// What a type owes each contract it has a table for, judged whether or not the program converts to that contract: the
+// table itself is written only where one does (KR-767).
+void CEmitter::checkInterfaceConformance(ClassInfo& ci)
+{
+    for (auto& ifn : interfaceTablesOf(ci)) {
         auto it = _interfaces.find(ifn);
         if (it == _interfaces.end()) {
             // A conformance whose type argument names no type the file can reach (`implements Holds<ZorkVal>`, a name
@@ -57914,34 +58018,18 @@ void CEmitter::emitClassInterfaceVtables(ClassInfo& ci)
             }
             continue;
         }
-        // the slot casts must MATCH the vtbl struct's slot types EXACTLY, so render the contract's method
-        // sigs under the CONTRACT's own name-resolution scope (its imports) — not the implementing unit's.
-        // A non-generic contract carries that scope in `ii`; a generic-contract instance gets it (with T
-        // bound) from ContractSubst below, so only reseat here for the non-generic case.
-        ScopedContractNs _cns(_nsCtx, _collectingUnitPath, ii);
-        // (No `This` binding — see emitInterfaceTypes. The slot signature and the concrete function now
-        //  agree because a pinned parameter substitutes identically on both sides.)
-        ContractSubst _cs(*this, ii);   // bind T->int32 so a generic-contract slot's sig matches its vtbl
-        if (ci.isScalarRecv) emitScalarSlotThunks(ci, ii, ci.name);   // a payload-less enum's `self` is its integer
-        // EXTERNAL linkage (not `static`) + a forward decl in the shared header, so a value can be bound to
-        // this contract across module boundaries (e.g. a generic `json::parse<T>`/`toString<T>` in one unit
-        // instantiated with a type whose vtable is defined in another). Defined once, in the owning unit.
-        // A generic-type INSTANCE (`List<int32>`) is header-inline (`_emitStaticClass`), so ITS vtable is
-        // `static` — defined in every TU that includes the header, no extern decl (see the skip above).
-        *_out << (_emitStaticClass ? "static const " : "const ")
-              << kamaMember(ii.name, "vtbl") << " " << kamaMember(ci.name, "as_" + ii.name) << " = {\n";
+        ScopedContractNs _cns(_nsCtx, _collectingUnitPath, ii);   // a missing member is spelled as its contract writes it
+        ContractSubst _cs(*this, ii);
+        // Every conformance report below is about the IMPLEMENTER — its line comes from `mi->node`
+        // or `ci.declLine()`, both of which are in `ci`'s file. `ScopedContractNs` above moved
+        // `_collectingUnitPath` to the CONTRACT's file, which is wrong for these: the pair came out as the
+        // contract's file at the implementer's line. Measured on 0.9.180, a contract alone in a
+        // 2-line file: "src/proto/shape.kama:5" for a method on line 5 of main.kama.
+        // ⚠️ THE RULE: the file must come from whichever declaration the line came from.
+        ScopedStr _cu(_collectingUnitPath, ci.declFile);
         for (auto& m : ii.methods) {
             ClassInfo* owner = nullptr;
             MethodInfo* mi = conformanceMember(&ci, ii.name, m.name, &owner);
-            {
-            // Every conformance report below is about the IMPLEMENTER — its line comes from `mi->node`
-            // or `ci.declLine()`, both of which are in `ci`'s file. `ScopedContractNs` above moved
-            // `_collectingUnitPath` to the CONTRACT's file, which is right for rendering the slot
-            // signatures under the contract's imports and wrong for these: the pair came out as the
-            // contract's file at the implementer's line. Measured on 0.9.180, a contract alone in a
-            // 2-line file: "src/proto/shape.kama:5" for a method on line 5 of main.kama.
-            // ⚠️ THE RULE: the file must come from whichever declaration the line came from.
-            ScopedStr _cu(_collectingUnitPath, ci.declFile);
             if (m.isCtor) {
                 // A contract-required `ctor` (M8a, e.g. `HeapOwner::adopt`) is a COMPILE-TIME conformance
                 // guarantee, not a runtime slot — construction can't be dispatched on an instance. On a
@@ -57987,11 +58075,43 @@ void CEmitter::emitClassInterfaceVtables(ClassInfo& ci)
             // for every conformance including the static-only ones this vtable path skips, and for
             // overrides. A one-direction copy used to live here and named the contract by its internal
             // instance key; one check, one message.
-            }
-            // A `static fn` member is checked above and has no slot: it was installed here cast to a signature
+        }
+    }
+}
+
+// For each interface C implements, a static const I__kama_vtbl C__kama_as_I mapping interface
+// methods to the class's matching methods (cast to the type-erased slot signature).
+void CEmitter::emitClassInterfaceVtables(ClassInfo& ci)
+{
+    for (auto& ifn : interfaceTablesOf(ci)) {
+        auto it = _interfaces.find(ifn);
+        if (it == _interfaces.end() || it->second.isViewable) continue;   // reported, or a mint protocol, which emits no type
+        InterfaceInfo& ii = it->second;
+        HeldBody held(*this, kamaMember(ci.name, "as_" + ii.name));
+        if (!held) continue;
+        // the slot casts must MATCH the vtbl struct's slot types EXACTLY, so render the contract's method
+        // sigs under the CONTRACT's own name-resolution scope (its imports) — not the implementing unit's.
+        // A non-generic contract carries that scope in `ii`; a generic-contract instance gets it (with T
+        // bound) from ContractSubst below, so only reseat here for the non-generic case.
+        ScopedContractNs _cns(_nsCtx, _collectingUnitPath, ii);
+        // (No `This` binding — see emitInterfaceTypes. The slot signature and the concrete function now
+        //  agree because a pinned parameter substitutes identically on both sides.)
+        ContractSubst _cs(*this, ii);   // bind T->int32 so a generic-contract slot's sig matches its vtbl
+        if (ci.isScalarRecv) emitScalarSlotThunks(ci, ii, ci.name);   // a payload-less enum's `self` is its integer
+        // EXTERNAL linkage (not `static`) + a forward decl in the shared header, so a value can be bound to
+        // this contract across module boundaries (e.g. a generic `json::parse<T>`/`toString<T>` in one unit
+        // instantiated with a type whose vtable is defined in another). Defined once, in the owning unit.
+        // A generic-type INSTANCE (`List<int32>`) is header-inline (`_emitStaticClass`), so ITS vtable is
+        // `static` — defined in every TU that includes the header.
+        *_out << (_emitStaticClass ? "static const " : "const ")
+              << kamaMember(ii.name, "vtbl") << " " << kamaMember(ci.name, "as_" + ii.name) << " = {\n";
+        for (auto& m : ii.methods) {
+            // A `static fn` member has no slot: it was installed here cast to a signature
             // with a `self` it does not take, so a call through a value read the object pointer as its first
-            // argument (`h.finish(raw: 5)` answered 96, not 6).
-            if (m.isStatic) continue;
+            // argument (`h.finish(raw: 5)` answered 96, not 6). A `ctor` has none either.
+            if (m.isCtor || m.isStatic) continue;
+            MethodInfo* mi = conformanceMember(&ci, ii.name, m.name);
+            if (!mi) continue;
             indent(1);
             if (ci.isScalarRecv)
                 *_out << "." << kName(m.name) << " = &" << scalarSlotThunk(ci.name, ii.name, m.name) << ",\n";
@@ -64016,12 +64136,10 @@ void CEmitter::emitGenericTypeInst(const GenericTypeInst& gi, int phase)
     }
     if      (phase == 0) { emitStruct(ci); }   // forward typedef now emitted in the phase-(a) loop
     else if (phase == 1) emitClassPrototypes(ci);
-    // Interface vtables BEFORE method bodies: a generic instance's own method may upcast `this` to a contract
-    // (`Serializer s = this`), referencing the `static const C__kama_as_I` vtable — which has no forward decl for a
-    // header-inline instance, so it must be defined first. Vtable slots reference only method PROTOTYPES
-    // (phase 1), so this order is safe. (Free fns emit later, so they never hit the ordering hazard.)
+    // Interface vtables BEFORE method bodies, whose slots reference only method PROTOTYPES (phase 1).
     else {
-        if (phase == 2) emitClassInterfaceVtables(ci);   // `static` C__kama_as_I vtables (e.g. List<int32> as Serializable)
+        if (phase == 2) checkInterfaceConformance(ci);
+        emitClassInterfaceVtables(ci);   // `static` C__kama_as_I vtables (e.g. List<int32> as Serializable)
         emitClassDefinitions(ci);
     }
     // Its `comptime` constants and `comptime fn`s, with the member BODIES and under the same binding — per
@@ -70800,7 +70918,13 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
     emitExternLayoutChecks();   // after every body: a field may hold an `InlineArray` or a kama value by value
 
     // Forward-declare each class-interface vtable (`C__kama_as_I`) — the definitions have external linkage (see
-    // emitClassInterfaceVtables) so binding a concrete to a contract works across module boundaries.
+    // emitClassInterfaceVtables) so binding a concrete to a contract works across module boundaries. Kept aside until
+    // each one's fate is known: read here, the declaration would be the use that has it written (finishedHeader).
+    _tableDeclsAt = (size_t)_out->tellp();
+    auto declareTable = [&](const char* linkage, const std::string& contract, const std::string& cls) {
+        const std::string name = kamaMember(cls, "as_" + contract);
+        _tableDecls.push_back({ name, linkage + kamaMember(contract, "vtbl") + " " + name + ";\n" });
+    };
     for (ClassInfo* ci : classes) {
         if (ci->isIntrinsicColl || ci->isExternStruct) continue;
         if (ci->isGenericInst) continue;   // a generic instance's vtables are `static`, declared ahead just below
@@ -70813,8 +70937,7 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
             if (it->second.isViewable) continue;   // a mint protocol has no vtbl TYPE, so this decl would not compile
             // A prelude CLASS has no home module either (`DeError implements Error`): its vtbl is header-static,
             // defined ahead of the generic instantiations below, so it is declared the same tentative way.
-            *_out << (ci->preludeStatic && !isHomedClass(ci->name) ? "static const " : "extern const ") << kamaMember(it->second.name, "vtbl") << " "
-                  << kamaMember(ci->name, "as_" + it->second.name) << ";\n";
+            declareTable(ci->preludeStatic && !isHomedClass(ci->name) ? "static const " : "extern const ", it->second.name, ci->name);
         }
     }
     // A generic instance's vtables are `static`, defined in this header further down — but a generic FUNCTION's
@@ -70829,7 +70952,7 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
             if (staticOnly && !isPolyDispatchContract(ifn)) continue;
             auto it = _interfaces.find(ifn);
             if (it == _interfaces.end() || it->second.isViewable) continue;
-            *_out << (isHomedClass(inst) ? "extern const " : "static const ") << kamaMember(it->second.name, "vtbl") << " " << kamaMember(inst, "as_" + it->second.name) << ";\n";
+            declareTable(isHomedClass(inst) ? "extern const " : "static const ", it->second.name, inst);
         }
     }
 
@@ -71109,7 +71232,7 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
             ClassInfo& eci = it->second;
             scopeOf(eci.declFile, eci.scope, eci.usings, eci.symbolAliases);
             ScopedStr _cu(_collectingUnitPath, eci.declFile);
-            emitClassInterfaceVtables(eci);
+            holdInst(nullptr, nullptr, &eci);
         }
         // ...and a prelude CLASS's, for the same reason: a generic instance boxes one (`DeError::inElement`, called
         // from `DynamicArray<T>.deserialize`).
@@ -71118,7 +71241,7 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
             if (!pci.preludeStatic || pci.isVariant || pci.isScalarEnum() || pci.isGenericInst || isHomedClass(pci.name)) continue;   // homed: the home unit's
             scopeOf(pci.declFile, pci.scope, pci.usings, pci.symbolAliases);
             ScopedStr _cu(_collectingUnitPath, pci.declFile);
-            emitClassInterfaceVtables(pci);
+            holdInst(nullptr, nullptr, &pci);
         }
         _emitStaticClass = false;
     }
@@ -71226,7 +71349,7 @@ void CEmitter::finishHeaderContent(const std::string& bodies)
     *_out << _intrinsicVtblsHeaderText;
     *_out << _headerConstsText;   // the private constants a header body read — see noteHeaderConst
     *_out << _headerHelpersAhead;   // what a header body's helpers declare — see addFileScopeHelper
-    *_out << withHeldBodies(bodies, /*homed=*/false);
+    *_out << withHeldBodies(bodies, /*unit=*/-1);
     *_out << _headerHelpersAfter;
 }
 
@@ -71538,7 +71661,7 @@ void CEmitter::emitHomedBodies()
         restoreFileRung(_nsCtx, pci.declFile);
         ScopedStr _cu(_collectingUnitPath, pci.declFile);
         _emitStaticClass = false;
-        emitClassInterfaceVtables(pci);
+        holdInst(nullptr, nullptr, &pci);
         emitClassDefinitions(pci);
     }
     _nsCtx = savedCtx;
@@ -71547,6 +71670,7 @@ void CEmitter::emitHomedBodies()
 CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, bool runtimeSlots)
 {
     ModuleText held;
+    held.unit = _heldUnit = _unitsHeld++;
     _nsCtx = _unitCtx[unit.get()];   // resolve this file's body references in its scope
     // M3: attribute every body use-site recorded below to this unit. Outside a scope like this one
     // recordRef sees nullptr and drops the record — header/prelude type refs are covered by
@@ -71598,7 +71722,7 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
 #endif
 
     for (auto& decl : *unit->codeDeclarationList)
-        if (ClassInfo* ci = classOf(decl.get())) emitClassInterfaceVtables(*ci);
+        if (ClassInfo* ci = classOf(decl.get())) holdInst(nullptr, nullptr, ci);
     // M7 `comptime assert` at module scope, and in the body of a NON-generic type. A generic type's are
     // checked per instantiation instead (emitGenericTypeInst), since that is where its const arguments are
     // bound. Neither emits runtime code — a false one is a diagnostic, a layout one a `_Static_assert`
@@ -71667,7 +71791,7 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
                     // Model C: emit the `<Enum>__kama_as_<C>` vtbl DEFINITION for any poly-dispatch contract the
                     // enum implements (classOf skips enums, so the class-vtbl loop above missed it). The
                     // header carries the matching `extern` decl. Enables dynamic dispatch + (P2) boxing.
-                    emitClassInterfaceVtables(eci);
+                    holdInst(nullptr, nullptr, &eci);
                     // The bodies of the methods this enum declares in its own body (`type enum E
                     // implements C { A, B; … }`). Same reason as the serde bodies below: classOf skips
                     // enums, so the per-class definition loop never reaches them.
@@ -71696,8 +71820,7 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
             *_out << "\n";
         }
     }
-    held.home = _homeUnits && unit.get() == _homeUnit;
-    if (held.home) emitHomedBodies();   // after the unit's own: their context is restored
+    if (_homeUnits && unit.get() == _homeUnit) emitHomedBodies();   // after the unit's own: their context is restored
     if (runtimeSlots) emitRuntimeSlotDefinitions();   // no entry TU — see the definition
     _out = savedModuleOut;
     held.entry = _entryPending; _entryPending = false;
@@ -71713,6 +71836,7 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
     // A native release build concatenates the modules' C in this order, so a helper an earlier module defined
     // precedes every later use, and defining it again was "redefinition of '__kama_iso_…'" in clang.
     if (!_oneTranslationUnit) _moduleHelperKeys.clear();
+    _heldUnit = -1;
     return held;
 }
 
@@ -71727,7 +71851,7 @@ void CEmitter::flushModuleContent(ModuleText& m)
             m.statics.erase(m.constants[i].from, m.constants[i].to - m.constants[i].from);
     m.helpers.erase(std::remove_if(m.helpers.begin(), m.helpers.end(), [&](const FileHelper& h) {
         return !h.key.empty() && (_intrinsicVtblsHeader.count(h.key) || _headerHelperKeys.count(h.key)); }), m.helpers.end());
-    if (m.home) m.body = withHeldBodies(m.body, /*homed=*/true);
+    m.body = withHeldBodies(m.body, m.unit);
     // The FFI headers this TU needs, derived from the text about to be written (KR-77). Emitted BEFORE any of
     // it, and after the `#include "<name>.gen.h"` the caller already wrote, so a declaration this module calls
     // is in scope by the time the call appears. Helpers count: they are this TU's text too.
@@ -71966,12 +72090,18 @@ int CEmitter::emit(SharedCompilationUnit unit)
     collectProgram({unit});
     emitIncludes({unit});           // FFI #include directives
     _discoveryClosed = true;
+    std::ostringstream headerBody;   // held, as emitProgram's is, until the tables it declares are known
+    FactSink headerSink(*this, &headerBody);
+    std::ostream* const unitOut = _out;
+    _out = &headerBody;
     std::string headerBodies;
     { ScopedFlag _hp(_inHeaderPass); headerBodies = emitHeaderContent({unit}); }
     std::vector<ModuleText> mods;
     mods.push_back(emitModuleContent(unit, _slotsInFirstUnit && !_funcs.count("kama_main")));
-    writeReachedBodies(_emittedC, headerBodies, mods);
+    writeReachedBodies(headerBody.str(), headerBodies, mods);
     finishHeaderContent(headerBodies);
+    _out = unitOut;
+    *_out << finishedHeader(headerBody);
     flushModuleContent(mods[0]);
     checkTemplatesAsWritten();   // LAST — see the header; both entry points call it, so check == build
     buildCallGraph();                 // every body is written: read the graph the three walks below share
@@ -72060,7 +72190,7 @@ int CEmitter::emitProgram(const std::vector<SharedCompilationUnit>& units,
     FactSink headerSink(*this, &headerBody);
     std::ostream* const headerOut = _out;
     _out = &headerBody;
-    std::string headerBodies;
+    std::string headerBodies, headerDone;
     { ScopedFlag _hp(_inHeaderPass); headerBodies = emitHeaderContent(units); }
     // Every module's text is held too, until the generic instances' bodies the program names are written (KR-767).
     const std::string headerPath = _sourcePath;
@@ -72077,10 +72207,10 @@ int CEmitter::emitProgram(const std::vector<SharedCompilationUnit>& units,
         // A fact recorded while this buffer was the sink resolves against THIS text, before it is flushed —
         // exactly as emitModuleContent does, and for the same reason (KR-75): a position means nothing once
         // the text is concatenated into another stream.
-        resolvePendingFacts(&headerBody, headerBody.str(), /*last=*/false);
+        headerDone = finishedHeader(headerBody);
     }
-    emitUnitIncludes(headerBody.str(), /*recordAsShared=*/true);   // what the header's own bodies call
-    *_out << headerBody.str();
+    emitUnitIncludes(headerDone, /*recordAsShared=*/true);   // what the header's own bodies call
+    *_out << headerDone;
     *_out << "#endif /* " << guard << " */\n";
 
     for (size_t i = 0; i < units.size(); ++i) {

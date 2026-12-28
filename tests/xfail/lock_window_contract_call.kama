@@ -1,4 +1,4 @@
-// A call through a contract inside a lock window is judged against every implementer (KR-226), as `--no-heap` judges it:
+// A call through a contract inside a lock window is judged against every implementer converted to it (KR-226), as `--no-heap` judges it:
 // `Mem.put` waits on nothing, but `Wire.put` sleeps, and the window cannot tell which `feed` is handed. Call the
 // concrete type's method, or take the value out and call through the contract after the window.
 import { std::concurrent::Locked, std::time::sleep, std::time::Duration };

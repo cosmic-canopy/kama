@@ -728,9 +728,10 @@ one scope, several packages, each fetched only by the projects that name it), or
 package** — a consumer imports only the modules it names, and a build compiles only the functions its
 program reaches: a file nothing imports is never read, and within a file it does read, a function no entry
 point reaches is never compiled (`tools/check-function-prune.sh`). The entry points are `main`, every
-`expose fn` and `@foreignEntry` body, and whatever is handed out as a value or through a vtable. So the
+`expose fn` and `@foreignEntry` body; from them a build follows every call, every function handed out as a value, and the
+vtable of every type something reached converts to a contract. So the
 download is the only cost the unused modules have, and a consumer's `-Wframe-larger-than` judges only code it
-runs. `kama transpile` keeps every ordinary function, and the generic instances' bodies the program reaches. A package big enough for the download to matter is a
+runs. `kama transpile` keeps every ordinary function, and the generic instances' bodies and the vtables something in it names. A package big enough for the download to matter is a
 package that wants splitting by scope.
 
 ### Publishing

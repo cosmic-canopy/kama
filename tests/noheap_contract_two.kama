@@ -1,4 +1,4 @@
-// A `@noheap` body dispatching through a contract slot is proven over EVERY implementer the program defines (KR-39) —
+// A `@noheap` body dispatching through a contract slot is proven over EVERY implementer the program converts (KR-39) —
 // here two, neither allocating. A generic bound was always provable (it lowers to a direct call per instance,
 // `measure<Sq>`), and is pinned here beside it. One allocating implementer refuses either form, naming it:
 // tests/xfail/noheap_contract_impl_slot and tests/xfail/noheap_generic_bound_alloc. Returns 9.

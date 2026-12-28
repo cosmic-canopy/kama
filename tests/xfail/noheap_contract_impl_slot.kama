@@ -1,4 +1,4 @@
-// A contract slot can run any implementer the program defines (KR-39), so a `@noheap` body calling through it is
+// A contract slot can run any implementer the program converts (KR-39), so a `@noheap` body calling through it is
 // refused when one of them allocates — and the chain names the slot and the implementer: `Area.area [Blob]`.
 import { std::collections::DynamicArray };
 type contract Area for resource { fn int32 area(); }

@@ -9990,7 +9990,7 @@ int emitProgramUnits(const std::vector<SharedCompilationUnit>& units,
     g_tests = emitter.takeTests();
     g_testPrograms = emitter.testPrograms();
     ProgramText text;
-    text.header = emitter.elideCallAccesses(headerText.str());
+    text.header = emitter.elideCallAccesses(emitter.pruneUnreached(headerText.str()));
     for (auto& m : moduleTexts) text.units.push_back(emitter.elideCallAccesses(emitter.pruneUnreached(m->str())));
     if (externsMathH) *externsMathH = emitter.externsHeader("<math.h>") || emitter.externsHeader("kama_math.h");   // -> the driver appends -lm
     if (externsNetWeb) *externsNetWeb = emitter.externsHeader("kama_net_web.h");   // -> wasm --js-library

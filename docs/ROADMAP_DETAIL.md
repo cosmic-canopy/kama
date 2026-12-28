@@ -1749,8 +1749,8 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      packet back, so a child's exit and output and those pipes stay refused everywhere (`xfail/onpanic_boundary_fiber_child`),
      and so does a name's lookup, whose Windows arm waits on `GetAddrInfoExW`'s event holding the wide name and the
      operation (`xfail/onpanic_boundary_fiber_resolve`): 3e builds those arms on the Windows box, the lookup's with
-     `GetAddrInfoExCancel` before its wait is left. The refusal follows a contract call to every implementer, so `writeAll`
-     (any `Writer`, a `File` among them) waits for 3e too.
+     `GetAddrInfoExCancel` before its wait is left. The refusal follows a contract call to every implementer the program
+     converts, so `writeAll` (any `Writer`, and `std::fs` hands it a `File`) waits for 3e too.
    - Checked on kqueue, the generic Poller arm (`KAMA__SCHED_GENERIC`), epoll and the ring (a privileged container: the
      default one's seccomp refuses io_uring, so `./dev test san` never runs the ring), under ASan and with frames
      checked. Removing the leave from `kama__net_wait`, `Poller.wait` or the entry check fails the fixture (form 3: a
@@ -7404,8 +7404,8 @@ which also ended the ~20 blocks allocated by one family and freed by another (co
 every family was libc); error boxing draws from an allocator like every other box; and `--no-heap` judges
 what the program REACHES, consistently, rather than every imported body. A provable callee behind a
 contract slot was left open, turned from theoretical into measured — see the serde note under *Non-goals*
-below — and shipped in `0.9.659`: a slot is an edge to every implementer the program defines (SPEC
-*No-heap subset*).
+below — and shipped in `0.9.659`: a slot is an edge to every implementer the program defines, and since `0.9.1388` to
+every one it converts to the contract (SPEC *No-heap subset*).
 
 ⚠️ **`docs/design/allocation.md` was DELETED when the last row shipped** (`0.9.412`), by the maintenance
 rule for `docs/design/`. This section and SPEC are its record; the reasoning behind each step is in the
@@ -13900,7 +13900,7 @@ runs, and the release build of all ten (minimum of four):
 
 So a release build takes 2.3 times what it did, and outside `math` most of the growth is analysis: clang's share of `map` went from 58 ms
 to 88 while kama's went from 63 to 233. `fib` imports nothing and doubled too, so the floor itself has grown, which no import explains.
-Clang's share of `math` is KR-750.
+Clang's share of `math` was tables nothing used, and went with KR-767's decision 2 (`0.9.1388`).
 
 <a id="s9-set-unit-slot"></a>
 
@@ -14015,45 +14015,48 @@ are never checked, so a signed-heavy program has to be measured before the check
 is, with only the checks kept: a third build beside debug and release, or a key under `release`. `debug.optimize` stays what it is, a debug
 build one can step through. SPEC's `usize` paragraph says "kama traps signed overflow in every build", which a release build does not do; correct it with this row.
 
-<a id="s9-unused-functions"></a>
-
-### A release build optimises functions the program never calls (KR-750)
-
-A native `--release` build folds the program into one C file, and the functions in it that came from a module are
-external, so clang must optimise each one, called or not, and only the linker drops them. **Measured 2026-12-26 on `0.9.1344`,
-M-series host:**
-
-| workload | lines of C | functions given to the optimiser (external) | left after the stripped link |
-|---|---|---|---|
-| `fib` | 2,968 | 23 (5) | 4 |
-| `map` | 12,471 | 69 (6) | 15 |
-| `math` | 14,352 | 206 (144) | 7 |
-
-`math`'s 144 are nearly all vector types it does not use: one `std::math` vector loads the other five families for its
-conversions (KR-501), and closure pruning keeps or drops a whole file, so it reports nothing to drop.
-
-**What it is worth.** The same C compiled so that unused functions go before the optimiser runs (link-time optimisation over
-unoptimised bitcode) took clang and the link from 1,388 ms to 852 over the ten workloads, with the same exit codes.
-Nearly all of it is `math`, 610 ms to 105. The binary does not change, since the linker already drops them.
-
-**To try first:** in the folded file nothing outside can call a module's function, so it can be declared `static`, and
-clang never emits an unused `static` function. Untested. What must stay external: `main`, whatever a `csources` file
-or an exported C symbol names. The larger answer, emitting only what a program reaches, is the lever this section's analysis bullet names, and it would shorten KR-501's half too.
-
 <a id="s9-instance-cost"></a>
 
-### A program pays for tables nothing uses and for std's own bodies (KR-767)
+### A program pays for std's own bodies (KR-767)
 
-**Briefed 2026-12-27, and all 8 decisions ruled as recommended the same day.** KR-501 (what an import loads) and KR-750 (unused functions handed
-to clang) are the same question asked of a dependency's code and of the C compiler, so the decisions below cover all three.
+**Briefed 2026-12-27, and all 8 decisions ruled as recommended the same day.** KR-501 (what an import loads) is the same question asked
+of a dependency's code, and the functions a release build handed clang unused were the same question asked of the C compiler, so
+the decisions below cover all three.
 
 **Shipped in `0.9.1377`: decisions 1, 3 and 4.** An instance's body is written once something reaches it. `kama check` against
 `0.9.1370`, minimum of 7, interleaved, on a Windows box that was also building something else, so only the ratios say anything:
 42% of the time at 100 instances, 49% at 30, `alloc` 85%, `map` 92%, `math` 95%. The C of 1,644 programs, compared
 function by function, is the old C less whole functions, tables and declarations that nothing left in it names: 28.5% of the
 text, instances in a header several files share among them, which the old cut did not reach. Of 2,546 refusal fixtures 2,545
-are still refused, and the other is of the second kind named below. **What is left:** decision 2, then 6, then 5. The rest of
-this section is the brief as it was ruled on.
+are still refused, and the other is of the second kind named below. **What is left:** 6, then 5.
+
+**Shipped in `0.9.1388`: decision 2.** A conformance's table waits as a body does, and is written when a finished text names it.
+The conformance itself is judged for every type, converted or not. A build then follows a table from the bodies that name it
+instead of counting it as reached, no longer counts a contract call as reaching every method in that slot, and cuts the header several
+files share as it cuts each module, so what it compiles is what `main` reaches. Against `0.9.1377`, interleaved, on an idle Windows
+box, minimum of 7 for the check and of 5 for the build:
+
+| | `kama check` | functions handed to clang (external) | `--release` build |
+|---|---|---|---|
+| 30 instances | 368 to 317 ms | | |
+| 100 instances | 961 to 766 ms | | |
+| `map` | 270 to 254 ms | 297 (13) to 42 (13) | 593 to 567 ms |
+| `alloc` | 164 to 156 ms | 249 (2) to 19 (2) | 437 to 415 ms |
+| `math` | 341 to 342 ms | 335 (141) to 12 (12) | 1,514 to 590 ms |
+
+Over 1,665 programs the C a build compiles is the old C less whole functions and tables that nothing left in it names: 83% of the
+functions and tables, 38% of the text. `math`'s check does not move, since its time goes to ordinary functions (decision 5).
+
+**Ruled 2026-12-28: a contract call is judged over the implementers the program converts.** `@noheap`, the lock window, a `scope`'s
+lends and `@onPanic` read their targets from the tables in the C, so one that is not written is no target, and those walks
+refuse less, never more. The other answer was to go on judging every type that implements the contract. A contract value comes only from a
+conversion, so that refused a call for code it could not run. One fixture changed sides
+(`xfail/noheap_flag_reached_dispatch`, whose allocating type nothing converted; now something does).
+
+**What still writes a table nothing converts to:** a graph's resolvers and a boxed contract's serde, which list every implementor
+of a contract that is on an edge, since the data may name any of them.
+
+The rest of this section is the brief as it was ruled on.
 
 **Where it stands, `0.9.1369`, Windows box.** `kama check` of a generated project of `n` value types, each held by a
 `DynamicArray` of its own: 0.26 s at 5 instances, 0.76 s at 30, 2.3 s at 100, 4.8 s at 200. That is after two fixes that
@@ -14111,10 +14114,10 @@ it was built, by the one fixture of 2,546 that it accepted):
    Text cannot miss a way of naming a function, where a hook at each call site can. Bodies go to buffers and come out in
    today's order, so for this decision alone **the gate is exact: the C clang receives stays byte-identical**, less the
    numbering of temporaries. *Sacrifice:* emission in two steps, and instances are still all declared.
-2. **A conformance's table is written where something converts to that contract.** *Recommended,* as a second step, since here the C
-   does change. It is most of KR-750: the 144 functions `math` hands clang are mostly held by tables nobody uses. *Sacrifice:*
+2. **A conformance's table is written where something converts to that contract.** *Shipped `0.9.1388`,* as a second step, since here the C
+   does change. The 144 functions `math` handed clang were mostly held by tables nobody used. *Sacrifice:*
    each way a table is reached must be found (a conversion, a boxed error, a serde sink); one missed is C that does not
-   build, not a wrong program. The alternative KR-750 lists, declaring the folded file's functions `static`, helps clang and not `kama check`.
+   build, not a wrong program. The alternative, declaring the folded file's functions `static`, helps clang and not `kama check`.
 3. **What only a type argument decides is refused where the member is called.** *Shipped `0.9.1377`,* as in C++ and Rust. What an
    uncalled member hides is then only what the argument decides, never a plain mistake: the as-written walk reports those
    since `0.9.1370`. The other answer, `kama check` walking everything while `kama build` does not, keeps the wait in the editor and lets the two
@@ -14184,31 +14187,7 @@ With both, the 383 accepted fixtures tried are still accepted. The arc's generat
   at run time.
 - **Which first:** KR-767. The arc is some sessions from being pushed and replays over it; waiting would only cost both.
 
-**Where decision 2 starts** (read in the code 2026-12-28, nothing built or measured yet). A conversion names its table,
-`C__kama_as_I`, so a table can wait as a body does: held under that name, written when a finished text names it, then read in
-turn for the methods in its slots and the parents' tables a refining contract's points at.
-
-- **The writer is also the judge.** `emitClassInterfaceVtables` reports a missing method or constructor, one that is not
-  `public`, and a `const fn` or `@noheap` the contract asks for, as it writes. Those hold for every conformance, converted to or
-  not, so the check comes out of the writer first and runs for all of them.
-- **A declaration reads as a use.** `emitHeaderContent` declares every table ahead (`extern const V Name;`, or a tentative
-  `static const`), and `readNames` passes over a name outside every brace only where a `(` follows. Left so, every table is
-  named at once.
-- **Six callers, in four places:** a generic instance's (ahead of its bodies, `emitGenericTypeInst`), prelude enums and prelude
-  classes (`emitHeaderContent`), prelude classes with a home unit (`emitHomedBodies`), and a module's own types and enums. A
-  scalar receiver's slot thunks go with its table. A primitive's or `string`'s table (`intrinsicContractVtbl`) is written on
-  demand already.
-- **Not writing one is half of it.** `computeUnreached` takes every name outside a body as a root, so a table that is written,
-  because an ordinary function nobody calls converts to it, still holds its methods. It has to be followed from the bodies that
-  name it. Ordinary functions are written whole until decision 5, so without this half KR-750 stays open.
-- **What names tables in bulk:** the graph resolvers (`emitPolyContractResolvers`) list every implementor of a contract that a graph
-  edge has. They are header text, so those tables are written wherever that contract is on an edge, as now.
-- **What reads tables:** `readVtableInstances` takes the tables in the C as every target a contract call can have. A table nothing
-  converts to is no target, so the no-heap, lock and frame walks may refuse less. Look at what stops being refused.
-- **Left out:** a class hierarchy's own table (`emitVtableInstance`), which its constructor names.
-
-**Order, as ruled:** 1 with 3 and 4 (L), then 2 (M), 6 (S), 5 with `publish`'s check (M). KR-501 and KR-750
-close with 5 and 2.
+**Order, as ruled:** 1 with 3 and 4 (L), then 2 (M), 6 (S), 5 with `publish`'s check (M). KR-501 closes with 5.
 
 <a id="s9-unchanged-build"></a>
 
