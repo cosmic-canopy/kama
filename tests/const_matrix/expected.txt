@@ -58,6 +58,8 @@ module.const refused right: `const` is not written here today (a parse error)
 foreach.constvalue refused right: `const` is not written here today (a parse error)
 match.constbinding refused right: `const` is not written here today (a parse error)
 
+sortedkey.loop.read refused KR-532 a by-value `foreach` cannot say `const`: a key that holds a handle is a `const Ky` to this caller, and nothing binds one
+sortedkey.entries.read refused KR-532 the same, over the pairs: `Entry<const Ky, int32>` holds read-only handles, and a loop's binding is not `const`
 genbody.newlist.read refused right: point h as ruled (Javari's `romaybe`): the body borrows each element `const ref` and copies it on into the `T` list it hands back, which a caller holding the bag writable may not have back writable; taken by value (`genbody.newlist.byvalue.read`), it is accepted
 form.param.declared refused right: point b as amended (2026-12-16) and F: under a `const` path a form is one type with the plain type it is the form of, so a `const ref Bag<Shared<const Leaf>>` may hold a bag built over writable handles (`form.param.formref`), and what goes in takes the writable form; held `ref`, the bag built over read-only handles takes one
 genbody.visitor.borrowed refused right: decision 7's second part, through a type parameter the two forms are never one type: through a `const ref` bag `each` is its read-only form's, whose `Visitor<T>` is a `Visitor<Shared<const Leaf>>`, and a contract over writable handles is another contract; spelled over read-only handles the visitor is accepted (`ref_handle_visitor_const`)
@@ -169,8 +171,3 @@ own-raw.sh.give none a `give` out of a field or an element is refused with or wi
 own-raw.sh.derefMut none a `Shared` reached through a call is named first, with or without `const`
 own-loop.ow.give none a `give` out of a field or an element is refused with or without `const`
 own-loop.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
-# KR-746: std's own bodies are refused at such a key, the two key iterators' (four lookups were too, through `0.9.1469`)
-sortedkey.ceil.write none KR-746 std's `SortedMap` does not build at this key
-sortedkey.ceil.read none KR-746 std's `SortedMap` does not build at this key
-sortedkey.first.write none KR-746 std's `SortedMap` does not build at this key
-sortedkey.loop.write none KR-746 std's `SortedMap` does not build at this key

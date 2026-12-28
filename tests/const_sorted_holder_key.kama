@@ -1,0 +1,55 @@
+// A `SortedMap` and a `SortedSet` keyed by a type that holds a handle. Until 0.9.1477 neither was built, whatever the
+// program did with it: the two iterators that yield a key copied it out of a node they read through a read-only pointer. A
+// caller that holds the map writable gets its keys as it put them, and one that holds it `const` reads them. Returns 42.
+import { std::collections::SortedMap, std::collections::SortedSet, std::collections::Entry };
+
+type resource Leaf {
+    int32 n;
+    public ctor of(int32 n) { this.n = n; }
+    public const fn int32 get() { return this.n; }
+    public fn void bump() { this.n = this.n + 1; }
+}
+type resource Name implements Copyable<This>(bare: copy), Comparable<This> {
+    int32 at; Shared<Leaf> s;
+    public ctor of(int32 at, Shared<Leaf> s) { this.at = at; this.s = give s; }
+    public ctor copy(ref This source) { this.at = source.at; this.s = copy source.s; }
+    public const fn Ordering compareTo(const ref This other) {
+        if (this.at < other.at) { return Ordering::Less; }
+        if (this.at > other.at) { return Ordering::Greater; }
+        return Ordering::Equal;
+    }
+    public const fn int32 read() { return this.s.get(); }
+    public fn void poke() { this.s.bump(); }
+}
+
+fn int32 least(const ref SortedMap<Name, int32> m) {
+    return match (m.first()) { case Some(value: k): k.read(); case None: 0; };
+}
+fn int32 values(const ref SortedMap<Name, int32> m) { int32 t = 0; foreach (int32 v in m.values()) { t = t + v; } return t; }
+fn bool holds(const ref SortedSet<Name> s, const ref Name k) { return s.contains(key: k); }
+
+fn uint8 main() {
+    SortedMap<Name, int32> m = SortedMap.empty();
+    SortedSet<Name> s = SortedSet.empty();
+    for (int32 i = 0; i < 100; i = i + 1) {          // enough to split a node, twice
+        Shared<Leaf> l = new Leaf.of(n: 1);
+        m.put(key: Name.of(at: i, s: copy l), value: 1);
+        s.add(key: Name.of(at: i, s: give l));
+    }
+    if (least(m: m) != 1 || values(m: m) != 100) { return 1; }
+
+    foreach (Name k in m) { k.poke(); }                          // 1 to 2, each once: the set's keys share the leaves
+    int32 t = 0;
+    foreach (Name k in s) { t = t + k.read(); }
+    if (t != 200) { return 2; }
+    foreach (Entry<Name, int32> e in m.entries()) { t = t + e.key().read() + e.value(); }
+    if (t != 500) { return 3; }
+
+    Name lo = Name.of(at: 10, s: new Leaf.of(n: 0)); Name hi = Name.of(at: 20, s: new Leaf.of(n: 0));
+    foreach (Name k in m.range(from: lo, to: hi)) { k.poke(); }  // ten of them to 3
+    SortedMap<Name, int32> c = copy m;
+    t = 0;
+    foreach (Name k in c) { t = t + k.read(); }
+    if (t != 210 || !holds(s: s, k: lo) || holds(s: s, k: Name.of(at: 100, s: new Leaf.of(n: 0)))) { return 4; }
+    return 42;
+}

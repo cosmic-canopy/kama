@@ -249,7 +249,9 @@ type view SortedMapKeyIter<K: Comparable<K> + Copyable<K>, V, A: Allocator = Glo
         if (this.walk.done()) { return Optional::None; }
         BTreeConstFrame<K,V,A> at = this.walk.step();
         UnsafePtr<const BTreeNode<K,V,A>> n = at.node;
-        return Optional::Some(value: copy n[0].keyConst(at: at.i));
+        // the plain key it yields, read through a read-only pointer: the walk points at a node, not at a `K`, so no mark types it
+        UnsafePtr<K> ks = cast<UnsafePtr<K>>(n[0].keysPtr());
+        return Optional::Some(value: copy ks[at.i]);
     }
 }
 
@@ -265,7 +267,7 @@ type view SortedMapValueIter<K: Comparable<K>, V: Copyable<V>, A: Allocator = Gl
         if (this.walk.done()) { return Optional::None; }
         BTreeConstFrame<K,V,A> at = this.walk.step();
         UnsafePtr<const BTreeNode<K,V,A>> n = at.node;
-        // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
+        // the plain value it yields, read as `SortedMapKeyIter` reads its key
         UnsafePtr<V> vs = cast<UnsafePtr<V>>(n[0].valsPtr());
         return Optional::Some(value: copy vs[at.i]);
     }
@@ -283,9 +285,10 @@ type view SortedMapEntryIter<K: Comparable<K> + Copyable<K>, V: Copyable<V>, A: 
         if (this.walk.done()) { return Optional::None; }
         BTreeConstFrame<K,V,A> at = this.walk.step();
         UnsafePtr<const BTreeNode<K,V,A>> n = at.node;
-        // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
+        // the plain pair it yields, read as `SortedMapKeyIter` reads its key
+        UnsafePtr<K> ks = cast<UnsafePtr<K>>(n[0].keysPtr());
         UnsafePtr<V> vs = cast<UnsafePtr<V>>(n[0].valsPtr());
-        return Optional::Some(value: Entry.make(key: copy n[0].keyConst(at: at.i), value: copy vs[at.i]));
+        return Optional::Some(value: Entry.make(key: copy ks[at.i], value: copy vs[at.i]));
     }
 }
 
@@ -479,7 +482,8 @@ type resource BTreeNode<K: Comparable<K>, V, A: Allocator = GlobalAllocator> imp
     public fn ref V valAt(isize at) { return this.vals[at]; }
     public unsafe fn UnsafePtr<BTreeNode<K,V,A>> childPtr(isize at) { return addr(of: this.kids()[at].derefMut()); }
     public const fn const ref V valConst(isize at) { return this.vals[at]; }                  // the read-only twins
-    public unsafe const fn UnsafePtr<const V> valsPtr() { return this.vals.dataPtr(); }   // the by-value iterators copy through it, as Map's do
+    public unsafe const fn UnsafePtr<const K> keysPtr() { return this.keys.dataPtr(); }   // the by-value iterators copy through these two
+    public unsafe const fn UnsafePtr<const V> valsPtr() { return this.vals.dataPtr(); }
     public unsafe const fn UnsafePtr<const BTreeNode<K,V,A>> childConstPtr(isize at) { return addr(of: this.kidsConst()[at].deref()); }
     public const fn const ref K keyConst(isize at) { return this.keys[at]; }
     // The index of this node's first key >= `key` (its key count when none is): where `BTreeWalk` enters a window.

@@ -1,7 +1,7 @@
 // Every container of std over a type that holds a handle, built, copied and read through `const`. `kama check` answers for
 // a container's bodies and not for the C they become, so each is built here. Until 0.9.1474 a copied `SortedMap` of such
 // values was no C: the assertion that checks a node's size against the C compiler named the read-only form by the byte that marks
-// it inside the compiler. (As a KEY of a `SortedMap` such a type does not build yet: KR-746.) Returns 42.
+// it inside the compiler. (As a KEY of a `SortedMap`: `const_sorted_holder_key`.) Returns 42.
 import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray, std::collections::Deque,
          std::collections::FixedArray, std::collections::InlineDynamicArray, std::collections::Map, std::collections::OrderedMap,
          std::collections::SortedMap, std::collections::Set, std::collections::OrderedSet, std::collections::PriorityQueue,
