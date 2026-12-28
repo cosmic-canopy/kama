@@ -5719,6 +5719,11 @@ run. A test runs in the project's folder, reads an empty standard input, and `ar
 line. What it prints is shown when it fails. Tests run several at once, in no order;
 [packages.md § Tests](packages.md#tests--kama-test) has the command.
 
+**Under `kama test --target WASM` a test's process is a page of its own**, in one headless browser that opens them one after
+another, so a test still has memory and `static`s of its own, and all that is said here of a process holds of its page. A page
+has no project folder and no standard input. It delivers a frame, an event and an answer only to a program that yields to it, and
+`std::app::run` never returns there, so a test that waits for one does not pass in a browser until fibers run there (KR-3).
+
 **`refused:` tests that the compiler refuses a function**, which never runs: a type that must not be copied, a private field, a
 call that must not compile. The first error in the function holds the text, or the test fails and shows that error; where the
 error is told at a generic the function calls, the program's first error with this function in it is the one that counts. The

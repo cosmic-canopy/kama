@@ -17,6 +17,15 @@
   if (location.search.length > 1)
     Module['arguments'] = location.search.slice(1).split('&').map(decodeURIComponent);
 
+  // Under `kama test` a page is one process of the run: it says how its tests go through this, and at once, since a test
+  // that never yields would hold a queued report back (KR-747; include/kama_test.h, src/webrun/test.js). Once the run is
+  // over it asks for the next, which takes its place.
+  var test = /^--kama-test=/.test((Module['arguments'] || [])[0] || '');
+  if (test) Module['kamaTestSay'] = function (head, text) { queue.push(['say', head, text]); flush(true); };
+  function then() {
+    if (test) fetch('__kama_next').then(function (r) { return r.text(); }).then(function (u) { location.replace(u); });
+  }
+
   // Lines go to the runner in batches: a post per line is a request per line, and a program printing 20,000 of them
   // queued 20,000 requests on one host and delivered ~20 a second. A program printing without yielding (a loop in
   // `main`) posts at most every 50 ms, so its output keeps arriving; one that yields has the rest posted on its next
@@ -44,6 +53,7 @@
     ended = true;
     queue.push([kind, String(text)]);
     flush(true);
+    then();
   }
 
   var print = Module['print'], printErr = Module['printErr'], onExit = Module['onExit'], onAbort = Module['onAbort'];
@@ -57,13 +67,15 @@
     if (onAbort) onAbort(w);
     if (ended) return;
     ended = true;
-    setTimeout(function () { queue.push(['abort', String(w)]); flush(true); }, 0);
+    setTimeout(function () { queue.push(['abort', String(w)]); flush(true); then(); }, 0);
   };
   // An exception the program did not catch (a trap is `RuntimeError: unreachable`): emscripten ends the program with
   // status 1 and prints it under node, and in a page it is only thrown, so the runner prints it and ends with 1.
-  addEventListener('error', function (e) { end('error', e.error && e.error.stack ? e.error.stack : e.message); });
+  // Firefox's `stack` is the calls alone, without what was thrown.
+  function thrown(e) { return (e.stack.indexOf(e.message) < 0 ? e + '\n' : '') + e.stack; }
+  addEventListener('error', function (e) { end('error', e.error && e.error.stack ? thrown(e.error) : e.message); });
   addEventListener('unhandledrejection', function (e) {
-    end('error', e.reason && e.reason.stack ? e.reason.stack : 'Uncaught (in promise) ' + e.reason);
+    end('error', e.reason && e.reason.stack ? thrown(e.reason) : 'Uncaught (in promise) ' + e.reason);
   });
   // The page closed before the program ended (its window closed, or the browser quit). A page going away may not post
   // synchronously, and a beacon is what it may send.

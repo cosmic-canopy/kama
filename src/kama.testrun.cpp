@@ -10,11 +10,15 @@
 // waiting for the pipe's end would wait on it; the file is read when the test's own process has ended. What the program
 // says of its tests goes to a second file (kama_test.h), so nothing a test prints is ever read for how it ended.
 //
+// A wasm program's process is a page of a browser, which one node process opens for each (src/webrun/runner.mjs). It leaves
+// the same two files, so everything here but the start, the wait and the end is the same.
+//
 // What a test started ends with it: on POSIX the test leads a process group of its own, on Windows it is put in a job,
 // and either is ended whole. So the terminal's Ctrl-C no longer reaches the tests by itself, and the runner passes it on.
 //
 // A TU of its own for the reason kama.stack.cpp is one: <windows.h> cannot share a TU with kama.parser.hpp's token enum.
 #include "kama.testrun.h"
+#include "kama.json.h"
 
 #include <algorithm>
 #include <chrono>
@@ -56,6 +60,8 @@ struct Child {
     std::string       out, say;    // the files: what it prints, and what it says of its tests
     Clock::time_point start, look; // ...and when to read the second for a test that has run too long
     bool              timedOut = false;
+    int               page = 0;    // its number, where it is one
+    bool              began = false;   // ...and whether its program has said anything: a page's clock starts there
 #ifdef _WIN32
     HANDLE            process = nullptr, job = nullptr;
 #else
@@ -161,7 +167,7 @@ void waitForAny(const std::vector<std::unique_ptr<Child>>& live, int ms)
     DWORD n = 0;
     for (auto& c : live) hs[n++] = c->process;
     if (gWake && !gStop) hs[n++] = gWake;
-    WaitForMultipleObjects(n, hs, FALSE, (DWORD)ms);
+    if (n) WaitForMultipleObjects(n, hs, FALSE, (DWORD)ms); else Sleep((DWORD)ms);
 }
 bool hasEnded(Child& c, Ended& e)
 {
@@ -181,6 +187,8 @@ bool hasEnded(Child& c, Ended& e)
 std::string pathWord(const std::string& p) { return kama_win_ospath(p); }
 FILE* openOutput(const std::string& p) { return _wfopen(wide(kama_win_ospath(p)).c_str(), L"rb"); }
 bool seekTo(FILE* f, uint64_t at) { return _fseeki64(f, (long long)at, SEEK_SET) == 0; }
+FILE* createFile(const std::string& p) { return _wfopen(wide(kama_win_ospath(p)).c_str(), L"wb"); }
+bool renameFile(const std::string& a, const std::string& b) { return MoveFileW(wide(kama_win_ospath(a)).c_str(), wide(kama_win_ospath(b)).c_str()); }
 void removeOutput(const std::string& p)
 {
     // A process the job has just ended can hold the file for a moment.
@@ -291,9 +299,81 @@ bool hasEnded(Child& c, Ended& e)
 std::string pathWord(const std::string& p) { return p; }
 FILE* openOutput(const std::string& p) { return fopen(p.c_str(), "rb"); }
 bool seekTo(FILE* f, uint64_t at) { return fseeko(f, (off_t)at, SEEK_SET) == 0; }
+FILE* createFile(const std::string& p) { return fopen(p.c_str(), "wb"); }
+bool renameFile(const std::string& a, const std::string& b) { return rename(a.c_str(), b.c_str()) == 0; }
 void removeOutput(const std::string& p) { remove(p.c_str()); }
 
 #endif
+
+// ---- a page in a process's place --------------------------------------------------------------------------------------
+
+std::string readWhole(const std::string& path)
+{
+    std::string all;
+    if (FILE* f = openOutput(path)) {
+        char piece[4096];
+        for (size_t n; (n = fread(piece, 1, sizeof piece, f)) > 0;) all.append(piece, n);
+        fclose(f);
+    }
+    return all;
+}
+
+// The one node process, and how many pages it has been asked for. The files each is asked and answers with are
+// src/webrun/runner.mjs's to describe.
+struct Pages {
+    std::string dir;
+    Child       runner;
+    int         asked = 0;
+    bool        up = false;
+
+    std::string file(int n, const char* what) const { return dir + "/" + std::to_string(n) + "." + what; }
+    bool tell(const std::string& name, const std::string& text)
+    {
+        FILE* f = createFile(dir + "/tell");
+        const bool ok = f && fwrite(text.data(), 1, text.size(), f) == text.size();
+        return f && fclose(f) == 0 && ok && renameFile(dir + "/tell", name);   // whole when the runner sees it
+    }
+    bool start(const std::vector<std::string>& command, std::string& why)
+    {
+        std::vector<std::string> argv = command;
+        argv.push_back("--tests=" + dir);
+        runner.out = dir + "/runner.out";
+        return up = startChild(argv, "", runner, why);
+    }
+    bool open(const std::vector<std::string>& args, Child& c, std::string& why)
+    {
+        c.page = ++asked;
+        c.out = file(c.page, "out"); c.say = file(c.page, "say");
+        Json list = Json::array();
+        for (const std::string& a : args) list.push(a);
+        if (tell(file(c.page, "go"), serialize(list))) return true;
+        why = "cannot write into " + dir;
+        return false;
+    }
+    void stop(const Child& c) { tell(file(c.page, "stop"), ""); }
+    bool ended(const Child& c, Ended& e)
+    {
+        const std::string how = readWhole(file(c.page, "end"));
+        if (how.empty()) return false;
+        e.clean = how == "exit 0";
+        e.how = how.compare(0, 5, "exit ") == 0 ? "with status " + how.substr(5)
+              : how == "abort"   ? "by an abort"
+              : how == "error"   ? "by an error that nothing caught"
+              : how == "closed"  ? "by its page going away"
+              : how == "browser" ? "by the browser ending" : "by the runner";
+        return true;
+    }
+    bool gone() { Ended e; return !up || (up = !hasEnded(runner, e), !up); }
+    void close()
+    {
+        if (gone()) return;
+        tell(dir + "/quit", "");
+        const std::vector<std::unique_ptr<Child>> none;
+        for (const Clock::time_point t = Clock::now(); Clock::now() - t < std::chrono::seconds(15); waitForAny(none, 20)) if (gone()) return;
+        endChild(runner);
+        while (!gone()) waitForAny(none, 20);
+    }
+};
 
 // ---- what a process said and printed ----------------------------------------------------------------------------------
 
@@ -422,6 +502,7 @@ TestResult judge(const TestCase& t, const Said& said, const Ended& end, bool tim
     const std::string err = said.why.empty() ? "it returned an `Err`" : "it returned an `Err`: " + oneLine(said.why);
     if (said.failed) { r.end = TestEnd::Failed; r.why = err; return r; }   // before anything its value did
     if (said.unmade) return fail(err);
+    if (timedOut && !limit) return fail("its page did not begin");
     if (timedOut)    return fail("stopped after " + std::to_string(limit) + (limit == 1 ? " second" : " seconds"));
     if (!t.panics.empty() && part.empty()) {
         if (panicked && said.panic.find(t.panics) != std::string::npos) { r.end = TestEnd::Passed; return r; }
@@ -454,11 +535,12 @@ void judgeAll(const std::vector<TestCase>& tests, const std::vector<size_t>& cho
             r.end = run.noSkip ? TestEnd::Failed : TestEnd::Skipped;
             r.why = (run.noSkip ? "`" + t.unless + "` skips it, and `--no-skip` was given: " : "") + oneLine(said.why);
         }
-        else if (last) r = judge(t, said, end, c.timedOut, limitOf(t, run));
+        else if (last) r = judge(t, said, end, c.timedOut, c.page && !c.began ? 0 : limitOf(t, run));
         else if (said.step == "ok") r = judge(t, said, passed, false, 0);
         else if (unmade) r = judge(t, at, end, c.timedOut, limitOf(tests[heard.now], run));
         else { left.push_back(slot); continue; }
-        r.seconds = c.slots.size() == 1 ? seconds : last ? seconds - at.from : said.to - said.from;
+        // A page is seen to begin and end a moment late, and says when it did.
+        r.seconds = c.page ? said.to - said.from : c.slots.size() == 1 ? seconds : last ? seconds - at.from : said.to - said.from;
         if (r.end == TestEnd::Failed && (last || !unmade || said.skipped)) r.output = readPrinted(c.out, said);
         tell(slot, std::move(r));
     }
@@ -527,6 +609,17 @@ int runTests(const std::vector<TestCase>& tests, const std::vector<size_t>& chos
     };
     Watch watch;
     std::vector<std::unique_ptr<Child>> live;
+    const bool web = !run.pages.empty();
+    Pages pages;
+    pages.dir = run.scratch;
+    bool broken = false;   // no page can be opened, for a reason that is no test's
+    if (web && !(beside.empty() && alone.empty())) {
+        std::string why;
+        if (!pages.start(run.pages, why)) {
+            fprintf(stderr, "kama test: cannot start %s: %s\n", run.pages[0].c_str(), why.c_str());
+            return -1;
+        }
+    }
     auto pass = [&](std::deque<Work>& todo, size_t jobs) {
         while (!todo.empty() || !live.empty()) {
             while (!todo.empty() && live.size() < jobs) {
@@ -540,12 +633,16 @@ int runTests(const std::vector<TestCase>& tests, const std::vector<size_t>& chos
                 std::string word = "--kama-test=";
                 for (size_t slot : c->slots)
                     word += (slot == c->slots[0] ? "" : ",") + std::string(w.asked.count(slot) ? "+" : "") + std::to_string(chosen[slot]);
-                std::vector<std::string> argv = { run.program, word + ":" + pathWord(c->say) };
+                std::vector<std::string> argv = { run.program, word + ":" + (web ? "page" : pathWord(c->say)) };
                 argv.insert(argv.end(), run.words.begin(), run.words.end());
                 c->start = Clock::now();
-                c->look = c->start + std::chrono::seconds(leastLimit(*c));
+                // A page's program begins once the browser is up and has compiled it, which is not the test's time.
+                c->look = c->start + std::chrono::seconds(leastLimit(*c) + (web ? 60 : 0));
                 std::string why;
-                if (startChild(argv, run.dir, *c, why)) { live.push_back(std::move(c)); continue; }
+                if (web ? pages.open({ argv.begin() + 1, argv.end() }, *c, why) : startChild(argv, run.dir, *c, why)) {
+                    live.push_back(std::move(c));
+                    continue;
+                }
                 for (size_t slot : c->slots) {
                     TestResult r;
                     r.why = "its process did not start: " + why;
@@ -559,13 +656,21 @@ int runTests(const std::vector<TestCase>& tests, const std::vector<size_t>& chos
             if (soonest != Clock::time_point::max())
                 ms = (int)std::max<long long>(0, std::min<long long>(60000,
                         std::chrono::duration_cast<std::chrono::milliseconds>(soonest - Clock::now()).count() + 1));
-            waitForAny(live, ms);
+            if (web) waitForAny({}, std::min(ms, 10)); else waitForAny(live, ms);
             if (watch.stopped()) return;
+            if (web && pages.gone()) { broken = true; return; }
             for (size_t i = 0; i < live.size();) {
                 Child& c = *live[i];
                 const size_t first = chosen[c.slots[0]];
                 Ended e;
-                if (hasEnded(c, e)) {
+                if (web && !c.began)
+                    if (FILE* f = openOutput(c.say)) {
+                        fclose(f);
+                        c.began = true;
+                        c.start = Clock::now();
+                        c.look = c.start + std::chrono::seconds(leastLimit(c));
+                    }
+                if (web ? pages.ended(c, e) : hasEnded(c, e)) {
                     const double s = std::chrono::duration<double>(Clock::now() - c.start).count();
                     const Heard heard = readReports(c.say, first, tests.size());
                     const std::unique_ptr<Child> over = std::move(live[i]);
@@ -586,14 +691,22 @@ int runTests(const std::vector<TestCase>& tests, const std::vector<size_t>& chos
                     const Clock::time_point over = c.start + std::chrono::duration_cast<Clock::duration>(from)
                                                  + std::chrono::seconds(limitOf(tests[heard.now], run));
                     c.look = std::min(over, Clock::now() + std::chrono::seconds(leastLimit(c)));
-                    if (Clock::now() >= over) { c.timedOut = true; endChild(c); }
+                    if (Clock::now() >= over || (web && !c.began)) { c.timedOut = true; if (web) pages.stop(c); else endChild(c); }
                 }
                 ++i;
             }
         }
     };
-    pass(beside, (size_t)std::max(1, std::min(run.jobs, mostAtOnce())));
-    if (!watch.stopped()) pass(alone, 1);
+    pass(beside, web ? 1 : (size_t)std::max(1, std::min(run.jobs, mostAtOnce())));
+    if (!watch.stopped() && !broken) pass(alone, 1);
+    if (web) pages.close();
+    if (broken) {
+        progress(false);
+        const std::string said = readWhole(pages.runner.out);
+        fwrite(said.data(), 1, said.size(), stderr);
+        return -1;
+    }
+    if (web && watch.stopped()) { progress(false); return watch.stopped(); }
     if (const int s = watch.stopped()) {
         for (auto& c : live) endChild(*c);
         for (auto& c : live) { Ended e; while (!hasEnded(*c, e)) waitForAny(live, 50); removeOutput(c->out); removeOutput(c->say); }

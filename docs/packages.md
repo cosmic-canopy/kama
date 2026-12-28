@@ -1052,6 +1052,10 @@ run in one process, in order.
 The status is 0 when every test passed; 1 when one failed, the filter matched none or the project has none; and 2 when the
 program did not build. A sanitizer needs no option of its own: with `--cc "clang -fsanitize=address"` a report is a failed test.
 
+**`--target WASM` runs the tests in a browser**, each in a page of its own, one after another. It is the browser `kama run`
+picks, always headless, and takes the same settings ([targets.md](targets.md#kama-test-in-a-browser)). A phone and a board
+have no `kama test` yet.
+
 **Where tests go**, by what they need to reach:
 
 - **In the file they test**, for a function that file does not export.

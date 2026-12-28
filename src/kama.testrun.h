@@ -36,6 +36,7 @@ struct TestResult {
 
 struct TestRun {
     std::string              program;    // absolute: a test runs in another directory
+    std::vector<std::string> pages;      // what runs a wasm program, a page for each process: src/webrun/runner.mjs's command
     std::vector<std::string> words;      // the program's own arguments, after `--`
     std::string              dir;        // the directory the tests run in, "" for this one
     std::string              scratch;    // absolute, and there already: a process's output and its reports go to files in it

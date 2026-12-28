@@ -1,6 +1,7 @@
 // kama run's browser runner (KR-377): serves a wasm build, runs it in a browser, and ends as the program ends.
 //
 //   node runner.mjs <page.html> <browser> [--headless] [--scale=<n>] [--window=<W>x<H>] -- [<program args>]
+//   node runner.mjs <page.html> <browser> [...] --tests=<dir>       `kama test`'s, a page after another (below)
 //
 // and, when the project or the command line tells the browser anything or the program can ask for input,
 // `browser.json` beside this file.
@@ -33,7 +34,8 @@ const [width, height] = (option('--window') || '').split('x');      // the windo
 // browser's profile.
 const pageDir = path.dirname(path.resolve(page));
 const runDir = path.dirname(pageDir);
-const profile = path.join(runDir, 'profile');
+const testsDir = option('--tests');
+const command = testsDir ? 'kama test: ' : 'kama run: ';
 // What the program's project or command line tells the browser beyond the flags below (`browser` in kama.json,
 // `--chromium-arg`, `--firefox-arg`, `--firefox-pref`): the driver writes it here when there is any. Each list goes to
 // the browser it names and no other, since which one runs is $KAMA_BROWSER's or kama's pick, not the caller's. Each comes
@@ -49,7 +51,7 @@ const token = crypto.randomBytes(16).toString('hex');
 let host = '';
 
 // How the program ended, as the status this process exits with.
-let status = null, browserProc = null, requested = false;
+let status = null, browserProc = null, requested = false, profile = '';
 // What the browser says is kept, and shown only if the run ends on its account: a Chromium that cannot start its sandbox
 // (a downloaded build on Ubuntu 24.04 or later, which restricts the user namespaces it needs) says why there.
 let browserSaid = '';
@@ -61,8 +63,70 @@ function lastWords() {
 function finish(code, why) {
   if (status !== null) return;
   status = code;
-  if (why) process.stderr.write('kama run: ' + why + '\n');
+  if (why) process.stderr.write(command + why + '\n');
   teardown();
+}
+
+// ---- `kama test` (KR-747) ----
+// Each page stands for a process of a native run, so a test has statics of its own, and one browser serves them all. kama
+// (src/kama.testrun.cpp) and this runner speak through files in the run's directory. `<n>.go` asks for the nth page, and
+// holds its arguments as a JSON list. The answer is what a native process leaves: `<n>.out`, what it printed, and
+// `<n>.say`, what it said of its tests (include/kama_test.h), with how much it had printed by then, which is counted
+// here. `<n>.end` comes last, with how it ended. `<n>.stop` ends a page that has run too long, and its browser with it,
+// since a page that never yields hears nothing else. `quit` ends the run. A status of 2 is a browser that cannot run any.
+const testFile = (n, what) => path.join(testsDir, n + '.' + what);
+let pages = 0, test = null;          // how many pages were asked for, and the one under way
+let asking = null, nextUrl = null;   // the page that is over waits for the next one's URL, or the URL for it to ask
+function startTest() {
+  test = { n: ++pages, printed: 0 };
+  next = 0; pending.clear();
+  fs.writeFileSync(testFile(pages, 'out'), '');
+  nextUrl = pageUrl(JSON.parse(fs.readFileSync(testFile(pages, 'go'), 'utf8')), pages);
+  if (!browserProc) { const url = nextUrl; nextUrl = null; return openBrowser(url); }
+  hand();
+  // A page that left with the program (`location.href = …`) asks for nothing.
+  const waited = nextUrl;
+  setTimeout(() => { if (nextUrl === waited && waited) endBrowser(() => { nextUrl = null; openBrowser(waited); }); }, 5000).unref();
+}
+function hand() {
+  if (!asking || !nextUrl) return;
+  asking.end(nextUrl);
+  asking = nextUrl = null;
+}
+function endTest(how) {
+  if (!test) return;
+  const n = test.n;
+  test = null;
+  fs.writeFileSync(testFile(n, 'tmp'), how);
+  fs.renameSync(testFile(n, 'tmp'), testFile(n, 'end'));   // whole when kama sees it
+}
+function testReport([kind, text, bytes]) {
+  const print = s => { const b = Buffer.from(s, 'utf8'); fs.appendFileSync(testFile(test.n, 'out'), b); test.printed += b.length; };
+  if (kind === 'out' || kind === 'err') print(text + '\n');
+  else if (kind === 'say') {
+    const b = Buffer.from(bytes, 'latin1');
+    fs.appendFileSync(testFile(test.n, 'say'), Buffer.concat([Buffer.from(text + ' ' + test.printed + ' ' + b.length + '\n'), b]));
+  }
+  else if (kind === 'exit') endTest('exit ' + (Number(text) & 255));
+  else if (kind === 'error') { print(text + '\n'); endTest('error'); }
+  else endTest(kind);   // 'abort', 'closed'
+}
+let ending = false;
+function endBrowser(after) {
+  if (!browserProc) return after();
+  ending = true;
+  asking = null;
+  browserProc.once('exit', () => { ending = false; after(); });
+  signal([browserProc.pid], 'SIGKILL');
+}
+function serveTests() {
+  const parent = process.ppid;
+  setInterval(() => {
+    if (status !== null || ending) return;
+    if (fs.existsSync(path.join(testsDir, 'quit')) || process.ppid !== parent) return finish(0);
+    if (test) { if (fs.existsSync(testFile(test.n, 'stop'))) endBrowser(() => endTest('stopped')); }
+    else if (fs.existsSync(testFile(pages + 1, 'go'))) startTest();
+  }, 10);
 }
 
 // The page's reports, a batch of [kind, text] items per post, printed in the order they were sent: an asynchronous post
@@ -74,9 +138,10 @@ function report(m) {
   while (pending.has(next) && status === null) {
     const items = pending.get(next);
     pending.delete(next++);
-    for (const [kind, text] of items) {
+    for (const [kind, text, bytes] of items) {
       if (status !== null) break;
-      if (kind === 'out') process.stdout.write(text + '\n');
+      if (testsDir) { if (test) testReport([kind, text, bytes]); }
+      else if (kind === 'out') process.stdout.write(text + '\n');
       else if (kind === 'err') process.stderr.write(text + '\n');
       else if (kind === 'exit') finish(Number(text) & 255);
       else if (kind === 'abort') finish(134);   // a native abort's status (128 + SIGABRT); emscripten printed why
@@ -135,13 +200,26 @@ const server = http.createServer((req, res) => {
   let rel;
   try { rel = decodeURIComponent(req.url.slice(prefix.length).split('?')[0]); }
   catch { res.statusCode = 400; return res.end(); }
+  // A page of the tests' is under its number, so what the one before it still sends is told from its own.
+  let of = 0;
+  if (testsDir) {
+    const at = /^(\d+)\/(.*)$/.exec(rel);
+    if (!at) { res.statusCode = 404; return res.end(); }
+    of = Number(at[1]); rel = at[2];
+    if (rel === '__kama_next') {
+      if (of !== pages && of !== pages - 1) return res.end();
+      asking = res;
+      res.on('close', () => { if (asking === res) asking = null; });
+      return void hand();
+    }
+  }
   if (req.method === 'POST' && rel === '__kama_run') {
     let body = '';
     req.setEncoding('utf8');
     req.on('data', d => body += d);
     req.on('end', () => {
       res.end();
-      try { report(JSON.parse(body)); } catch { /* not the page's report */ }
+      try { if (!testsDir || (test && of === test.n)) report(JSON.parse(body)); } catch { /* not the page's report */ }
     });
     return;
   }
@@ -258,7 +336,7 @@ async function input(body) {
 // Chromium: the DevTools protocol over --remote-debugging-pipe, NUL-framed JSON on the browser's fds 3 (to it) and
 // 4 (from it), so no port is opened. The protocol keeps no input state, so the runner keeps it: each pointer's place,
 // the buttons it holds and its click count, the touches down, and the keys held, whose modifiers every event carries.
-async function attachChromium() {
+async function attachChromium(url) {
   const to = browserProc.stdio[3], from = browserProc.stdio[4];
   to.on('error', () => {});    // the browser ended: the run ends on its 'exit'
   from.on('error', () => {});
@@ -488,10 +566,11 @@ function teardown() {
   // run, for about 200 ms. The retries are this runner's own: emsdk's node (24.19) ignores rmSync's `maxRetries`, and
   // gave up on the first refusal.
   const remove = (tries = 50) => {
-    try { fs.rmSync(runDir, { recursive: true, force: true }); }
+    // The tests' directory is kama's, which reads their files after this has gone: only the browser's part goes here.
+    try { for (const d of testsDir ? [path.join(runDir, 'browser')] : [runDir]) fs.rmSync(d, { recursive: true, force: true }); }
     catch (e) {
       if (tries > 0) return setTimeout(() => remove(tries - 1), 100);
-      process.stderr.write('kama run: the run\'s directory ' + runDir + ' was not removed (' + e.code + ')\n');
+      process.stderr.write(command + 'the run\'s directory ' + runDir + ' was not removed (' + e.code + ')\n');
     }
     // The program's last lines may still be queued: node writes to a Windows console and to a macOS pipe
     // asynchronously, and exiting drops what has not gone. An empty write's callback runs once all before it has.
@@ -504,7 +583,7 @@ function teardown() {
   // A signal nothing could deliver leaves the browser running, and the run ends without waiting for it, saying so.
   const why = signal([browserProc.pid], 'SIGTERM');
   if (why) {
-    process.stderr.write('kama run: the browser (' + browser + ', pid ' + browserProc.pid + ') is still running: the system '
+    process.stderr.write(command + 'the browser (' + browser + ', pid ' + browserProc.pid + ') is still running: the system '
                          + 'refused the signal that ends it (' + why + ')\n');
     return end(0);
   }
@@ -523,81 +602,99 @@ for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]])
 
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 host = '127.0.0.1:' + server.address().port;
-const query = progArgs.length ? '?' + progArgs.map(encodeURIComponent).join('&') : '';
-const url = 'http://' + host + '/' + token + '/' + encodeURIComponent(path.basename(page)) + query;
-
-fs.mkdirSync(profile, { recursive: true });
+const pageUrl = (args, n) => 'http://' + host + '/' + token + '/' + (n ? n + '/' : '') + encodeURIComponent(path.basename(page))
+                             + (args.length ? '?' + args.map(encodeURIComponent).join('&') : '');
 const firefox = /firefox/i.test(path.basename(browser));
-let args;
-if (firefox) {
-  // A fresh Firefox profile opens its own first-run pages beside the program's unless told not to.
-  fs.writeFileSync(path.join(profile, 'user.js'), [
-    'user_pref("browser.shell.checkDefaultBrowser", false);',
-    'user_pref("browser.startup.homepage_override.mstone", "ignore");',
-    'user_pref("browser.aboutwelcome.enabled", false);',
-    'user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);',
-    'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);',
-    // Headless, Firefox starts no GPU process unless told to, and a page without one gets no WebGPU adapter where a
-    // visible Firefox's page gets the GPU's. `--headless` is a page with no window, not a page with less.
-    'user_pref("layers.gpu-process.allow-headless", true);',
-    // `--scale`: Firefox takes a device scale as a pref, not on its command line.
-    ...(scale ? ['user_pref("layout.css.devPixelsPerPx", "' + scale + '");'] : []),
-    // Headless, the page's sound may start with no gesture: a browser holds an AudioContext suspended until the user
-    // makes one, and a headless run has no user, so nothing could ever start it (KR-387). A run with a window keeps
-    // the browser's policy, which is what the program's users get. Chromium's half is its `--autoplay-policy`, below.
-    ...(headless ? ['user_pref("media.autoplay.default", 0);', 'user_pref("media.autoplay.block-webaudio", false);'] : []),
-    // The caller's, last: user.js keeps the last value a pref is given. Each value is its literal, checked by the driver.
-    ...settings.firefoxPrefs.map(([name, value]) => 'user_pref(' + JSON.stringify(name) + ', ' + JSON.stringify(value) + ');'),
-  ].join('\n') + '\n');
-  args = ['-profile', profile, '-no-remote', ...(headless ? ['-headless'] : []),
-          ...(settings.input ? ['--remote-debugging-port=0'] : []),
-          ...(width ? ['-width', width, '-height', height] : []), ...settings.firefoxArgs, url];
-} else {
-  // Chromium refuses to start as root without its sandbox switched off, which is how a container runs.
-  // `--disable-infobars`: Chrome for Testing draws an infobar over the page about 200 ms after load (Playwright's
-  // Chromium, run as root, draws two), each 56 px tall, so a page laid out at load was resized under the program and
-  // `--window` gave it no steady size (800x600: 800x513, then 800x457). Puppeteer and Playwright pass it on every run.
-  const root = process.platform === 'linux' && process.getuid && process.getuid() === 0;
-  args = ['--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', '--disable-infobars',
-          ...(headless ? ['--headless=new', '--autoplay-policy=no-user-gesture-required'] : []),
-          ...(root ? ['--no-sandbox'] : []),
-          ...(settings.input ? ['--remote-debugging-pipe'] : []),
-          ...(scale ? ['--force-device-scale-factor=' + scale] : []),
-          ...(width ? ['--window-size=' + width + ',' + height] : []), ...settings.chromiumArgs,
-          settings.input ? 'about:blank' : url];
-}
-// On Windows the browser leaves the console, so Ctrl-C reaches this runner alone, which ends the browser itself. A POSIX
-// browser stays in the run's process group, so a signal sent to the group (a terminal's, `timeout`'s) reaches it too.
-// The browser's own temporary files go in the run's directory too, and go with it: Chrome on Linux makes a
-// `com.google.Chrome.XXXXXX` in $TMPDIR and leaves it there when it is ended.
-const browserTmp = path.join(runDir, 'tmp');
-fs.mkdirSync(browserTmp, { recursive: true });
-// Windows sets `__COMPAT_LAYER` on a program it runs with a compatibility fix, and all it starts inherit it (an editor, its
-// terminal, this runner). Edge started with it starts itself again without it and exits, which read as the browser ending.
-browserProc = spawn(browser, args, {
-  stdio: ['ignore', 'ignore', 'pipe', ...(settings.input && !firefox ? ['pipe', 'pipe'] : [])],
-  detached: process.platform === 'win32',
-  env: { ...process.env, TMPDIR: browserTmp, TMP: browserTmp, TEMP: browserTmp, __COMPAT_LAYER: undefined },
-});
-browserProc.stderr.setEncoding('utf8');
-browserProc.stderr.on('data', d => { browserSaid = (browserSaid + d).slice(-8192); });
-browserProc.on('error', e => { browserProc = null; finish(2, 'cannot start ' + browser + ': ' + e.message); });
-// A browser that cannot be attached ends the run as one that cannot start does: the program's requests would wait for
-// ever. Firefox's limit is the page's own (below), since a cold start can be as slow; Chromium's pipe needs none, since
-// the runner makes the page there.
-if (settings.input)
-  attached = (firefox ? attachFirefox('http://' + host + '/' + token + '/', Date.now() + 60000) : attachChromium()).catch(e => {
-    finish(2, 'cannot attach to the browser (' + browser + ') to make the program\'s input: ' + (e.message || e) + lastWords());
-    return new Promise(() => {});
+let browsers = 0;   // a run of tests opens another when one was ended
+
+function openBrowser(url) {
+  requested = false;
+  browserSaid = '';
+  profile = testsDir ? path.join(runDir, 'browser', 'profile' + browsers++) : path.join(runDir, 'profile');
+  fs.mkdirSync(profile, { recursive: true });
+  let args;
+  if (firefox) {
+    // A fresh Firefox profile opens its own first-run pages beside the program's unless told not to.
+    fs.writeFileSync(path.join(profile, 'user.js'), [
+      'user_pref("browser.shell.checkDefaultBrowser", false);',
+      'user_pref("browser.startup.homepage_override.mstone", "ignore");',
+      'user_pref("browser.aboutwelcome.enabled", false);',
+      'user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);',
+      'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);',
+      // Headless, Firefox starts no GPU process unless told to, and a page without one gets no WebGPU adapter where a
+      // visible Firefox's page gets the GPU's. `--headless` is a page with no window, not a page with less.
+      'user_pref("layers.gpu-process.allow-headless", true);',
+      // `--scale`: Firefox takes a device scale as a pref, not on its command line.
+      ...(scale ? ['user_pref("layout.css.devPixelsPerPx", "' + scale + '");'] : []),
+      // Headless, the page's sound may start with no gesture: a browser holds an AudioContext suspended until the user
+      // makes one, and a headless run has no user, so nothing could ever start it (KR-387). A run with a window keeps
+      // the browser's policy, which is what the program's users get. Chromium's half is its `--autoplay-policy`, below.
+      ...(headless ? ['user_pref("media.autoplay.default", 0);', 'user_pref("media.autoplay.block-webaudio", false);'] : []),
+      // The caller's, last: user.js keeps the last value a pref is given. Each value is its literal, checked by the driver.
+      ...settings.firefoxPrefs.map(([name, value]) => 'user_pref(' + JSON.stringify(name) + ', ' + JSON.stringify(value) + ');'),
+    ].join('\n') + '\n');
+    args = ['-profile', profile, '-no-remote', ...(headless ? ['-headless'] : []),
+            ...(settings.input ? ['--remote-debugging-port=0'] : []),
+            ...(width ? ['-width', width, '-height', height] : []), ...settings.firefoxArgs, url];
+  } else {
+    // Chromium refuses to start as root without its sandbox switched off, which is how a container runs.
+    // `--disable-infobars`: Chrome for Testing draws an infobar over the page about 200 ms after load (Playwright's
+    // Chromium, run as root, draws two), each 56 px tall, so a page laid out at load was resized under the program and
+    // `--window` gave it no steady size (800x600: 800x513, then 800x457). Puppeteer and Playwright pass it on every run.
+    const root = process.platform === 'linux' && process.getuid && process.getuid() === 0;
+    args = ['--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', '--disable-infobars',
+            ...(headless ? ['--headless=new', '--autoplay-policy=no-user-gesture-required'] : []),
+            ...(root ? ['--no-sandbox'] : []),
+            ...(settings.input ? ['--remote-debugging-pipe'] : []),
+            ...(scale ? ['--force-device-scale-factor=' + scale] : []),
+            ...(width ? ['--window-size=' + width + ',' + height] : []), ...settings.chromiumArgs,
+            settings.input ? 'about:blank' : url];
+  }
+  // On Windows the browser leaves the console, so Ctrl-C reaches this runner alone, which ends the browser itself. A POSIX
+  // browser stays in the run's process group, so a signal sent to the group (a terminal's, `timeout`'s) reaches it too.
+  // The browser's own temporary files go in the run's directory too, and go with it: Chrome on Linux makes a
+  // `com.google.Chrome.XXXXXX` in $TMPDIR and leaves it there when it is ended.
+  const browserTmp = path.join(runDir, testsDir ? 'browser' : '', 'tmp');
+  fs.mkdirSync(browserTmp, { recursive: true });
+  // Windows sets `__COMPAT_LAYER` on a program it runs with a compatibility fix, and all it starts inherit it (an editor, its
+  // terminal, this runner). Edge started with it starts itself again without it and exits, which read as the browser ending.
+  browserProc = spawn(browser, args, {
+    stdio: ['ignore', 'ignore', 'pipe', ...(settings.input && !firefox ? ['pipe', 'pipe'] : [])],
+    detached: process.platform === 'win32',
+    env: { ...process.env, TMPDIR: browserTmp, TMP: browserTmp, TEMP: browserTmp, __COMPAT_LAYER: undefined },
   });
-// A browser that ends before the program did was closed, or never started: the run ends saying so, with its last words.
-browserProc.on('exit', () => finish(129, 'the browser ended before the program did' + lastWords()));
-// A browser that starts and never asks for the page would leave the run waiting, silent, until a harness ended it: a
-// Chrome for Testing unzipped rather than installed loses its first navigation when its network service crashes at
-// start. A browser that has asked for nothing in 60 s is reported by name, and the run ends as a browser that cannot
-// start does. The limit is generous because a cold start can be slow: headless Firefox on CI's Ubuntu image took longer
-// than 30 s once. A harness that ends the run sooner hears the same thing (the signal handlers above). The navigation is
-// not retried: a browser that lost it is broken, and says so in its last words.
-setTimeout(() => {
-  if (!requested) finish(2, 'the browser (' + browser + ') never asked for the page ' + url + ' in 60 s' + lastWords());
-}, 60000).unref();
+  browserProc.stderr.setEncoding('utf8');
+  browserProc.stderr.on('data', d => { browserSaid = (browserSaid + d).slice(-8192); });
+  const opened = browserProc;
+  browserProc.on('error', e => { browserProc = null; finish(2, 'cannot start ' + browser + ': ' + e.message); });
+  // A browser that cannot be attached ends the run as one that cannot start does: the program's requests would wait for
+  // ever. Firefox's limit is the page's own (below), since a cold start can be as slow; Chromium's pipe needs none, since
+  // the runner makes the page there.
+  if (settings.input)
+    attached = (firefox ? attachFirefox('http://' + host + '/' + token + '/', Date.now() + 60000) : attachChromium(url)).catch(e => {
+      finish(2, 'cannot attach to the browser (' + browser + ') to make the program\'s input: ' + (e.message || e) + lastWords());
+      return new Promise(() => {});
+    });
+  // A browser that ends before the program did was closed, or never started: the run ends saying so, with its last words.
+  // A run of tests goes on with another, when the browser had come as far as the page.
+  browserProc.on('exit', () => {
+    if (!testsDir) return finish(129, 'the browser ended before the program did' + lastWords());
+    browserProc = attached = null;
+    if (ending || status !== null) return;
+    if (!requested) return finish(2, 'the browser (' + browser + ') ended before it asked for the page' + lastWords());
+    if (test && nextUrl) { const url = nextUrl; nextUrl = null; return openBrowser(url); }
+    endTest('browser');
+  });
+  // A browser that starts and never asks for the page would leave the run waiting, silent, until a harness ended it: a
+  // Chrome for Testing unzipped rather than installed loses its first navigation when its network service crashes at
+  // start. A browser that has asked for nothing in 60 s is reported by name, and the run ends as a browser that cannot
+  // start does. The limit is generous because a cold start can be slow: headless Firefox on CI's Ubuntu image took longer
+  // than 30 s once. A harness that ends the run sooner hears the same thing (the signal handlers above). The navigation is
+  // not retried: a browser that lost it is broken, and says so in its last words.
+  setTimeout(() => {
+    if (!requested && browserProc === opened) finish(2, 'the browser (' + browser + ') never asked for the page ' + url + ' in 60 s' + lastWords());
+  }, 60000).unref();
+}
+
+if (testsDir) serveTests();
+else openBrowser(pageUrl(progArgs));

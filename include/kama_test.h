@@ -8,7 +8,8 @@
 // file is the runner's and not what the tests print to, so no text of a test's is taken for a report, and none is lost with
 // what a process the test started does to its output. A report is a line, `<word> <test> <ms> <at> <length>`: the
 // milliseconds since the program began, how much the tests had printed by then, and how many bytes of the word's own text
-// follow the line. The words, in the order a test meets them:
+// follow the line. In a page there is no such file, and the page's script takes each report to the runner, which counts what
+// was printed (src/webrun/test.js). The words, in the order a test meets them:
 //   ask            its `unless:` function is asked, before any value is made
 //   skip <why>     ...and gave a reason: the test does not run
 //   make           its fixture is called
@@ -30,6 +31,8 @@
 #include <sys/stat.h>
 #if defined(_WIN32)
 #include <io.h>
+#elif defined(__EMSCRIPTEN__)
+#include <emscripten.h>
 #else
 #include <time.h>
 #include <unistd.h>
@@ -53,12 +56,24 @@ static inline uint64_t kama__test_ms(void) {
 #if defined(_WIN32)
     extern unsigned long long __stdcall GetTickCount64(void);
     return GetTickCount64();
+#elif defined(__EMSCRIPTEN__)
+    return (uint64_t)emscripten_get_now();
 #else
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
 #endif
 }
+#if defined(__EMSCRIPTEN__)
+extern void kama_test_page_say(const char* head, const char* text, size_t len);
+static inline void kama__test_say(const char* what, const char* why, size_t whyLen) {
+    char b[64];
+    if (kama__test.say < 0) return;
+    // No turn is waited for, as below: the page runs one report at a time, and waiting for a worker's here would stop it.
+    (void)snprintf(b, sizeof b, "%s %d %llu", what, kama__test.at, (unsigned long long)(kama__test_ms() - kama__test.began));
+    kama_test_page_say(b, why ? why : "", whyLen);
+}
+#else
 static inline unsigned long long kama__test_printed(void) {
 #if defined(_WIN32)
     const long long n = _filelengthi64(kama__test.out);
@@ -79,6 +94,7 @@ static inline void kama__test_say(const char* what, const char* why, size_t whyL
     if (whyLen) (void)kama_raw_write(kama__test.say, why, whyLen);
     __atomic_store_n(&kama__test.busy, 0, __ATOMIC_RELEASE);
 }
+#endif
 // From the runtime, once no region recovers a panic: the first one is what ends the program.
 static inline void kama_test_panicked(const kama_panic_info* i) {
     if (__atomic_exchange_n(&kama__test.panicked, 1, __ATOMIC_ACQ_REL)) return;
@@ -101,7 +117,9 @@ static inline void kama_test_init(int* argc, char** argv) {
     if (file) *file++ = 0;
     for (int i = 1; i + 1 < *argc; ++i) argv[i] = argv[i + 1];
     argv[--*argc] = 0;
-#if defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+    kama__test.say = file ? 1 : -1;
+#elif defined(_WIN32)
     // `args()` reads the OS's own command line, not `argv` (kama__argv_ensure), so the word leaves that too: it is the
     // first after the program's name, in quotes. The file's name is read there as well, since `argv` has it in the ANSI
     // code page.
@@ -120,6 +138,7 @@ static inline void kama_test_init(int* argc, char** argv) {
     kama__test.say = _wopen(from, _O_WRONLY | _O_APPEND | _O_CREAT | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
     while ((*w++ = *end++)) { }
     const int copy = _dup(2);
+    if (copy >= 0) kama__test.out = copy;
     (void)setvbuf(stdout, 0, _IONBF, 0);
 #else
     // High, so the first descriptor a test opens is the one it would be.
@@ -129,10 +148,10 @@ static inline void kama_test_init(int* argc, char** argv) {
         if (kama__test.say < 0) kama__test.say = say; else (void)close(say);
     }
     const int copy = fcntl(2, F_DUPFD_CLOEXEC, 64);
+    if (copy >= 0) kama__test.out = copy;
     // C code's `printf` into a file waits for a full buffer, which a test that aborts never writes.
     (void)setvbuf(stdout, 0, _IOLBF, BUFSIZ);
 #endif
-    if (copy >= 0) kama__test.out = copy;
 }
 
 // The next number at `*from`, which moves past it, or -1.

@@ -1553,6 +1553,18 @@ an app the launcher started.
   another window, Chromium refuses pointer lock and fullscreen. And a pointer lock holds the person's real cursor until
   it ends, on Firefox also from behind another window. A test of either runs headless.
 
+### `kama test` in a browser
+
+**`kama test kama.json --target WASM`** runs a project's [tests](packages.md#tests--kama-test) the same way: the same search for
+node and a browser, the same page, server, profile and settings. One browser serves the whole run, headless always, and
+each test, or the tests that share a value, gets a page loaded afresh, one after another. A page that runs past a test's time
+limit is ended with its browser, since a page that never yields can be ended no other way, and the next test gets a new one.
+The time a browser takes to start is no test's.
+
+A page has no project folder, so a file a test reads is packed into it with
+[`embedFiles`](#jslibraries-and-emsettings--the-emscripten-pair), which puts it at the path a native test opens:
+`"embedFiles": ["fonts"]` answers `readFile(path: "fonts/a.ttf")` in both.
+
 ### What a dependency contributes
 
 A dependency's `cflags`, `ldflags` and `link` apply to your build. A package that needs `-lm`, or a
@@ -2051,7 +2063,7 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
 | `KAMA_PATH` | module resolution | extra `:`-separated roots searched for an `import`, after the manifest and before the bundled stdlib. A root is a project or a folder of projects, each found at its full name (`<root>/geo`, `<root>/@acme/geo`); an undeclared root names itself, so a scoped package there is reached only as a declared dependency |
 | `KAMA_WGPU_DIR` | `--webgpu`, native | the wgpu-native SDK root, instead of the one `tools/fetch-webgpu.sh` fetched into the compiler's checkout; a released kama has no other |
 | `KAMA_PTHREAD_POOL` | wasm builds | Web Workers to have ready when the page loads, for isolates and the job pool's threads (default 0) |
-| `KAMA_BROWSER` | `kama run --target WASM` | the browser the page opens in: a path, or a program on PATH; else Chrome, Edge, Chromium or Firefox ([§ `kama run` in a browser](#kama-run-in-a-browser)) |
+| `KAMA_BROWSER` | `kama run` and `kama test` with `--target WASM` | the browser the page opens in: a path, or a program on PATH; else Chrome, Edge, Chromium or Firefox ([§ `kama run` in a browser](#kama-run-in-a-browser)) |
 | `EM_NODE_JS` / `EMSDK_NODE` | `kama run --target WASM` | the node that serves the page, Emscripten's own; else `node` on PATH |
 | `KAMA_LOG` | the built program | the `std::log` filter, e.g. `warn,audio=debug`; `--log` overrides it |
 | `ANDROID_NDK_HOME` / `ANDROID_HOME` | Android builds | the NDK, and the SDK whose build-tools and platform package an app, else Android Studio's default ([§ Built-in targets](#built-in-targets)) |

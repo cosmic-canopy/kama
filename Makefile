@@ -182,9 +182,10 @@ $(BUILD)/kama.seed.gen.cpp: $(SEED_APP) $(SEED_LIB) $(SEED_GITIGNORE) $(SEED_REA
 WEBRUN_RUNNER = src/webrun/runner.mjs
 WEBRUN_PRE    = src/webrun/pre.js
 WEBRUN_PAGE   = src/webrun/page.html
+WEBRUN_TEST   = src/webrun/test.js
 
-$(BUILD)/kama.webrun.gen.cpp: $(WEBRUN_RUNNER) $(WEBRUN_PRE) $(WEBRUN_PAGE) tools/embed_webrun.sh | $(BUILD)
-	sh tools/embed_webrun.sh $@ $(WEBRUN_RUNNER) $(WEBRUN_PRE) $(WEBRUN_PAGE)
+$(BUILD)/kama.webrun.gen.cpp: $(WEBRUN_RUNNER) $(WEBRUN_PRE) $(WEBRUN_PAGE) $(WEBRUN_TEST) tools/embed_webrun.sh | $(BUILD)
+	sh tools/embed_webrun.sh $@ $(WEBRUN_RUNNER) $(WEBRUN_PRE) $(WEBRUN_PAGE) $(WEBRUN_TEST)
 
 # Bison/flex: CLI -o/--defines/--header-file override the %output/%option names
 # baked into the source, redirecting generated files into out/<platform>/.
