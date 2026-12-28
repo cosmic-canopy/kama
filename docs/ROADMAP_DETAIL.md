@@ -14855,11 +14855,104 @@ Rust (`cargo test`), Go (`go test`), Zig (`zig test`) and Blood (`blood test`) s
 behind its own boundary, prints what failed and where, and exits non-zero. `--filter` runs some; `--release` runs them in
 release. `kama query` then knows a test, and an editor can run one.
 
-**To decide in the brief:**
-- the marker, an attribute on a `fn` or a contract, and whether a test may live beside the private code it tests;
-- the boundary: a panic is contained by an isolate or by a process each. A process also survives a crash and a hang, and
-  costs a start; an isolate is not there in every target;
-- whether tests run in parallel by default;
-- what an assertion prints, since `assert` prints its condition and not the two values;
-- how a wasm, device or board build runs its tests, which `kama run --target` already half answers;
-- property tests with shrinking, which Blood builds in: a library on this, and a later row if it earns one. Fuzzing is KR-205.
+#### The brief, 2026-12-27: nine decisions, none ruled yet
+
+**The problem.** A suite is one program written by hand. A group its `main` forgets is dropped in silence. One panic
+hides every test after it. A failed `assert` prints its condition and not the two values. A suite that needs its own
+process state (a descriptor limit, an environment variable, a working directory) drives that from a shell script.
+
+**What others do.** Each cell was read in that tool's own documentation on 2026-12-27; the sources are under the table.
+
+| | Where a test is written | What one failure can take with it | At the same time | What a failed check prints |
+|---|---|---|---|---|
+| Rust, `cargo test` | `#[test]` on a function, beside the code or in `tests/` | its thread; an abort or a crash ends the run | yes, on threads | both values, by `assert_eq!` |
+| Rust, `cargo nextest` | the same tests | its own process, nothing else | yes, as processes | the same |
+| Go, `go test` | `func TestX(t *testing.T)` in a `_test.go` file | a package's tests are one program | only tests that call `t.Parallel()` | what the test formats itself |
+| Zig, `zig test` | `test "name" { }` in any file | the run: one process | no, one after another | both values, by `expectEqual` |
+| Blood, `blood test` | `test "name" { }` | not stated | not stated | both values, by a plain `assert` over `==` |
+
+Sources: Rust, <https://doc.rust-lang.org/rustc/tests/index.html>, <https://doc.rust-lang.org/book/ch11-02-running-tests.html>
+and <https://doc.rust-lang.org/book/ch11-03-test-organization.html>; nextest,
+<https://nexte.st/docs/design/why-process-per-test/> and <https://nexte.st/docs/features/slow-tests/>; Go,
+<https://pkg.go.dev/testing> and <https://pkg.go.dev/cmd/go>; Zig, <https://ziglang.org/documentation/master/> and its
+`lib/compiler/test_runner.zig`; Blood, <https://github.com/anomalyco/blood> (`docs/guide/testing.md`).
+
+**What a test would look like:**
+
+```kama fragment
+@test
+fn void anEmptyHeaderIsRefused() {
+    assert(cond: parseHeader(text: "").isErr(), msg: "");
+}
+
+@test
+fn Result<Unit, IoError> aFileKeepsItsBytes() {      // an `Err` fails the test and prints the error
+    …
+}
+```
+
+**1. What contains a failing test: a process each, or an isolate each?** *Recommended: a process each.* One build; the
+runner starts that one program once per test and hands it the test's name.
+
+| what goes wrong in a test | a process each | an isolate each (`@onPanic` entry) |
+|---|---|---|
+| a panic or a failed `assert` | contained | contained |
+| a panic inside a destructor | contained | ends the run (SPEC, *Recoverable regions*) |
+| a crash in C, a sanitizer report | contained | ends the run |
+| a test that never ends | killed, the rest go on | cannot be stopped |
+| descriptors, environment, working directory, `global::<T>()` | each test starts fresh | shared by every test |
+| cost of a start (a one-line `--release` program, Apple silicon, 2026-12-27) | about 2.5 ms | about 0.03 ms |
+
+*The sacrifice:* time. A thousand tests cost about 1.1 seconds of starts here when run in parallel, and nextest calls process creation
+"quite slow on Windows". Tests cannot share one expensive set-up either.
+
+**2. How a test is marked.** *Recommended: `@test` on a free function that takes nothing and returns `void` or
+`Result<Unit, E>`.* It sits where `@onPanic` and `@noheap` do, it can be searched for, and a misspelled one is an error.
+A contract (`type value T implements Test`) says the same in four lines instead of one. A name rule like Go's makes a
+misspelled test one that never runs. Two arguments: `@test(skip: "why")`, and `@test(panics: "out of bounds")` for a
+test that passes when it panics with that text, which a library checking its own preconditions needs.
+*The sacrifice:* one more attribute in the language.
+
+**3. May a test sit beside the code it tests?** *Recommended: yes, in any file.* A name a file does not export is that file's
+alone, so a test of a private helper can live nowhere else. `kama build` does not keep `@test` functions, since nothing reaches
+them; `kama check` still checks them. A `tests/` project beside a package stays an ordinary project with its own
+`kama.json`, and `kama test` over a workspace runs both.
+*The sacrifice, and I am unsure here:* a file's imports are at its top, so a test that needs a dev-dependency cannot sit in a file
+`kama build` also reads. It goes in the `tests/` project.
+
+**4. Several at once by default?** *Recommended: yes, as many as the machine has cores, `--jobs <n>` to change it.* A
+process each makes this safe for everything but what lives outside the program, such as a fixed port or a fixed file
+name. Such a test says `@test(alone: true)`.
+*The sacrifice:* a suite that shares a port today fails at random until its tests say so.
+
+**5. What a failed check prints.** *Recommended: `assert` stays the only one, and prints both sides of a comparison.*
+`assert(cond: got == want, msg: "")` fails with `got = 7, want = 3` when both can be formatted. No `assertEq`, by *one
+way to do a thing*. The operands are evaluated once. A failed `assert` ends its test, as today.
+*The sacrifice:* the first failed check hides later ones in the same test, where the hand-written `check` counts on.
+*A real fork:* only in what `kama test` builds (recommended: a shipped program does not change by a byte), or in every
+debug build too (more useful while debugging, and every debug `assert` grows).
+
+**6. A test that never ends.** *Recommended: killed after 60 seconds and reported as failed; `--timeout <seconds>` and
+`@test(timeout: …)` change it.* nextest marks a test slow at 60 seconds and kills only when asked. Go ends the whole program after 10
+minutes. I would kill by default because a hung CI run says nothing about which test hung.
+*The sacrifice:* a long test must say it is long. *The number is a judgement, not a measurement.*
+
+**7. The command.** *Recommended:* `kama test [kama.json] [--filter <text>] [--list] [--jobs <n>] [--release]
+[--target <t>]`. The filter matches part of `module::function`. A passing test's output is dropped and a failing one's is
+shown. The exit status is 1 when a test fails **and when the filter matches nothing**, so a misspelled filter
+is not a green run. Debug and release are two runs, as with every other verb.
+*The sacrifice:* no expression language for choosing tests, as nextest has.
+
+**8. The browser, phones and boards.** *Recommended: the same runner on the computer, starting tests through `kama run
+--target`'s launchers.* A wasm start is a fresh instance per test, so it behaves like a process. An app on a phone starts slowly, so
+there one start runs the tests in order, and when one kills it the runner starts it again at the next test. wasm ships with the command,
+phones after it, boards as their own row.
+*The sacrifice:* on a phone, tests share one process, so one can disturb the next.
+
+**9. Property tests** (a test given random inputs, shrunk to the smallest that fails; Blood builds them in).
+*Recommended: a row of its own after this ships.* Until then a `@test` with parameters is an error, which keeps
+`@test fn void roundTrips(uint64 seed)` free to mean exactly that. *The sacrifice:* a project that wants them writes the loop itself for now.
+
+Nothing here breaks a program: a suite with its own `main` keeps working under `kama run`.
+
+Fuzzing is KR-205, not this.
