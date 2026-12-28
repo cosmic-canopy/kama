@@ -14900,7 +14900,7 @@ Sources, read 2026-12-27: <https://doc.rust-lang.org/rustc/tests/index.html>,
 <https://doc.rust-lang.org/cargo/reference/cargo-targets.html>, <https://nexte.st/docs/design/how-it-works/>, Zig's
 `lib/std/Build.zig`, and the pages named above.
 
-#### The brief, 2026-12-27: eleven decisions, one ruled
+#### The brief, 2026-12-27: fifteen decisions, one ruled
 
 **The problem.** A suite is one program written by hand. A group its `main` forgets is dropped in silence. One panic
 hides every test after it. A failed `assert` prints its condition and not the two values. A suite that needs its own
@@ -15050,9 +15050,10 @@ again by the `scope` that lent it, "so the frame that lent them is abandoned too
 cannot be contained by an isolate: the value it may have half-written has to go with it. The runner starts the group
 again at the next test and the value is made again. *Recommended: that is the rule for every group*, so a group's tests
 run in one isolate and the hybrid needs no isolate at all. It is also what decision 8 gives a phone.
-**This changes what was ruled on decision 1, an isolate each, so it is to rule.** The other way is two kinds of group,
-an isolate each where no value is lent: new `static`s for each test and no restart after a failure, for two behaviours
-under one attribute.
+This replaces the "isolate each" of the hybrid as first written. What a user sees is the same either way: one test
+fails and the rest still run. The other way is two kinds of group, an isolate each where no value is lent: new
+`static`s for each test and no restart after a failure, for two behaviours under one attribute.
+**The one thing to rule here:** whether tests may share a value a set-up function makes.
 *The sacrifice:* a failed test in a group costs a start and the set-up again; a group's `static`s are not new for
 each test; `@testGroup` is a second attribute.
 *The two database suites need none of this.* What they share is the server, so they keep the script that starts it,
@@ -15064,10 +15065,85 @@ the frame loop (`run(app: …)`), and three are written as a stage machine there
 in a GPU suite, 437 in a renderer's and 68 in an audio suite's browser runs. A device request, a frame and a read-back
 finish later, and a page cannot block to wait: fibers do not run on wasm yet (SPEC, *Tasks that differ*: "wasm, until
 fibers run there"; KR-3). A `@test` that runs to its end cannot hold these tests, in a group or out of one.
-*No recommendation yet:* it wants its own reading, of how a test waits on a fiber natively against how it steps in a
-page. *Recommended for now: it does not hold the command back.* Those suites keep their own `main` under `kama run`,
-which decision 7 allows, until this is ruled.
-*The sacrifice:* the suites with the most to gain from a group are the last to move.
+*Probed 2026-12-28. Recommended: a non-goal for this row; KR-3's step 10 answers it.* The stage machines are not a
+kind of test. They are how any kama program waits in a page today, and SPEC already says what replaces them: fibers
+"on wasm ... wait on JSPI, a later step of KR-3". JSPI lets "a WebAssembly application ... be suspended when the
+`Promise` is returned and resumed when the `Promise` is resolved", and MDN lists it as Baseline, newly available in
+2026. Once it lands a test waits as any code does, `Device d = request.wait();`, and the same function runs natively
+and in a page. A test written as a stepper would be a second way to wait that is retired the day step 10 ships, and a
+119-stage machine moved over whole is one test, with none of what the command gives. Natively a test can already wait:
+a window suite's cases call `pump()` 83 times in straight lines.
+*What it means for decision 10:* of the six suites that share a value, four are straight-line code (two UI suites, a
+font library's, a game's) and can use a group when the command ships. The two GPU suites follow step 10.
+*The sacrifice:* those two, and an audio suite's browser runs, keep their own `main` until then.
+Sources, read 2026-12-28: <https://v8.dev/blog/jspi-newapi>,
+<https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/JavaScript_interface/Suspending>,
+<https://github.com/WebAssembly/proposals/blob/main/README.md> (JSPI under "Phase 5 - The Feature is Standardized").
+
+**Which kinds of test this answers** (asked 2026-12-28: unit, integration, end to end, every kind?). *Recommended: the
+command is not built by kind. It answers each thing a test can need from a runner, once, and says which needs are a
+script's or a package's.* "Unit" and "integration" name what a test covers. Rust's two differ only in where the file
+is: a unit test sits "in the src directory in each file with the code" and "can test private interfaces", an
+integration test is "entirely external to your library", and both are `#[test]`. Go's one `testing` package holds
+`TestXxx`, `BenchmarkXxx`, `FuzzXxx` and examples, and its page never names end to end, a browser or a device. Flutter
+names three tiers and ships another tool for the one that "runs on a real device or an OS emulator". kama is in
+Flutter's place for that tier and no other peer's: `kama run --target` already starts the browsers and the devices, and
+every project's script calls it.
+
+What the 19 suites and their gate scripts (18 to 2,734 lines of shell each) ask of a runner, and where each is answered:
+
+| a test needs | answered by |
+|---|---|
+| to see private code, or only the public surface | decision 3: beside the code, or the `tests/` project |
+| nothing before it starts | decisions 1 and 2 |
+| a costly value made in the program | decision 10 |
+| something outside the program: a server, a display, a GPU, a browser | **decision 12**, and a script still starts a server |
+| to end by panicking | decision 2, `panics:` (one suite runs "each of the package's panics, one to a run" by hand) |
+| to be refused by the compiler | **decision 13** |
+| to wait for a frame or an answer | decision 11: KR-3 step 10 |
+| to run on a browser, a phone, a board | decision 8 |
+| to start the program the project builds, from outside | **decision 14** |
+| the same tests on many legs: debug and release, native, node, each browser, a flag off | **decision 15** |
+| a golden file to hold a result to, and a command that rewrites it on purpose | a package over the runner; decision 14's arguments carry its "rewrite" word |
+| to run alone, to be stopped when it hangs | decisions 4 and 6 |
+
+*Not tests, and not this command's:* a script's own guards (a roadmap's shape, bindings held to a C header), programs
+that measure or soak, benchmarks, fuzzing (KR-205) and mutation runs.
+
+**12. A test that cannot run here.** 47 lines in three projects' test programs print "skip ...: there is no WebGPU
+adapter here", "... KAMA_WINDOW_NO_DISPLAY is set", "... only Win32 answers them", and the scripts name a switch that
+turns a skip into a failure 90 times, "as CI's runners differ". Decision 2's `skip:` is fixed when the test is written.
+*Recommended: a condition named in the attribute and asked before the test starts*, `@test(unless: noDisplay)` over
+`fn Optional<string> noDisplay()`, whose answer is the reason printed, **and `kama test --no-skip`**, under which a skip
+fails. Go: "Tests or benchmarks may be skipped at run time with a call to T.Skip". Swift's `.enabled(if:)` traits
+"cause runners to automatically skip them if conditions like these are not met". A condition outside the body is
+Swift's shape, and it is the one a group can use, where a test that ended itself would end the group's process.
+*The sacrifice:* a test cannot decide halfway through that it does not apply.
+
+**13. A program the compiler must refuse.** Three projects keep programs that must not build, as this repo's own
+`tests/xfail/` does, and a library whose safety is a compile error has no other way to test it. Such a program cannot
+be a `@test`: it is in no build. *Recommended: `kama test` checks each file under the tests project's `refused/` with
+`kama check` and holds its first error to the text the file states.* rustdoc's `compile_fail` "tells rustdoc that the
+compilation should fail. If it compiles, then the test will fail".
+*The sacrifice:* a directory name the command knows. *Unsure:* whether it ships with the command or right after.
+
+**14. The built program, and words for the tests.** A test of a tool or a server starts it from outside. Cargo sets
+`CARGO_BIN_EXE_<name>`, "the absolute path to a binary target's executable", "only set when running an integration
+test or benchmark". *Recommended: `kama test` builds the project's own executable first and gives each test its path
+in one environment variable, and passes what follows `--` to every test*, as `kama run` passes it to a program.
+*The sacrifice:* one name kama reserves in the environment.
+
+**15. Many legs.** The scripts' bulk is the same tests run again: debug and release, native, node, each browser,
+`main` on the page and in a worker, a flag off. *Recommended: a row of its own after the command.* One `kama test`
+is one leg, and `--json` gives each the same record, so a script becomes a list of commands. A table of legs in
+`kama.json` is a build-configuration design and wants its own brief.
+*The sacrifice:* the scripts shrink and do not go.
+
+Sources for 12 to 15, read 2026-12-28: <https://pkg.go.dev/testing>,
+<https://github.com/swiftlang/swift-testing/blob/main/Sources/Testing/Testing.docc/EnablingAndDisabling.md>,
+<https://doc.rust-lang.org/rustdoc/write-documentation/documentation-tests.html>,
+<https://doc.rust-lang.org/cargo/reference/environment-variables.html>, <https://docs.flutter.dev/testing/overview>
+and the Rust book's chapter above.
 
 Nothing here breaks a program: a suite with its own `main` keeps working under `kama run`.
 
