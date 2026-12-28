@@ -11,9 +11,6 @@
 # A line whose row has left ROADMAP.md fails the guard, so no hole is listed here that is not filed there.
 
 # ==== writes accepted
-# KR-532, point e's first step: a marked contract at a `const` argument still declares a writable place. No type can implement it so,
-#   and nothing runs through it
-refcontract.bound.write accepted KR-532
 # KR-543: what KR-532's step 1 leaves (a raw pointer read through a `const` place is read-only since `0.9.1423`): the
 #   explicit `cast`, and a handle a program writes over a raw pointer, copied plain (its general half, step 5)
 ptr.arg.cast accepted KR-543
@@ -60,7 +57,6 @@ return.const refused right: `const` is not written here today (a parse error)
 module.const refused right: `const` is not written here today (a parse error)
 match.constbinding refused right: `const` is not written here today (a parse error)
 
-refcontract.conform none KR-532 point e's first step: a marked contract's `fn ref T next()` is not `const ref` at a `const` argument, so a marked type's read-only form fails it and the type cannot implement it at all
 genbody.newlist.read refused right: point h as ruled (Javari's `romaybe`): the body borrows each element `const ref` and copies it on into the `T` list it hands back, which a caller holding the bag writable may not have back writable; taken by value (`genbody.newlist.byvalue.read`), it is accepted
 form.param.declared refused right: point b as amended (2026-12-16) and F: under a `const` path a form is one type with the plain type it is the form of, so a `const ref Bag<Shared<const Leaf>>` may hold a bag built over writable handles (`form.param.formref`), and what goes in takes the writable form; held `ref`, the bag built over read-only handles takes one
 genbody.visitor.borrowed refused right: decision 7's second part, through a type parameter the two forms are never one type: through a `const ref` bag `each` is its read-only form's, whose `Visitor<T>` is a `Visitor<Shared<const Leaf>>`, and a contract over writable handles is another contract; spelled over read-only handles the visitor is accepted (`ref_handle_visitor_const`)

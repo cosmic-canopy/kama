@@ -24416,6 +24416,10 @@ void CEmitter::registerGenericContractInst(const std::string& tmpl_, SharedIdent
         _interfaces[mangled].refines = rs;
     }
 
+    // A place of a marked parameter is as writable as its argument, as in a generic type's instance (registerGenericTypeInst):
+    // `RefIterator<const T>`'s `next()` hands out a `const ref T` (KR-532).
+    for (auto& m : _interfaces[mangled].methods) if (m.isPlaceReturn && boundToConst(m.returnType)) m.isConstPlace = true;
+
     // transitive close: register any collection / generic type the substituted method sigs use, so
     // `Optional<T>` -> `Optional<int32>` exists (as a complete typedef) before this vtable slot names it.
     for (auto& m : ii.methods) {
