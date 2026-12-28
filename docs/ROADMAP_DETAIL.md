@@ -3704,6 +3704,12 @@ hands back (`h.rowAt(i: 0).ia[2] = h.grow()`); the other paths move their index 
 **Ruled 2026-12-23: answer 3.** The index and the value run in the written order, then the place is reached and
 stored into, for every store form.
 
+**Still so on `0.9.1386`** (run 2026-12-28): `xs[i()] = f()` runs f, i; `ia[i()] = f()` i, f; `h.at(k: i()).x = f()` f, i, at. Under the ruling
+the last is i, at, f. **Where:** `storeValueFirst` decides the order at five sites (two in the assignment expression, three in the statement), and
+`placeBeforeValue` holds the built-in collections' place. Each of the five needs one thing before its value is emitted: the place's indexes and
+call arguments evaluated into temporaries, in written order, with `_chainTemps` standing for them when the place is emitted. The xfails
+`store_value_moved_in_place` and `store_value_stale_payload` then build where the ruling says so, and become part of a fixture.
+
 
 <a id="s2-ref-base-slice"></a>
 
@@ -4162,6 +4168,21 @@ The view rules look inside a call's arguments for the ones that carry a view, an
 argument inferred has none until its destination gives it one, so the walk passes it by and finds no local. Written
 `Wg::<int32>.of(…)`, or returned outside the enum case, the same view is refused.
 
+A whole program, since a caller may not keep what a plain function returns this way: the function is an iterator's `next`, and a `foreach` reads
+it (`0.9.1386`, ASan: heap-use-after-free; with `Wg::<int32>.of(…)` it is refused).
+
+```kama fragment
+type view Wins implements Iterator<Wg<int32>> {
+    int32 n; public ctor make() { this.n = 0; }
+    public fn Optional<Wg<int32>> next() {
+        if (this.n == 1) { return Optional::None; }
+        this.n = 1; DynamicArray<int32> d = mk(); return Optional::Some(value: Wg.of(w: d.viewMut()));
+    }
+}
+@viewable type contract Walks for resource { fn Wins walk(); }     // `Bag` implements it, handing back `Wins.make()`
+foreach (Wg<int32> v in bag.walk()) { r = r + v.at(i: 9); }
+```
+
 **Fix (recommended):** one question, "does this argument carry a view", answered also by the name of a generic `type view`, in place
 of the two tests that about ten sites in `kama.cemit.cpp` now make side by side (`viewReturnRoot`, `viewDepthOf`, `viewRootPlaces`,
 `heldTargets` and the call's own checks). A fixture for each site, since each is a way to lose the root. **Size:** M.
@@ -4217,6 +4238,8 @@ slot, where LeakSanitizer finds it, so a probe repeats the panic.
 **Fix (recommended, not built):** the temporary takes the value and its entry stays; the entry is cleared after the last check, in the
 call's own argument (`kama_access_check(…); replace(kama_aa2, (kama__fe[1] = 0, kama_aa3))`). The entry points at the argument's first home, which
 still holds the bytes. Its fixture is the table's two leaking rows, each repeated. **Size:** S.
+
+It shows on a Mac too, without the sanitizer: the first row's program with 20 recovered panics, under `leaks --atExit`, reports 20 leaks (`0.9.1386`).
 
 <a id="s2-frame-check-contract-handle"></a>
 
@@ -4363,6 +4386,10 @@ one is the unsafe act. From a raw pointer the source already puts the `cast` in 
 **Fix (proposed):** a `cast` to a `fnptr` type is refused outside an `unsafe fn`, whatever its source, and a function's name is
 bound and not cast. Inside one it stays, for an address looked up by name. A `cast` *from* a `fnptr` is not in question: handing
 one to a C header's typedef (`callback_qsort`) is how a callback crosses. An xfail for each row of the table. **Size:** S.
+
+**What it breaks:** nothing found. No `.kama` file or doc example in this repo casts to one of its 74 `fnptr` names (searched 2026-12-28), and the
+first three rows still end in a segfault on `0.9.1386`. **Not ruled yet:** SPEC lets a `cast` convert between pointers, a `fnptr` among them, so
+this narrows a written rule.
 
 <a id="s2-deref-only-contract"></a>
 
@@ -5484,10 +5511,36 @@ class with an `equals` of its own. SPEC (*Functions*): "The same order holds for
 temporary and leaves it in the C expression. The right side owns a new string, which is hoisted into a local ahead of the
 whole statement so that it is dropped, and so its call runs first.
 
-**The shape of a fix.** Taking the place's address first would keep the order and break memory: `xs[left()] == grow(xs: ref
-xs)` is sound today only because the element is reached after `grow` has moved the array. What a class's operator does is the
-rule to follow: what *finds* the place runs first (`left()`, held in a temporary), then the right side, and the place is
-reached when the operator reads it. For an index that is one temporary; for a `fn ref` it is one for each argument.
+**What the other forms do** (each built and run on `0.9.1386`, 2026-12-28; `at` is a `fn ref`, `grow` adds 200 elements to the list it
+is lent). An `InlineArray`'s element, a `const fn const ref string` and a chain (`xs[left()] + right() + xs[left()]` runs right, left,
+left) go wrong as the element does; `+=` keeps the order.
+
+| form | `xs[left()]` and `right()` | `b.at(i: left())` and `right()` | a right side that writes the list, `grow(xs: ref xs)` |
+|---|---|---|---|
+| a string's `==`, `!=`, `+` | right, left | right, left, at | builds, and is sound: the element is reached after the move |
+| the same as a method, `.equals(other:)`, `.concat(other:)` | left, right | left, at, right | refused: "a receiver is reached before its arguments run" |
+| a class's `==` and `+` | left, right | left, at, right | refused, in the same words |
+| Rust 1.97.1, `String` | left, right | (not run) | refused: E0502 |
+
+So this section's first version was wrong that a class's operator reaches its place when it reads it: it reaches the place first, and
+refuses what could move it.
+
+**Two answers:**
+
+1. **As its method twin.** The place is reached first and held by its address, and a right side that writes what the place is in is
+   refused. *Sacrifice:* `xs[0] == grow(xs: ref xs)`, which builds and is sound today, is refused; the right side goes into a local first.
+2. **What finds the place first, the place last,** as KR-676's plain `=` was ruled. *Sacrifice:* `a == b` and `a.equals(other: b)` keep two
+   rules, and so do a string's `==` and a class's.
+
+**Recommendation: 1.** It is what kama already ruled for every other operator ("An operator is a call: its receiver … is judged against its
+operand … as its method twin is", since `0.9.1284`, in `tests/xfail/operator_receiver_argument.kama`), and Rust's answer. An `=` differs because it reaches its place only to store. **Not ruled yet:**
+the answer refuses a program that builds today.
+
+**Where.** `emitBinaryInOrder` already gives a left operand a temporary ahead of what the right side hoisted (`kama_opl`), and
+`_chainTemps` already stands for a place as `(*t)` where an `assert` shows its sides. The refusal is the receiver rule,
+`judgeReceiverArgs` ("a receiver is reached before its arguments run"); for a class's `==` that message names the method as
+an empty pair of backquotes ("the receiver of ``"), to be fixed with it. Fixtures: `operand_order` gains the string forms, and an xfail
+beside `operator_receiver_argument`.
 
 <a id="s2-derived-ctor-base-const"></a>
 
