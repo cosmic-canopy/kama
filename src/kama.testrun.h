@@ -30,7 +30,7 @@ struct TestResult {
     TestEnd     end = TestEnd::Failed;
     std::string why;             // a failure's or a skip's reason, one line
     std::string output;          // what a test that did not pass printed: its last 256 KB
-    std::string panic;           // the line of it that a panic ended the test with
+    std::string panic;           // the line of it that says the panic the test ended with
     double      seconds = 0;
 };
 
@@ -38,7 +38,7 @@ struct TestRun {
     std::string              program;    // absolute: a test runs in another directory
     std::vector<std::string> words;      // the program's own arguments, after `--`
     std::string              dir;        // the directory the tests run in, "" for this one
-    std::string              scratch;    // absolute, and there already: a process's output goes to a file in it
+    std::string              scratch;    // absolute, and there already: a process's output and its reports go to files in it
     int                      jobs = 1;
     int                      timeout = 60;
     bool                     noSkip = false;     // a test its `unless:` skips is a failure

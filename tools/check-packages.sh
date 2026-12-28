@@ -301,7 +301,7 @@ if ! "$KAMA" pkg install "$t8/kama.json" >"$tmp/t8.out" 2>&1; then
 grep -q '"dev": true' "$t8/kama.lock" || { echo "check-packages: FAIL — lock did not tag the dev-dep" >&2; sed 's/^/  /' "$t8/kama.lock" >&2; exit 1; }
 if "$KAMA" build "$t8/kama.json" -o "$tmp/a8" >"$tmp/e8" 2>&1; then
     echo "check-packages: FAIL — a prod build imported a dev-dependency" >&2; exit 1; fi
-grep -q 'is a dev-dependency in .*only a `--dev` build resolves' "$tmp/e8" || { echo "check-packages: FAIL — prod build failed with the wrong error:" >&2; sed 's/^/  /' "$tmp/e8" >&2; exit 1; }
+grep -q 'is a dev-dependency in .*only `kama test` and a `--dev` build resolve' "$tmp/e8" || { echo "check-packages: FAIL — prod build failed with the wrong error:" >&2; sed 's/^/  /' "$tmp/e8" >&2; exit 1; }
 if "$KAMA" build "$t8/kama.json" --dev -o "$tmp/a8" >"$tmp/e8b" 2>&1; then run "$tmp/a8"
     [ "$RC" = 7 ] || { echo "check-packages: FAIL — --dev app returned $RC, expected 7" >&2; exit 1; }
 else echo "check-packages: FAIL — --dev build could not import the dev-dependency:" >&2; sed 's/^/  /' "$tmp/e8b" >&2; exit 1; fi

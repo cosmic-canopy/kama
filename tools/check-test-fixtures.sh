@@ -10,7 +10,7 @@
 #      drops fails the test that had it last;
 #   4. `unless:` is asked before any value is made, a value no test is left to use is not made, and `--no-skip` makes a skip a
 #      failure, but for a `skip:`, which says the same on every machine;
-#   5. each test of a shared value has its own time limit, and its own output;
+#   5. each test of a shared value has its own time limit, its own output and its own `panics:`;
 #   6. a fixture beside the code it serves may be exported to the project's test files, and is in no build.
 set -eu
 
@@ -52,7 +52,7 @@ void note_wait(int32_t ms)
 C
 cat > "$tmp/fix/src/make.kama" <<'KAMA'
 import { std::memory::Owned, std::memory::Shared };
-export { Dev, Shape, Bad, note, leave, wait, dev, num, tried, boxed, shape, common, commonShape, noAdapter, bursts, quits, brittle, brittleShared, unused, pair, slow };
+export { Dev, Shape, Bad, note, leave, wait, dev, num, tried, boxed, shape, common, commonShape, noAdapter, bursts, quits, brittle, brittleShared, unused, pair, slow, again, uneven, mild };
 extern "note.h";
 extern fn void note_line(UnsafeConstPtr<uint8> what, int32 n);
 extern fn void note_leave(int32 code);
@@ -92,6 +92,9 @@ type enum Bad implements Error { NoAdapter; public const fn string message() { r
 @testFixture(shared: true) fn Dev brittleShared() { return Dev.make(breaks: true); }
 @testFixture(shared: true) fn Dev pair() { return Dev.make(breaks: false); }
 @testFixture(shared: true) fn Dev slow() { return Dev.make(breaks: false); }
+@testFixture(shared: true) fn Dev again() { return Dev.make(breaks: false); }
+@testFixture(shared: true) fn Dev uneven() { return Dev.make(breaks: false); }
+@testFixture(shared: true) fn Dev mild() { return Dev.make(breaks: false); }
 @testFixture(shared: true) fn Dev unused() { return Dev.make(breaks: false); }
 KAMA
 cat > "$tmp/fix/src/a.kama" <<'KAMA'
@@ -127,7 +130,7 @@ import { core::println, std::memory::Owned, Dev, Shape, Bad, note, leave, wait, 
 @test(fixture: brittleShared) fn void failsDropLast2(ref Dev d) { }
 KAMA
 cat > "$tmp/fix/src/b.kama" <<'KAMA'
-import { core::println, Dev, Bad, note, leave, wait, common, unused, pair, slow };
+import { core::println, Dev, Bad, note, leave, wait, common, unused, pair, slow, again, uneven, mild };
 
 @test(fixture: common)  fn void together4(ref Dev d) { assert(cond: d.use() == 1, msg: ""); }
 @test(fixture: common)  fn Result<Unit, Bad> together5(const ref Dev d) { println(s: "said by 5"); return Result::Err(error: Bad::NoAdapter); }
@@ -153,6 +156,13 @@ fn Optional<string> unsure() { panic(msg: "cannot tell"); }
 @test(fixture: slow, timeout: 2) fn void slow2(ref Dev d) { println(s: "slow 2"); wait(ms: 1200); }
 @test(fixture: slow, timeout: 1) fn void slow3(ref Dev d) { println(s: "slow 3"); wait(ms: 60000); }
 @test(fixture: slow) fn void slow4(ref Dev d) { assert(cond: d.use() == 1, msg: ""); }
+
+@test(fixture: again) fn void again1(ref Dev d) { panic(msg: "the first"); }
+@test(fixture: again, unless: here) fn void again2(ref Dev d) { assert(cond: d.use() == 1, msg: ""); }
+@test(fixture: uneven, timeout: 50) fn void uneven1(ref Dev d) { }
+@test(fixture: uneven, timeout: 1) fn void uneven2(ref Dev d) { wait(ms: 60000); }
+@test(fixture: mild, panics: "closed twice") fn void mild1(ref Dev d) { }
+@test(fixture: mild) fn void mild2(ref Dev d) { }
 KAMA
 
 export TMPDIR="$tmp/scratch"; mkdir "$TMPDIR"
@@ -212,6 +222,10 @@ lived idle 'asked 2 asked 2'
 run 0 apart --filter apart
 said apart 'kama test: 2 passed, 1 skipped in '
 lived apart 'asked 2 asked 1 made 0 used 1 used 2 dropped 2'
+# ...and asked once, though the first test's panic leaves the second for another process.
+run 1 again --filter again --jobs 1
+said again 'kama test: 1 passed, 1 failed in '
+lived again 'asked 1 made 0 made 0 used 1 dropped 1'
 run 1 strict --filter apart --no-skip
 said strict '`noScreen` skips it, and `--no-skip` was given: there is no screen' && said strict 'kama test: 2 passed, 1 failed in '
 run 0 written --filter mayNever --no-skip
@@ -221,10 +235,16 @@ said written '): not written'
 run 1 slow --filter slow
 said slow 'kama test: 3 passed, 1 failed in ' && said slow 'src/b.kama:25): stopped after 1 second' && said slow '    slow 3'
 ! grep -q 'slow 2' "$tmp/slow.out" || fail "a test's report holds what the one before it printed:" "$tmp/slow.out"
+run 1 uneven --filter uneven
+said uneven 'src/b.kama:31): stopped after 1 second'
+took=$(sed -n 's/^kama test: 1 passed, 1 failed in \([0-9]*\)\..* s, .*/\1/p' "$tmp/uneven.out")
+[ -n "$took" ] && [ "$took" -lt 20 ] || fail "a test was given the time limit of the one before it:" "$tmp/uneven.out"
+run 1 mild --filter mild
+said mild 'src/b.kama:32): it ended with no panic, and `panics:` says one with "closed twice"' && said mild 'kama test: 1 passed, 1 failed in '
 
 # All of it at once answers the same.
 run 1 all
-said all 'kama test: 25 passed, 14 failed, 5 skipped in '
+said all 'kama test: 28 passed, 17 failed, 5 skipped in '
 
 # ---- 6: a fixture that a file a build reads exports -----------------------------------------------
 mkdir -p "$tmp/app/src"
@@ -238,4 +258,4 @@ done
 said app 'kama test: 1 passed in '
 [ -z "$(ls -A "$TMPDIR")" ] || fail "the run left files in the temporary folder: $(ls "$TMPDIR")"
 
-echo "check-test-fixtures: OK (a value each, or one for the tests that share it, dropped when the last is over; a set-up or a drop that fails; unless: and --no-skip; a limit and an output for each test)"
+echo "check-test-fixtures: OK (a value each, or one for the tests that share it, dropped when the last is over; a set-up or a drop that fails; unless: and --no-skip; a limit, an output and a \`panics:\` for each test)"

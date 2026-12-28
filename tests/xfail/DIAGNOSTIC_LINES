@@ -2388,6 +2388,7 @@ test_fn_expose	test_fn_expose.kama:2:6
 test_fn_extern	test_fn_extern.kama:2:6
 test_fn_generic	test_fn_generic.kama:2:6
 test_fn_on_member	test_fn_on_member.kama:4:0
+test_fn_on_panic	test_fn_on_panic.kama:2:15
 test_fn_on_type	test_fn_on_type.kama:2:0
 test_fn_param_no_fixture	test_fn_param_no_fixture.kama:2:6
 test_fn_returns_value	test_fn_returns_value.kama:2:6
@@ -2398,6 +2399,7 @@ test_program_name_computed	test_program_name_computed.kama:3:50
 test_program_unknown	test_program_unknown.kama:3:31
 test_refused_no_text	test_refused_no_text.kama:2:6
 test_refused_with_panics	test_refused_with_panics.kama:2:54
+test_unless_generic	test_unless_generic.kama:3:14
 test_unless_not_a_reason	test_unless_not_a_reason.kama:3:14
 this_assign	this_assign.kama:10:31 this_assign.kama:14:31
 this_bare_handoff	this_bare_handoff.kama:6:36

@@ -757,6 +757,9 @@ enum ImplKind : unsigned {
 // Defined in kama.cemit.cpp.
 unsigned    kamaImplKindBit(const std::string& word);
 std::string kamaImplKindListText(unsigned mask);
+// A text and a `char` as the kama literals that read back as them (kama.query.cpp).
+std::string kamaTextLiteral(const std::string& s);
+std::string kamaCharLiteral(uint32_t c);
 
 // `comptime T NAME;` in a contract (KR-599): a constant every implementer states as a `public comptime` member of type
 // `T`, read `T::NAME` through a bound. It takes no vtbl slot — a contract value has no type to read it from — and has
@@ -2398,7 +2401,9 @@ private:
     void closeSpans(std::vector<int>& open, const char* tag, const std::vector<int>& ids, int depth);
     void reopenSpans(std::vector<int>& open, const char* tag, const std::vector<int>& ids, int depth);
     void checkStaticLends();
-    std::vector<std::string> isolateRoots() const;   // `main`, the thread entries, the exported and foreign entries
+    std::vector<std::string> programRoots() const;
+    std::vector<std::string> isolateRoots() const;   // ...and the thread entries
+    bool isolateEntry(const std::string& body) const;
     std::set<std::string> fiberedCode();
     // KR-3 decisions 5 and 7, the job walk: a `parallel_for` chunk, a `spawn job`'s entry, and every function bound to a
     // `@noparks` signature, may wait on no other task, call through no `fnptr` that is not `@noparks`, and read or write no module `static`.
@@ -2781,6 +2786,8 @@ private:
     std::vector<const CompilationUnit*>       _testUnits;
     std::set<const ASTNode*>                  _testDecls;                // ...and the `@test` functions they run
     std::vector<TestFixture>                  _testFixtures;             // ...the fixtures that lend them a value
+    // What each process of a test run calls: by the function it starts at or, under `kama check`, by a name for it.
+    std::map<std::string, std::set<std::string>> _testRuns;
     std::set<const ASTNode*>                  _testEntries;              // ...and the functions it wrote, held here for as
     std::vector<std::pair<SharedCompilationUnit, SharedCompilationUnit>> _testTexts;   // long: a unit, and what was added to it
     bool                                      _strictFlags   = false;    // a manifest was loaded -> validate `@compileFor`/`--define` names
@@ -6532,6 +6539,7 @@ private:
         SharedIdentifier type, lent;
     };
     FixtureValue fixtureValueOf(const FuncSig& f);
+    bool answersUnless(const FuncSig& f);
     bool takesFixture(FunctionParameterNode* p, const FixtureValue& v, bool shared, bool& lent);
     void checkTests(const std::vector<SharedCompilationUnit>& units);
     void dropMains(const std::vector<SharedCompilationUnit>& userUnits);

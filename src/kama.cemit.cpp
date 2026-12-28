@@ -5662,13 +5662,13 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
     if (auto* v = dynamic_cast<UInt16Node*>(n))  return std::to_string((unsigned)v->value);
     if (auto* v = dynamic_cast<UInt32Node*>(n))  return std::to_string(v->value);
     if (auto* v = dynamic_cast<UInt64Node*>(n))  return std::to_string((unsigned long long)v->value);
-    if (auto* v = dynamic_cast<CharNode*>(n))    return std::to_string(v->value);
+    if (auto* v = dynamic_cast<CharNode*>(n))    return kamaCharLiteral(v->value);
     // A float keeps its point, so a whole one reads back as a float: `4.0` printed `4`, an integer literal (KR-661).
     auto flt = [](double d) { char b[64]; std::snprintf(b, sizeof b, "%g", d); std::string s = b;
                               return s.find_first_of(".eni") == std::string::npos ? s + ".0" : s; };
     if (auto* v = dynamic_cast<Float64Node*>(n)) return flt(v->value);
     if (auto* v = dynamic_cast<Float32Node*>(n)) return flt((double)v->value);
-    if (auto* v = dynamic_cast<StringNode*>(n))  return "\"" + (v->value ? *v->value : std::string()) + "\"";
+    if (auto* v = dynamic_cast<StringNode*>(n))  return kamaTextLiteral(v->value ? *v->value : std::string());
 
     // `sizeof(T)` / `alignof(T)` — the operand is a TYPE, not an expression, so nothing else here reaches
     // it. A layout condition is almost entirely made of these (M7's `comptime assert`), and without this
@@ -16133,7 +16133,7 @@ bool CEmitter::readAssertSides(const SharedExpression& cond, AssertSides& out)
         const std::string cls = exprClass(e), ty = typeOfExpr(e);
         const bool text = exprIsString(e);
         if (cls.empty() && !text) {
-            if (!cNumBits(ty) && ty != "bool") return false;
+            if (!cNumBits(ty) && !cNumTargetWidth(ty) && ty != "bool") return false;
             side.show = exprIsChar(e) ? AssertSide::Char : AssertSide::Scalar;
             how[i] = Value;
             continue;
@@ -16158,7 +16158,8 @@ bool CEmitter::readAssertSides(const SharedExpression& cond, AssertSides& out)
         const std::string t = "kama_side" + std::to_string(_tempCounter++);
         if (how[i] == Value || how[i] == Place) {
             const std::string v = how[i] == Place ? "&(" + emitPlace(e) + ")" : emitExpression(e);
-            _hoisted.push_back("__auto_type " + t + " = " + v + ";");
+            // C's own comparisons are `int`, which would be shown as 0 or 1.
+            _hoisted.push_back((how[i] == Value && typeOfExpr(e) == "bool" ? "bool " : "__auto_type ") + t + " = " + v + ";");
             _chainTemps[e.get()] = how[i] == Place ? "(*" + t + ")" : t;
         } else if (how[i] == Fresh) {
             const std::string ct = exprIsString(e) ? "kama_string" : exprClass(e);
@@ -39285,7 +39286,7 @@ std::set<std::string> CEmitter::fiberedCode()
         for (size_t qi = 0; qi < q.size(); ++qi) {
             const std::string f = q[qi];   // a copy: the push below may move `q`
             forEachRegionCallee(f, [&](const std::string& c) {
-                if ((!threadEntryBody(c) || c == root) && seen.insert(c).second) q.push_back(c);
+                if ((!isolateEntry(c) || c == root) && seen.insert(c).second) q.push_back(c);
             });
         }
         if (seen.count("kama_sched_spawn")) fibered.insert(seen.begin(), seen.end());
@@ -54877,6 +54878,7 @@ void CEmitter::buildCallGraph()
                 for (auto& d : drops->second) if (kv.second.insert(d).second) _frameDropEdges[kv.first].insert(d.first);
         }
     }
+    for (auto& r : _testRuns) for (const std::string& c : r.second) _callEdges[r.first][c] = CallEdge{};
     reportUnprovenSharedCalls();   // KR-395: read by the same scan, so a build and a check both refuse
 }
 
@@ -55414,8 +55416,7 @@ void CEmitter::checkNoHeapTransitive()
     // What the entry points reach — forward, over the same graph. Only the flag asks.
     std::set<std::string> reached;
     if (_noHeapProgram) {
-        std::vector<std::string> todo(_entryBodies.begin(), _entryBodies.end());
-        for (auto& fe : _foreignEntryFns) todo.push_back(fe.first);   // called by C, by a route no edge shows
+        std::vector<std::string> todo = programRoots();
         while (!todo.empty()) {
             const std::string f = todo.back(); todo.pop_back();
             if (!reached.insert(f).second) continue;
@@ -56030,12 +56031,23 @@ void CEmitter::reopenSpans(std::vector<int>& open, const char* tag, const std::v
     }
 }
 
+// Where the program is entered: `main`, what a host or foreign code calls, and what each of `kama test`'s processes runs.
+std::vector<std::string> CEmitter::programRoots() const
+{
+    std::vector<std::string> roots(_entryBodies.begin(), _entryBodies.end());
+    for (auto& fe : _foreignEntryFns) roots.push_back(fe.first);
+    for (auto& r : _testRuns) roots.push_back(r.first);
+    return roots;
+}
+
+// Another isolate's code from here on: a thread's entry, or a test's, which has a process of its own.
+bool CEmitter::isolateEntry(const std::string& body) const { return threadEntryBody(body) || _testRuns.count(body); }
+
 std::vector<std::string> CEmitter::isolateRoots() const
 {
-    std::vector<std::string> roots{ "main" };
+    std::vector<std::string> roots = programRoots();
+    roots.push_back("main");
     for (auto& kv : _callEdges) if (threadEntryBody(kv.first)) roots.push_back(kv.first);
-    for (auto& e : _entryBodies) roots.push_back(e);
-    for (auto& fe : _foreignEntryFns) roots.push_back(fe.first);
     return roots;
 }
 
@@ -56085,7 +56097,7 @@ void CEmitter::checkStaticLends()
             for (size_t qi = 0; qi < q.size(); ++qi) {
                 const std::string f = q[qi];   // a copy: the pushes below may move `q`
                 forEachRegionCallee(f, [&](const std::string& c) {
-                    if (!threadEntryBody(c) && seen.insert(c).second) q.push_back(c);
+                    if (!isolateEntry(c) && seen.insert(c).second) q.push_back(c);
                 });
             }
         }
@@ -56123,7 +56135,7 @@ void CEmitter::checkStaticLends()
             work.pop_back();
             const std::set<std::string> bx = beside[x];   // a copy: `beside[y]` below may be `beside[x]`
             auto flow = [&](const std::string& y, const std::set<int>* spans) {
-                if (threadEntryBody(y)) return;   // another isolate: its fibers are its own
+                if (isolateEntry(y)) return;   // another isolate: its fibers are its own
                 std::set<std::string> add(bx);
                 int n = 0;   // how many of `y` the open spans may run at once
                 if (spans)
@@ -56890,8 +56902,7 @@ void CEmitter::checkBoardHooks()
               std::string(wasm ? "a wasm target" : "FreeBSD") + " has no clock that counts a suspend, so it cannot tell a "
               "span that includes time asleep: read the wall clock, `unixNow()`, for one" },
         };
-    std::vector<std::string> roots(_entryBodies.begin(), _entryBodies.end());
-    for (auto& fe : _foreignEntryFns) roots.push_back(fe.first);
+    const std::vector<std::string> roots = programRoots();
     for (const Service& sv : services) {
         if (sv.decl && !sv.decl->empty()) continue;
         std::map<std::string, std::string> parent;
@@ -57534,7 +57545,8 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
         if (_testParse) emitTestDispatch();
         *_out << "    return kama__exit_status((int)kama_main());\n"
              << "}\n"
-             << (_testParse ? "kama_test_state kama__test;\n" : "")
+             << (_testParse ? "kama_test_state kama__test;\n"
+                              "void kama__test_panicked(const kama_panic_info* i) { kama_test_panicked(i); }\n" : "")
              << "int main(int argc, char** argv) {\n"
              << "#if !defined(__wasm__)\n"
              << "    (void)*(volatile const char*)kama__build_mark;\n"
@@ -69181,6 +69193,9 @@ void CEmitter::judgeTestAttr(FunctionDeclarationNode* fn, const CompilationUnit&
                      "compiler").c_str(), fn);
     else if (isExposed(fn))
         unsupported((who + " is `expose`d, and a build has no test functions to give a host").c_str(), fn);
+    else if (hasAttr(fn->attributes, "onPanic"))
+        unsupported((who + " is an `@onPanic` region, which recovers the panic that would fail it: put the region in a "
+                     "function it calls, and look at what that one did").c_str(), fn);
     else if (fn->isUnsafe)
         unsupported((who + " may not be `unsafe` — put the raw work in an `unsafe fn` it calls, so the mark says which "
                      "part that is").c_str(), fn);
@@ -69205,7 +69220,8 @@ void CEmitter::judgeTestAttr(FunctionDeclarationNode* fn, const CompilationUnit&
 // A test function is in no build but `kama test`'s, so a call to one would compile there and nowhere else.
 void CEmitter::rejectTestFnUse(const std::string& key, const std::string& name, const IdentifierNode* site)
 {
-    if (_testParse && _currentFunc.find("kama_test_") != std::string::npos) return;   // addTestEntries': no name of the user's
+    auto in = _funcs.find(_currentFunc);
+    if (in != _funcs.end() && _testEntries.count(in->second.node)) return;   // addTestEntries'
     auto f = _funcs.find(key);
     if (f == _funcs.end() || !f->second.node || !f->second.node->attributes) return;
     const bool test = hasAttr(f->second.node->attributes, "test");
@@ -69250,6 +69266,7 @@ void CEmitter::dropMains(const std::vector<SharedCompilationUnit>& userUnits)
             auto* fn = dynamic_cast<FunctionDeclarationNode*>(d.get());
             return fn && fn->block && fn->name && fn->name->value && *fn->name->value == "main";
         }), decls.end());
+        _prunedNames.insert("main");   // so a `friend main[…]` grants nothing, and is no mistake
     }
 }
 
@@ -69309,6 +69326,7 @@ bool CEmitter::takesFixture(FunctionParameterNode* p, const FixtureValue& v, boo
 void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnits)
 {
     _tests.clear(); _testUnits.clear(); _testDecls.clear(); _testFixtures.clear(); _testEntries.clear(); _testTexts.clear();
+    _testRuns.clear();
     if (!_testParse) return;
     const NsCtx saved = _nsCtx;
     std::map<const CompilationUnit*, std::vector<std::pair<int, std::string>>> texts;   // by the line each stands on
@@ -69346,6 +69364,10 @@ void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnit
             if (fn->isComptime || (fn->typeParams && !fn->typeParams->empty())) continue;
             const size_t params = fn->parameters ? fn->parameters->size() : 0;
             if (params != (t.fixture ? 1u : 0u)) continue;
+            if (t.unless) {
+                auto f = _funcs.find(resolveFuncImpl(*t.unless->value, t.unless->qualifier));
+                if (f == _funcs.end() || !f->second.node || !answersUnless(f->second)) continue;
+            }
             const size_t i = _tests.size();
             const std::string id = std::to_string(i), name = *fn->name->value;
             TestCase c;
@@ -69359,7 +69381,7 @@ void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnit
                 const std::string text = name + "(" + arg + ")";
                 return result ? "match (" + text + ") { case Ok(value: kama_u): { } " + onErr("failed") + "}; " : text + "; ";
             };
-            std::string text;
+            std::string text, entry = testEntry("", u.get(), i);   // the function its process starts at
             if (!t.fixture) text = "unsafe fn void kama_test_" + id + "() { " + call("") + "}";
             else {
                 auto f = _funcs.find(resolveFuncImpl(*t.fixture->value, t.fixture->qualifier));
@@ -69368,13 +69390,13 @@ void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnit
                 const bool shared = testAttrOf(*f->second.node).shared;
                 FunctionParameterNode* p = (*fn->parameters)[0].get();
                 bool lent = false;
-                if (!v.type || !v.lent || !takesFixture(p, v, shared, lent)) continue;
+                if (!v.type || !v.lent || isViewCType(v.cType) || !takesFixture(p, v, shared, lent)) continue;
                 c.fixture = *t.fixture->value;
                 const std::string param = *p->identifier->value + ": ";
                 types["kama_test_" + id] = p->type;
                 if (lent) {
                     size_t k = 0;
-                    while (k < _testFixtures.size() && _testFixtures[k].node != f->second.node) ++k;
+                    while (k < _testFixtures.size() && !(shared && _testFixtures[k].node == f->second.node)) ++k;
                     if (k == _testFixtures.size()) {
                         TestFixture made;
                         made.node = f->second.node; made.shared = shared;
@@ -69389,6 +69411,7 @@ void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnit
                                         : "int32 kama_v = " + call + "; " + hand) + "}");
                     }
                     _testFixtures[k].tests.push_back(i);
+                    entry = testEntry("make_", unitOfDecl(f->second.node), k);
                     if (shared) c.shares = (int)k;
                     text = "unsafe fn void kama_test_" + id + "(" + (v.contract ? "" : p->isConst ? "const ref " : "ref ")
                          + "int32 kama_v) { " + call(param + (v.contract ? "" : "ref ") + "kama_v") + "}";
@@ -69402,6 +69425,9 @@ void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnit
             if (t.unless)
                 text += " unsafe fn void kama_test_unless_" + id + "() { match (" + c.unless + "()) { case Some(value: kama_w): "
                         "kama_test_skip(why: ref kama_w); case None: { } }; }";
+            // What the tests of one process run is what one isolate runs, its `unless:` functions too (isolateRoots).
+            std::set<std::string>& run = _testRuns[entry];
+            if (t.unless) run.insert(testEntry("unless_", u.get(), i));
             texts[u.get()].emplace_back(fn->line, text);
             _tests.push_back(c);
             _testUnits.push_back(u.get());
@@ -69506,6 +69532,15 @@ void CEmitter::emitTestDispatch()
     *_out << "    default: break;\n    }\n    kama_test_end();\n";
 }
 
+// Whether a function is one `unless:` can ask: `fn Optional<string> f()`.
+bool CEmitter::answersUnless(const FuncSig& f)
+{
+    auto gi = _genericTypeInsts.find(f.retCType);
+    return gi != _genericTypeInsts.end() && preludeLeaf(gi->second.templateKey) == "Optional" && gi->second.typeArgs.size() == 1
+        && cType(gi->second.typeArgs[0]) == "kama_string" && f.params.empty() && !isExtern(f.node) && !f.node->isComptime
+        && (!f.node->typeParams || f.node->typeParams->empty());
+}
+
 // The two sides of a `Result` type, as C, or false for any other type.
 bool CEmitter::resultSides(const std::string& cls, std::string& ok, std::string& err)
 {
@@ -69547,6 +69582,9 @@ void CEmitter::checkTests(const std::vector<SharedCompilationUnit>& units)
                 unsupported((who + " returns `" + demangleForDisplay(primKeyOfCType(ret)) + "`: a test returns `void`, or a `Result<Unit, E>` "
                              "whose `Err` fails it").c_str(), fn);
             const TestAttr t = testAttrOf(*fn);
+            // `kama check` judges what the test would run, as the isolate it would be (isolateRoots), so it refuses what
+            // `kama test` does. There the program has functions for it (addTestEntries), and here a name stands for them.
+            std::set<std::string> runs{ qualify(fname) };
             // A name in the attribute is a reference like any other: resolved, held to the file rung, and in the index.
             auto named = [&](IdentifierNode* id, const char* word) -> const FuncSig* {
                 const std::string key = resolveFuncImpl(*id->value, id->qualifier);
@@ -69560,13 +69598,13 @@ void CEmitter::checkTests(const std::vector<SharedCompilationUnit>& units)
             };
             if (t.unless)
                 if (const FuncSig* f = named(t.unless, "unless")) {
-                    auto gi = _genericTypeInsts.find(f->retCType);
-                    const bool reason = gi != _genericTypeInsts.end() && preludeLeaf(gi->second.templateKey) == "Optional"
-                                     && gi->second.typeArgs.size() == 1 && cType(gi->second.typeArgs[0]) == "kama_string";
-                    if (!reason || !f->params.empty() || isExtern(f->node))
+                    runs.insert(f->cName);
+                    if (!answersUnless(*f))
                         unsupported(("`unless: " + *t.unless->value + "` is asked whether the test can run here, so it is a "
                                      "`fn Optional<string> " + *t.unless->value + "()`: `None`, or the reason it cannot").c_str(), t.unless);
                 }
+            auto runsAs = [&](const std::string& process) { if (!_testParse) _testRuns[process].insert(runs.begin(), runs.end()); };
+            if (!t.fixture) runsAs("the test " + qualify(fname));
             if (!t.fixture || !fn->parameters || fn->parameters->size() != 1) continue;
             const FuncSig* f = named(t.fixture, "fixture");
             if (!f) continue;
@@ -69576,6 +69614,9 @@ void CEmitter::checkTests(const std::vector<SharedCompilationUnit>& units)
             }
             const FixtureValue v = fixtureValueOf(*f);
             const bool shared = testAttrOf(*f->node).shared;
+            runs.insert(f->cName);
+            runs.insert(kamaMember(v.cType, "dtor"));
+            runsAs(shared ? "the tests of " + f->cName : "the test " + qualify(fname));
             FunctionParameterNode* p = (*fn->parameters)[0].get();
             bool lent = false;
             if (!v.type || !v.lent || takesFixture(p, v, shared, lent)) continue;

@@ -2354,6 +2354,7 @@ programs that show it are a defect of their own.
   | `a.x = 4;` | accepted, which is KR-733: through `0.9.1352` it builds and `a.x` reads 4. This table said "refused" until 2026-12-26, and nothing had run it |
   | `Shared<Leaf> s = new Leaf.make(x: 3); Shared<Leaf> b = s; b.derefMut() = Leaf.make(x: 9);` | accepted. Run: `s.x` reads 9 where it read 3 |
   | two isolates, each given a copy of one `Shared<Leaf>`: one loops on `s.derefMut() = Leaf.make(…)`, the other on `Leaf v = s.deref();` | accepted. Run under the thread sanitizer: *"data race … Read of size 8 … Previous write of size 8"* |
+  | the same two isolates with no `derefMut()`: `fn void set(ref Leaf d) { d = Leaf.make(…); }` called as `set(d: ref s)`, where the handle lends its `Leaf` to the `ref` parameter, and `Leaf` holds a `string` | accepted. Run under the address sanitizer (`0.9.1384`): a use after free in the reader |
   | in a `const fn`, `Shared<Leaf> p = this.pt; p.derefMut() = Leaf.make(x: 9);`, called on a `const Holder` | accepted. Run: the holder reads 9 where it read 3 |
   | a handle written in the program, `type value Cell<T> implements Sendable when [T: Immutable]` over an `UnsafePtr<T>`, with `fn ref T get()`, given to two isolates the same way | accepted. Run under the thread sanitizer: a data race |
   | `v[0] = Leaf.make(x: 9);` through a `View<Leaf>` | accepted, as it should be |
@@ -5470,6 +5471,23 @@ always do. Rust refuses a reference to a packed field (E0793, "reference to pack
 answer is a copy: `{ let mut d = r.data; put(&mut d); r.data = d; }`. kama's choice is between refusing a `ref`, a
 receiver and a build into such a member, naming the copy to write, and making the copy itself where the member is
 handed over; the build into one is a store of a value built aside either way. **Size:** M.
+
+<a id="s2-string-operand-order"></a>
+### A string operator runs its right side first when a call finds the left one (KR-786)
+
+**Found 2026-12-28 on `0.9.1384`,** by a review of what a failed `assert` prints. `if (xs[left()] == right())` over a
+`DynamicArray<string>`, where both calls print their name, prints `right` and then `left`. So do `!=` and `+`, and so does
+`bag.at(i: left()) == right()` with `at` a `fn ref string`. The same program over `int32` prints `left` first, and so does a
+class with an `equals` of its own. SPEC (*Functions*): "The same order holds for an operator's operands … on every target".
+
+**Why.** The left side is a place, and a string is not copied out of one to be compared, so `emitBinaryInOrder` gives it no
+temporary and leaves it in the C expression. The right side owns a new string, which is hoisted into a local ahead of the
+whole statement so that it is dropped, and so its call runs first.
+
+**The shape of a fix.** Taking the place's address first would keep the order and break memory: `xs[left()] == grow(xs: ref
+xs)` is sound today only because the element is reached after `grow` has moved the array. What a class's operator does is the
+rule to follow: what *finds* the place runs first (`left()`, held in a temporary), then the right side, and the place is
+reached when the operator reads it. For an index that is one temporary; for a `fn ref` it is one for each argument.
 
 <a id="s2-derived-ctor-base-const"></a>
 

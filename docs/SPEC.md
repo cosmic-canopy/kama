@@ -5701,7 +5701,7 @@ a build leaves every test out, so a program is the same with its tests and witho
 ```
 
 A test is a free function with a body, and returns `void` or a `Result<Unit, E>`. It is not generic, `comptime`, <!-- xfail: test_fn_returns_value, test_fn_generic, test_fn_comptime -->
-`expose`, `unsafe`, `extern` or a member of a type, and its arguments are the ones above and no others. <!-- xfail: test_fn_expose, test_fn_unsafe, test_fn_extern, test_fn_on_member, test_fn_on_type, test_attr_unknown_arg, test_attr_unnamed_arg, test_attr_arg_twice, test_attr_skip_no_reason, test_attr_alone_not_bool, test_attr_timeout_zero, test_unless_not_a_reason -->
+`expose`, `unsafe`, `extern`, an `@onPanic` region or a member of a type, and its arguments are the ones above and no others. <!-- xfail: test_fn_expose, test_fn_unsafe, test_fn_extern, test_fn_on_panic, test_fn_on_member, test_fn_on_type, test_attr_unknown_arg, test_attr_unnamed_arg, test_attr_arg_twice, test_attr_skip_no_reason, test_attr_alone_not_bool, test_attr_timeout_zero, test_unless_not_a_reason, test_unless_generic -->
 **Nothing calls a test**, exports one or takes its address: such code would compile under `kama test` and nowhere <!-- xfail: test_fn_called, test_fn_as_value, test_fn_spawned, test_fn_exported -->
 else, so what a test and other code both need goes in a function of its own. A type may name a test its `friend`.
 
@@ -5711,11 +5711,13 @@ all; a `skip:` says the same on every machine and stays one.
 
 **A test passes when it returns**, or returns `Ok`. It fails when it panics, returns an `Err`, crashes in C, ends the program
 (an `exit` with status 0 is no pass) or is still running after its `timeout:`, which is 60 seconds unless it says. With
-`panics:` it passes by panicking with that text and in no other way. Since its process is its own, a failure costs one test,
-no test sees what another left in a `static`, and a process it started ends with it. The project's `main` does not run. A test
-runs in the project's folder, reads an empty standard input, and `args()` holds what follows `--` on the command line. What it
-prints is shown when it fails. Tests run several at once, in no order; [packages.md § Tests](packages.md#tests--kama-test) has
-the command.
+`panics:` it passes by ending in a panic whose message holds that text, and in no other way: a panic that an `@onPanic` region
+recovers is not the end of the test, and a line it prints is no panic. Since its process is its own, a failure costs one test,
+no test sees what another left in a `static`, and a process it started ends with it. (On POSIX one started in a
+`ProcessGroup::New` or `NewSession` does not, as it was asked to outlive its parent's group.) The project's `main` does not
+run. A test runs in the project's folder, reads an empty standard input, and `args()` holds what follows `--` on the command
+line. What it prints is shown when it fails. Tests run several at once, in no order;
+[packages.md § Tests](packages.md#tests--kama-test) has the command.
 
 **`refused:` tests that the compiler refuses a function**, which never runs: a type that must not be copied, a private field, a
 call that must not compile. The first error in the function holds the text, or the test fails and shows that error; where the
@@ -5777,8 +5779,9 @@ one, or a file in a project of tests, since a build has no fixtures.
 the code it tests is a `@compileFor(KAMA_TEST)` declaration. A dependency's gates on it are off and its tests are not run: they
 are its own project's. It is a fact kama derives, as `OS_LINUX` is, so nothing else sets it.
 
-`kama check` analyzes the tests too. Where a declaration is gated on `KAMA_TEST` it analyzes a second configuration, with the
-flag on, and tags what only that one finds `[kama test]`. The editor and `kama query` read a project as `kama test` does.
+`kama check` analyzes the tests too, each as the isolate that its process is, so it refuses what `kama test` does. Where a
+declaration is gated on `KAMA_TEST` it analyzes a second configuration, with the flag on, and tags what only that one finds
+`[kama test]`. The editor and `kama query` read a project as `kama test` does.
 
 ### Writing a collection *in* kama — `sizeof`, `panic`/`assert`, place-returning methods ✅
 

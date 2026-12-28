@@ -1,0 +1,4 @@
+// KR-747: `unless:` calls the function with nothing, so there is no type for a parameter of it to be.
+fn Optional<string> never<T>() { return Optional::None; }
+@test(unless: never) fn void holds() { }
+fn uint8 main() { return 0; }

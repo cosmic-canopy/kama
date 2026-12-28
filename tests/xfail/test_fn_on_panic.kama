@@ -1,0 +1,3 @@
+// KR-747: a test that is an `@onPanic` region would recover the very panic that is to fail it, and pass.
+@onPanic @test fn void holds() { assert(cond: 1 == 2, msg: ""); }
+fn uint8 main() { return 0; }

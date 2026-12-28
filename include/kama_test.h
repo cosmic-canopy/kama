@@ -2,11 +2,13 @@
 #define KAMA_TEST_H
 
 // The program's side of `kama test` (KR-747). The command builds one program that holds every test, and starts it once
-// for each, with one word ahead of the program's own arguments: `--kama-test=<token>:<n>[,<n>…]`. It names more than one
-// test when they share a fixture's value. `main` takes the word out before anything reads the arguments, runs the tests it
-// names, and says where it is with lines of its own among what the tests print: a 0x1E byte, the token, a word, the test's
-// number and the milliseconds since the program began. The token is new on each run, so no text a test prints is taken for
-// one. The words, in the order a test meets them:
+// for each, with one word ahead of the program's own arguments: `--kama-test=<n>[,<n>…]:<file>`. It names more than one
+// test when they share a fixture's value, and a number behind a `+` is one whose `unless:` an earlier process asked. `main`
+// takes the word out before anything reads the arguments, runs the tests it names, and says where it is in the file. That
+// file is the runner's and not what the tests print to, so no text of a test's is taken for a report, and none is lost with
+// what a process the test started does to its output. A report is a line, `<word> <test> <ms> <at> <length>`: the
+// milliseconds since the program began, how much the tests had printed by then, and how many bytes of the word's own text
+// follow the line. The words, in the order a test meets them:
 //   ask            its `unless:` function is asked, before any value is made
 //   skip <why>     ...and gave a reason: the test does not run
 //   make           its fixture is called
@@ -15,29 +17,34 @@
 //   failed <why>   ...returned an `Err`: the tests after it are left for another process
 //   drop           the last one that had the value is over, and the value goes
 //   ok             it ended, and what was made for it alone is gone
-// A test that ends the program halfway has a `begin` with no `ok`.
+// A test that ends the program halfway has a `begin` with no `ok`. A panic that no `@onPanic` region recovers says so
+// itself, at any of them:
+//   panic <why>    its message
+//   place <where>  ...and `file:line`, when the build has locations
 //
 // Only a test build includes this. The system headers come before kama_runtime.h, which declares what it uses of them
 // itself, for the reason kama_log.h gives.
 #include <stdio.h>
 #include <string.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #if defined(_WIN32)
 #include <io.h>
 #else
-#include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
 #endif
 #include "kama_runtime.h"
 
 typedef struct kama_test_state {
-    const char* token;     // not terminated: `tokenLen` bytes
-    size_t      tokenLen;
     char*       rest;      // the numbers not reached yet, in the argument itself: a skipped one is struck out there
     char*       asked;     // ...and how far the `unless:` functions have been asked
     int         at;        // the test the reports are about, -1 before the first
     int         failed;    // ...and whether it, or its fixture, has said it failed
-    int         fd;        // where the reports go: a copy, so a test that moves its own output does not move them
+    int         say;       // where the reports go, -1 in a program started by hand
+    int         out;       // what the tests print to: a copy, so a test that moves its own output does not move this
+    int         busy;      // one report at a time: an isolate's panic can come beside one
+    int         panicked;
     uint64_t    began;     // the program, in milliseconds by the monotonic clock
 } kama_test_state;
 extern kama_test_state kama__test;   // one per program, beside `main`
@@ -52,61 +59,80 @@ static inline uint64_t kama__test_ms(void) {
     return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
 #endif
 }
-static inline void kama__test_say(const char* what, const char* why, size_t whyLen) {
-    char b[1024]; size_t p = 0;
-    b[p++] = 0x1E;
-    for (size_t i = 0; i < kama__test.tokenLen && p < 64; ++i) b[p++] = kama__test.token[i];
-    p += (size_t)snprintf(b + p, 64, " %s %d %llu", what, kama__test.at,
-                          (unsigned long long)(kama__test_ms() - kama__test.began));
-    if (why) {
-        b[p++] = ' ';
-        for (size_t i = 0; i < whyLen && p < sizeof b - 1; ++i) b[p++] = why[i] == '\n' || why[i] == '\r' ? ' ' : why[i];
-    }
-    b[p++] = '\n';
-    (void)kama_raw_write(kama__test.fd, b, p);
-}
-
+static inline unsigned long long kama__test_printed(void) {
 #if defined(_WIN32)
-// `args()` reads the OS's own command line, not `argv` (kama__argv_ensure), so the word leaves that too: it is the first
-// after the program's name, and holds no quote and no space.
-static inline void kama__test_drop_word(void) {
-    extern wchar_t* __stdcall GetCommandLineW(void);
-    wchar_t* w = GetCommandLineW();
-    if (!w) return;
-    if (*w == L'"') { ++w; while (*w && *w != L'"') ++w; if (*w) ++w; }
-    else while (*w && *w != L' ' && *w != L'\t') ++w;
-    wchar_t* from = w;
-    while (*from == L' ' || *from == L'\t') ++from;
-    while (*from && *from != L' ' && *from != L'\t') ++from;
-    while ((*w++ = *from++)) { }
-}
+    const long long n = _filelengthi64(kama__test.out);
+    return n < 0 ? 0 : (unsigned long long)n;
+#else
+    struct stat st;
+    return fstat(kama__test.out, &st) == 0 && st.st_size > 0 ? (unsigned long long)st.st_size : 0;
 #endif
+}
+static inline void kama__test_say(const char* what, const char* why, size_t whyLen) {
+    char b[128];
+    if (kama__test.say < 0) return;
+    while (__atomic_exchange_n(&kama__test.busy, 1, __ATOMIC_ACQUIRE)) { }
+    const int n = snprintf(b, sizeof b, "%s %d %llu %llu %llu\n", what, kama__test.at,
+                           (unsigned long long)(kama__test_ms() - kama__test.began), kama__test_printed(),
+                           (unsigned long long)whyLen);
+    (void)kama_raw_write(kama__test.say, b, (size_t)n);
+    if (whyLen) (void)kama_raw_write(kama__test.say, why, whyLen);
+    __atomic_store_n(&kama__test.busy, 0, __ATOMIC_RELEASE);
+}
+// From the runtime, once no region recovers a panic: the first one is what ends the program.
+static inline void kama_test_panicked(const kama_panic_info* i) {
+    if (__atomic_exchange_n(&kama__test.panicked, 1, __ATOMIC_ACQ_REL)) return;
+    kama__test_say("panic", i->kama_msg, i->kama_len);
+    if (!i->kama_file || !*i->kama_file) return;
+    char b[1024];
+    const int n = snprintf(b, sizeof b, "%s:%d", i->kama_file, (int)i->kama_line);
+    kama__test_say("place", b, n < (int)sizeof b ? (size_t)n : sizeof b - 1);
+}
 
 // Before anything else in `main`: the word, out of the arguments.
 static inline void kama_test_init(int* argc, char** argv) {
     static const char lead[] = "--kama-test=";
     static char none[1];
-    kama__test.at = -1; kama__test.fd = 2; kama__test.rest = kama__test.asked = none;
+    kama__test.at = kama__test.say = -1; kama__test.out = 2; kama__test.rest = kama__test.asked = none;
     kama__test.began = kama__test_ms();
     if (*argc < 2 || strncmp(argv[1], lead, sizeof lead - 1) != 0) return;
-    kama__test.token = argv[1] + sizeof lead - 1;
-    kama__test.tokenLen = strcspn(kama__test.token, ":");
-    kama__test.rest = argv[1] + sizeof lead - 1 + kama__test.tokenLen;
-    if (*kama__test.rest) ++kama__test.rest;
-    kama__test.asked = kama__test.rest;
+    kama__test.rest = kama__test.asked = argv[1] + sizeof lead - 1;
+    char* file = strchr(kama__test.rest, ':');
+    if (file) *file++ = 0;
     for (int i = 1; i + 1 < *argc; ++i) argv[i] = argv[i + 1];
     argv[--*argc] = 0;
 #if defined(_WIN32)
-    kama__test_drop_word();
+    // `args()` reads the OS's own command line, not `argv` (kama__argv_ensure), so the word leaves that too: it is the
+    // first after the program's name, in quotes. The file's name is read there as well, since `argv` has it in the ANSI
+    // code page.
+    extern wchar_t* __stdcall GetCommandLineW(void);
+    wchar_t* w = GetCommandLineW();
+    if (*w == L'"') { ++w; while (*w && *w != L'"') ++w; if (*w) ++w; }
+    else while (*w && *w != L' ' && *w != L'\t') ++w;
+    wchar_t* from = w;
+    while (*from && *from != L'"') ++from;
+    if (*from) ++from;
+    while (*from && *from != L':') ++from;
+    if (*from) ++from;
+    wchar_t* end = from;
+    while (*end && *end != L'"') ++end;
+    if (*end) *end++ = 0;
+    kama__test.say = _wopen(from, _O_WRONLY | _O_APPEND | _O_CREAT | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
+    while ((*w++ = *end++)) { }
     const int copy = _dup(2);
-    if (copy >= 0) { (void)_setmode(copy, 0x8000); kama__test.fd = copy; }   // _O_BINARY, as `main` sets the others
     (void)setvbuf(stdout, 0, _IONBF, 0);
 #else
-    const int copy = fcntl(2, F_DUPFD_CLOEXEC, 64);   // high, so the first descriptor a test opens is the one it would be
-    if (copy >= 0) kama__test.fd = copy;
+    // High, so the first descriptor a test opens is the one it would be.
+    const int say = file ? open(file, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600) : -1;
+    if (say >= 0) {
+        kama__test.say = fcntl(say, F_DUPFD_CLOEXEC, 64);
+        if (kama__test.say < 0) kama__test.say = say; else (void)close(say);
+    }
+    const int copy = fcntl(2, F_DUPFD_CLOEXEC, 64);
     // C code's `printf` into a file waits for a full buffer, which a test that aborts never writes.
     (void)setvbuf(stdout, 0, _IOLBF, BUFSIZ);
 #endif
+    if (copy >= 0) kama__test.out = copy;
 }
 
 // The next number at `*from`, which moves past it, or -1.
@@ -120,7 +146,13 @@ static inline int32_t kama__test_number(char** from) {
     return n;
 }
 // Before any test: each one in turn, for `main` to call its `unless:` function, or -1 when all have been asked.
-static inline int32_t kama_test_asking(void) { return kama__test.at = kama__test_number(&kama__test.asked); }
+static inline int32_t kama_test_asking(void) {
+    for (;;) {
+        const int asked = *kama__test.asked == ',' ? kama__test.asked[1] == '+' : *kama__test.asked == '+';
+        const int32_t n = kama__test_number(&kama__test.asked);
+        if (!asked) return kama__test.at = n;
+    }
+}
 static inline void kama_test_ask(void) { kama__test_say("ask", 0, 0); }
 static inline void kama_test_skip(const kama_string* why) {
     (void)fflush(stdout);

@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-786**
+**Next id: KR-787**
 
 **Three machines work this list** (the Mac, a Linux box and a Windows box). A row one of them is building starts with *Claimed: <machine>, <date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is released.
 
@@ -106,6 +106,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-776 | **An element of a view a method hands back is refused as a returned place** — `return this.i.allC()[i];` in a `const fn const ref int32`, `allC()` a `const fn ConstView<int32>` over `i`'s own list, says "returning a place into a local would dangle", and so does `return this.xs.view()[i];`; the element is in `this`, and `return this.xs[i];` builds (`0.9.1374`, and before) | S | [§2](ROADMAP_DETAIL.md#s2-ref-return-view-element) |
 | KR-777 | **`./dev test frames` fails on 34 fixtures, for a handle over a contract that is given away** — the check that a recovery's list of owners matches what the program drops stops at `Owned<Getter> p … eat(p: give p)`, `Getter` a contract, and at every failed `deserialize`, whose error is one; the programs drop each value once (`0.9.1359`, and now). The leg is in no gate, so nothing said so, and a real miss would go unread among them | S | [§2](ROADMAP_DETAIL.md#s2-frame-check-contract-handle) |
 | KR-780 | **A value given to a call that a check refuses is never dropped** — in an `@onPanic(recover:)` region, `replace(place: ref b, with: Box.make())` over an object held elsewhere panics and leaks the `Box` (`0.9.1374`), and so does `two(a: ref rows[i], b: ref rows[j], n: Box.make())` where `i` is `j` (before it too): the argument leaves the recovery's list before the check runs. `shared_operands_bound` fails the sanitizer leg on Linux for it | S | [§2](ROADMAP_DETAIL.md#s2-checked-call-argument-leak) |
+| KR-786 | **`xs[left()] == right()` on strings runs `right` first** — `==`, `!=` and `+`, when the left side is a string in a place that a call finds (an element, a `fn ref`) and the right side makes a new one; SPEC says an operator's operands run left to right. Numbers and a class's own `==` keep the order (measured `0.9.1384`) | S | [§2](ROADMAP_DETAIL.md#s2-string-operand-order) |
 
 ## NOW — the next features, in build order
 

@@ -208,6 +208,8 @@ fn uint64 big() { return 18446744073709551615; }
 @test fn void strings() { string s = "a \"b\""; assert(cond: s == shout(w: s), msg: ""); }
 @test fn void numbers() { assert(cond: big() < 5, msg: ""); }
 @test fn void narrow() { int8 a = -3; assert(cond: a == 4, msg: ""); }
+@test fn void sizes() { usize u = 3; isize i = -4; assert(cond: cast<isize>(u) == i, msg: ""); }
+@test fn void truths() { int32 x = 4; assert(cond: x == 4 == false, msg: ""); }
 @test fn void floats() { float64 d = 0.1; assert(cond: d + 0.2 == 0.3, msg: ""); }
 @test fn void chars() { char c = 'é'; assert(cond: c == 'x', msg: ""); }
 @test fn void values() { assert(cond: at(x: 1) == Point.make(x: 1, y: 3), msg: ""); }
@@ -229,9 +231,14 @@ cat > "$tmp/sides.want" <<'WANT'
   big() = 18446744073709551615
 > a == 4
   a = -3
+> cast<isize>(u) == i
+  cast<isize>(u) = 3
+  i = -4
+> x == 4 == false
+  x == 4 = true
 > d + 0.2 == 0.3
   d + 0.2 = 0.30000000000000004
-> c == 120
+> c == 'x'
   c = 'é'
 > at(x: 1) == Point.make(x: 1, y: 3)
   at(x: 1) = Point { x: 1, y: 2 }
@@ -252,6 +259,58 @@ printf 'fn uint8 main() { int32 got = 7; assert(cond: got == 3, msg: ""); return
 "$KAMA" build "$tmp/plain.kama" -o "$tmp/plain" >/dev/null 2>&1 || fail "a program with an assert did not build"
 ( "$tmp/plain"; exit $? ) 2> "$tmp/plain.err" && fail "a false assert passed"
 ! grep -q 'got = ' "$tmp/plain.err" || fail "a build's assert says its sides, as only a test's does:" "$tmp/plain.err"
+
+# How a test ended is what the program says of it apart from its output, so no text a test prints is taken for an end, and
+# none of its output is taken for another's. Each line of the file says what it holds.
+cat > "$tmp/words.kama" <<'KAMA'
+import { core::print, core::println, std::app::quit };
+@onPanic fn void contained(string s) { panic(msg: s); }
+@test(panics: "boom") fn void aMidLine() { print(s: "working..."); panic(msg: "boom"); }
+@test(panics: "second") fn void bTwoLines() { panic(msg: "first\nsecond"); }
+@test fn void cRecovers() { contained(s: "boom"); }
+@test(panics: "boom") fn void dPrintsOne() { println(s: "kama: panic: boom"); quit(code: 3); }
+@test(panics: "boom") fn void eRecoversThenLeaves() { contained(s: "boom"); quit(code: 1); }
+@test(panics: "boom") fn void fRecoversThenOther() { contained(s: "boom"); panic(msg: "other"); }
+@test(panics: "words.kama") fn void gNamesItsFile() { panic(msg: "other"); }
+@test fn void hHasANul() { println(s: "a\u{0}b"); println(s: "after it"); panic(msg: "x\u{0}y\nz"); }
+KAMA
+run 1 words "$tmp/words.kama"
+said words 'kama test: 3 passed, 5 failed in '
+said words 'words.kama:6): the program ended with status 3 before the test did'
+said words 'words.kama:7): the program ended with status 1 before the test did'
+said words 'words.kama:8): `panics:` says "boom", and it panicked: other (words.kama:8)'
+said words 'words.kama:9): `panics:` says "words.kama", and it panicked: other (words.kama:9)'
+tr '\000' '@' < "$tmp/words.out" > "$tmp/nul.out"
+said nul 'words.kama:10): it panicked: x@y z (words.kama:10)' && said nul '    a@b' && said nul '    after it'
+
+# Each test's process is an isolate of its own, so what one does is not held against another; `kama check` judges them the
+# same way, a test that shares a value with another as one isolate; and a name of the user's is not one of the command's.
+cat > "$tmp/isolates.kama" <<'KAMA'
+import { std::concurrent::Fiber, std::concurrent::Isolate, std::memory::Shared, std::collections::DynamicArray };
+fn int32 child(int32 n) { return n; }
+fn void quiet(int32 n) { }
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray::<int32>.empty(); this.xs.add(item: 1); }
+    public fn void waits() { foreach (int32 x in this.xs) { Isolate f = spawn quiet(n: x); give f.join(); } }
+}
+@testFixture fn Shared<Box> box() { return new Box.make(); }
+@test(fixture: box) fn void noFibers(ref Box b) { b.waits(); }
+@test(fixture: box) fn void withFiber(ref Box b) { Fiber<int32> w = spawn fiber child(n: 1); int32 r = give w.join(); assert(cond: r == 1, msg: ""); }
+KAMA
+"$KAMA" check "$tmp/isolates.kama" >/dev/null 2>"$tmp/verb.err" || fail "a check held one test's fibers against another:" "$tmp/verb.err"
+run 0 isolates "$tmp/isolates.kama"
+sed 's/@testFixture fn/@testFixture(shared: true) fn/' "$tmp/isolates.kama" > "$tmp/together.kama"
+run 2 together "$tmp/together.kama"
+grep -qF 'on an isolate that runs fibers' "$tmp/together.err" || fail "two tests in one process were judged apart:" "$tmp/together.err"
+if "$KAMA" check "$tmp/together.kama" >/dev/null 2>"$tmp/verb.err"; then fail "a check passed what a test run refuses"; fi
+grep -qF 'on an isolate that runs fibers' "$tmp/verb.err" || fail "a check refused a test for another reason:" "$tmp/verb.err"
+printf '@test fn void a() { }\nfn void my_kama_test_helper() { a(); }\n@test fn void b() { my_kama_test_helper(); }\n' > "$tmp/calls.kama"
+run 2 calls "$tmp/calls.kama"
+grep -qF '`a` is a `@test`, which only `kama test` calls' "$tmp/calls.err" || fail "a call of a test was let through by its caller's name:" "$tmp/calls.err"
+printf 'import { std::collections::ConstView };\nstatic InlineArray<int32>#(3) table = [1, 2, 3];\n@testFixture fn ConstView<int32> all() { return table.view(); }\n@test(fixture: all) fn void a(ConstView<int32> v) { }\n' > "$tmp/viewed.kama"
+run 2 viewed "$tmp/viewed.kama"
+! grep -q 'kama_' "$tmp/viewed.err" || fail "an error names a function kama wrote:" "$tmp/viewed.err"
 
 # Nothing outlives the run: the process eHangs left behind, and the run's own files. It ran in the project's folder.
 [ -s "$tmp/suite/child.pid" ] || fail "eHangs did not leave its child's process id in the project's folder"
@@ -302,6 +361,10 @@ run 0 tool "$tmp/tool/kama.json" -- "two words"
 said tool 'kama test: 3 passed in '
 run 0 released "$tmp/tool/kama.json" --release --filter i -- "two words"
 said released 'kama test: 2 passed in '
+
+# ...and what the project's `main` alone may reach is no error in a program that has not got it.
+printf 'type resource Secret { int32 n; friend main[make]; ctor make() { this.n = 1; } }\nfn uint8 main() { Secret s = Secret.make(); return 0; }\n@test fn void besideIt() { }\n' > "$tmp/befriended.kama"
+run 0 befriended "$tmp/befriended.kama"
 
 # A loose file, one that does not build, one with no tests, and one that says too much.
 printf '@test fn void holds() { }\n' > "$tmp/loose.kama"

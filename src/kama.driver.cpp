@@ -14146,7 +14146,10 @@ static int reportTests(const std::string& subject, const std::vector<size_t>& ch
             return;
         }
         if (r.end == TestEnd::Passed) return;
-        printf("%s  %s (%s): %s\n", r.end == TestEnd::Skipped ? "skip" : "FAIL", t.name.c_str(), testPlace(t).c_str(), r.why.c_str());
+        // By length: a test's words can hold a NUL.
+        const std::string head = std::string(r.end == TestEnd::Skipped ? "skip" : "FAIL") + "  " + t.name + " (" + testPlace(t) + "): "
+                               + r.why + "\n";
+        fwrite(head.data(), 1, head.size(), stdout);
         // What it printed, less the panic it ended in, which the line above says.
         std::string out = r.output;
         auto trim = [&] { while (!out.empty() && out.back() == '\n') out.pop_back(); };
@@ -14157,7 +14160,8 @@ static int reportTests(const std::string& subject, const std::vector<size_t>& ch
         if (!out.empty()) {
             for (size_t at = 0; at <= out.size();) {
                 const size_t nl = std::min(out.find('\n', at), out.size());
-                printf("    %.*s\n", (int)(nl - at), out.c_str() + at);
+                const std::string line = "    " + out.substr(at, nl - at) + "\n";
+                fwrite(line.data(), 1, line.size(), stdout);
                 at = nl + 1;
             }
         }
@@ -20518,6 +20522,7 @@ static int kamaMain(int argc, char** argv)
         // them its own way in the last bit. On wasm too: emscripten links different `pow`, `log` and
         // `log2` into a release build than into a debug one.
         if (g_target.reproFloat) cmd << "-ffp-contract=off -DKAMA_REPRODUCIBLE_FLOAT ";
+        if (testMode) cmd << "-DKAMA_TEST_PROGRAM ";   // the runtime tells the runner of a panic, in a package's own C too
         // The MSVC ABI's headers deprecate the C library's portable names (`sscanf`, `_wopen`), 382 warnings for kama's
         // own C (KR-462 decision 6), for `_s` forms nothing else has.
         if (g_target.isMsvc()) cmd << "-D_CRT_SECURE_NO_WARNINGS ";

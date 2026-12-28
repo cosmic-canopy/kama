@@ -858,8 +858,14 @@ extern void (*kama_panic_hook)(kama_panic_info*);
 extern int kama_in_panic_hook;
 extern KAMA_ISOLATE_LOCAL int kama__panicking_here;
 static inline void kama_set_panic_handler(void (*h)(kama_panic_info*)) { if (!kama_panic_hook) kama_panic_hook = h; }
+#if defined(KAMA_TEST_PROGRAM)
+extern void kama__test_panicked(const kama_panic_info*);   // `kama test`'s program says which panic ended it (kama_test.h)
+#endif
 static inline void kama_run_panic_hook(kama_panic_info* info) {
     kama__recover(info);   /* an armed `@onPanic` region recovers here and never reaches the hook */
+#if defined(KAMA_TEST_PROGRAM)
+    kama__test_panicked(info);
+#endif
     if (!kama_panic_hook || kama__panicking_here) return;
     kama__panicking_here = 1;
     if (__atomic_exchange_n(&kama_in_panic_hook, 1, __ATOMIC_ACQ_REL)) {

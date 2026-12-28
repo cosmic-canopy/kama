@@ -711,6 +711,8 @@ std::string shortestFloat(double d, bool f32, bool wholeDot)
     return buf;
 }
 
+} // namespace
+
 // A text constant as a kama literal that reads back as its bytes (KR-599): a quote, a backslash, a `${` and a control
 // character escaped, and every other byte — UTF-8 included — as it is.
 std::string kamaTextLiteral(const std::string& s)
@@ -728,6 +730,15 @@ std::string kamaTextLiteral(const std::string& s)
     }
     return r + "\"";
 }
+// ...and a `char`.
+std::string hexToUTF8(unsigned cp);   // kama.l
+std::string kamaCharLiteral(uint32_t c)
+{
+    if (c == '\'') return "'\\''";
+    if (c == '"') return "'\"'";
+    std::string s = kamaTextLiteral(hexToUTF8(c));
+    s.front() = s.back() = '\'';
+    return s;
 }
 
 // An integer within ±2^53 is a JSON number; past that a string, which every JSON reader takes exactly (a double cannot).
