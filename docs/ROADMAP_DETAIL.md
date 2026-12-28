@@ -15039,13 +15039,37 @@ Sources, read 2026-12-27: <https://doc.rust-lang.org/rustc/tests/index.html>,
 **Ruled 2026-12-28: every recommendation below is taken**, the forks as recommended: `assert` prints both sides only in
 what `kama test` builds (5); decisions 12, 13 and 14 ship with the command; many legs is KR-778 (15) and property tests
 are KR-779 (9); a test that waits is KR-3's step 10 and no form of its own (11).
-**One thing is open, decision 10's spelling.** That tests may share a value a set-up function makes is ruled. The
-maintainer first read `@testGroup` and `@test` as two spellings of one thing, so the names do not yet say what each
-is. To weigh, with pytest's fixtures, JUnit's `@BeforeAll`, Swift Testing's suites and Go's `TestMain` read first:
-the two attributes as written, or one attribute and an ordinary function, `@test(with: device)` over
-`fn Result<Device, GpuError> device()`.
+**Decision 10's spelling, ruled 2026-12-28: `@testFixture` on the set-up function, `@test(fixture: device)` on a test
+that uses it.** The maintainer first read `@testGroup` and `@test` as two spellings of one thing, and chose
+`@testFixture` over a bare `@fixture` so that the word cannot be read as anything else. Why the prefix earns its place:
+- An attribute's name is one list for the whole language, and a short word in it is already in use: `@skip` leaves a
+  field out of a derived contract, and decision 2 spells a skipped test `@test(skip:)`, not a second meaning of
+  `@skip`. `@testFixture` says which feature it belongs to, and a search for `@test` finds every test attribute.
+- "Fixture" alone already means other things to a reader: [packages.md](packages.md) uses it for a test's data files
+  (`publish.exclude`), and this repo uses it for a whole test program.
+- The earlier objection to a shared prefix does not carry over. "Group" is a word about tests, so `@testGroup` read as
+  a kind of `@test`; a fixture is a thing tests use.
+What each peer means by the word, since a reader brings one of these with them (read 2026-12-28):
+
+| | what carries the name | how often it is made |
+|---|---|---|
+| pytest `@pytest.fixture` | a function; "test functions request fixtures they require by declaring them as arguments" | "the default is to invoke once per test *function*"; a `scope` of `class`, `module`, `package` or `session` shares it |
+| rstest `#[fixture]` | a function, used "as a test's argument" | the page does not state the default; `#[once]` is "called just once for every tests", and that value "will **never be dropped**" |
+| NUnit `[TestFixture]` | a class "that contains tests and, optionally, setup or teardown methods" | the class, not a value |
+| GoogleTest "test fixture" | a class derived from `testing::Test` | "a *fresh* test fixture" for each test; it "does **not** reuse the same test fixture for multiple tests" |
+| kama `@testFixture` | a function; a test names it and is lent its value | once each time its tests' process starts, shared by every test that names it |
+
+kama's is pytest's shape under NUnit's two words. **It differs from pytest's default and from GoogleTest on the point a
+reader will assume:** theirs is made again for each test, and sharing is what a program asks for (`scope=`, `#[once]`).
+kama's is shared, since a value made for one test is a call at the top of that test and needs no attribute. SPEC has
+to say so in its first sentence on the attribute. For the plan session: rstest never drops its shared value, which is
+one answer to "what ends a fixture's value". Sources:
+<https://docs.pytest.org/en/stable/how-to/fixtures.html>, <https://docs.rs/rstest/latest/rstest/attr.fixture.html>,
+<https://docs.nunit.org/articles/nunit/writing-tests/attributes/testfixture.html>,
+<https://google.github.io/googletest/primer.html>.
 **The next session opens in plan mode** (maintainer, 2026-12-28), to dig into what the brief has not weighed before
-any code: that spelling; what ends a group's value, and a set-up that answers `Err`; test-only imports in a file
+any code: how a `@testFixture` that returns `void` reads (it shares a process and no value); what ends a fixture's
+value, and a set-up that answers `Err`; test-only imports in a file
 `kama build` also reads (3); which operands `assert` can print (5); the shape of `unless:` beside a group (12); how
 `refused/` states its expected error (13); the environment variable's name, and a workspace with several executables
 (14); how the runner and a built test program talk; a process start on Windows, unmeasured; what `kama query`, the
@@ -15182,13 +15206,14 @@ where those values are made:
 | a server outside the program, started by a script; each test opens its own connection | 2 |
 | one costly value made once and used by many checks: a GPU device (2), a UI context (2), a font library, a loaded level and its physics world | 6 |
 
-*Recommended: a group is named by the function that makes its value, and its tests are lent that value.*
+*Recommended: a group is named by the function that makes its value, and its tests are lent that value.* (Spelled
+`@testGroup` and `@test(group: device)` when this was ruled; the names below are the ones ruled after it.)
 
 ```kama fragment
-@testGroup
+@testFixture
 fn Result<Device, GpuError> device() { … }          // runs once each time the group's process starts
 
-@test(group: device)
+@test(fixture: device)
 fn void aTriangleDraws(ref Device d) { … }          // lent the value; a group's tests run one after another
 ```
 
@@ -15205,7 +15230,7 @@ fails and the rest still run. The other way is two kinds of group, an isolate ea
 `static`s for each test and no restart after a failure, for two behaviours under one attribute.
 **The one thing to rule here:** whether tests may share a value a set-up function makes.
 *The sacrifice:* a failed test in a group costs a start and the set-up again; a group's `static`s are not new for
-each test; `@testGroup` is a second attribute.
+each test; `@testFixture` is a second attribute.
 *The two database suites need none of this.* What they share is the server, so they keep the script that starts it,
 and the tests that restart it say `alone: true`.
 *Not measured:* what making each of the six values costs.
