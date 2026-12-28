@@ -1,0 +1,60 @@
+// What is read through a read-only handle, a read-only view of handles, a contract or a facade over one is held as through a
+// writable handle: `reset()` through another handle to the same object panics while it is read. Each case recovers with 1.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Box implements Viewable<View<const int32>> {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); } }
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public const fn const ref DynamicArray<int32> itemsC() { return this.xs; }
+    public const fn const ref int32 at(isize i) { return this.xs[i]; }
+    public const fn View<const int32> view() { return this.xs.view(); }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 1; }
+}
+type contract Src for resource { const fn const ref int32 at(isize i); }
+type resource Leafy implements Src { DynamicArray<int32> ys; public ctor make() { this.ys = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.ys.add(item: i); } }
+    public const fn const ref int32 at(isize i) { return this.ys[i]; } public fn int32 reset() { this.ys = DynamicArray.empty(); this.ys.add(item: 9); return 1; } }
+// The facade holds the box through a read-only handle.
+type resource W implements Viewable<View<const int32>> {
+    Shared<const Box> h;
+    public ctor make(Shared<const Box> h) { this.h = give h; }
+    public const fn View<const int32> view() { return this.h.view(); }
+    public const fn const ref DynamicArray<int32> items() { return this.h.itemsC(); }
+    public const fn const ref int32 at(isize i) { return this.h.at(i: i); }
+    public const fn const ref Shared<const Box> handle() { return this.h; }
+}
+type resource E implements Deref<Shared<const Box>> { Shared<const Box> b; public ctor make(Shared<const Box> b) { this.b = give b; } public const fn const ref Shared<const Box> deref() { return this.b; } }
+fn int32 useV(const ref int32 v, Shared<Box> o) { o.reset(); return 100 + v; }
+fn int32 useW(View<const int32> v, Shared<Box> o) { o.reset(); return 100 + v[2]; }
+fn const ref int32 pick(const ref W w) { return w.at(i: 2); }
+
+@onPanic(recover: 1) fn int32 t(int32 k) {
+    Shared<Box> h = new Box.make(); Shared<const Box> c = copy h; W w = W.make(h: copy h); E e = E.make(b: copy h);
+    DynamicArray<Shared<Box>> l = DynamicArray.empty(); l.add(item: copy h); int32 r = 0;
+    if (k == 0) { borrow c.at(i: 2) as q { h.reset(); r = q; } }
+    if (k == 1) { borrow c.itemsC()[2] as q { h.reset(); r = q; } }
+    if (k == 2) { borrow c.itemsC().view() as q { h.reset(); r = q[2]; } }
+    if (k == 3) { borrow w.at(i: 2) as q { h.reset(); r = q; } }
+    if (k == 4) { borrow w.view() as q { h.reset(); r = q[2]; } }
+    if (k == 5) { r = useV(v: c.at(i: 2), o: copy h); }
+    if (k == 6) { r = useV(v: w.at(i: 2), o: copy h); }
+    if (k == 7) { r = useV(v: pick(w: w), o: copy h); }
+    if (k == 8) { borrow c.itemsC().view() as v { r = useW(v: v, o: copy h); } }
+    if (k == 9) { borrow e.at(i: 2) as q { h.reset(); r = q; } }
+    if (k == 10) { borrow l.view() as v { borrow v[0].at(i: 2) as q { h.reset(); r = q; } } }
+    if (k == 11) { borrow l.view() as v { r = useV(v: v[0].at(i: 2), o: copy h); } }
+    if (k == 12) { foreach (const ref int32 x in c.itemsC()) { if (x == 1) { h.reset(); } r = r + x; } }
+    if (k == 13) { const Shared<const Box> hh = copy w.handle(); borrow hh.at(i: 2) as q { h.reset(); r = q; } }
+    if (k == 14) { borrow w.items().view() as q { h.reset(); r = q[2]; } }
+    return 100 + r;
+}
+@onPanic(recover: 1) fn int32 u(int32 k) {
+    Shared<Leafy> h = new Leafy.make(); Shared<const Src> c = copy h; int32 r = 0;
+    if (k == 0) { borrow c.at(i: 2) as q { h.reset(); r = q; } }
+    if (k == 1) { DynamicArray<Shared<const Src>> l = DynamicArray.empty(); l.add(item: copy c); borrow l.view() as v { borrow v[0].at(i: 2) as q { h.reset(); r = q; } } }
+    return 100 + r;
+}
+fn uint8 main() {
+    for (int32 k = 0; k < 15; k++) { if (t(k: k) != 1) { return cast<uint8>(100 + k); } }
+    for (int32 k = 0; k < 2; k++) { if (u(k: k) != 1) { return cast<uint8>(120 + k); } }
+    return 42;
+}
