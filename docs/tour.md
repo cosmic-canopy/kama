@@ -736,11 +736,12 @@ values, and `kama demangle` turns any symbol from a crash log back into the kama
 
 ## Tooling
 
-One binary is the whole toolchain — compiler, build system, package manager and language server:
+One binary is the whole toolchain — compiler, build system, test runner, package manager and language server:
 
 ```sh
 kama seed mygame              # a project: kama.json, src/app.kama, .gitignore, README
 kama run mygame/kama.json     # build and run it
+kama test mygame/kama.json    # run its `@test` functions, each in a process of its own
 kama check mygame/kama.json   # every error, no C compiler invoked
 kama pkg add mygame/kama.json physics --git https://example.com/physics.git
 kama lsp                      # the language server your editor starts

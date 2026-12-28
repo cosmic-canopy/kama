@@ -27,7 +27,7 @@ one thing to edit and nothing to keep in sync. `AGENTS.md` is an
 list` shows the ones kama knows and which of them need a pointer file.
 
 A project whose manifest says `"kind": "library"` also gets **`AGENTS.package.md`** beside it — the half
-only a package that will be published needs: the `"kama"` floor, `tests/` as one program, vendoring a C
+only a package that will be published needs: the `"kama"` floor, its tests, vendoring a C
 library with a pinned script, the C seam, publishing. It is keyed on the manifest, not a flag, so a
 re-install with `--force` writes it again without being told; an executable project never gets it.
 `AGENTS.md` points at it under *Where the truth is*.

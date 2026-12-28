@@ -109,6 +109,15 @@ kama run kama.json     # builds the project's entry (src/app.kama) and runs it
 when it has a terminal, so `kama seed myapp --yes` (or any script, or CI) takes the defaults instead.
 `--kind library` and `--kind monorepo` give you the other two shapes.
 
+A **test** is a function marked `@test`, beside the code it tests. `kama test kama.json` finds them all and runs each in a
+process of its own, so one that fails, hangs or crashes costs nothing but itself ([Tests](packages.md#tests--kama-test)):
+
+```kama
+fn int32 twice(int32 n) { return n + n; }
+
+@test fn void doubles() { assert(cond: twice(n: 3) == 6, msg: ""); }
+```
+
 Build output lands under `out/<triple>/<debug|release>/`, which is the one line the generated
 `.gitignore` needs. Dependencies, workspaces and the lockfile: **[packages quickstart](packages.md)**.
 

@@ -1,7 +1,7 @@
 # Working on a kama package
 
 The rules in `AGENTS.md` apply to every kama project. This file is the half that only a **library that
-will be published** needs — the manifest floor, the test program, a vendored C library, the C seam, and
+will be published** needs — the manifest floor, its tests, a vendored C library, the C seam, and
 publishing. `kama agents install` writes it beside `AGENTS.md` when the manifest says `"kind": "library"`,
 and rewrites it on `--force`; put project-specific notes in a file of your own and point at it from here.
 Reference: `docs/packages.md` (the manifest, the registry, publishing) and `docs/targets.md`
@@ -13,14 +13,18 @@ Declare the oldest compiler the package builds with: `"kama": ">=0.9.230"` in `k
 an older compiler is refused by name instead of failing on a construct it does not have. Raise it in the
 same commit that starts using a newer feature.
 
-## `tests/` is one program
+## Tests: beside the code, and as a consumer
 
-Make `tests/` its own executable project — `tests/kama.json` with `"kind": "executable"`, an `entry`, and
-the package as a **path dependency** (`"@scope/name": { "path": ".." }`) — and drive it from a script
-(`tools/test.sh`) that builds it **debug and release** and runs it; a failing case prints its name. A
-wasm leg (`--target WASM`, run under node in a container with emcc) is the other half of the gate for any
-package that vendors C: a change to `src/` or `csrc/` is not proven until both pass. Test vectors come from
-the upstream library's own test files, extracted by script — never typed from memory.
+- **A test of what the package does not export** is a `@test` function in the file it tests. It ships with the package, and a
+  consumer's compiler has to know the word: that raises the floor above to `>=0.9.1378`.
+- **A test of the package as its users see it** is in a project of its own: `tests/kama.json` with `"kind": "tests"`, no
+  `entry`, and the package as a **path dependency** (`"@scope/name": { "path": ".." }`). It reaches the exports and nothing
+  else, so it also proves that what a consumer needs is exported.
+
+`kama pkg install tests/kama.json`, then `kama test` of each, **debug and `--release`**. A package that vendors C has a third
+leg, `--target WASM`, which runs each test in a headless browser: a change to `src/` or `csrc/` is not proven until all three
+pass. A refusal the package relies on (a key that must not be copied) is a test too: `@test(refused: "copy")`. Test vectors
+come from the upstream library's own test files, extracted by script — never typed from memory.
 
 ## Vendoring a C library
 
@@ -71,5 +75,5 @@ Tracked files that belong to the repository but not the package (`.github/`, `to
 `"publish": { "exclude": [ … ] }`; a tracked secret-shaped file (`.env`, `*.pem`, `*.key`, …) is refused.
 `kama publish kama.json --dry-run` lists exactly what would ship, and writes nothing.
 Before the first publish: `--license mit-or-apache` (or `mit`, `apache-2.0`) at seed time (or `"license"` in
-the manifest and the license file), a README that says what is vendored and why, and the `tests/` gate green on every target the
+the manifest and the license file), a README that says what is vendored and why, and `kama test` green on every target the
 package claims.

@@ -37,16 +37,14 @@ kama query <file> --def 24:9 --type 24:9 --refs 24:9   # one analysis, three ans
 
 Each answer is preceded by a `## <question>` line (under `--json`, each record carries an `ask` echo).
 
-Reach for `--search` first. It is the only mode that takes a name rather than a cursor position, so
-it is usually the cheapest way in. **Never invent a function signature** — `--search` to find it,
-then `--complete` or `--type` to read its real parameter names.
+Reach for `--search` first: it alone takes a name rather than a cursor position, so it is usually the cheapest way in.
+**Never invent a function signature** — `--search` to find it, then `--complete` or `--type` to read its real parameter names.
 
 ## A name with `k_` or `kama_` in it came out of the C
 
-kama lowers to C, so every name it owns reaches C in a prefixed register and a generic carries its
-arguments mangled into the name. You only ever see one by reading the generated C, a C compiler's error,
-or a crash log — a diagnostic, a hover and a `kama query` answer all show the name as written. Do not
-try to unpick it by hand, and do not grep the source for it; ask:
+kama lowers to C, so every name it owns reaches C in a prefixed register and a generic carries its arguments mangled into
+the name. You only ever see one in the generated C, a C compiler's error or a crash log — a diagnostic, a hover and a
+`kama query` answer all show the name as written. Do not unpick it by hand or grep the source for it; ask:
 
 ```sh
 kama demangle <file> -- kF_app__Pair__kama_of__int32__kama_end__make   # -> Pair<int32>::make
@@ -60,13 +58,13 @@ Names are rewritten in place, so paste the whole error line. With no `--` it rea
 kama check kama.json   # fast: names, ownership, and type errors by kind and width — no C compiler
 kama build kama.json   # compiles and links, so it also reports what only the C compiler sees
 kama run kama.json     # build the manifest entry and run it
+kama test kama.json    # build and run every `@test` function, each in a process of its own (--filter <text>, --json)
 ```
 
 Name the `kama.json`: a `.kama` operand is a loose build that reads no manifest, so project imports fail.
-`kama check` is the one command that also looks at code THIS build leaves out: it analyzes whatever
-further configurations your `@compileFor` gates need, so a wasm-only or release-only file cannot rot
-unnoticed, and tags anything it finds with the flags that reproduce it (`[--target WASM]`). Pass a
-configuration flag (`--target`, `--release`, `--define`…) to check exactly that one instead.
+`kama check` is the one command that also looks at code THIS build leaves out: it analyzes whatever further configurations
+your `@compileFor` gates need, so a wasm-only or release-only file cannot rot unnoticed, and tags anything it finds with
+the flags that reproduce it (`[--target WASM]`). Pass a configuration flag (`--release`, `--define`…) to check that one alone.
 
 `kama check` runs name resolution, named-argument matching, ownership/move analysis, and type checking
 **by kind** — a value is a number, a `bool`, a `string`, or a type value, and crossing between two of
@@ -76,18 +74,16 @@ them (`int32 x = "oops";`) is rejected — wherever a value crosses into a desti
 error and wants `cast<int8>(big)`. That covers every crossing, not just narrowing — widening
 (`int64 a = someInt32`), a signedness flip and int/float are all conversions and all want a `cast`.
 
-The same rule applies **between an operator's two operands**, comparisons included: `int32 + uint8` does
-not compile, and neither does `i < n` with an `int32` counter against an `isize` length — the commonest
-shape to get wrong. **Declare the counter `isize` and no cast is needed** (`isize i = 0; while (i < xs.length())`);
-reach for a `cast` only where the value genuinely leaves the size domain: `main`'s exit status is a `cast<uint8>(…)`.
-A **shift** is the exception: its right operand is a count, so `x << someInt32` on an `int64` is fine.
+The same rule applies **between an operator's two operands**, comparisons included: `int32 + uint8` does not compile, and <!-- xfail: op_mixed_width -->
+neither does `i < n` with an `int32` counter against an `isize` length, the commonest shape to get wrong. **Declare the
+counter `isize` and no cast is needed**; reach for a `cast` only where the value genuinely leaves the size domain: `main`'s exit
+status is a `cast<uint8>(…)`. A **shift** is the exception: its right operand is a count, so `x << someInt32` is fine.
 
 **`isize` is the size type.** Every `length()`/`count()`, every index and every `operator[]` is an `isize`
-(`ptrdiff_t`) — `string`, `View`, `Fixed` and every collection alike. `usize` (`size_t`) is reserved for
-crossing into C: `sizeof`, an allocation size, an `extern fn` mirroring a `size_t`. They are the only two
-platform-varying types, which is why a crossing to a fixed width (`cast<int32>(xs.length())`) is a real
-narrowing on a 64-bit host. Bare `int`, `uint`, `double` and `float` are **not** kama types — write
-`int32`/`isize` and `float64`/`float32`.
+(`ptrdiff_t`) — `string`, `View`, `Fixed` and every collection alike. `usize` (`size_t`) is reserved for crossing into C:
+`sizeof`, an allocation size, an `extern fn` mirroring a `size_t`. Only these two vary by platform, so a crossing to a
+fixed width (`cast<int32>(xs.length())`) is a real narrowing on a 64-bit host. Bare `int`, `uint`, `double` and `float` are
+**not** kama types — write `int32`/`isize` and `float64`/`float32`.
 
 A **literal** is typed by its destination — or the other operand: `int8 a = 100;`, `float32 f = 3;`, `int8 a = 2 + 3;`
 and, on a `float32 x`, `x == 0.319` (a float32 compare) are fine; a constant that does not fit its destination <!-- test: float32_literal_typed -->
@@ -138,6 +134,10 @@ These are the ones that actually cost time. kama is deliberately stricter; the s
   (`@field(name: "wire")`, `@field(id: 3)`) — the name defaults to the property name, the id to the
   declaration index — and the backend keeps whichever it addresses by, so one marked type works with every
   backend. `@deprecated` on a field means read when present, never written.
+- **A test is a function marked `@test`**, beside the code it tests: `@test fn void adds() { assert(cond: add(a: 1, b: 2) == 3, msg: ""); }`.
+  No build holds one, nothing lists them, and a failed `assert` prints both sides, so do not write a `main`, a tally or an
+  `assertEq`. A file only the tests use opens with `file @compileFor(KAMA_TEST);`. `@test(refused: "text")` passes when the
+  compiler refuses the function with that text; `@testFixture` makes a value for a test. <!-- test: test_functions -->
 - **Integer overflow traps** in debug rather than wrapping; `std::num`'s `wrapping*` are the opt-in.
 - **Data parallelism is `parallel_for`, not a thread per item.** `parallel_for (ref T e in xs, chunks: cpuCount()) { … }`
   runs its chunks on one job pool sized to the machine, its closing brace the barrier; `chunks:` is always written, and
@@ -194,7 +194,7 @@ In descending order of authority. Prefer running the compiler over reading any o
 - The language reference and full spec: <https://kama-lang.org>
 - `kama.json` — this project's manifest: dependencies, build flags, targets, toolchain pin.
 - `AGENTS.package.md`, when present — the package half for a library that will be published: the
-  manifest floor, `tests/` as one program, vendoring a C library, the C seam, publishing.
+  manifest floor, its tests, vendoring a C library, the C seam, publishing.
 - `<https://kama-lang.org/llms.txt>` — the machine-readable index of all of the above.
 
 If a doc and the compiler disagree, the compiler is right and the doc is a bug worth reporting.

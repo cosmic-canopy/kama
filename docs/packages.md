@@ -22,7 +22,7 @@ manifest, a starter source file, a `.gitignore`, and a README stub. Prompting ha
 terminal to prompt on; a pipe, a script or a CI runner behaves as `--yes`, so `kama seed` never hangs a
 build. Every answer also has a flag (`--name`, `--version`, `--kind`, `--id`, `--members`), `--agents` adds
 the [AI-agent guidance](agents.md) — and for `--kind library` the package half of it, `AGENTS.package.md`
-(publishing, vendoring, `tests/` as one program) — and `--license` writes the license and records it in the
+(publishing, vendoring, its tests) — and `--license` writes the license and records it in the
 manifest — the bundle a package publishes with: `mit` writes `LICENSE` and `"license": "MIT"`, `apache-2.0`
 writes `LICENSE` and `"license": "Apache-2.0"`, and `mit-or-apache` — kama's own license, and the usual
 choice for a kama package — writes `LICENSE-MIT` + `LICENSE-APACHE` and `"license": "MIT OR Apache-2.0"`. A

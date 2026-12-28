@@ -12,3 +12,10 @@ fn int32 answer()
 {
     return 42;
 }
+
+// `kama test` runs every function marked `@test`, each in a process of its own. A build leaves them out.
+@test
+fn void answersTheQuestion()
+{
+    assert(cond: answer() == 42, msg: "");
+}

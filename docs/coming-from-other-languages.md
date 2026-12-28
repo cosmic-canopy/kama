@@ -140,6 +140,9 @@ there is nothing to infer from.
   and slice as usual. Both are total. Coming from Go, where byte slicing silently yields invalid UTF-8,
   this is the difference worth knowing.
 - **Integer overflow traps** in debug rather than wrapping; `std::num`'s `wrapping*` helpers are the opt-in.
+- **A test is a function marked `@test`, and there is no `assertEq`.** <!-- test: test_functions --> `kama test` finds them, runs each in a process of its
+  own, and prints both sides of a failed `assert(cond: got == want, msg: "")`. What pytest and JUnit spell as a test that expects
+  an exception is `@test(panics: "text")` ([SPEC.md](SPEC.md) *Tests*).
 - **A URL is strict RFC 3986.** `Url.parse` refuses `http://example.com/a b` at the space, naming its byte, where <!-- test: url_parse -->
   JavaScript's `new URL` and Python's `urlsplit` accept it and repair it. Text a person typed is encoded first,
   with `std::encoding::percent::encode`. And `==` on two `Url`s compares the text as written: equivalence is
