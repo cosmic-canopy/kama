@@ -17,6 +17,10 @@
 #      of the family passes and a family registered per member again does not. Raised at 0.9.1061, when `ViewHalves<T>`
 #      and `ConstViewHalves<T>` joined `std::collections`: 555 and 2,279, and checking this program took 244 ms against
 #      245 without them (median of 15, interleaved), so the counts moved and the time did not.
+#      The requests raised again at 0.9.1478, 609 and 2,642: a `const fn` that returns a marked by-value iterator hands
+#      each caller its own, so its probe registers `ViewIter<T>` beside `ViewIter<const T>`. All 29 new instances are
+#      that pair's second half, one per iterator and element, none made twice; 580 and 2,554 before, and checking this
+#      program takes 3% more CPU (496 to 511 ms, median of 15, interleaved).
 #      A legitimate growth of `std::collections` past them raises the ceiling in the same commit, with the new count
 #      in its message.
 set -eu
@@ -27,7 +31,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-probe-volume: $KAMA not built" >&2; exit 1; fi
 
 REG_CEILING=640
-REQ_CEILING=2600
+REQ_CEILING=2800
 
 tmp=$(mktemp -d)
 trap 'kama_rm_tree "$tmp"' EXIT

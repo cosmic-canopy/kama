@@ -6047,10 +6047,11 @@ Then, the same day, onto origin's `2af20e861`, renumbered by six, with the fix t
 that head native 4,768, the generator (27,433 chains, none moved), 5,163 fixtures and the twelve packages. On `0.9.1477`, the typed route and the sorted map's
 key: native 4,778, no verdict and no package moved, 44 chains moved, each a raw pointer held as an element (KR-543's general half, as the brief says), the corpus C different
 in 871 programs of 1,710 by the deleted cast, and in 29 of them by the key's read; `kama check` 3 to 6% more CPU over 142 fixtures, 12% and 7% on the two programs of 100 types written
-against it; the bodies that run with recovery off are origin's, over 841 programs. Its sanitizers, wasm, guards and 3-move generator, and the suite and instruments on `0.9.1478`, were still running when this was written, as `kama-q43` and
-then `kama-q44`. **Read their sheets first,** `.scratch/kr532/runs/queue43.txt` and `queue44.txt`, each ending in `DONE`: expect 0 failures but `shared_operands_bound` under the sanitizers
-(KR-780, origin's), every minimal hole of the 3-move run explained, and no verdict, package or C moved between `s43` and `s44`. Do not build or switch `../kama-gate` and
-`../kama-fix` while either unit is active; the main tree is free. Anything else red is fixed before the rename.
+against it; the bodies that run with recovery off are origin's, over 841 programs. Its sanitizers 4,778 with one failure, `shared_operands_bound`
+(KR-780, origin's), wasm 4,617 with none, and the generator at 3 moves explains all 864 of its minimal holes (401,733 chains). Its guards: 139 passed and one failed, `check-probe-volume`,
+because a marked iterator's two forms are registered where one was (29 more instances, each needed); its ceiling is raised, with the count in the file. On `0.9.1478`, the loop
+that says `const`: native 4,784, and against `0.9.1477` no verdict (5,227), package (12) or chain (27,433) moved, and no C but the added fixture's. The whole of the guards last ran on
+`0.9.1477`; on `0.9.1478` only the thirteen a grammar, a doc or a probe can move. Nothing is left running and nothing red is left but KR-780. The replay in step 1 comes before the rename.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -6060,12 +6061,15 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    Then origin's new and changed fixtures before anything else (`git diff --name-only --diff-filter=AM <old base>
    origin/dev -- tests`, through `./dev fixture`): a clean textual replay failed 20 of 22 of them in session 25 and 30
    of 152 in session 26. Then the whole native suite: origin's std broke an old fixture there, which those did not show.
-   **KR-767 is ruled and being built on the Windows box; its first part, inner calls solved as written, is under this arc
-   (`0.9.1370`).** If its decision 1 has landed, an instance's
-   body is written only when the C names it, and a clean replay opens holes that no fixture of origin's shows: add the two rules of
-   *What KR-532's arc needs of decision 1* before running anything, and let the matrix (six cells) and the refusal programs (two)
-   say they work. `throwaway-reached.patch` in `.scratch/kr532/tools` has both rules as they were measured. If it has not landed,
-   the rule does not wait for it: the prototype was run with that patch on top, and the matrix answers the same.
+   **The next session opens with one: origin is at `bfbca74f9`, and its `0.9.1377` is KR-767's decision 1 (with 3 and 4).** Renumber the held range by one
+   (`0.9.1421`..`0.9.1478`). A dry merge leaves two hunks of `kama.cemit.cpp` by hand besides `VERSION`: the layout assert's text (origin's
+   `{ "", … }` around the arc's `eraseConstMark`), and the probe's teardown, where origin moved the four `clear()`s out of the
+   sandbox and the arc's six restores above them stay in it. An instance's body is now written only when the C names it, so a clean replay opens
+   holes that no fixture of origin's shows: add the two rules of *What KR-532's arc needs of decision 1* before running anything. The same section
+   says where: (a) in `noteNamed`, marking the read-only twin with the plain one; (b) `readNames` on every text that is checked and dropped, the
+   typed route's second walk (`_emittingMutView`) among them, which is newer than that measurement. The matrix (six cells) and the refusal programs
+   (two) say they work; run both once without the rules first, to see them bite. `throwaway-reached.patch` in `.scratch/kr532/tools` has both
+   rules as they were measured. Then the whole gate, `check-probe-volume` and the CPU of `v.kama` and `h.kama` included, before the rename.
 2. `./dev build`, and `kama --version` names the new head. A gate worktree gets `tree-sitter-kama/node_modules` copied
    from the main tree (a copy, not a link: the ignore rule matches a directory), or `check-treesitter` passes unrun.
 3. `sh tools/check-const-matrix.sh` (90 s) and `KAMA_CONST_CHAINS_JOBS=12 sh tools/check-const-chains.sh` (3 min 15 s;
