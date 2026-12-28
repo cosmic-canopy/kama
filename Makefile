@@ -187,11 +187,16 @@ $(BUILD)/kama.webrun.gen.cpp: $(WEBRUN_RUNNER) $(WEBRUN_PRE) $(WEBRUN_PAGE) tool
 
 # Bison/flex: CLI -o/--defines/--header-file override the %output/%option names
 # baked into the source, redirecting generated files into out/<platform>/.
-$(BUILD)/kama.parser.cpp $(BUILD)/kama.parser.hpp: src/kama.y | $(BUILD)
+# One run writes both files, so the header has the recipe and the source only waits for it. `a b: src` would be two
+# rules to make, and -j ran each generator twice at once, the second rewriting a header an object was reading.
+# (`a b &: src` says this in GNU make 4.3; macOS ships 3.81.)
+$(BUILD)/kama.parser.hpp: src/kama.y | $(BUILD)
 	$(BISON) -o $(BUILD)/kama.parser.cpp --defines=$(BUILD)/kama.parser.hpp src/kama.y
+$(BUILD)/kama.parser.cpp: $(BUILD)/kama.parser.hpp ;
 
-$(BUILD)/kama.lexer.cpp $(BUILD)/kama.lexer.hpp: src/kama.l $(BUILD)/kama.parser.hpp | $(BUILD)
+$(BUILD)/kama.lexer.hpp: src/kama.l $(BUILD)/kama.parser.hpp | $(BUILD)
 	flex -o $(BUILD)/kama.lexer.cpp --header-file=$(BUILD)/kama.lexer.hpp src/kama.l
+$(BUILD)/kama.lexer.cpp: $(BUILD)/kama.lexer.hpp ;
 
 # Header dependencies (the implicit rules can't see #includes). Listing all
 # project headers against every object is coarse but cheap, and prevents stale
@@ -214,9 +219,9 @@ $(BUILD)/kama.flags.stamp: FORCE | $(BUILD)
 	 echo '* new build flags' >&2; printf '%s' '$(subst ','\'',$(KAMA_FLAGS))' > $@; }
 $(OBJECTS): $(BUILD)/kama.flags.stamp
 
-# Generated-header dependencies.
-$(BUILD)/kama.lexer.o $(BUILD)/kama.parser.o $(BUILD)/kama.driver.o $(BUILD)/kama.cemit.o $(BUILD)/kama.comptime.o: $(BUILD)/kama.parser.hpp
-$(BUILD)/kama.lexer.o $(BUILD)/kama.driver.o: $(BUILD)/kama.lexer.hpp
+# ...and on the generated headers, every object again: a list of the ones that include them missed kama.query.o, and a
+# first `make -j` from a clean clone could compile it before bison had run.
+$(OBJECTS): $(BUILD)/kama.parser.hpp $(BUILD)/kama.lexer.hpp
 
 # Bison emits `int yynerrs` set-but-never-read. It's generated code (never edit it), so
 # silence that one warning on this TU only — keeps the -Werror CI gate clean.
