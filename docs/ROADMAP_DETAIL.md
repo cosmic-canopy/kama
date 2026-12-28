@@ -4866,9 +4866,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   ids: the next session opens with a renumbering replay.
 
 **Done in a twenty-eighth session (2026-12-28).**
-The arc replayed onto origin's `443b65dd0`, step 5 prototyped and judged, and two defects fixed. The rule is
-not on `dev` yet: its brief is *The typed route, built as a prototype*. **Ruled at its end:** S4-3 as recommended, the rule goes on `dev` after
-the replay, and S4-4 the other way, the mark stays `@handleFor`.
+The arc replayed twice, onto origin's `443b65dd0` and then its `2af20e861`; step 5 prototyped, judged and ruled (its brief is *The typed
+route, built as a prototype*: S4-3 as recommended, S4-4 the other way, the mark stays `@handleFor`); the rule built on `dev`; and four defects fixed.
 - **Replayed onto origin's `443b65dd0`, renumbered by one** (`0.9.1421`..`0.9.1472`): there a generic body's inner calls are
   solved as written (`0.9.1370`, KR-767's first part). The arc's `scanReadViews` went to the end of `scanTypeInst`, and origin's
   `seedParamTypes` keeps the arc's `const` of a parameter. 5,151 fixtures common with the last head unmoved, the
@@ -4893,10 +4892,20 @@ the replay, and S4-4 the other way, the mark stays `@handleFor`.
 - **What the bite test found:** ten wrong versions of the rule. Two were let through by the matrix and the generator both and caught only by
   attack programs written for the route; those are cells now, on `dev`, listed with today's answers. One wrong version changed
   nothing, which showed the code it broke did nothing, so it went.
-- **For the next replay:** origin moved by thirteen commits while this session's last run went (`e91796bc5`, `0.9.1375`, five of them in the
-  emitter), so the next session opens with one, renumbered by five. A trial merge stops at eight places in `kama.cemit.cpp` and one in SPEC.
-  Two of the five are on this arc's ground: a comparison is now the call it stands for (`0.9.1375`), and a call through an unnamed function
-  value has a type (`0.9.1371`). KR-767's decision 1 has not landed.
+- **Replayed onto origin's `2af20e861`, renumbered by six** (`0.9.1421`..`0.9.1474`). The part of the old `0.9.1473` that was origin's defect
+  too went ahead of the arc, onto origin, as its `0.9.1376`; the commit keeps the arc's own part. The matrix, the generator, the fixtures' verdicts
+  and the packages did not move but by origin's own commits. Three of the 61 fixtures origin had changed failed on it: two wanted the
+  arc's spelling (`Shared<const Item>`), and the third was a defect.
+- **`0.9.1475`, what that replay broke: two features had taken the same byte.** Origin's `0.9.1374` looks into the body a call reaches, to see
+  whether it hands its argument back, and keys what it finds by a C name behind a byte from `\x01` up. The arc marks a read-only form's name
+  with `\x01`. Clear of each other now (`\x05`), and origin's lookup asks for the plain twin's body, since a form has none of its own: a call
+  through a read-only handle, view or contract that hands back its argument kept nothing alive. `tests/const_hold_readonly.kama` holds 17 such calls.
+- **`0.9.1476`, the typed route** (S4-3; *Where it went*, in its brief). Two things differ from the prototype: `view()` is built in place, and
+  a no-op edit in `exprTypeNode` is gone. Four refusals SPEC now states have a fixture each, and an operator's and an `Optional<UnsafePtr<T>>`'s.
+- **`0.9.1477`, a `SortedMap` or `SortedSet` keyed by a type that holds a handle builds.** What was left of it, the two key iterators, waited for this step
+  to type them; `SortedMap` took the fallback, so they read a key as the value iterators read a value, through a cast in a body whose constructor is private.
+  Its cells show what a `const` caller still cannot write: `foreach (Name k in m)` is refused (each key is a `const Name`), no map or set lends its keys
+  by `const ref`, and a loop's binding does not take `const` (*A by-value loop that says `const`*, below).
 
 **Done in a twenty-seventh session (2026-12-27).**
 S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What each commit added to the map is in its
@@ -5057,9 +5066,9 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
   `fnt/`, `sk/`). A type with a bound whose contract writes was refused in its own body by the first forms; the answer to that
   let one cell write, through E2; both are answered (*S4-6, prepared*, items 7 and 8). A generic body at a type that holds a
   handle is refused by the copy rule for every caller, so cutting the rule is part of the answer and not a tidying after it.
-  And a `SortedMap` keyed by such a type builds nowhere: KR-746, filed and claimed. 22 matrix cells (`pointh.hold.*`,
+  And a `SortedMap` keyed by such a type builds nowhere: filed and claimed. 22 matrix cells (`pointh.hold.*`,
   `pointh.own.*`, `pointh.copy.taker.bound` and `.gate`, `sortedkey.*`): 2,233 in all.
-- **Filed on origin, docs alone:** two of this box's, with the arc (S4-6's, and KR-746), and four defects that are not about `const`:
+- **Filed on origin, docs alone:** two of this box's, with the arc (S4-6's, and the sorted map's key), and four defects that are not about `const`:
   a contract handle's reassignment, claimed and fixed here (next item), two of crash recovery's step count, closed there since, and KR-745, unclaimed.
 - **Two fixes sent to origin ahead of the arc, and one held back** (the maintainer's yes, 2026-12-26).
   - *A contract handle's reassignment* (`0.9.1356`): a handle to a contract assigned from a field, an element or a returned place took no
@@ -5995,7 +6004,7 @@ at 2 moves ran again, and the whole gate ran green on 2026-12-26 (native 4,557, 
 it hid (`0.9.1458`, `0.9.1459`) and step 4's three (`0.9.1460` to `0.9.1462`). The whole gate ran green on the head under
 those three. Then onto `0c1e3fa4` at that session's end, renumbered by one (origin's runtime headers and CI's sanitizer
 legs, no emitter change; one hunk by hand, a comment in `channel.kama`), onto `761a240a` (four defects filed that are not about `const`) and
-`244564be` (KR-746 filed), docs alone, no renumbering, and onto `af07452e`, origin's head with this box's two fixes
+`244564be` (the sorted map's key filed), docs alone, no renumbering, and onto `af07452e`, origin's head with this box's two fixes
 (`0.9.1355`, `0.9.1356`), renumbered by two (two hunks by hand: SPEC's sentence on the read-only raw pointer in the arc's
 spelling, and the store fix folded away). The whole gate ran green on 2026-12-26 on the head as it stood before
 the first three (native 4,616, the sanitizers 4,617, wasm 4,462, 139 guards; 1 h 35 min, with other work beside it), and
@@ -6055,7 +6064,7 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    far longer at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
-   that is none: what is left of KR-746 is step 5's.
+   that is none.
 
 **Nothing next in the order waits on the maintainer.** S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
 *Built:* records under it). Point h was ruled on 2026-12-19. The rest is put when the step it
@@ -6090,8 +6099,8 @@ waiting programs, its whole gate green.
    route's argument, is written (*The typed route's argument*), and its step 3's instruments are written and bite-tested
    (*Done in a twenty-sixth session*), and its step 4's directions run. S4-6, ruled 2026-12-26
    (*Plain types that hold a handle*), is built (*Done in a twenty-seventh session*). The order's step 5, the prototype,
-   is built and judged (*Done in a twenty-eighth session*). **What comes next** is the order's step 6, the rule on `dev`:
-   S4-3 is ruled, and the mark keeps its name (*The typed route, built as a prototype*, its *Decisions*).
+   is built and judged, ruled (S4-3, and the mark keeps its name), and of its step 6 the rule is on `dev` (`0.9.1476`, *Done in a
+   twenty-eighth session*). **What comes next** is the rest of step 6: point e's rename, then the step's whole gate.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -6349,7 +6358,7 @@ deep form back to the shallow one, and do not need S3's sentence to hold.
    the matrix and the generator (3 moves) chain for chain, `kama check` over every fixture, the twelve packages, the
    corpus C (differing only by the casts), `kama check` CPU, the native suite, the sanitizers. Then S4-3 and S4-4 are
    put.
-6. *On a yes:* the rule on `dev`; then point e's rename on top, its `…RefIter` fold taking the same mark
+6. *On a yes:* the rule on `dev` (**built**, `0.9.1476`); then point e's rename on top, its `…RefIter` fold taking the same mark
    (`RefIterator<T>`, `BTreeConstFrame` into `BTreeFrame`, `FixedArray`'s three deleted for `View`'s); the step's whole
    gate.
 
@@ -6386,7 +6395,7 @@ corrected in two places (*The typed route, built as a prototype*, below). What e
 - **4. The casts that go,** once 1 holds and each by-value iterator is marked over `UnsafePtr<T>`: `view.kama:16`,
   `dynamic_array.kama:24`, `inline_dynamic_array.kama:22`, `fixed_array.kama:12`, `deque.kama:23`, `slot_map.kama:63`, `map.kama:85`,
   `:104` and `:214`, `sorted_map.kama:269` and `:287`. The two of `sorted_map.kama` also copy a `K` out of a read-only node: that is
-  what is left of KR-746, and those iterators mark `K` beside `V`.
+  what is left of the sorted map's key defect, and those iterators mark `K` beside `V`.
 - **What must move in the matrix, and nothing else:** the 46 lines of `expected.txt` that say the typed route is not built (21
   `own-loop`, 14 `own-raw`, 11 `route`), the three `route.shallow.ctor.*`, `genview.field.handle`, and the four `sortedkey.*` with their
   controls. A write accepted that none of these explains stops the step (*When to stop and bring it back*).
@@ -6460,7 +6469,7 @@ read-only iterator, since nothing in its signature lets the caller say otherwise
 | every fixture's `kama check`, the twelve packages | no verdict moves (5,159 and 12) |
 | native suite | 4,716 passed, 0 failed |
 | sanitizers | the 853 fixtures whose C the route changes, built with ASan and UBSan: 831 clean, and 22 my script cannot run (child processes, linked libraries), on `dev` either; the native suite runs those |
-| std's containers over a holder (18 programs) | 16 build and run; the two keyed by a holder in a `SortedMap` or `SortedSet` wait for KR-746, as on `dev` |
+| std's containers over a holder (18 programs) | 16 build and run; the two keyed by a holder in a `SortedMap` or `SortedSet` do since `0.9.1477` |
 | emitted C, 1,689 programs | 850 differ, all accounted for: the pointer's `const` and the cast that is gone, `dataPtr()`'s result, and `view()` built and then assigned where it was built in place (the real build keeps it in place) |
 
 *Bite test:* ten deliberately wrong versions of the rule. Five turn an instrument red, two of them only the attack programs until their cells were
@@ -6492,8 +6501,8 @@ code did nothing, and it is gone.
 
 *What stays as it is.* `SortedMap`'s two casts, by the fallback you ruled (S4-2). Its iterators point at tree nodes
 (`UnsafePtr<BTreeNode<K, V, A>>`), not at a `V`, and typing them needs the mark to reach through another type's fields: the
-second special case the fallback names. They are sound today, their constructors are private, and what is left of KR-746 stays
-filed with them. And **a value that holds a raw pointer, copied whole out of a `const` place** is still writable: KR-543's general
+second special case the fallback names. They are sound today, and their constructors are private. The key
+iterators read a key the same way since `0.9.1477`, which is what a map keyed by a type that holds a handle was waiting for. And **a value that holds a raw pointer, copied whole out of a `const` place** is still writable: KR-543's general
 half (decision 9). **The route widens who meets it.** A program's own container of raw pointers (`Bag<UnsafePtr<int32>>`) could not
 have its by-value iterator at all; now it can, and copies an element out writable, as std's `DynamicArray<UnsafePtr<int32>>`
 does today. 44 of the generator's 27,433 chains go from refused to written through for it, each one the twin of a chain std
@@ -6520,8 +6529,7 @@ one spelling, and what it yields has to follow the caller.
    `FixedArray` keep the pair. Whether those pairs should fold into one routed member each is worth asking *after* the rule has been
    lived with, and is not proposed here.
 
-*Where it goes, for the build* (functions of `kama.cemit.cpp`; the prototype's diff against `dev` is the pattern, written again by
-hand and not merged). `pointHApplies` asks the member's declared result as well (`resultCarriesPointer`), and its borrow-type exclusion
+*Where it went* (functions of `kama.cemit.cpp`; built on `dev` as `0.9.1476`). `pointHApplies` asks the member's declared result as well (`resultCarriesPointer`), and its borrow-type exclusion
 goes, which closes `p68e`. `shallowAtHandleParam` reads the pointer as `T` says in the writable walk. `exprIsConstRawPtr` and
 `callReturnTypeRaw` type the call by its receiver (`memberResultNamesParam`), a contract's member too (`contractResultCarries`).
 `emitDotOnTypeCtorCall` makes the deep form in the read-only walk and refuses a shallow form's constructor (`madeShallow`).
@@ -6530,7 +6538,7 @@ Four traps the prototype fell into, each a cell or a fixture now:
 - a raw pointer's `return` is cast to the plain C type, or `check` passes what the C compiler refuses (`const_typed_route`);
 - a member that calls another of its own type's is one of its read-only callers, though it is not walked twice itself;
 - a form's slot of raw pointers may be handed on as an argument, and nowhere else: a wider exemption let `route.elem.peek.form` write;
-- `view()` must stay built in place: the prototype builds it and assigns it, at 3,258 sites of the corpus C.
+- `view()` must stay built in place: the prototype built it and assigned it, at 3,258 sites of the corpus C.
 
 <a id="s2-const-plain-holders"></a>
 **Plain types that hold a handle (2026-12-26): ruled the same day, B.** Found by the order's step 4 and by the generator's
@@ -6694,12 +6702,12 @@ off all of these build for a writable caller and are refused for a read-only one
   builds, which decision 2 said it should where it could be told apart: its (b), "derived from the type's fields", is
   what a form is.
 
-*Commit 3, KR-746.* A `SortedMap` keyed by a type that holds a handle does not build, on origin either: `floor`, `ceil`,
+*Commit 3, the sorted map's key.* A `SortedMap` keyed by a type that holds a handle does not build, on origin either: `floor`, `ceil`,
 `minKey` and `maxKey` reach a child through a read-only box (origin refuses the first two, `dev` those and two
 iterators). `get` was respelled for this in `0.9.1457`, through a `const
 fn` of the edge box (`getIn`); these four want the same (tried: `floorIn` and three like it, and the four bodies pass with
 commit 2 in). The key iterators' two bodies copy a key out of a read-only node, as the value iterators do under their
-casts: they close with step 5, whose typed iterators must carry `K` as well as `V`. KR-746 leaves then.
+casts: they close with step 5, whose typed iterators must carry `K` as well as `V` (they took the cast instead, `0.9.1477`).
 
 *What leaves with commit 1:* 35 `plain.*` lines of `expected.txt`, the five `sh.frame.*` lines of `holes.txt`, and
 the row S4-6 was filed as.
@@ -6712,11 +6720,43 @@ other chain moved; every fixture's `kama check`, no verdict moved; the twelve pa
 corpus, identical (compared so far on the probes alone); the native suite, the five messages; then the sanitizers and wasm,
 which never ran on the spike.
 
-*Left open, and no part of this:* a by-value loop cannot say `const`: `foreach (const Frame x in it)` does not parse, for any
-type. Where a container has a read-only iterator, `const ref` reads the element in place. Over an iterator that only yields
-values, a loop that only reads frames out of a `const` container cannot be written (`m.values()`; `m.valuesConst()` can).
-It is refused on origin as well. Whether `foreach` takes the `const` a local takes is a question of the language surface,
-to put with step 5's iterators.
+*Left open, and no part of this:* a by-value loop cannot say `const` (*A by-value loop that says `const`*, below).
+
+**A by-value loop that says `const` (S4-9), to rule (2026-12-28).** Prototyped on `dev` at `0.9.1477` (`proto/foreach-const`, box-local, never
+merged). Every claim that names a program was run on it.
+
+*The problem.* What a loop copies out of a `const` place is read-only where it holds a handle, and the type of the binding has to say so. A handle can
+(`foreach (Shared<const Leaf> h in xs)`). A type that merely holds one says it with the word before it, `const Name`, as a local does, and a loop has
+no place for that word:
+
+    fn int32 read(const ref Set<Name> s) {
+        foreach (Name k in s) { … }            // refused, rightly: a `Name` may be written through
+        foreach (const ref Name k in s) { … }  // refused: a set lends no keys, it yields copies
+        foreach (const Name k in s) { … }      // does not parse
+    }
+
+So a caller that holds a `Map`, `Set`, `SortedMap` or `SortedSet` `const` cannot loop over keys that hold a handle, nor over `entries()`, nor over any
+iterator that only yields values, a program's own included. The refusal it gets recommends `foreach (const ref …)`, which that container does not have.
+
+*The answer: `foreach (const T x in …)`,* the binding a `const` local already is. `x` is the pass's own copy, dropped at its end, and nothing is written through it.
+It is the third of three: a copy, a writable place (`ref`), a read-only place (`const ref`), each with the `const` a parameter or a local takes.
+
+*Measured.* Seven lines of C++ and one grammar alternative, no conflict in the grammar. One program loops `const` over a `Map`, `Set`, `SortedMap`, `SortedSet`, their
+values and pairs, a list, an inline array, handles, a generic body's `T`, plain numbers and a string's bytes: it runs, clean under ASan and UBSan. Eighteen
+programs that write through such a binding (a call, a copy, a `give`, an argument, a `return`, a generic body) are each refused, with the words a `const` local
+gives. Of the matrix's 2,389 cells one moves, `foreach.constvalue`, which records that the form does not parse.
+
+*Pros.* The missing read can be written, in the spelling a reader already knows. It closes the gap for every iterator, a program's own too. The refusal can name
+something that works. *Cons.* One more form of `foreach`. It copies, so a loop over keys that hold a handle counts up and down once a pass, where a lent place would not.
+
+*Not recommended.* **Keys lent by `const ref`** (`iterConst()` on the four maps and sets): cheaper a pass, but another iterator type in std for each of them, and it does nothing for an
+iterator that yields values. It can still come later, for speed. **Reading `foreach (Name k in s)` as read-only by itself:** the binding would say a type it is not.
+
+*Others.* C++ has it: `for (const Name k : m)` (compiled, clang 18; its `const` stops at a pointer, so `k.s->bump()` still writes). As recalled, not run: D's
+`foreach (const k; m)` is the same form, and a loop variable in Rust, Swift and C# is read-only unless it says otherwise.
+
+*Decision, S4-9:* **take `foreach (const T x in …)`.** What the build owes beyond the prototype: the editors' grammar and its pin, SPEC, the refusal's words, and the
+cells `sortedkey.loop.read` and `sortedkey.entries.read` respelled. `match` needs nothing, since its bindings write no type.
 
 **Found building commit 1: a read-only handle's object as another type (2026-12-27, `0.9.1466`, its own commit).** A cell
 for a form lent as a contract was accepted, and so was the plain case under it, on `0.9.1465`:
@@ -6787,9 +6827,8 @@ view; and it is where KR-543's general half will ask about a raw pointer.
 
 **Built: S4-6's commit 4, a sorted map's four lookups (2026-12-27, `0.9.1470`).** `floor`, `ceil`, `minKey` and `maxKey` ask a child
 through a `const fn` of the edge box, as `get` has since `0.9.1457`. Of the six bodies that refused a key that holds a
-handle, the two key iterators' are left, so KR-746 stays, narrowed to them, and closes with step 5. Nothing builds
-over such a key until then, so there is no fixture yet; `.scratch/kr532/probes/b24` (box-local: every generic container of std over a holder) is
-the check to turn into one.
+handle, the two key iterators' were left until `0.9.1477`
+(`tests/const_sorted_holder_key.kama`).
 
 **Step 3, prepared (2026-12-23).** Mapped onto `dev` at `0.9.1442`, the head replayed onto origin's `1c348964`. Every
 probe below ran on that build; they are box-local, `.scratch/kr532/probes/s3/` (`run.sh <kama> [probe…]` builds
@@ -7181,7 +7220,7 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   probe finds, as every session of this arc has found something. **Again on 2026-12-26, session 26:** that one was this
   session (four defects, and S4-6). Five to six more: S4-6 on `dev` one, the typed route two, steps 5 and 6
   one, KR-727's brief and the push one to two. **Again at its end:** S4-6 ruled, spiked to its last finding and mapped,
-  with KR-746 found on the way. The count stands: five to six. **Again on 2026-12-27:** the read-only field defect closed, two
+  with the sorted map's key found on the way. The count stands: five to six. **Again on 2026-12-27:** the read-only field defect closed, two
   replays, and one fix held back that cannot go ahead of the arc. S4-6 is not started, so it stands: five to six.
   **Again the same day, session 27:** S4-6 built whole, with the two defects that waited on it. Four to five more: the typed
   route two (its prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, KR-727's brief and the
@@ -8063,31 +8102,6 @@ same adapter over a `Deque`, or over a program's own generic type with two insta
 look:** an adapter's share is walked for its generic calls when the instance is walked (`applyTemplateAdapter`), and this
 instance's walk does not reach it. A fixture over `DynamicArray` with a generic call. **Size:** S.
 
-<a id="s2-sorted-holder-key"></a>
-
-### A sorted map whose key holds a handle does not build (KR-746)
-
-Found 2026-12-26 on the Linux box, by a probe of KR-532's arc.
-
-```kama fragment
-type resource Name implements Copyable<This>(bare: copy), Comparable<This> {
-    Shared<Leaf> s;                      // an `int32 s` here, and it builds
-    …
-}
-SortedMap<Name, int32> m = SortedMap.empty();
-```
-
-`0.9.1345` refuses two lines of `BTreeNode`, in `floor` and in `ceil`: `Optional<K> cc = this.kidsConst()[i].ceil(key:
-key);` keeps a copy a `const fn` handed back through a `const` place, and the copy rule says a key that holds a handle
-may not be kept so. The program cannot avoid it: the two are members of every such map, and `SortedSet` is made of one.
-As a `Map`'s key the same type builds and runs. Declaring `cc` `const` moves the refusal to the `return cc`, and refuses
-the maps that build today, whose `return` gives the local away.
-
-**The fix** is in KR-532's arc: the type has a read-only form (S4-6), a `const fn` of a generic type is checked as each
-caller sees it, and `floor`, `ceil`, `minKey` and `maxKey` reach the child as `get` does there, through a `const fn` of the
-edge box, so each caller gets the key it may have (**built**, `0.9.1470`). What is left is the key iterators' two bodies
-(`SortedMapKeyIter.next()`, `SortedMapEntryIter.next()`), which copy a key out of a read-only node, as the value iterators
-do under their casts: the arc's step 5, whose typed iterators must carry `K` as well as `V`. **Size:** S, inside KR-532.
 
 <a id="s2-increment-value"></a>
 
