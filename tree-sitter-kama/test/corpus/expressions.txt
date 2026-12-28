@@ -572,6 +572,7 @@ fn void main()
     foreach (int32 f in coll) { }
     foreach (ref int32 g in coll) { }
     foreach (const ref int32 h in coll) { }
+    foreach (const int32 i in coll) { }
     parallel_for (const ref int32 k in coll) { }
     parallel_for (View<const int32> part in coll, chunks: 4) { }
 }
@@ -621,6 +622,11 @@ fn void main()
             (assignment_expression
               (identifier)
               (integer_literal)))))
+      (foreach_statement
+        (primitive_type)
+        (identifier)
+        (identifier)
+        (block))
       (foreach_statement
         (primitive_type)
         (identifier)

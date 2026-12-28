@@ -345,6 +345,7 @@ fn uint8 main() {
     foreach (int32 x in a) { /* ... */ }            // iterate (x is a copy)
     foreach (ref int32 x in a) { x = x * 2; }       // `ref`: mutate each element in place
     foreach (const ref int32 x in a) { /* ... */ }  // `const ref`: read each in place, write none
+    foreach (const int32 x in a) { /* ... */ }      // `const`: x is a copy, and nothing is written through it
 
     DynamicArray<Point> ps = DynamicArray.empty();             // growable
     ps.add(item: Point.of(x: 1, y: 2));   isize n = ps.length();   Point q = ps[0];
@@ -987,6 +988,7 @@ fn uint8 main() {
 `Copyable` key; it guards against a mid-iteration `put`/`remove` like the `DynamicArray` iterator).
 A by-value loop copies, so over a move-only element it is refused, naming the condition its `iterator()` is declared <!-- xfail: foreach_gated_iterator, foreach_gated_iterator_map -->
 under and the borrowed loops the container has: `foreach (const ref T x in …)` to read, `foreach (ref T x in …)` to write. <!-- xfail: foreach_gated_iterator_generic, foreach_gated_borrowed_walk -->
+Over a `const` map whose key holds a handle the key is read-only, and the loop says so: `foreach (const K k in map)`. <!-- test: foreach_const_copy -->
 `foreach (V v in m.values())` iterates the **values** by copy (present for a `Copyable` value), and
 `foreach (ref V v in m.valuesMut())` **borrows every value in place** to mutate it — the value analogue of
 `iterMut()`, and the way to walk a map whose key isn't `Copyable` — and `foreach (const ref V v in
@@ -6193,6 +6195,10 @@ right method shape but no `implements` is rejected (explicit over implicit). <!-
 - **value** — `foreach (T x in v)`: `v` provides `fn <Iter> iterator()` whose iterator
   `implements Iterator<T>` (`fn Optional<T> next()` — `Some` per element, `None` at the end); or `v`
   *is* the iterator (`implements Iterator<T>` + a nullary `next()`).
+  **`foreach (const T x in v)`** is the same loop with a `const` binding: `x` is the pass's own copy, held as a `const` local <!-- test: foreach_const_copy --> <!-- xfail: foreach_const_copy_assign, foreach_const_copy_write, foreach_const_copy_give -->
+  holds one. It is how a caller that holds a container `const` reads what the container yields and does not lend: the keys and
+  pairs of a `const ref` map or set, where a key or value holds a handle. Each copy is then a `const T`, which a plain
+  `T x` may not hold, and `const ref` has no place there to bind. <!-- xfail: foreach_const_copy_plain, foreach_const_ref_yields_copies -->
 - **mutable** — `foreach (ref T x in v)`: `v` provides `fn <IterMut> iterMut()` whose iterator
   `implements IteratorMut<T>` (`fn bool hasNext()` + a place-returning `fn ref T next()` — Rust's
   `iter()`/`iter_mut()` split; `Optional` can't carry a place, so mutable is a parallel iterator).
@@ -7653,8 +7659,8 @@ by-value parameter, and go nowhere else: not a plain local, <!-- xfail: const_co
 a field or an element, an argument to a parameter that is not `const`, an operator's operand or index that is not <!-- xfail: const_copy_operand -->
 `const`, or the `return` of a function that read it <!-- xfail: const_copy_return, const_copy_payload_field -->
 through a `const` parameter. A variant built around it and a value-producing `match` are judged where their whole
-value goes. A by-value `foreach` over a `const` place of one copies each element, so it borrows them instead:
-`foreach (const ref T x in …)`. `sameObject` takes `const` handles, so it compares them too.
+value goes. A by-value `foreach` over a `const` place of one copies each element, so it holds each copy `const`,
+`foreach (const T x in …)`, or borrows it, `foreach (const ref T x in …)`. `sameObject` takes `const` handles, so it compares them too.
 
 **What a `const fn` hands back is what its return type says.** A handle it reads through `this` is read-only, so a
 `const fn` that hands one back declares the read-only type, and one that declares a writable handle is refused where it <!-- xfail: const_fn_result_spelled -->

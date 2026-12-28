@@ -695,6 +695,7 @@ public:
     SharedStatement body;
     bool isRef = false;   // `foreach (ref T e in …)` — bind each element by place (mutable, in-place)
     bool isConstRef = false;   // `foreach (const ref T e in …)` — by place, READ-ONLY (isRef is set too: it is a place)
+    bool isConst = false;      // `foreach (const T e in …)` — a copy, held as a `const` local holds one
     ForEachNode(CodeGenContext& context,  SharedIdentifier type,
                 SharedIdentifier name,
                 SharedExpression expression,

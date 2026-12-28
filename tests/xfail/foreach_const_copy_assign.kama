@@ -1,0 +1,2 @@
+// A `const` loop binding is not assigned, over a container held writable too, as a `const` local is not.
+fn uint8 main() { InlineArray<int32>#(2) xs = [1, 2]; foreach (const int32 x in xs) { x = 3; } return 0; }   // ERROR

@@ -4905,7 +4905,8 @@ route, built as a prototype*: S4-3 as recommended, S4-4 the other way, the mark 
 - **`0.9.1477`, a `SortedMap` or `SortedSet` keyed by a type that holds a handle builds.** What was left of it, the two key iterators, waited for this step
   to type them; `SortedMap` took the fallback, so they read a key as the value iterators read a value, through a cast in a body whose constructor is private.
   Its cells show what a `const` caller still cannot write: `foreach (Name k in m)` is refused (each key is a `const Name`), no map or set lends its keys
-  by `const ref`, and a loop's binding does not take `const` (*A by-value loop that says `const`*, below).
+  by `const ref`, and a loop's binding did not take `const`.
+- **`0.9.1478`, `foreach (const T x in …)`** (S4-9, *A by-value loop that says `const`*, below): put and ruled the same day, and that read can be written.
 
 **Done in a twenty-seventh session (2026-12-27).**
 S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What each commit added to the map is in its
@@ -6722,10 +6723,10 @@ which never ran on the spike.
 
 *Left open, and no part of this:* a by-value loop cannot say `const` (*A by-value loop that says `const`*, below).
 
-**A by-value loop that says `const` (S4-9), to rule (2026-12-28).** Prototyped on `dev` at `0.9.1477` (`proto/foreach-const`, box-local, never
-merged). Every claim that names a program was run on it.
+**A by-value loop that says `const` (S4-9), ruled and built (2026-12-28, `0.9.1478`).** Prototyped on `dev` at `0.9.1477`, put, and taken as recommended the
+same day. Every claim that names a program was run on the prototype.
 
-*The problem.* What a loop copies out of a `const` place is read-only where it holds a handle, and the type of the binding has to say so. A handle can
+*The problem, until then.* What a loop copies out of a `const` place is read-only where it holds a handle, and the type of the binding has to say so. A handle can
 (`foreach (Shared<const Leaf> h in xs)`). A type that merely holds one says it with the word before it, `const Name`, as a local does, and a loop has
 no place for that word:
 
@@ -6755,8 +6756,9 @@ iterator that yields values. It can still come later, for speed. **Reading `fore
 *Others.* C++ has it: `for (const Name k : m)` (compiled, clang 18; its `const` stops at a pointer, so `k.s->bump()` still writes). As recalled, not run: D's
 `foreach (const k; m)` is the same form, and a loop variable in Rust, Swift and C# is read-only unless it says otherwise.
 
-*Decision, S4-9:* **take `foreach (const T x in …)`.** What the build owes beyond the prototype: the editors' grammar and its pin, SPEC, the refusal's words, and the
-cells `sortedkey.loop.read` and `sortedkey.entries.read` respelled. `match` needs nothing, since its bindings write no type.
+*Decision, S4-9:* **take `foreach (const T x in …)`. Ruled: yes.** Built with what the prototype left out: the editors' grammar and its pin, SPEC and the tour, the
+refusals' words (a plain binding is told to say `const`, and a `const ref` one over what yields copies is told of this loop), and the loop variable as three
+positions of the matrix, each through every type and operation. `match` needs nothing, since its bindings write no type.
 
 **Found building commit 1: a read-only handle's object as another type (2026-12-27, `0.9.1466`, its own commit).** A cell
 for a form lent as a contract was accepted, and so was the plain case under it, on `0.9.1465`:

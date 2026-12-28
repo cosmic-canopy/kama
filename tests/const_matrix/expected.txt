@@ -55,11 +55,8 @@ match.hv.assign accepted right: a `match` binding of a value is a copy of its ow
 elemtype.const refused right: `const` is not written here today (a parse error)
 return.const refused right: `const` is not written here today (a parse error)
 module.const refused right: `const` is not written here today (a parse error)
-foreach.constvalue refused right: `const` is not written here today (a parse error)
 match.constbinding refused right: `const` is not written here today (a parse error)
 
-sortedkey.loop.read refused KR-532 a by-value `foreach` cannot say `const`: a key that holds a handle is a `const Ky` to this caller, and nothing binds one
-sortedkey.entries.read refused KR-532 the same, over the pairs: `Entry<const Ky, int32>` holds read-only handles, and a loop's binding is not `const`
 genbody.newlist.read refused right: point h as ruled (Javari's `romaybe`): the body borrows each element `const ref` and copies it on into the `T` list it hands back, which a caller holding the bag writable may not have back writable; taken by value (`genbody.newlist.byvalue.read`), it is accepted
 form.param.declared refused right: point b as amended (2026-12-16) and F: under a `const` path a form is one type with the plain type it is the form of, so a `const ref Bag<Shared<const Leaf>>` may hold a bag built over writable handles (`form.param.formref`), and what goes in takes the writable form; held `ref`, the bag built over read-only handles takes one
 genbody.visitor.borrowed refused right: decision 7's second part, through a type parameter the two forms are never one type: through a `const ref` bag `each` is its read-only form's, whose `Visitor<T>` is a `Visitor<Shared<const Leaf>>`, and a contract over writable handles is another contract; spelled over read-only handles the visitor is accepted (`ref_handle_visitor_const`)

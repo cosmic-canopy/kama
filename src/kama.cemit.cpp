@@ -3392,9 +3392,8 @@ bool CEmitter::rejectConstWiden(const std::string& dst, const std::string& src, 
     // that one is held by a `const` binding, or read in place.
     const std::string plain = stripOwnForms(src), w = what;
     const std::string remedy = plain == src ? ", or declare this one `" + demangleForDisplay(src) + "` too"
-        : w.find("foreach") != std::string::npos ? ", or read each one in place with `foreach (const ref …)`"
         : w == "a heap object" ? ", or declare the handle `const`"
-        : w == "a local" || w.compare(0, 8, "argument") == 0 ? ", or declare this one `const " + demangleForDisplay(plain) + "`" : "";
+        : w == "a local" || w == "a `foreach` binding" || w.compare(0, 8, "argument") == 0 ? ", or declare this one `const " + demangleForDisplay(plain) + "`" : "";
     unsupported((w + " expects " + aOrAn(demangleForDisplay(dst)) + ", and " + aOrAn(demangleForDisplay(src))
                  + (handle ? " is read-only: what it points at is read through it and never written, and nothing widens it. "
                              "Take the writable handle where it was made"
@@ -16185,7 +16184,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         freezeLoopHost(sc, fe->expression, nm, fe->line, !(fe->isRef && !fe->isConstRef));
         _scopes.push_back(sc);
         registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
-                        fe->isConstRef ? "const ref" : fe->isRef ? "ref" : "");
+                        fe->isConstRef ? "const ref" : fe->isRef ? "ref" : fe->isConst ? "const" : "");
         recordTypeParamRef(fe->type.get());                 // ...and its declared type, when it is a `T` (KR-134)
         // The loop scope owns the binding: the type entries below (and `_refParams` for the `ref` form)
         // must not outlive the loop, and popScope puts back whatever `nm` named outside it.
@@ -26322,7 +26321,7 @@ void CEmitter::scanStmtForGenerics(SharedStatement s, std::map<std::string, Shar
         // loop. Bound in the shared map, `string m; foreach (int32 m in xs) {…} ident(x: m)` inferred
         // `T = int32` for a `string` argument after the loop.
         std::map<std::string, SharedIdentifier> bodyTys = localTys;
-        if (fe->type && fe->name && fe->name->value) bindScanName(bodyTys, *fe->name->value, fe->type, fe->isConstRef);
+        if (fe->type && fe->name && fe->name->value) bindScanName(bodyTys, *fe->name->value, fe->type, fe->isConstRef || fe->isConst);
         scanStmtForGenerics(fe->body, bodyTys);
     } else if (auto* pf = nodeCast<ParallelForNode*>(n)) {
         scanExprForGenerics(pf->expression, localTys);
@@ -29107,7 +29106,8 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
             if (gatedMint("iterConst", "const ref ", "IteratorConst")) return;
             unsupported(("`" + container + "` has no read-only iteration — `foreach (const ref …)` needs "
                          "`iterConst()` (`implements IterableConst<T>`), or an operand that is itself an "
-                         "`IteratorConst<T>`").c_str(), fe); *_out << "\n"; return;
+                         "`IteratorConst<T>`" + std::string(findMethod(cc, "iterator", nullptr) || implementsContractTemplate(cc, "Iterator")
+                             ? ". It yields copies: hold each one with `foreach (const T x in …)`" : "")).c_str(), fe); *_out << "\n"; return;
         }
         MethodInfo* hasNextMi = ic ? findMethod(ic, "hasNext", nullptr) : nullptr;
         MethodInfo* nextMi    = ic ? findMethod(ic, "next", nullptr) : nullptr;
@@ -29206,8 +29206,8 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     // did the rest — `foreach (bool v in someInt32Array)` compiled to `bool v = __o.u.k_Some.k_value;`, so
     // every non-zero element silently became `true`. Skipped when actualElem could not be determined, so
     // an iterator shape this does not understand keeps working rather than becoming an error.
-    // A `const ref` binding reads what it is bound to read-only, so it takes an element in either form (point b).
-    if (!actualElem.empty() && actualElem != elemTy && !(fe->isConstRef && allConst(actualElem) == allConst(elemTy))) {
+    // A `const ref` or `const` binding reads what it is bound to read-only, so it takes an element in either form (point b).
+    if (!actualElem.empty() && actualElem != elemTy && !((fe->isConstRef || fe->isConst) && allConst(actualElem) == allConst(elemTy))) {
         if (rejectConstWiden(elemTy, actualElem, "a `foreach` binding", fe->line)) { *_out << "\n"; return; }
         std::string msg = "foreach element type does not match what the iterator yields (binding is `"
                         + elemTy + "`, elements are `" + actualElem + "`)";
@@ -29284,7 +29284,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
                    !((fe->isRef && !fe->isConstRef) || inPlace || (mintMi && !mintMi->isConst)), inPlace);
     _scopes.push_back(sc);
     registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
-                    fe->isConstRef ? "const ref" : fe->isRef ? "ref" : "");
+                    fe->isConstRef ? "const ref" : fe->isRef ? "ref" : fe->isConst ? "const" : "");
     recordTypeParamRef(fe->type.get());                 // ...and its declared type, when it is a `T` (KR-134)
     noteScopedBinding(nm);   // the loop scope owns the binding — see the indexed path
     hideShadowedLocal(nm, fe->isRef);
@@ -49675,9 +49675,11 @@ bool CEmitter::constOnlyViaCopySource(SharedExpression e)
     return !still;
 }
 
-// A by-value `foreach` binding is a hand-off of each element.
+// A by-value `foreach` binding is a hand-off of each element. One that says `const` is a `const` local: nothing is written
+// through it, whatever place the element was read out of.
 void CEmitter::checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy, int line)
 {
+    if (fe && fe->isConst && fe->name && fe->name->value) { _constLocals.insert(*fe->name->value); return; }
     if (!fe || fe->isRef || _probingTemplate || !constDerived(fe->expression)) return;
     if (constOnlyViaCopySource(fe->expression)) return;   // a copy constructor copies its source's handles (KR-677)
     const std::string nm = (fe->name && fe->name->value) ? *fe->name->value : "x";
@@ -49688,7 +49690,7 @@ void CEmitter::checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy,
     if (reason.empty()) return;
     const std::string tn = fe->type ? kamaTypeText(fe->type) : "T";
     unsupported(("`foreach (" + tn + " " + nm + " in …)` copies each element out of a `const` place, and " + reason
-                 + ". A copy out of a `const` place stays read-only: borrow each one with `foreach (const ref " + tn + " "
+                 + ". A copy out of a `const` place stays read-only: hold each one so with `foreach (const " + tn + " "
                  + nm + " in …)`").c_str(), line);
 }
 

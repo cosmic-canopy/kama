@@ -1,0 +1,1 @@
+a `foreach` binding expects a `Name`, and a `const Name` holds read-only handles: what they point at is read through them and never written, and nothing widens them. Take the value where it is held mutably, or declare this one `const Name`

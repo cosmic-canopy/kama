@@ -1,0 +1,13 @@
+// The loop that needs the word: over a set held `const` each key is a `const Name`, and the refusal of a plain binding names it.
+import { std::collections::Set };
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } }
+type resource Name implements Copyable<This>(bare: copy), Hashable, Equatable<This> {
+    int32 at; Shared<Leaf> s;
+    public ctor of(int32 at) { Shared<Leaf> l = new Leaf.of(n: 1); this.at = at; this.s = give l; }
+    public ctor copy(ref This source) { this.at = source.at; this.s = copy source.s; }
+    public const fn uint64 hash() { return cast<uint64>(this.at); }
+    public const fn bool equals(const ref This other) { return this.at == other.at; }
+    public fn void poke() { this.s.bump(); }
+}
+fn void f(const ref Set<Name> s) { foreach (Name k in s) { k.poke(); } }   // ERROR
+fn uint8 main() { Set<Name> s = Set.empty(); s.add(key: Name.of(at: 1)); f(s: s); return 0; }

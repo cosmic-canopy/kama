@@ -1,0 +1,13 @@
+// A set lends no keys, so there is no place for `const ref` to bind, and the refusal names the loop that reads them.
+import { std::collections::Set };
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } }
+type resource Name implements Copyable<This>(bare: copy), Hashable, Equatable<This> {
+    int32 at; Shared<Leaf> s;
+    public ctor of(int32 at) { Shared<Leaf> l = new Leaf.of(n: 1); this.at = at; this.s = give l; }
+    public ctor copy(ref This source) { this.at = source.at; this.s = copy source.s; }
+    public const fn uint64 hash() { return cast<uint64>(this.at); }
+    public const fn bool equals(const ref This other) { return this.at == other.at; }
+    public fn void poke() { this.s.bump(); }
+}
+fn int32 f(const ref Set<Name> s) { int32 t = 0; foreach (const ref Name k in s) { t = t + 1; } return t; }   // ERROR
+fn uint8 main() { Set<Name> s = Set.empty(); return cast<uint8>(f(s: s)); }

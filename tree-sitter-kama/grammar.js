@@ -917,7 +917,7 @@ module.exports = grammar({
       seq(
         'foreach',
         '(',
-        optional(choice('ref', seq('const', 'ref'))),   // a copy, a writable place, or a read-only place (KR-175)
+        optional(choice('ref', 'const', seq('const', 'ref'))),   // a copy, a writable place, a `const` copy, or a read-only place
         field('type', $._type),
         field('name', $._binding_name),
         'in',

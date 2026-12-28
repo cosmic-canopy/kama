@@ -1,0 +1,82 @@
+// `foreach (const T x in c)`: a copy of each element, held as a `const` local holds one. It is the loop a caller that holds a
+// container `const` has where the container yields copies and lends nothing: a map's or a set's keys, its pairs, a program's own
+// iterator. Until 0.9.1478 it did not parse, and over keys that hold a handle no loop could be written. Returns 42.
+import { std::collections::Map, std::collections::Set, std::collections::SortedMap, std::collections::SortedSet,
+         std::collections::DynamicArray, std::collections::Entry };
+
+type resource Leaf {
+    int32 n;
+    public ctor of(int32 n) { this.n = n; }
+    public const fn int32 get() { return this.n; }
+}
+type resource Name implements Copyable<This>(bare: copy), Comparable<This>, Hashable, Equatable<This> {
+    int32 at; Shared<Leaf> s;
+    public ctor of(int32 at) { Shared<Leaf> l = new Leaf.of(n: 1); this.at = at; this.s = give l; }
+    public ctor copy(ref This source) { this.at = source.at; this.s = copy source.s; }
+    public const fn Ordering compareTo(const ref This other) {
+        if (this.at < other.at) { return Ordering::Less; }
+        if (this.at > other.at) { return Ordering::Greater; }
+        return Ordering::Equal;
+    }
+    public const fn uint64 hash() { return cast<uint64>(this.at); }
+    public const fn bool equals(const ref This other) { return this.at == other.at; }
+    public const fn int32 read() { return this.s.get(); }
+}
+
+// A program's own iterator: it makes what it yields, so there is no element to lend.
+type value Names implements Iterator<Name> {
+    int32 left;
+    public ctor of(int32 count) { this.left = count; }
+    public fn Optional<Name> next() {
+        if (this.left == 0) { return Optional::None; }
+        this.left = this.left - 1;
+        return Optional::Some(value: Name.of(at: this.left));
+    }
+}
+
+fn int32 map(const ref Map<Name, Name> m) {
+    int32 t = 0;
+    foreach (const Name k in m) { t = t + k.read(); }
+    foreach (const Name v in m.values()) { t = t + v.read(); }
+    foreach (const Entry<Name, Name> e in m.entries()) { t = t + e.key().read() + e.value().read(); }
+    return t;
+}
+fn int32 set(const ref Set<Name> s) { int32 t = 0; foreach (const Name k in s) { t = t + k.read(); } return t; }
+fn int32 sorted(const ref SortedMap<Name, int32> m) {
+    int32 t = 0;
+    foreach (const Name k in m) { t = t + k.read(); }
+    foreach (const Entry<Name, int32> e in m.entries()) { t = t + e.key().read() + e.value(); }
+    return t;
+}
+fn int32 sortedSet(const ref SortedSet<Name> s) { int32 t = 0; foreach (const Name k in s) { t = t + k.read(); } return t; }
+fn int32 list(const ref DynamicArray<Name> a) { int32 t = 0; foreach (const Name v in a) { t = t + v.read(); } return t; }
+fn int32 inline2(const ref InlineArray<Name>#(2) a) { int32 t = 0; foreach (const Name v in a) { t = t + v.read(); } return t; }
+fn int32 handles(const ref DynamicArray<Shared<Leaf>> a) {
+    int32 t = 0;
+    foreach (const Shared<Leaf> h in a) { t = t + h.get(); }     // as `foreach (Shared<const Leaf> h in a)` reads them
+    return t;
+}
+fn int32 each<T: Copyable<T>>(const ref DynamicArray<T> a) { int32 t = 0; foreach (const T v in a) { const T w = copy v; t = t + 1; } return t; }
+
+fn uint8 main() {
+    Map<Name, Name> m = Map.empty(); Set<Name> s = Set.empty();
+    SortedMap<Name, int32> sm = SortedMap.empty(); SortedSet<Name> ss = SortedSet.empty();
+    DynamicArray<Name> a = DynamicArray.empty(); DynamicArray<Shared<Leaf>> hs = DynamicArray.empty();
+    foreach (Name k in Names.of(count: 10)) {
+        m.put(key: copy k, value: copy k); s.add(key: copy k); sm.put(key: copy k, value: 1); ss.add(key: copy k);
+        a.add(item: give k); Shared<Leaf> h = new Leaf.of(n: 1); hs.add(item: give h);
+    }
+    InlineArray<Name>#(2) two = [Name.of(at: 1), Name.of(at: 2)];
+    if (map(m: m) != 40 || set(s: s) != 10) { return 1; }
+    if (sorted(m: sm) != 30 || sortedSet(s: ss) != 10) { return 2; }
+    if (list(a: a) != 10 || inline2(a: two) != 2 || handles(a: hs) != 10 || each(a: a) != 10) { return 3; }
+
+    int32 t = 0;
+    foreach (const Name k in Names.of(count: 5)) { if (k.read() == 0) { continue; } t = t + 1; if (t == 3) { break; } }
+    InlineArray<int32>#(3) xs = [1, 2, 3];
+    foreach (const int32 x in xs) { t = t + x; }                 // nothing to protect, and nothing in the way
+    foreach (const uint8 b in "ab") { t = t + cast<int32>(b); }
+    foreach (const Name x in s) { t = t + x.read(); }            // held writable, and read only
+    if (t != 214) { return 4; }
+    return 42;
+}

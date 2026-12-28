@@ -4464,6 +4464,10 @@
                   "value": "ref"
                 },
                 {
+                  "type": "STRING",
+                  "value": "const"
+                },
+                {
                   "type": "SEQ",
                   "members": [
                     {
