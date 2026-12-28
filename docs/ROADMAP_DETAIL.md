@@ -6030,7 +6030,8 @@ KR-767's brief: no hunk by hand, and the compiler, std, the tests and the tools 
 the matrix and the doc guards ran again. Then, on 2026-12-28, onto origin's `443b65dd0`, renumbered by one, for its `0.9.1370`: a
 generic body's inner calls are solved as written (hunks by hand in `kama.cemit.cpp`, SPEC and this file; `scanReadViews` is called at the end of
 `scanTypeInst`, and `seedParamTypes` keeps a parameter's `const`). Nothing moved but by origin's own commits. `0.9.1473` and `0.9.1474`
-came after. On `0.9.1473` native 4,715, the generator at 2 moves (27,433 chains, none moved), 5,159 fixtures and the twelve packages. The whole gate on `0.9.1474` was started that night and had not ended when this was written.
+came after. On `0.9.1473` native 4,715, the generator at 2 moves (27,433 chains, none moved), 5,159 fixtures and the twelve packages. The rest of the gate ran green on `0.9.1474`: the
+sanitizers 4,717, wasm 4,559 and 140 guards, and the bodies that run with recovery off are origin's, over 830 programs.
 The next session opens with a replay (*Done in a twenty-eighth session*, its last item).
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
