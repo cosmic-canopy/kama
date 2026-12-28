@@ -12,14 +12,14 @@ type view Walk implements Iterator<int32> {
     public unsafe fn Optional<int32> next() { if (this.at == this.limit) { return Optional::None; } this.at += 1; return Optional::Some(value: this.at); }
     unsafe ~Walk() { this.log[0] = this.log[0] * 10i64 + this.tag; }
 }
-type view WalkMut implements IteratorMut<int32> {
+type view WalkMut implements RefIterator<int32> {
     UnsafePtr<int32> cell; UnsafePtr<int64> log; int32 left;
     unsafe ctor over(UnsafePtr<int32> cell, UnsafePtr<int64> log) { this.cell = cell; this.log = log; this.left = 2; }
     public const fn bool hasNext() { return this.left > 0; }
     public unsafe fn ref int32 next() { this.left -= 1; return this.cell[0]; }
     unsafe ~WalkMut() { this.log[0] = this.log[0] * 10i64 + 7i64; }
 }
-type view WalkConst implements IteratorConst<int32> {
+type view WalkConst implements RefIterator<const int32> {
     UnsafePtr<const int32> cell; UnsafePtr<const int64> log; int32 left;
     unsafe ctor over(UnsafePtr<const int32> cell, UnsafePtr<const int64> log) { this.cell = cell; this.log = log; this.left = 2; }
     public const fn bool hasNext() { return this.left > 0; }

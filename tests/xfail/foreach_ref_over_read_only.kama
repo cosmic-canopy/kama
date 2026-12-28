@@ -1,0 +1,21 @@
+// `RefIterator<const T>` hands out read-only places, so a `ref` loop, which writes through each, does not take one: neither
+// std's (`Map.valuesConst()`) nor a type's own. The refusal is the loop's, not a write's: an empty body is refused too.
+// The other way narrows, and builds (ref_iterator_const). Must fail.
+import { std::collections::Map };
+
+type value Up implements RefIterator<const int32> {
+    int32 at;
+    int32 of;
+    public ctor make() { this.at = 0; this.of = 1; }
+    public fn bool hasNext() { return this.at < 4; }
+    public fn const ref int32 next() { this.at = this.at + 1; return this.of; }
+}
+
+fn uint8 main() {
+    Map<int32, int32> m = Map.empty();
+    m.put(key: 1, value: 2);
+    foreach (ref int32 x in m.valuesConst()) { x = 3; }   // ERROR
+    Up u = Up.make();
+    foreach (ref int32 x in u) { }                         // ERROR
+    return 0;
+}

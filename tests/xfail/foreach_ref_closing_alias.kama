@@ -1,7 +1,7 @@
 // A `foreach (ref …)` over a view that closes its window, named by a `borrow`, would advance a copy of it while the
 // window's destructor ran on the original, unadvanced one. Iterate the mint itself: `foreach (ref … in b.walkMut())`.
 @viewable type contract WalksMut for resource { fn WalkMut walkMut(); }
-type view WalkMut implements IteratorMut<int32> {
+type view WalkMut implements RefIterator<int32> {
     UnsafePtr<int32> at; int32 left;
     unsafe ctor over(UnsafePtr<int32> at) { this.at = at; this.left = 2; }
     public const fn bool hasNext() { return this.left > 0; }

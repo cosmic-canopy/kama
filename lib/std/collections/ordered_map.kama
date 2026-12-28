@@ -1,4 +1,4 @@
-import { std::ptr::relocate, std::memory::AllocError, CapacityFull, Hasher, DefaultHasher, ValuesIterable, ValuesIterableMut, ValuesIterableConst, EntriesIterable, Drainable, Entry, DynamicArray, MapKeyIter, MapValueIter, MapValueIterMut, MapValueIterConst, MapEntryIter, MapKeyText, MapKeyReader };
+import { std::ptr::relocate, std::memory::AllocError, CapacityFull, Hasher, DefaultHasher, ValuesIterable, ValuesIterableMut, ValuesIterableConst, EntriesIterable, Drainable, Entry, DynamicArray, MapKeyIter, MapValueIter, MapValueRefIter, MapEntryIter, MapKeyText, MapKeyReader };
 export { OrderedMap, OrderedMapDrain, OrderedSetDrain };
 
 // Moving an `OrderedMap`'s pairs out, in insertion order (`foreach (Entry<K, V> e in m.drain())`, KR-263): `MapDrain`'s
@@ -56,8 +56,8 @@ extern fn UnsafePtr memset(UnsafePtr p, int32 value, usize n);
 // `Map`: it owns every live key and value and drops them at end of life.
 type resource OrderedMap<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: Allocator = GlobalAllocator>
         implements Copyable<This>(bare: give) when [K: Copyable<K>, V: Copyable<V>], Iterable<K> when [K: Copyable<K>],
-                   ValuesIterable<MapValueIter<V>> when [V: Copyable<V>], ValuesIterableMut<MapValueIterMut<V>>,
-                   ValuesIterableConst<MapValueIterConst<V>>,
+                   ValuesIterable<MapValueIter<V>> when [V: Copyable<V>], ValuesIterableMut<MapValueRefIter<V>>,
+                   ValuesIterableConst<MapValueRefIter<const V>>,
                    EntriesIterable<MapEntryIter<K,V>> when [K: Copyable<K>, V: Copyable<V>],
                    Drainable<OrderedMapDrain<K,V,H,A>>,
                    Serializable when [K: Serializable, V: Serializable], Deserializable<This> when [K: Deserializable<K>, V: Deserializable<V>, A: default],
@@ -196,13 +196,13 @@ type resource OrderedMap<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHashe
                                       modsp: addr(of: this.mods), modsAt: this.mods);
     }
     @serializedGraphEdges   // a keyed container's edges are its values (see `Map.valuesMut`)
-    public unsafe fn MapValueIterMut<V> valuesMut() {
-        return MapValueIterMut::<V>.make(vals: this.vals, state: this.live, cap: this.used,
+    public unsafe fn MapValueRefIter<V> valuesMut() {
+        return MapValueRefIter::<V>.make(vals: this.vals, state: this.live, cap: this.used,
                                          modsp: addr(of: this.mods), modsAt: this.mods);
     }
-    public unsafe const fn MapValueIterConst<V> valuesConst() {
-        return MapValueIterConst::<V>.make(vals: this.vals, state: this.live, cap: this.used,
-                                           modsp: addr(of: this.mods), modsAt: this.mods);
+    public unsafe const fn MapValueRefIter<const V> valuesConst() {
+        return MapValueRefIter::<V>.make(vals: this.vals, state: this.live, cap: this.used,
+                                         modsp: addr(of: this.mods), modsAt: this.mods);
     }
     public unsafe const fn MapEntryIter<K,V> entries() when [K: Copyable<K>, V: Copyable<V>] {
         return MapEntryIter::<K,V>.make(keys: this.keys, vals: this.vals, state: this.live, cap: this.used,

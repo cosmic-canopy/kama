@@ -1,5 +1,5 @@
 import { std::ptr::relocate, std::memory::AllocError, CapacityFull, ValuesIterable, ValuesIterableMut, ValuesIterableConst };
-export { SlotMap, Handle, SlotMapValueIter, SlotMapValueIterMut, SlotMapValueIterConst };
+export { SlotMap, Handle, SlotMapValueIter, SlotMapValueRefIter };
 
 // A stable, generation-checked reference into a `SlotMap`. `index` is the slot; `generation` is the slot's
 // occupancy stamp captured at insert time. A get/remove succeeds only if the slot STILL carries that same
@@ -68,9 +68,9 @@ type value Handle implements Sendable, Serializable, Deserializable<This> {
 // A mutable iterator over a slot map's live VALUES (`foreach (ref V v in sm.valuesMut())`), for ANY value
 // type — the borrow that lets a SlotMap of move-only values be walked + mutated in place. `hasNext()` advances
 // to the next OCCUPIED slot (idempotent) and runs the invalidation check; `next()` hands out the `ref V`.
-type view SlotMapValueIterMut<V> implements IteratorMut<V> {
-    UnsafePtr<V> values; UnsafePtr<uint32> gens; isize slotCount; isize pos; UnsafePtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<V> values, UnsafePtr<uint32> gens, isize slotCount, UnsafePtr<uint32> modsp, uint32 modsAt) {
+@handleFor(V) type view SlotMapValueRefIter<V> implements RefIterator<V> {
+    UnsafePtr<V> values; UnsafePtr<const uint32> gens; isize slotCount; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<V> values, UnsafePtr<const uint32> gens, isize slotCount, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.values = values; this.gens = gens; this.slotCount = slotCount; this.pos = 0;
         this.modsp = modsp; this.modsAt = modsAt;
     }
@@ -84,25 +84,6 @@ type view SlotMapValueIterMut<V> implements IteratorMut<V> {
         return false;
     }
     public unsafe fn ref V next() { isize p = this.pos; this.pos = this.pos + 1; return this.values[p]; }
-}
-
-// The read-only twin (`foreach (const ref V v in sm.valuesConst())`, KR-175), from a `const fn`.
-type view SlotMapValueIterConst<V> implements IteratorConst<V> {
-    UnsafePtr<const V> values; UnsafePtr<const uint32> gens; isize slotCount; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<const V> values, UnsafePtr<const uint32> gens, isize slotCount, UnsafePtr<const uint32> modsp, uint32 modsAt) {
-        this.values = values; this.gens = gens; this.slotCount = slotCount; this.pos = 0;
-        this.modsp = modsp; this.modsAt = modsAt;
-    }
-    public unsafe fn bool hasNext() {
-        if (this.modsp[0] != this.modsAt) { panic(msg: "SlotMap modified during iteration"); }
-        while (this.pos < this.slotCount) {
-            uint32 g = this.gens[this.pos];
-            if ((g & 1ui32) == 1ui32) { return true; }
-            this.pos = this.pos + 1;
-        }
-        return false;
-    }
-    public unsafe fn const ref V next() { isize p = this.pos; this.pos = this.pos + 1; return this.values[p]; }
 }
 
 // A slot map (= Rust `slotmap`; the classic ECS entity / asset registry): `insert` returns a stable `Handle`
@@ -119,7 +100,7 @@ type view SlotMapValueIterConst<V> implements IteratorConst<V> {
 // slot count; `freeList` is sized to `cap`, so a push never overflows (occupied + free <= slotCount <= cap).
 type resource SlotMap<V, A: Allocator = GlobalAllocator>
         implements ValuesIterable<SlotMapValueIter<V>> when [V: Copyable<V>],
-                   ValuesIterableMut<SlotMapValueIterMut<V>>, ValuesIterableConst<SlotMapValueIterConst<V>>,
+                   ValuesIterableMut<SlotMapValueRefIter<V>>, ValuesIterableConst<SlotMapValueRefIter<const V>>,
                    Sendable when [V: Sendable, A: Sendable],
                    Serializable when [V: Serializable],
                    Deserializable<This> when [V: Deserializable<V>, A: default], Formattable when [V: Formattable] {
@@ -268,14 +249,14 @@ type resource SlotMap<V, A: Allocator = GlobalAllocator>
     // holds its edges in its VALUES — a key cannot be rewired in place, since that would move it in the
     // ordering/hash — so the marked accessor is `valuesMut()`, not a key or entry one.
     @serializedGraphEdges
-    public unsafe fn SlotMapValueIterMut<V> valuesMut() {
-        return SlotMapValueIterMut::<V>.make(values: this.slotValues, gens: this.gens, slotCount: this.slotCount,
+    public unsafe fn SlotMapValueRefIter<V> valuesMut() {
+        return SlotMapValueRefIter::<V>.make(values: this.slotValues, gens: this.gens, slotCount: this.slotCount,
                                              modsp: addr(of: this.mods), modsAt: this.mods);
     }
     // `foreach (const ref V v in sm.valuesConst())` — every live value in place, read-only, for ANY value type.
-    public unsafe const fn SlotMapValueIterConst<V> valuesConst() {
-        return SlotMapValueIterConst::<V>.make(values: this.slotValues, gens: this.gens, slotCount: this.slotCount,
-                                               modsp: addr(of: this.mods), modsAt: this.mods);
+    public unsafe const fn SlotMapValueRefIter<const V> valuesConst() {
+        return SlotMapValueRefIter::<V>.make(values: this.slotValues, gens: this.gens, slotCount: this.slotCount,
+                                             modsp: addr(of: this.mods), modsAt: this.mods);
     }
 
     // Drop every live value and vacate every slot (keeps the buffers). Generations keep CLIMBING (each occupied

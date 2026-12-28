@@ -3983,6 +3983,24 @@ void CEmitter::rejectInitKindMismatch(SharedIdentifier declType, SharedExpressio
                       + " was expected")).c_str(), line);
 }
 
+// KR-532 point e: each of std's collections has one iterator by place where it had two, and a `FixedArray` hands out `View`'s.
+// What the import of an old name says, or "".
+static std::string foldedRefIter(const std::string& module, const std::string& n)
+{
+    if (module != "std::collections") return "";
+    static const char* const kinds[] = { "View", "DynamicArray", "InlineDynamicArray", "FixedArray", "Deque", "MapValue", "SlotMapValue",
+                                         "SortedMapValue" };
+    for (const std::string k : kinds) {
+        const std::string now = k == "FixedArray" ? "View" : k;
+        if (k != now && n == k + "Iter") return "`" + n + "<T>` is gone: a `FixedArray` hands out `" + now + "Iter<T>`, being a block of memory as a `View` is";
+        const bool ro = n == k + "IterConst";
+        if (ro || n == k + "IterMut")
+            return "`" + n + "` is now `" + now + "RefIter`" + (ro ? ", its element `const` (`" + now + "RefIter<const T>`)" : std::string())
+                 + " — one iterator for both loops by place: import { std::collections::" + now + "RefIter }";
+    }
+    return "";
+}
+
 // A type name in a DECLARATION that resolved to nothing. `cType` hands an unresolved name straight back
 // (see resolveUserName's "caller handles" tail), and until now no caller did — so a misspelled or
 // unimported type sailed through analysis and only failed later in the C compiler, as a confusing
@@ -4028,6 +4046,12 @@ void CEmitter::checkTypeResolves(SharedIdentifier type, const std::string& cType
         unsupported((std::string("`uint` is not a kama type in ") + what + " — write `uint32` for a fixed "
                      "32-bit integer, or `usize` for a platform-width size crossing into C (`sizeof`, an "
                      "allocation, an `extern fn`)").c_str(), line);
+        return;
+    }
+    if ((ty == "IteratorMut" || ty == "IteratorConst") && std::string(noun) == "contract") {   // KR-532 point e: one contract
+        unsupported(("`" + ty + "<T>` in " + what + " is now spelled `RefIterator<" + (ty == "IteratorMut" ? "T" : "const T")
+                     + ">` — one contract for both loops by place, and `const` on its argument says which: "
+                       "`tools/respell-const.sh` rewrites a project").c_str(), line);
         return;
     }
     const bool reported = reportDeclaredElsewhere(noun, name, [&](const std::string& k) { return isTypeKey(k); },
@@ -9517,14 +9541,13 @@ std::string CEmitter::regionInputReason(const std::string& ct, const std::string
     // A `View<T>` writes the caller's storage, at any depth (an `Optional<View<T>>`, a field of a user `type view`). A
     // user view's own safe methods write only its fields or through a field like this one: a raw pointer is reached
     // only from an `unsafe fn`.
-    // ...and so does any view that hands out writable places: a mutable iterator (`foreach (ref …)` writes through it from
-    // safe code) or a view with a method returning a writable place. Matching `View<T>` alone let a region
-    // take a `DynamicArrayIterMut` and half-scale the caller's list.
+    // ...and so does any view with a method returning a writable place, an iterator's `next()` among them (`foreach (ref …)`
+    // writes through it from safe code). Matching `View<T>` alone let a region take a `DynamicArrayRefIter` and half-scale
+    // the caller's list.
     bool writes = isMutViewCType(ct);
     if (!writes && isViewCType(ct) && !isConstViewCType(ct)) {
         // ...but a read-only form's place is read-only where its type names a marked parameter (R5).
         const std::set<std::string> marked = definite && isReadOnlyHandle(ct) ? markedParams(ci) : std::set<std::string>();
-        writes = marked.empty() && implementsContractTemplate(&ci, "IteratorMut");
         for (auto& m : ci.methods)
             if (!writes && m.second.isPlaceReturn && !m.second.isStatic && !m.second.isConstPlace)
                 writes = marked.empty() || !namesTypeParamIn(m.second.returnType, std::vector<std::string>(marked.begin(), marked.end()));
@@ -24519,12 +24542,13 @@ void CEmitter::emitScalarSlotThunks(ClassInfo& ci, InterfaceInfo& ii, const std:
         if (m.isCtor || m.isStatic) continue;   // a contract-required ctor or static member has no slot
         MethodInfo* mi = conformanceMember(&ci, ii.name, m.name);
         if (!mi) continue;
-        std::string ret = cType(m.returnType) + placeRetSuffix(m.isPlaceReturn, m.isConstPlace);
+        const bool slotConst = slotConstPlace(ii, m);
+        std::string ret = cType(m.returnType) + placeRetSuffix(m.isPlaceReturn, slotConst);
         *_out << "static inline " << ret << " " << scalarSlotThunk(key, ii.name, m.name)
               << ifaceSlotSig(m.params) << " {\n";
         indent(1);
         _thunkOf[scalarSlotThunk(key, ii.name, m.name)] = mi->cName;
-        if (ret != "void") *_out << "return ";
+        if (ret != "void") *_out << "return " << (slotConst != m.isConstPlace ? "(" + ret + ")" : std::string());
         *_out << mi->cName << "(*(" << ci.name << "*)self";
         if (m.params) for (auto& p : *m.params) if (p && p->identifier && p->identifier->value)
             *_out << ", " << kName(*p->identifier->value);
@@ -24562,7 +24586,7 @@ std::string CEmitter::renderIntrinsicContractVtbl(const std::string& key, const 
                 *_out << "." << kName(m.name) << " = &" << scalarSlotThunk(key, cn, m.name) << ",\n";
             else
                 *_out << "." << kName(m.name) << " = (" << cType(m.returnType)
-                      << placeRetSuffix(m.isPlaceReturn, m.isConstPlace) << "(*)" << ifaceSlotSig(m.params)
+                      << placeRetSuffix(m.isPlaceReturn, slotConstPlace(ii->second, m)) << "(*)" << ifaceSlotSig(m.params)
                       << ")&" << mi->cName << ",\n";
         }
         indent(1);
@@ -29084,9 +29108,10 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         *_out << "\n"; return;
     }
     if (fe->isConstRef) {
-        // `foreach (const ref T x in c)` — each element in place, READ-ONLY (KR-175). The container hands out an
-        // `IteratorConst<T>` from `iterConst()`, a `const fn` so a read-only collection can, or the operand IS one
-        // (`m.valuesConst()`) and is iterated by value, as in the other two forms.
+        // `foreach (const ref T x in c)` — each element in place, READ-ONLY (KR-175). The container hands out a
+        // `RefIterator<const T>` from `iterConst()`, a `const fn` so a read-only collection can, or the operand IS one
+        // (`m.valuesConst()`) and is iterated by value, as in the other two forms. A writable one (`m.valuesMut()`) will do
+        // there: the binding is what is read-only.
         MethodInfo* iterMi = findMethod(cc, "iterConst", nullptr);
         if (iterMi && !iterMi->params.empty()) iterMi = nullptr;
         if (iterMi) {
@@ -29104,13 +29129,13 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
             ic = _classes.count(iterCType) ? &_classes[iterCType] : nullptr;
             if (ic && ic->closesWindow) mintMi = iterMi;
             iterInit = minted("iterConst", iterMi->cName + "(" + at + ")");
-        } else if (implementsContractTemplate(cc, "IteratorConst")) {   // the operand IS the iterator
+        } else if (implementsContractTemplate(cc, "RefIterator")) {   // the operand IS the iterator
             if (!operandIsIterator()) return;
         } else {
-            if (gatedMint("iterConst", "const ref ", "IteratorConst")) return;
+            if (gatedMint("iterConst", "const ref ", "RefIterator")) return;
             unsupported(("`" + container + "` has no read-only iteration — `foreach (const ref …)` needs "
                          "`iterConst()` (`implements IterableConst<T>`), or an operand that is itself an "
-                         "`IteratorConst<T>`" + std::string(findMethod(cc, "iterator", nullptr) || implementsContractTemplate(cc, "Iterator")
+                         "`RefIterator<const T>`" + std::string(findMethod(cc, "iterator", nullptr) || implementsContractTemplate(cc, "Iterator")
                              ? ". It yields copies: hold each one with `foreach (const T x in …)`" : "")).c_str(), fe); *_out << "\n"; return;
         }
         MethodInfo* hasNextMi = ic ? findMethod(ic, "hasNext", nullptr) : nullptr;
@@ -29119,16 +29144,16 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
             unsupported(("a read-only iterator (`" + iterCType + "`) needs `hasNext()` and a "
                          "place-returning `const ref T next()`").c_str(), fe); *_out << "\n"; return;
         }
-        if (!implementsContractTemplate(ic, "IteratorConst")) {   // nominal: it must declare the protocol
-            unsupported(("the read-only iterator `" + iterCType + "` must `implements IteratorConst<T>` "
+        if (!implementsContractTemplate(ic, "RefIterator")) {   // nominal: it must declare the protocol
+            unsupported(("the read-only iterator `" + iterCType + "` must `implements RefIterator<const T>` "
                          "to be used in a `foreach (const ref …)`").c_str(), fe); *_out << "\n"; return;
         }
         hasNextCall = hasNextMi->cName + "(" + itArg() + ")";
         nextCall    = nextMi->cName + "(" + itArg() + ")";
-        actualElem  = cTypeInInstance(iterCType, nextMi->returnType);   // `const ref T next()` -> T
+        actualElem  = cTypeInInstance(iterCType, nextMi->returnType);   // `next()`'s place of T -> T
     } else if (fe->isRef) {
         // Mirror the by-value branch: a container hands out a mutable iterator via `iterMut()`, OR the operand
-        // IS its own mutable iterator (implements `IteratorMut` directly) and is iterated by value — the latter
+        // IS its own mutable iterator (implements `RefIterator<T>` directly) and is iterated by value — the latter
         // lets an rvalue operand (`m.valuesMut()`) work, exactly as `s.chars()` does for the by-value form.
         // The read-only window has no writable iteration to offer: its `iterMut()` is declared `when [T: nonconst]`,
         // which the refusal below names.
@@ -29154,7 +29179,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
             if (ic && ic->closesWindow) mintMi = iterMi;
             iterInit = minted("iterMut", iterMi->cName + "(&(" + emitIterable() + "))");
         } else {   // the operand IS the mutable iterator (used by value — an rvalue materializes into `__it`)
-            if (gatedMint("iterMut", "ref ", "IteratorMut")) return;
+            if (gatedMint("iterMut", "ref ", "RefIterator")) return;
             if (!operandIsIterator()) return;
         }
         MethodInfo* hasNextMi = ic ? findMethod(ic, "hasNext", nullptr) : nullptr;
@@ -29163,9 +29188,16 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
             unsupported(("a mutable iterator (`" + iterCType + "`) needs `hasNext()` and a "
                          "place-returning `ref T next()`").c_str(), fe); *_out << "\n"; return;
         }
-        if (!implementsContractTemplate(ic, "IteratorMut")) {   // nominal: it must declare the protocol
-            unsupported(("the mutable iterator `" + iterCType + "` must `implements IteratorMut<T>` "
+        if (!implementsContractTemplate(ic, "RefIterator")) {   // nominal: it must declare the protocol
+            unsupported(("the mutable iterator `" + iterCType + "` must `implements RefIterator<T>` "
                          "to be used in a `foreach (ref …)`").c_str(), fe); *_out << "\n"; return;
+        }
+        if (nextMi->isConstPlace) {   // a `RefIterator<const T>` (`m.valuesConst()`): its places are read-only
+            const std::string tn = fe->type ? kamaTypeText(fe->type) : "T";
+            unsupported(("a `ref` loop binding writes through each element, and `" + demangleForDisplay(iterCType) + "` hands "
+                         "out read-only places (a `RefIterator<const T>`) — read each one in place with `foreach (const ref "
+                         + tn + " " + nm + " in …)`, or iterate the container's writable iterator").c_str(), fe);
+            *_out << "\n"; return;
         }
         hasNextCall = hasNextMi->cName + "(" + itArg() + ")";
         nextCall    = nextMi->cName + "(" + itArg() + ")";
@@ -61032,6 +61064,16 @@ std::string CEmitter::ifaceSlotSig(SharedParameterList params)
     return sig + ")";
 }
 
+// Does the C slot of `m` hand out a `T const*`? A read-only form (`RefIterator<const T>`) shares its plain instance's vtable
+// struct, whose slot is a `T*`, while a type written against it returns a `const ref T` (KR-532).
+bool CEmitter::slotConstPlace(const InterfaceInfo& ii, const InterfaceMethod& m) const
+{
+    auto plain = _interfaces.find(eraseConstMark(ii.name));
+    if (plain == _interfaces.end() || &plain->second == &ii) return m.isConstPlace;
+    for (auto& p : plain->second.methods) if (p.name == m.name) return p.isConstPlace;
+    return m.isConstPlace;
+}
+
 // Interface I -> a vtable struct type `I__kama_vtbl` and a fat-pointer value type `I`.
 CEmitter::ContractSubst::ContractSubst(CEmitter& e_, const InterfaceInfo& ii)
     : e(e_), savedCtx(e_._nsCtx), savedSubst(e_._typeSubst), active(ii.isGenericInst)
@@ -61257,7 +61299,7 @@ void CEmitter::emitClassInterfaceVtables(ClassInfo& ci)
             if (ci.isScalarRecv)
                 *_out << "." << kName(m.name) << " = &" << scalarSlotThunk(ci.name, ii.name, m.name) << ",\n";
             else
-                *_out << "." << kName(m.name) << " = (" << cType(m.returnType) << placeRetSuffix(m.isPlaceReturn, m.isConstPlace)
+                *_out << "." << kName(m.name) << " = (" << cType(m.returnType) << placeRetSuffix(m.isPlaceReturn, slotConstPlace(ii, m))
                      << "(*)" << ifaceSlotSig(m.params) << ")&" << mi->cName << ",\n";
         }
         // the virtual-destructor slot — the concrete dtor (cast to the erased signature), or NULL when this
@@ -66745,18 +66787,18 @@ CEmitter::MutIter CEmitter::mutIterOf(ClassInfo& ci)
     MethodInfo* hasNextMi = it == _classes.end() ? nullptr : findMethod(&it->second, "hasNext", nullptr);
     MethodInfo* nextMi    = it == _classes.end() ? nullptr : findMethod(&it->second, "next", nullptr);
     if (it == _classes.end() || !hasNextMi || !nextMi || !nextMi->isPlaceReturn
-        || !implementsContractTemplate(&it->second, "IteratorMut")) {
+        || nextMi->isConstPlace || !implementsContractTemplate(&it->second, "RefIterator")) {
         unsupported(("`" + iterName + "` is marked `@serializedGraphEdges`, so it must hand out a "
-                     "MUTABLE iterator — one that `implements IteratorMut<T>` (a `bool hasNext()` and a "
+                     "MUTABLE iterator — one that `implements RefIterator<T>` (a `bool hasNext()` and a "
                      "place-returning `ref T next()`). Pass 2 writes the live handle back THROUGH that "
-                     "place, so a by-value `Iterator<T>` cannot do it").c_str(), ci.declLine());
+                     "place, so neither a by-value `Iterator<T>` nor a read-only `RefIterator<const T>` can do it").c_str(), ci.declLine());
         return m;
     }
     m.iterC = iterC; m.iter = iterMi; m.hasNext = hasNextMi; m.next = nextMi; m.ic = &it->second;
     return m;
 }
 
-// The ELEMENT type a marked accessor hands out — the `T` of the `IteratorMut<T>` its iterator implements,
+// The ELEMENT type a marked accessor hands out — the `T` of the `RefIterator<T>` its iterator implements,
 // as a concrete C type. "" when there is no marked accessor. This is what makes the coverage question
 // answerable: a container may carry edges in more than one type argument, and an accessor covers ONE.
 std::string CEmitter::graphEdgeElemType(ClassInfo& ci)
@@ -66831,8 +66873,8 @@ void CEmitter::emitGraphWireElements(ClassInfo& ci)
         indent(1); *_out << "(void)self; (void)g;\n}\n\n";
         unsupported(("`" + demangleForDisplay(ci.name) + "` holds graph edges as ELEMENTS, so reading it back "
                      "needs to revisit them — which means iterating it mutably, and saying WHICH iterator "
-                     "does it. Mark the accessor `@serializedGraphEdges`: a nullary method handing out an "
-                     "`IteratorMut<T>` (a `bool hasNext()` and a place-returning `ref T next()`). A sequence "
+                     "does it. Mark the accessor `@serializedGraphEdges`: a nullary method handing out a "
+                     "`RefIterator<T>` (a `bool hasNext()` and a place-returning `ref T next()`). A sequence "
                      "marks its `iterMut()`; a KEYED container marks `valuesMut()`, since its edges live in "
                      "its values and a key cannot be rewired in place. Marking is required even when the type "
                      "has exactly one such iterator — serde walks what you mark, the same way `@field` does").c_str(),
@@ -74183,6 +74225,8 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                                          + "<const T>` — `const` is a type argument for what a view points at: import { "
                                          "std::collections::" + (n == "ConstView" ? "View" : "ViewHalves") + " }, and "
                                          "`tools/respell-const.sh` rewrites a project").c_str(), imp);
+                        else if (!foldedRefIter(shown, n).empty())
+                            unsupported((foldedRefIter(shown, n) + ", and `tools/respell-const.sh` rewrites a project").c_str(), imp);
                         else if (!gate.empty() && bare && hosted)
                             unsupported(("`" + n + "` needs an operating system, and a bare-metal build has none: `" + shown
                                          + "` declares it in a file gated `file " + gate + ";`").c_str(), imp);

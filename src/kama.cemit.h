@@ -4849,6 +4849,7 @@ private:
         return it != _classes.end() && it->second.isBorrow;
     }
     std::string ifaceSlotSig(SharedParameterList params);     // "(void* self, T a, ...)"
+    bool slotConstPlace(const InterfaceInfo& ii, const InterfaceMethod& m) const;   // does the slot of `m` return a `T const*`
     void emitInterfaceTypes(InterfaceInfo& ii);               // vtbl struct + fat-pointer struct
     void emitClassInterfaceVtables(ClassInfo& ci);            // the C__kama_as_I instances, each once something names it
     void checkInterfaceConformance(ClassInfo& ci);            // ...and what every conformance owes its contract, named or not

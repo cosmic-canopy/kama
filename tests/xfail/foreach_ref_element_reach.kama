@@ -5,8 +5,8 @@
 // 0.9.1256 too (KR-657). So did a `type view`'s own method over another of its kind (`W.g`), and a window's alias named
 // again by a `parallel_for` worker's window, which then stood for the worker's array (`afterWorker`).
 // tests/foreach_ref_element_reached writes the same elements through the binding.
-import { std::collections::DynamicArray, std::collections::DynamicArrayIterMut, std::collections::View,
-         std::collections::ViewIterMut };
+import { std::collections::DynamicArray, std::collections::DynamicArrayRefIter, std::collections::View,
+         std::collections::ViewRefIter };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
 fn int32 two(ref DynamicArray<int32> a, ref Optional<DynamicArray<int32>> b) { int32 r = 0; borrow a.view() as w { b = Optional::None; r = w[2]; } return r; }
 type enum E { A(DynamicArray<int32> xs), B(int64 p, int64 q, int64 s) }
@@ -14,14 +14,14 @@ type resource H implements IterableMut<Optional<DynamicArray<int32>>>, ViewableM
     DynamicArray<Optional<DynamicArray<int32>>> items;
     friend windowOverElement[items]; friend payloadGrown[items]; friend payloadBeside[items]; friend aliasOverMint[items];
     public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: Optional::Some(value: mk())); }
-    public fn DynamicArrayIterMut<Optional<DynamicArray<int32>>> iterMut() { return this.items.iterMut(); }
+    public fn DynamicArrayRefIter<Optional<DynamicArray<int32>>> iterMut() { return this.items.iterMut(); }
     public fn View<Optional<DynamicArray<int32>>> viewMut() { return this.items.viewMut(); }
 }
 type resource K implements IterableMut<E> {
     DynamicArray<E> items;
     friend replaced[items];
     public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: E::A(xs: mk())); }
-    public fn DynamicArrayIterMut<E> iterMut() { return this.items.iterMut(); }
+    public fn DynamicArrayRefIter<E> iterMut() { return this.items.iterMut(); }
     public fn int32 replacedHere() {
         int32 r = 0;
         foreach (ref E c in this) {
@@ -85,7 +85,7 @@ fn int32 ternaryAlias(bool b, ref DynamicArray<DynamicArray<int32>> xs, ref Dyna
 type view W implements IterableMut<Optional<DynamicArray<int32>>> {
     View<Optional<DynamicArray<int32>>> a;
     public ctor over(View<Optional<DynamicArray<int32>>> a) { this.a = a; }
-    public fn ViewIterMut<Optional<DynamicArray<int32>>> iterMut() { return this.a.iterMut(); }
+    public fn ViewRefIter<Optional<DynamicArray<int32>>> iterMut() { return this.a.iterMut(); }
     public fn int32 g(W other) {
         int32 r = 0;
         foreach (ref Optional<DynamicArray<int32>> c in other) {

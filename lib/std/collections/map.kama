@@ -1,5 +1,5 @@
 import { std::ptr::relocate, std::memory::AllocError, CapacityFull, Hasher, DefaultHasher, ValuesIterable, ValuesIterableMut, ValuesIterableConst, EntriesIterable, Drainable, DynamicArray, MapKeyText, MapKeyOrder, MapKeyReader, sortUnstableWith, std::num::byteswapU64 };
-export { Map, Entry, EntryParts, MapKeyIter, MapValueIter, MapValueIterMut, MapValueIterConst, MapEntryIter, MapDrain, SetDrain };
+export { Map, Entry, EntryParts, MapKeyIter, MapValueIter, MapValueRefIter, MapEntryIter, MapDrain, SetDrain };
 
 // A table (keys, values, tags) is ONE block drawn from the map's `A alloc` (an `Allocator` handle), not libc
 // directly. `allocate` returns UNINITIALIZED bytes, so the tags are zeroed with `memset` after allocation
@@ -108,15 +108,16 @@ unsafe fn isize firstOf(uint64 slots) { return cast<isize>(kama_ctz_u64(x: slots
 // A mutable iterator over a map's VALUES (`foreach (ref V v in map.valuesMut())`), for ANY value type — the
 // borrow accessor that lets a Map of move-only values be walked + mutated in place. `hasNext()` advances to
 // the next FULL slot (idempotent) and runs the mid-iteration invalidation check; `next()` hands out the
-// `ref V` at that slot. Same borrow safety as `DynamicArrayIterMut` (the ref may not escape; a structural
-// change is caught).
-type view MapValueIterMut<V> implements IteratorMut<V> {
-    UnsafePtr<V> vals; UnsafePtr<uint8> state; isize cap; isize pos; UnsafePtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<V> vals, UnsafePtr<uint8> state, isize cap, UnsafePtr<uint32> modsp, uint32 modsAt) {
+// `ref V` at that slot. Same borrow safety as `DynamicArrayRefIter` (the ref may not escape; a structural
+// change is caught). At `const V` its places are read-only: `foreach (const ref V v in map.valuesConst())`, for ANY
+// value type and from a `const fn`, so a function that only borrows a map (`const ref Map`) can walk its values (KR-175).
+@handleFor(V) type view MapValueRefIter<V> implements RefIterator<V> {
+    UnsafePtr<V> vals; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<V> vals, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.vals = vals; this.state = state; this.cap = cap; this.pos = 0; this.modsp = modsp; this.modsAt = modsAt;
     }
     // NOT `const fn`, unlike every other container's: this one SCANS FORWARD past empty slots to find
-    // the next occupied one, so asking the question advances the cursor. (`IteratorMut.hasNext` is
+    // the next occupied one, so asking the question advances the cursor. (`RefIterator.hasNext` is
     // therefore not a const member either — `SlotMap`'s does the same.)
     public unsafe fn bool hasNext() {
         if (this.modsp[0] != this.modsAt) { panic(msg: "a map or set was modified during iteration"); }
@@ -127,24 +128,6 @@ type view MapValueIterMut<V> implements IteratorMut<V> {
         return false;
     }
     public unsafe fn ref V next() { isize p = this.pos; this.pos = this.pos + 1; return this.vals[p]; }
-}
-
-// The read-only twin (`foreach (const ref V v in map.valuesConst())`, KR-175): each live value in place, for ANY
-// value type, from a `const fn` — so a function that only borrows a map (`const ref Map`) can walk its values.
-type view MapValueIterConst<V> implements IteratorConst<V> {
-    UnsafePtr<const V> vals; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<const V> vals, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
-        this.vals = vals; this.state = state; this.cap = cap; this.pos = 0; this.modsp = modsp; this.modsAt = modsAt;
-    }
-    public unsafe fn bool hasNext() {   // scans forward past empty slots, as MapValueIterMut's does
-        if (this.modsp[0] != this.modsAt) { panic(msg: "a map or set was modified during iteration"); }
-        while (this.pos < this.cap) {
-            if (isLive(tag: this.state[this.pos])) { return true; }
-            this.pos = this.pos + 1;
-        }
-        return false;
-    }
-    public unsafe fn const ref V next() { isize p = this.pos; this.pos = this.pos + 1; return this.vals[p]; }
 }
 
 // A key-value pair yielded by entry iteration. The map has no tuple type, so this is the named pair the
@@ -230,8 +213,8 @@ type view SetDrain<K: Hashable + Equatable<K>, V, H: Hasher, A: Allocator> imple
 // are `Copyable` (multi-`when`). `entries()` yields each `Entry<K,V>` key-value pair by value.
 type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: Allocator = GlobalAllocator>
         implements Copyable<This>(bare: give) when [K: Copyable<K>, V: Copyable<V>], Iterable<K> when [K: Copyable<K>],
-                   ValuesIterable<MapValueIter<V>> when [V: Copyable<V>], ValuesIterableMut<MapValueIterMut<V>>,
-                   ValuesIterableConst<MapValueIterConst<V>>,
+                   ValuesIterable<MapValueIter<V>> when [V: Copyable<V>], ValuesIterableMut<MapValueRefIter<V>>,
+                   ValuesIterableConst<MapValueRefIter<const V>>,
                    EntriesIterable<MapEntryIter<K,V>> when [K: Copyable<K>, V: Copyable<V>],
                    Drainable<MapDrain<K,V,H,A>>,
                    Serializable when [K: Serializable, V: Serializable], Deserializable<This> when [K: Deserializable<K>, V: Deserializable<V>, A: default],
@@ -411,14 +394,14 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
     // holds its edges in its VALUES — a key cannot be rewired in place, since that would move it in the
     // ordering/hash — so the marked accessor is `valuesMut()`, not a key or entry one.
     @serializedGraphEdges
-    public unsafe fn MapValueIterMut<V> valuesMut() {
-        return MapValueIterMut::<V>.make(vals: this.vals, state: this.state, cap: this.cap,
+    public unsafe fn MapValueRefIter<V> valuesMut() {
+        return MapValueRefIter::<V>.make(vals: this.vals, state: this.state, cap: this.cap,
                                          modsp: addr(of: this.mods), modsAt: this.mods);
     }
     // `foreach (const ref V v in map.valuesConst())` — every value in place, read-only, for ANY value type.
-    public unsafe const fn MapValueIterConst<V> valuesConst() {
-        return MapValueIterConst::<V>.make(vals: this.vals, state: this.state, cap: this.cap,
-                                           modsp: addr(of: this.mods), modsAt: this.mods);
+    public unsafe const fn MapValueRefIter<const V> valuesConst() {
+        return MapValueRefIter::<V>.make(vals: this.vals, state: this.state, cap: this.cap,
+                                         modsp: addr(of: this.mods), modsAt: this.mods);
     }
 
     // `foreach (Entry<K,V> e in map.entries())` — a by-value key-value pair iterator, present only when BOTH

@@ -1,7 +1,7 @@
 // A `ref` binding of a loop that holds a view closing its window points where that view reaches, and the view closes
 // when the loop is left — so the binding cannot be returned.
 @viewable type contract WalksMut for resource { fn WalkMut walkMut(); }
-type view WalkMut implements IteratorMut<int32> {
+type view WalkMut implements RefIterator<int32> {
     UnsafePtr<int32> at; int32 left;
     unsafe ctor over(UnsafePtr<int32> at) { this.at = at; this.left = 2; }
     public const fn bool hasNext() { return this.left > 0; }

@@ -11,5 +11,5 @@ type resource Bag<T: Copyable<T>> {
     public unsafe const fn T leak() { Cur<const T> c = Cur::<const T>.over(d: this.d); return c.first(); }   // ERROR
 }
 type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } }
-unsafe fn void go() { Shared<Leaf> l = new Leaf.of(n: 1); Bag<Shared<Leaf>> b = Bag.of(d: addr(of: l)); }
+unsafe fn void go() { Shared<Leaf> l = new Leaf.of(n: 1); Bag<Shared<Leaf>> b = Bag.of(d: addr(of: l)); Shared<Leaf> x = b.leak(); }
 fn uint8 main() { go(); return 0; }

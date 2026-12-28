@@ -168,3 +168,7 @@ own-raw.sh.give none a `give` out of a field or an element is refused with or wi
 own-raw.sh.derefMut none a `Shared` reached through a call is named first, with or without `const`
 own-loop.ow.give none a `give` out of a field or an element is refused with or without `const`
 own-loop.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+own-loop-one.arr.give none a `give` out of a field or an element is refused with or without `const`
+own-loop-one.sh.give none a `give` out of a field or an element is refused with or without `const`
+own-loop-one.ow.give none a `give` out of a field or an element is refused with or without `const`
+own-loop-one.opt.copylocal none a `give` out of a field or an element is refused with or without `const`

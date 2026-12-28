@@ -11,7 +11,7 @@ import { std::serialization::text::json::serializeJsonBuffer, std::serialization
 @generate(Serializable, Deserializable)
 type resource Leaf { @field int32 v; public ctor make(int32 v) { this.v = v; } }
 
-type view PairIterMut<T> implements IteratorMut<T> {
+type view PairIterMut<T> implements RefIterator<T> {
     UnsafePtr<T> data; isize pos; isize len;
     unsafe ctor make(UnsafePtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
     public unsafe fn bool hasNext() { return this.pos < this.len; }

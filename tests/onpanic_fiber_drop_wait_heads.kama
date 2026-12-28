@@ -173,14 +173,14 @@ fn void borrowLock(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
 }
 // 14, 15. A `foreach (ref …)` and a `foreach (const ref …)` whose iterator's `hasNext()` drops as it returns: no pass
 //         runs. The `Slow` reports nothing, so each form reports itself before it starts.
-type view RefSteps implements IteratorMut<int32> {
+type view RefSteps implements RefIterator<int32> {
     View<int32> w;
     int64 i;
     public ctor over(View<int32> w) { this.w = w; this.i = 0i64; }
     public fn bool hasNext() { Slow s = Slow.make(tx: Optional::None, tag: 0); return cast<isize>(this.i) < this.w.length(); }
     public fn ref int32 next() { int64 p = this.i; this.i = this.i + 1; return this.w[p]; }
 }
-type view ConstSteps implements IteratorConst<int32> {
+type view ConstSteps implements RefIterator<const int32> {
     View<const int32> w;
     int64 i;
     public ctor over(View<const int32> w) { this.w = w; this.i = 0i64; }

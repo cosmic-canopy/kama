@@ -4,7 +4,7 @@
 // A `ref` loop over a type's own elements writes them through its binding, in a payload too, whether the code can name
 // the type's fields or not, and one over a window's alias writes the elements in place.
 // tests/xfail/foreach_ref_element_reach reaches the same storage another way under each.
-import { std::collections::DynamicArray, std::collections::DynamicArrayIterMut };
+import { std::collections::DynamicArray, std::collections::DynamicArrayRefIter };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
 fn int32 two(ref DynamicArray<int32> a, ref DynamicArray<int32> b) { a.add(item: 1); return cast<int32>(a.length() + b.length()); }
 type resource Bag {
@@ -26,7 +26,7 @@ type resource Shelf implements IterableMut<Optional<Box>> {
         this.items.add(item: Optional::None);
         this.items.add(item: Optional::Some(value: Box.make(n: 29)));
     }
-    public fn DynamicArrayIterMut<Optional<Box>> iterMut() { return this.items.iterMut(); }
+    public fn DynamicArrayRefIter<Optional<Box>> iterMut() { return this.items.iterMut(); }
     public fn int32 bumpAll() {
         int32 t = 0;
         foreach (ref Optional<Box> c in this) { int32 z = match (c) { case Some(value: u): u.bump(); case None: 0; }; t = t + z; }

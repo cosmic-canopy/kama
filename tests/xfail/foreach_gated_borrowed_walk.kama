@@ -1,12 +1,12 @@
 // The two borrowed loops say so too when a container gates their mints. Through 0.9.1356 they were told the container has
 // "no read-only iteration" and that "a mutable iterator (`Cell<Box>`) needs `hasNext()`".
-type view ReadIt<T> implements IteratorConst<T> {
+type view ReadIt<T> implements RefIterator<const T> {
     UnsafePtr<T> at; int32 left;
     unsafe ctor over(UnsafePtr<T> at) { this.at = at; this.left = 1; }
     public const fn bool hasNext() { return this.left > 0; }
     public unsafe fn const ref T next() { this.left -= 1; return this.at[0]; }
 }
-type view WriteIt<T> implements IteratorMut<T> {
+type view WriteIt<T> implements RefIterator<T> {
     UnsafePtr<T> at; int32 left;
     unsafe ctor over(UnsafePtr<T> at) { this.at = at; this.left = 1; }
     public const fn bool hasNext() { return this.left > 0; }

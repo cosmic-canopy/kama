@@ -17,7 +17,7 @@ type value Handle implements Deref<Two>, DerefMut<Two> {
     public const fn const ref Two deref() { return t; }
     public fn ref Two derefMut() { return t; }
 }
-type value Each implements IteratorMut<int32> {
+type value Each implements RefIterator<int32> {
     int32 n;
     public ctor make() { this.n = 0; }
     public fn bool hasNext() { return this.n < 3; }

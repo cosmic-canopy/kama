@@ -62,7 +62,7 @@ import {
 static UnsafePtr<int32> cn = null;
 
 // A list that keeps its elements behind a raw pointer, as std's do: only its destructor frees them.
-type view RawIterMut<T> implements IteratorMut<T> {
+type view RawIterMut<T> implements RefIterator<T> {
     UnsafePtr<T> data; isize pos; isize len;
     unsafe ctor make(UnsafePtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
     public const fn bool hasNext() { return this.pos < this.len; }

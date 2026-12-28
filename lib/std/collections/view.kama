@@ -1,10 +1,10 @@
 import { std::ptr::relocate, DynamicArray };
-export { View, ViewIter, ViewIterMut, ViewIterConst, ViewHalves };
+export { View, ViewIter, ViewRefIter, ViewHalves };
 
 // A by-value iterator (the `foreach (T x in view)` protocol): yields each element by value. A view is a
 // FIXED borrow, so — unlike the growable containers — there is no `mods` counter to snapshot (nothing
 // structural can change under it; the borrowed buffer's owner is responsible for not resizing while a
-// view is live). Mirrors `FixedArrayIter`. It points at `T` and says so (`@handleFor`), so a `const` view's
+// view is live). A `FixedArray` hands out the same one. It points at `T` and says so (`@handleFor`), so a `const` view's
 // `iterator()` hands out the one that yields read-only handles.
 @handleFor(T) type view ViewIter<T: Copyable<T>> implements Iterator<T> {
     UnsafePtr<T> data; isize pos; isize len;
@@ -16,21 +16,13 @@ export { View, ViewIter, ViewIterMut, ViewIterConst, ViewHalves };
     }
 }
 
-// A mutable iterator (the `foreach (ref T x in view)` protocol): hasNext() + a place-returning next().
-type view ViewIterMut<T> implements IteratorMut<T> {
+// The iterator by PLACE (the `foreach (ref T x in view)` protocol): hasNext() + a place-returning next(). At `const T` its
+// places are read-only: what `iterConst()`, a `const fn`, hands out for `foreach (const ref T x in view)` (KR-175).
+@handleFor(T) type view ViewRefIter<T> implements RefIterator<T> {
     UnsafePtr<T> data; isize pos; isize len;
     unsafe ctor make(UnsafePtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
     public const fn bool hasNext() { return this.pos < this.len; }
     public unsafe fn ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
-}
-
-// A read-only iterator (the `foreach (const ref T x in view)` protocol): hasNext() + a READ-ONLY place. Minted by
-// `iterConst()`, a `const fn`, so a `const ref` window can be looped in place (KR-175).
-type view ViewIterConst<T> implements IteratorConst<T> {
-    UnsafePtr<const T> data; isize pos; isize len;
-    unsafe ctor make(UnsafePtr<const T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
-    public const fn bool hasNext() { return this.pos < this.len; }
-    public unsafe fn const ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
 }
 
 // The window over a contiguous run of `T` — a slice / span (= C++ `std::span`, Rust `&mut [T]`, C# `Span<T>`).
@@ -99,8 +91,8 @@ type view ViewIterConst<T> implements IteratorConst<T> {
     // mandatory, like `@field` on a serialized field). Its elements ARE its edges, so the `foreach
     // (ref T x in c)` accessor is the one.
     @serializedGraphEdges
-    public unsafe fn ViewIterMut<T> iterMut() when [T: nonconst] { return ViewIterMut::<T>.make(data: this.data, len: this.len); }
-    public unsafe const fn ViewIterConst<T> iterConst() { return ViewIterConst::<T>.make(data: this.data, len: this.len); }
+    public unsafe fn ViewRefIter<T> iterMut() when [T: nonconst] { return ViewRefIter::<T>.make(data: this.data, len: this.len); }
+    public unsafe const fn ViewRefIter<const T> iterConst() { return ViewRefIter::<T>.make(data: this.data, len: this.len); }
 
     // Exchange the elements at `i` and `j` IN PLACE (O(1), no copy, no drop) — the primitive every
     // in-place permutation needs (sort, shuffle, reverse), and the reason `sort` can be ONE free

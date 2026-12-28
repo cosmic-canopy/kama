@@ -1,0 +1,47 @@
+// `RefIterator<T>` is the one contract for both loops by place (KR-532 point e): `RefIterator<const T>` hands out read-only
+// places, and a type of one's own implements either. A read-only one shares its writable twin's vtable in C, where a
+// `const ref` return was once an incompatible pointer. A `const ref` loop also takes a writable iterator: it only reads.
+
+type value Up implements RefIterator<const int32> {
+    int32 at;
+    InlineArray<int32>#(4) of;
+    public ctor make() { this.at = 0; this.of = [1, 2, 3, 4]; }
+    public fn bool hasNext() { return this.at < 4; }
+    public fn const ref int32 next() { this.at = this.at + 1; return this.of[this.at - 1]; }
+}
+
+type value Twice implements RefIterator<int32> {
+    int32 at;
+    InlineArray<int32>#(4) of;
+    public ctor make() { this.at = 0; this.of = [1, 2, 3, 4]; }
+    public fn bool hasNext() { return this.at < 4; }
+    public fn ref int32 next() { this.at = this.at + 1; return this.of[this.at - 1]; }
+}
+
+fn int32 total(ref RefIterator<const int32> it) {
+    int32 s = 0;
+    while (it.hasNext()) { s = s + it.next(); }
+    return s;
+}
+
+fn int32 sum<I: RefIterator<const int32>>(ref I it) {
+    int32 s = 0;
+    foreach (const ref int32 x in it) { s = s + x; }
+    return s;
+}
+
+fn uint8 main() {
+    Up a = Up.make();
+    int32 s = 0;
+    foreach (const ref int32 x in a) { s = s + x; }        // 10
+    Up b = Up.make();
+    RefIterator<const int32> bi = b;
+    s = s + total(it: ref bi);                              // 20
+    Up c = Up.make();
+    s = s + sum(it: ref c);                                 // 30
+    Twice t = Twice.make();
+    foreach (ref int32 x in t) { x = x * 2; s = s + x; }    // 50
+    Twice u = Twice.make();
+    foreach (const ref int32 x in u) { s = s + x; }        // 60
+    return cast<uint8>(s);
+}

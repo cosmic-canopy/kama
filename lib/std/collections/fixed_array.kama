@@ -1,33 +1,5 @@
-import { std::memory::AllocError, View };
-export { FixedArray, FixedArrayIter, FixedArrayIterMut, FixedArrayIterConst };
-
-// A by-value iterator (the `foreach (T x in arr)` protocol): yields each element by value.
-@handleFor(T) type view FixedArrayIter<T: Copyable<T>> implements Iterator<T> {
-    UnsafePtr<T> data; isize pos; isize len;
-    unsafe ctor make(UnsafePtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
-    public unsafe fn Optional<T> next() {
-        if (this.pos >= this.len) { return Optional::None; }
-        isize p = this.pos; this.pos = this.pos + 1;
-        return Optional::Some(value: copy this.data[p]);   // yield a COPY (the array keeps its element)
-    }
-}
-
-// A mutable iterator (the `foreach (ref T x in arr)` protocol): hasNext() + a place-returning next().
-type view FixedArrayIterMut<T> implements IteratorMut<T> {
-    UnsafePtr<T> data; isize pos; isize len;
-    unsafe ctor make(UnsafePtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
-    public const fn bool hasNext() { return this.pos < this.len; }
-    public unsafe fn ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
-}
-
-// A read-only iterator (the `foreach (const ref T x in arr)` protocol): hasNext() + a READ-ONLY place. Minted by
-// `iterConst()`, a `const fn`, so a `const ref` array can be looped in place (KR-175).
-type view FixedArrayIterConst<T> implements IteratorConst<T> {
-    UnsafePtr<const T> data; isize pos; isize len;
-    unsafe ctor make(UnsafePtr<const T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
-    public const fn bool hasNext() { return this.pos < this.len; }
-    public unsafe fn const ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
-}
+import { std::memory::AllocError, View, ViewIter, ViewRefIter };
+export { FixedArray };
 
 // A fixed-size, heap-owning, bounds-checked array (= C++ `new T[n]` / a boxed slice). Every one of its
 // `size` elements is live from construction to drop — unlike `DynamicArray`, which tracks a separate `len`.
@@ -203,14 +175,15 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
     }
 
     // The by-value `foreach (T x in arr)` yields COPIES, so it exists only for a Copyable element.
-    // (Move-only elements borrow instead: `foreach (ref T x in arr)`.)
-    public unsafe const fn FixedArrayIter<T> iterator() when [T: Copyable<T>] { return FixedArrayIter::<T>.make(data: this.data, len: this.size); }
+    // (Move-only elements borrow instead: `foreach (ref T x in arr)`.) A block of `size` elements that never moves is
+    // what a `View` walks, so the three iterators are `View`'s.
+    public unsafe const fn ViewIter<T> iterator() when [T: Copyable<T>] { return ViewIter::<T>.make(data: this.data, len: this.size); }
     // Serde's graph read half rewires this container's edge ELEMENTS through here (opt-in and
     // mandatory, like `@field` on a serialized field). Its elements ARE its edges, so the `foreach
     // (ref T x in c)` accessor is the one.
     @serializedGraphEdges
-    public unsafe fn FixedArrayIterMut<T> iterMut() { return FixedArrayIterMut::<T>.make(data: this.data, len: this.size); }
-    public unsafe const fn FixedArrayIterConst<T> iterConst() { return FixedArrayIterConst::<T>.make(data: this.data, len: this.size); }
+    public unsafe fn ViewRefIter<T> iterMut() { return ViewRefIter::<T>.make(data: this.data, len: this.size); }
+    public unsafe const fn ViewRefIter<const T> iterConst() { return ViewRefIter::<T>.make(data: this.data, len: this.size); }
 
     // Membership + first-index, by ELEMENT equality — present only when the element is `Equatable`
     // (routes through its `equals`, so it works for `string` and any user `Equatable` element).

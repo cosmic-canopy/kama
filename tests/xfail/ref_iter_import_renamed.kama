@@ -1,0 +1,4 @@
+// Each of std's collections has one iterator by place where it had two (KR-532's point e): `DequeIterMut<T>` and
+// `DequeIterConst<T>` are `DequeRefIter<T>` and `DequeRefIter<const T>`. An import of an old name says the new one. Must fail.
+import { std::collections::Deque, std::collections::DequeIterConst };
+fn uint8 main() { return 0; }

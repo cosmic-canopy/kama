@@ -2,7 +2,7 @@
 // closes its window, `return x.n` returns a place the view's destructor ends, as `return x` would.
 type value Pair { public int32 n; public ctor make() { this.n = 1; } }
 @viewable type contract WalksMut for resource { fn WalkMut walkMut(); }
-type view WalkMut implements IteratorMut<Pair> {
+type view WalkMut implements RefIterator<Pair> {
     UnsafePtr<Pair> at; int32 left;
     unsafe ctor over(UnsafePtr<Pair> at) { this.at = at; this.left = 1; }
     public const fn bool hasNext() { return this.left > 0; }

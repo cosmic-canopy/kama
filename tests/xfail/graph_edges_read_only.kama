@@ -1,0 +1,39 @@
+// `@serializedGraphEdges` marks the accessor serde's graph read writes the live handles back through, so an iterator whose
+// places are read-only, a `RefIterator<const T>`, is refused as the marked one. Must fail.
+import { std::serialization::text::json::serializeJsonBuffer, std::serialization::text::json::deserializeJsonBuffer,
+         std::memory::Shared, std::collections::DynamicArray };
+
+@generate(Serializable, Deserializable)
+type resource Leaf { @field int32 v; public ctor make(int32 v) { this.v = v; } }
+
+@handleFor(T) type view PairIter<T> implements RefIterator<T> {
+    UnsafePtr<T> data; isize pos; isize len;
+    unsafe ctor make(UnsafePtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
+    public unsafe fn bool hasNext() { return this.pos < this.len; }
+    public unsafe fn ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
+}
+
+type resource Pair2<T> implements Serializable when [T: Serializable],
+                                  Deserializable<This> when [T: Deserializable<T>] {
+    DynamicArray<T> xs;
+    public ctor make(T a, T b) { this.xs = DynamicArray.empty(); this.xs.add(item: give a); this.xs.add(item: give b); }
+    @serializedGraphEdges
+    public unsafe fn PairIter<const T> edges() { return PairIter::<T>.make(data: this.xs.dataPtrMut(), len: 2); }   // ERROR
+
+    public const fn Result<Unit, Owned<Error>> serialize(ref Serializer w) when [T: Serializable] {
+        return this.xs.serialize(w: w);
+    }
+    public ctor Result<Pair2<T>, Owned<Error>> deserialize(Deserializer r) when [T: Deserializable<T>] {
+        Result<DynamicArray<T>, Owned<Error>> e = DynamicArray::<T>.deserialize(r: r);
+        match (give e) {
+            case Ok(value: v): { this.xs = give v; return Result::Ok(value: give this); }
+            case Err(error: er): { return Result::Err(error: give er); }
+        };
+    }
+}
+
+fn uint8 main() {
+    Pair2<Shared<Leaf>> p = Pair2::<Shared<Leaf>>.make(a: new Leaf.make(v: 1), b: new Leaf.make(v: 2));
+    Result<string, Owned<Error>> jr = serializeJsonBuffer(v: p);
+    return match (give jr) { case Ok(value: x): 0; case Err(error: e): 1; };
+}

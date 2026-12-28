@@ -1,5 +1,5 @@
 import { std::ptr::relocate, std::memory::AllocError, CapacityFull, DynamicArray };
-export { Deque, DequeIter, DequeIterMut, DequeIterConst };
+export { Deque, DequeIter, DequeRefIter };
 
 // Relocation is a bitwise MOVE for every element type, so re-homing the ring is one memcpy per run.
 extern "kama_mem.h";   // memcpy, memmove, memset: <string.h> on a hosted target, kama's own on bare metal (KR-341)
@@ -23,10 +23,11 @@ extern fn UnsafePtr memcpy(UnsafePtr d, UnsafePtr<const void> s, usize n);
     }
 }
 
-// A mutable iterator (the `foreach (ref T x in deque)` protocol): hasNext() + a place-returning next().
-type view DequeIterMut<T> implements IteratorMut<T> {
-    UnsafePtr<T> data; isize head; isize cap; isize pos; isize len; UnsafePtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<T> data, isize head, isize cap, isize len, UnsafePtr<uint32> modsp, uint32 modsAt) {
+// The iterator by PLACE (the `foreach (ref T x in deque)` protocol): hasNext() + a place-returning next(). At `const T` its
+// places are read-only: what `iterConst()`, a `const fn`, hands out for `foreach (const ref T x in deque)` (KR-175).
+@handleFor(T) type view DequeRefIter<T> implements RefIterator<T> {
+    UnsafePtr<T> data; isize head; isize cap; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<T> data, isize head, isize cap, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.data = data; this.head = head; this.cap = cap; this.pos = 0; this.len = len;
         this.modsp = modsp; this.modsAt = modsAt;
     }
@@ -35,24 +36,6 @@ type view DequeIterMut<T> implements IteratorMut<T> {
         return this.pos < this.len;
     }
     public unsafe fn ref T next() {
-        isize idx = (this.head + this.pos) % this.cap; this.pos = this.pos + 1;
-        return this.data[idx];
-    }
-}
-
-// A read-only iterator (the `foreach (const ref T x in deque)` protocol): hasNext() + a READ-ONLY place. Minted by
-// `iterConst()`, a `const fn`, so a `const ref` deque can be looped in place (KR-175).
-type view DequeIterConst<T> implements IteratorConst<T> {
-    UnsafePtr<const T> data; isize head; isize cap; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<const T> data, isize head, isize cap, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
-        this.data = data; this.head = head; this.cap = cap; this.pos = 0; this.len = len;
-        this.modsp = modsp; this.modsAt = modsAt;
-    }
-    public unsafe const fn bool hasNext() {
-        if (this.modsp[0] != this.modsAt) { panic(msg: "Deque modified during iteration"); }
-        return this.pos < this.len;
-    }
-    public unsafe fn const ref T next() {
         isize idx = (this.head + this.pos) % this.cap; this.pos = this.pos + 1;
         return this.data[idx];
     }
@@ -237,13 +220,13 @@ type resource Deque<T, A: Allocator = GlobalAllocator> implements Copyable<This>
     // mandatory, like `@field` on a serialized field). Its elements ARE its edges, so the `foreach
     // (ref T x in c)` accessor is the one.
     @serializedGraphEdges
-    public unsafe fn DequeIterMut<T> iterMut() {
-        return DequeIterMut::<T>.make(data: this.data, head: this.head, cap: this.cap, len: this.len,
+    public unsafe fn DequeRefIter<T> iterMut() {
+        return DequeRefIter::<T>.make(data: this.data, head: this.head, cap: this.cap, len: this.len,
                                       modsp: addr(of: this.mods), modsAt: this.mods);
     }
-    public unsafe const fn DequeIterConst<T> iterConst() {
-        return DequeIterConst::<T>.make(data: this.data, head: this.head, cap: this.cap, len: this.len,
-                                        modsp: addr(of: this.mods), modsAt: this.mods);
+    public unsafe const fn DequeRefIter<const T> iterConst() {
+        return DequeRefIter::<T>.make(data: this.data, head: this.head, cap: this.cap, len: this.len,
+                                      modsp: addr(of: this.mods), modsAt: this.mods);
     }
 
     // Present ONLY for a Copyable element — a deep copy (a fresh buffer of exactly `source.len`, the source's

@@ -355,16 +355,16 @@ type adapter <string> implements Comparable<This> {
 // GENERATING one is a `value`, and one that OWNS its source — `std::io::Lines`, which owns the `Reader`
 // it reads, because kama forbids stored borrows — is a `resource`: a loop over a named one advances it in place
 // (what it recorded is there after the loop), and a loop over one its operand makes drops it when the loop ends.
-// `Iterator<T>` yields each element BY VALUE (a copy); `IteratorMut<T>` yields a mutable place
-// (`ref T`) so `foreach (ref T x in c)` can write through it (Optional can't carry a place, so the
+// `Iterator<T>` yields each element BY VALUE (a copy); `RefIterator<T>` yields the PLACE it lives in
+// (`ref T`), so `foreach (ref T x in c)` can write through it (Optional can't carry a place, so the
 // two are parallel — Rust's iter()/iter_mut() split). A container hands one out via a nullary
 // `iterator()` / `iterMut()` / `iterConst()` factory method.
 type contract Iterator<T> for value, view, resource { fn Optional<T> next(); }
-type contract IteratorMut<T> for value, view { fn bool hasNext(); fn ref T next(); }
-// `IteratorConst<T>` yields a READ-ONLY place (`const ref T`), so `foreach (const ref T x in c)` reads each
-// element where it lives — a move-only element, or a big one, with no copy — and writes none. It is the
-// third form, beside the copy and the writable place (KR-175): C++'s `const auto&`, C#'s `ref readonly`.
-type contract IteratorConst<T> for value, view { fn bool hasNext(); fn const ref T next(); }
+// `RefIterator<const T>` is the same contract with its places READ-ONLY (`T` is what it points at: `@handleFor`), so
+// `foreach (const ref T x in c)` reads each element where it lives — a move-only element, or a big one, with no
+// copy — and writes none. It is the third form, beside the copy and the writable place (KR-175): C++'s `const
+// auto&`, C#'s `ref readonly`.
+@handleFor(T) type contract RefIterator<T> for value, view { fn bool hasNext(); fn ref T next(); }
 // Container-side opt-in: a type that `implements Iterable<T>` hands out a by-value iterator via a
 // nullary `iterator()`; `IterableMut<T>` hands out a mutable iterator via `iterMut()`. `foreach`
 // requires the container to declare the matching one (nominal on both sides). A type that is its OWN
@@ -372,14 +372,14 @@ type contract IteratorConst<T> for value, view { fn bool hasNext(); fn const ref
 // Both are `@viewable`: every collection iterator is a `type view` over the container's buffer, and a
 // view's ctor is private, so `iterator()`/`iterMut()` could not build one without this mark. `Iterable`
 // is the container SAYING it is the thing being viewed — which is exactly the relationship the mint rule
-// wants declared. (`Iterator`/`IteratorMut` are NOT marked: an iterator hands out elements, not views.)
+// wants declared. (`Iterator`/`RefIterator` are NOT `@viewable`: an iterator hands out elements, not views.)
 // A `value` may be iterable too: one that holds its elements in place (`InlineDynamicArray<uint8>#(64)`, a kind
 // clause's value instance) is viewed where it lies, as a value's `bytes()` is.
 @viewable type contract Iterable<T> for value, resource, view { fn Iterator<T> iterator(); }
-@viewable type contract IterableMut<T> for value, resource, view { fn IteratorMut<T> iterMut(); }
+@viewable type contract IterableMut<T> for value, resource, view { fn RefIterator<T> iterMut(); }
 // `IterableConst<T>` hands out a read-only iterator via `iterConst()`, which a container declares `const fn`
 // so a READ-ONLY collection (a `const ref` parameter, a `const` local) can be looped by place.
-@viewable type contract IterableConst<T> for value, resource, view { const fn IteratorConst<T> iterConst(); }
+@viewable type contract IterableConst<T> for value, resource, view { const fn RefIterator<const T> iterConst(); }
 // The container-side mint grant for a plain window: a type that `implements Viewable<View<T>>` declares
 // that its storage is what a `View<T>` views, and `view()` is the one place that view is born.
 //

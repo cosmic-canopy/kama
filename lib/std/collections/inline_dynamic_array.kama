@@ -1,5 +1,5 @@
 import { std::ptr::relocate, CapacityFull, View };
-export { InlineDynamicArray, InlineDynamicArrayIter, InlineDynamicArrayIterMut, InlineDynamicArrayIterConst };
+export { InlineDynamicArray, InlineDynamicArrayIter, InlineDynamicArrayRefIter };
 
 // The places past the live prefix are kept ZERO: a vacated place is cleared the moment it is vacated, so a copy, a
 // send or a byte view of the array never carries a popped element's bytes, and two arrays holding the same elements
@@ -22,18 +22,11 @@ extern fn UnsafePtr memset(UnsafePtr p, int32 value, usize n);
     }
 }
 
-type view InlineDynamicArrayIterMut<T> implements IteratorMut<T> {
+@handleFor(T) type view InlineDynamicArrayRefIter<T> implements RefIterator<T> {
     UnsafePtr<T> data; isize pos; UnsafePtr<const int32> lenp;
     unsafe ctor make(UnsafePtr<T> data, UnsafePtr<const int32> lenp) { this.data = data; this.pos = 0; this.lenp = lenp; }
     public unsafe const fn bool hasNext() { return this.pos < cast<isize>(this.lenp[0]); }
     public unsafe fn ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
-}
-
-type view InlineDynamicArrayIterConst<T> implements IteratorConst<T> {
-    UnsafePtr<const T> data; isize pos; UnsafePtr<const int32> lenp;
-    unsafe ctor make(UnsafePtr<const T> data, UnsafePtr<const int32> lenp) { this.data = data; this.pos = 0; this.lenp = lenp; }
-    public unsafe const fn bool hasNext() { return this.pos < cast<isize>(this.lenp[0]); }
-    public unsafe fn const ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
 }
 
 // A growable list with its capacity `N` in place and no heap (C++26 `inplace_vector`, Rust's `heapless::Vec`): what a
@@ -142,11 +135,11 @@ type resource InlineDynamicArray<T> comptime(int32 N) value when [T: value]
         return InlineDynamicArrayIter::<T>.make(data: this.items.dataPtr(), lenp: addr(of: this.len));
     }
     @serializedGraphEdges
-    public unsafe fn InlineDynamicArrayIterMut<T> iterMut() {
-        return InlineDynamicArrayIterMut::<T>.make(data: this.items.dataPtrMut(), lenp: addr(of: this.len));
+    public unsafe fn InlineDynamicArrayRefIter<T> iterMut() {
+        return InlineDynamicArrayRefIter::<T>.make(data: this.items.dataPtrMut(), lenp: addr(of: this.len));
     }
-    public unsafe const fn InlineDynamicArrayIterConst<T> iterConst() {
-        return InlineDynamicArrayIterConst::<T>.make(data: this.items.dataPtr(), lenp: addr(of: this.len));
+    public unsafe const fn InlineDynamicArrayRefIter<const T> iterConst() {
+        return InlineDynamicArrayRefIter::<T>.make(data: this.items.dataPtr(), lenp: addr(of: this.len));
     }
 
     // A deep copy, element by element — a resource instance's only; a value instance is copied as its bytes. The

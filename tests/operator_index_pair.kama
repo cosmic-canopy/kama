@@ -4,11 +4,11 @@
 // `m[1]` beside `ref m[0]`, in a compound's right side or in a `ref` loop over `m` reaches the read one, which changes
 // nothing. An operator reaching its element through a handle (`Owned<Inner>`) reads `this` writable, as a method does.
 // std's indexed types declare both, and a `const ref` parameter indexes each of them.
-import { std::collections::DynamicArray, std::collections::DynamicArrayIterMut, std::collections::Deque };
+import { std::collections::DynamicArray, std::collections::DynamicArrayRefIter, std::collections::Deque };
 type resource M implements IterableMut<int32> {
     DynamicArray<int32> d;
     public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 1); this.d.add(item: 41); }
-    public fn DynamicArrayIterMut<int32> iterMut() { return this.d.iterMut(); }
+    public fn DynamicArrayRefIter<int32> iterMut() { return this.d.iterMut(); }
     public ref int32 operator[](isize i) { while (i >= this.d.length()) { this.d.add(item: 0); } return this.d[i]; }
     public const ref int32 operator[](isize i) { return this.d[i]; }
 }

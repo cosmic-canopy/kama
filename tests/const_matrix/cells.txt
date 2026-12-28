@@ -286,7 +286,12 @@ pos view-narrowed
 # iterator lends, and one behind the pointer it hands out (KR-532 step 4)
 pos own-loop
   place c
-  decl  {{@handleFor(T) }}type value Ic{N}<T> implements {{IteratorConst|IteratorMut}}<T> { UnsafePtr<T> d; isize p; public unsafe ctor over(UnsafePtr<T> at) { this.d = at; this.p = 0; } public fn bool hasNext() { return this.p < 1; } public unsafe fn {{const ref|ref}} T next() { isize i = this.p; this.p = i + 1; return this.d[i]; } } type resource Bc{N}<T> implements {{IterableConst|IterableMut}}<T> { DynamicArray<T> xs; UnsafePtr<T> d; public unsafe ctor make(DynamicArray<T> xs) { this.d = xs.dataPtrMut(); this.xs = give xs; } public unsafe {{const fn Ic{N}<T> iterConst|fn Ic{N}<T> iterMut}}() { return Ic{N}::<T>.over(at: this.d); } } fn int32 probe{N}({{const ref|ref}} Bc{N}<{T}> b) { foreach ({{const ref|ref}} {T} c in b) { {OP} } return 0; }
+  decl  {{@handleFor(T) }}type value Ic{N}<T> implements RefIterator<{{const }}T> { UnsafePtr<T> d; isize p; public unsafe ctor over(UnsafePtr<T> at) { this.d = at; this.p = 0; } public fn bool hasNext() { return this.p < 1; } public unsafe fn {{const ref|ref}} T next() { isize i = this.p; this.p = i + 1; return this.d[i]; } } type resource Bc{N}<T> implements {{IterableConst|IterableMut}}<T> { DynamicArray<T> xs; UnsafePtr<T> d; public unsafe ctor make(DynamicArray<T> xs) { this.d = xs.dataPtrMut(); this.xs = give xs; } public unsafe {{const fn Ic{N}<T> iterConst|fn Ic{N}<T> iterMut}}() { return Ic{N}::<T>.over(at: this.d); } } fn int32 probe{N}({{const ref|ref}} Bc{N}<{T}> b) { foreach ({{const ref|ref}} {T} c in b) { {OP} } return 0; }
+  drive DynamicArray<{T}> xs = DynamicArray.empty(); xs.add(item: {I}); Bc{N}<{T}> b = Bc{N}::<{T}>.make(xs: give xs); probe{N}(b: ref b);
+# The same with one iterator for both, as std's are: `iterConst()` mints it at `T` and narrows (point e)
+pos own-loop-one
+  place c
+  decl  @handleFor(T) type value Ic{N}<T> implements RefIterator<T> { UnsafePtr<T> d; isize p; public unsafe ctor over(UnsafePtr<T> at) { this.d = at; this.p = 0; } public fn bool hasNext() { return this.p < 1; } public unsafe fn ref T next() { isize i = this.p; this.p = i + 1; return this.d[i]; } } type resource Bc{N}<T> implements {{IterableConst|IterableMut}}<T> { DynamicArray<T> xs; UnsafePtr<T> d; public unsafe ctor make(DynamicArray<T> xs) { this.d = xs.dataPtrMut(); this.xs = give xs; } public unsafe {{const fn Ic{N}<const T> iterConst|fn Ic{N}<T> iterMut}}() { return Ic{N}::<T>.over(at: this.d); } } fn int32 probe{N}({{const ref|ref}} Bc{N}<{T}> b) { foreach ({{const ref|ref}} {T} c in b) { {OP} } return 0; }
   drive DynamicArray<{T}> xs = DynamicArray.empty(); xs.add(item: {I}); Bc{N}<{T}> b = Bc{N}::<{T}>.make(xs: give xs); probe{N}(b: ref b);
 pos own-raw
   only  int pt sh wk hv it
@@ -1336,3 +1341,14 @@ cell refcontract.sub.write write @handleFor(T) type contract Rf{N}<T> for value,
 cell refcontract.sub.handle write @handleFor(T) type contract Rf{N}<T> for value, view { fn bool hasNext(); fn ref T next(); } @handleFor(T) type contract Sb{N}<T> for value, view implements Rf{N}<T> { fn int32 extra(); } fn void zap{N}<I: Sb{N}<{{const }}Shared<Leaf>>>(I it) { it.next().bump(); }
 cell refcontract.bound.generic write @handleFor(T) type contract Rf{N}<T> for value, view { fn bool hasNext(); fn ref T next(); } fn void zap{N}<T, I: Rf{N}<{{const }}T>>(I it, T v) { it.next() = give v; }
 cell refcontract.bound.refarg write @handleFor(T) type contract Rf{N}<T> for value, view { fn bool hasNext(); fn ref T next(); } fn void set{N}(ref int32 x) { x = 9; } fn void zap{N}<I: Rf{N}<{{const }}int32>>(I it) { set{N}(x: ref it.next()); }
+
+group refiter
+# std's one iterator by place, `RefIterator<T>`, in the two loops: `ref` over a read-only one, and `const ref` over a writable one
+import std::collections::ViewRefIter
+cell refiter.loop.ref write fn void zap{N}(ViewRefIter<{{const }}int32> it) { foreach (ref int32 x in it) { x = 1; } }
+cell refiter.loop.constref write fn void zap{N}(ViewRefIter<int32> it) { foreach ({{const }}ref int32 x in it) { x = 1; } }
+cell refiter.loop.handle write fn void zap{N}(ViewRefIter<{{const }}Shared<Leaf>> it) { foreach ({{const }}ref Shared<Leaf> x in it) { x.bump(); } }
+cell refiter.loop.narrowed write fn void zap{N}(ViewRefIter<Shared<Leaf>> it) { foreach ({{const }}ref Shared<Leaf> x in it) { x.bump(); } }
+cell refiter.loop.constref.read read fn int32 zap{N}(ViewRefIter<int32> it) { int32 s = 0; foreach ({{const }}ref int32 x in it) { s = s + x; } return s; }
+cell refiter.next.write write fn void zap{N}(ViewRefIter<{{const }}int32> it) { it.next() = 1; }
+cell refiter.sink.widen write fn void take{N}(ViewRefIter<int32> it) { it.next() = 1; } fn void zap{N}(ViewRefIter<{{const }}int32> it) { take{N}(it: it); }

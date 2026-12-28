@@ -1,5 +1,5 @@
 import { std::ptr::relocate, std::memory::AllocError, CapacityFull, View };
-export { DynamicArray, DynamicArrayIter, DynamicArrayIterMut, DynamicArrayIterConst };
+export { DynamicArray, DynamicArrayIter, DynamicArrayRefIter };
 
 // Relocation is a bitwise MOVE for every element type — the old bytes are abandoned, never dropped — so growing
 // the buffer and shifting its tail are one memcpy/memmove whatever `T` is. (A COPY is a per-type question, and
@@ -24,11 +24,12 @@ extern fn UnsafePtr memmove(UnsafePtr d, UnsafePtr<const void> s, usize n);
     }
 }
 
-// A mutable iterator (the `foreach (ref T x in list)` protocol): hasNext() + a place-returning next().
+// The iterator by PLACE (the `foreach (ref T x in list)` protocol): hasNext() + a place-returning next(). At `const T` its
+// places are read-only: what `iterConst()`, a `const fn`, hands out for `foreach (const ref T x in list)` (KR-175).
 // The invalidation check lives in hasNext() (it runs before each next()).
-type view DynamicArrayIterMut<T> implements IteratorMut<T> {
-    UnsafePtr<T> data; isize pos; isize len; UnsafePtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<T> data, isize len, UnsafePtr<uint32> modsp, uint32 modsAt) {
+@handleFor(T) type view DynamicArrayRefIter<T> implements RefIterator<T> {
+    UnsafePtr<T> data; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<T> data, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.data = data; this.pos = 0; this.len = len; this.modsp = modsp; this.modsAt = modsAt;
     }
     public unsafe const fn bool hasNext() {
@@ -36,20 +37,6 @@ type view DynamicArrayIterMut<T> implements IteratorMut<T> {
         return this.pos < this.len;
     }
     public unsafe fn ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
-}
-
-// A read-only iterator (the `foreach (const ref T x in list)` protocol): hasNext() + a READ-ONLY place. Minted by
-// `iterConst()`, a `const fn`, so a `const ref` list can be looped in place (KR-175).
-type view DynamicArrayIterConst<T> implements IteratorConst<T> {
-    UnsafePtr<const T> data; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<const T> data, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
-        this.data = data; this.pos = 0; this.len = len; this.modsp = modsp; this.modsAt = modsAt;
-    }
-    public unsafe const fn bool hasNext() {
-        if (this.modsp[0] != this.modsAt) { panic(msg: "DynamicArray modified during iteration"); }
-        return this.pos < this.len;
-    }
-    public unsafe fn const ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
 }
 
 // A growable, heap-owning, bounds-checked list (= C++ `std::vector` / Rust `Vec`). Move-only by
@@ -308,13 +295,13 @@ type resource DynamicArray<T, A: Allocator = GlobalAllocator> implements Copyabl
     // mandatory, like `@field` on a serialized field). Its elements ARE its edges, so the `foreach
     // (ref T x in c)` accessor is the one.
     @serializedGraphEdges
-    public unsafe fn DynamicArrayIterMut<T> iterMut() {
-        return DynamicArrayIterMut::<T>.make(data: this.data, len: this.len, modsp: addr(of: this.mods), modsAt: this.mods);
+    public unsafe fn DynamicArrayRefIter<T> iterMut() {
+        return DynamicArrayRefIter::<T>.make(data: this.data, len: this.len, modsp: addr(of: this.mods), modsAt: this.mods);
     }
     // `foreach (const ref T x in list)` — each element in place, read-only, for ANY element: the loop a `const ref`
     // list of move-only elements has (KR-175).
-    public unsafe const fn DynamicArrayIterConst<T> iterConst() {
-        return DynamicArrayIterConst::<T>.make(data: this.data, len: this.len, modsp: addr(of: this.mods), modsAt: this.mods);
+    public unsafe const fn DynamicArrayRefIter<const T> iterConst() {
+        return DynamicArrayRefIter::<T>.make(data: this.data, len: this.len, modsp: addr(of: this.mods), modsAt: this.mods);
     }
 
     // Present ONLY for a Copyable element — a deep copy (a buffer of exactly `source.length()`, the elements

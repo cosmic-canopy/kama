@@ -15,6 +15,9 @@
 #   ConstViewHalves::Halves            ->  ViewHalves::Halves      (the same case, named through the type)
 #   std::collections::ConstView        ->  std::collections::View   (an import's entry; a repeat it makes goes)
 #   std::collections::ConstViewHalves  ->  std::collections::ViewHalves
+#   IteratorMut<T>, IteratorConst<T>   ->  RefIterator<T>, RefIterator<const T>
+#   DequeIterMut, DequeIterConst<T>    ->  DequeRefIter, DequeRefIter<const T>    (and each other collection's pair)
+#   FixedArrayIter, FixedArrayIterMut  ->  ViewIter, ViewRefIter   (a `FixedArray` hands out `View`'s)
 #
 # A bare `ConstView` anywhere else is left and listed: a program may declare its own type of that name, and an
 # import that renames std's (`std::collections::ConstView as Span`) has no one-line answer, since `Span<T>` then
@@ -69,13 +72,39 @@ t entry
 s/std::collections::ConstView[[:space:]]*$/std::collections::View/
 EOF
 
+# The iterators by place: each pair is one type, read-only at a `const` element.
+cat > "$tmp/iters.awk" <<'EOF'
+BEGIN {
+    n = split("View DynamicArray InlineDynamicArray Deque MapValue SlotMapValue SortedMapValue", of, " ")
+    for (i = 1; i <= n; i++) now[of[i] "IterMut"] = now[of[i] "IterConst"] = of[i] "RefIter"
+    now["FixedArrayIterMut"] = now["FixedArrayIterConst"] = "ViewRefIter"; now["FixedArrayIter"] = "ViewIter"
+    now["IteratorMut"] = now["IteratorConst"] = "RefIterator"
+}
+{
+    out = ""; rest = $0
+    while (match(rest, /[A-Za-z_][A-Za-z0-9_]*/)) {
+        w = substr(rest, RSTART, RLENGTH); out = out substr(rest, 1, RSTART - 1); rest = substr(rest, RSTART + RLENGTH)
+        if (!(w in now)) { out = out w; continue }
+        if (w !~ /Const$/ || !match(rest, /^(::)?[ \t]*</)) { out = out now[w]; continue }
+        head = substr(rest, 1, RLENGTH); rest = substr(rest, RLENGTH + 1)
+        if (w == "SortedMapValueIterConst") {   # `<K, V, A>`: the element is the second argument
+            if (!match(rest, /^[^<>,]*,[ \t]*/)) { out = out w head; continue }   # left, and listed
+            head = head substr(rest, 1, RLENGTH); rest = substr(rest, RLENGTH + 1)
+        }
+        out = out now[w] head "const "
+    }
+    print out rest
+}
+EOF
+
 # An import block names each symbol once, so the entry the rename makes beside one already there goes, with the
 # comma before it: `{ std::collections::View, std::collections::ConstView }` is `{ std::collections::View }`. A block
 # may span lines.
 cat > "$tmp/dedupe.awk" <<'EOF'
 function lastcomma(s,   i) { for (i = length(s); i > 0; i--) if (substr(s, i, 1) == ",") return i; return 0 }
 function dedupe(b,   names, n, i, name, pat, out, rest, c) {
-    n = split("View ViewHalves", names, " ")
+    n = split("View ViewHalves ViewIter ViewRefIter DynamicArrayRefIter InlineDynamicArrayRefIter DequeRefIter MapValueRefIter " \
+              "SlotMapValueRefIter SortedMapValueRefIter", names, " ")
     for (i = 1; i <= n; i++) {
         name = "std::collections::" names[i]
         pat = name "[ \t\n]*[,}]"
@@ -96,7 +125,7 @@ inblock { block = block "\n" $0; if (index($0, "}")) { print dedupe(block); inbl
 END { if (inblock) print block }
 EOF
 
-OLD='UnsafeConstPtr|ConstView'
+OLD='UnsafeConstPtr|ConstView|IteratorMut|IteratorConst|(View|Array|Deque|MapValue)Iter(Mut|Const)|FixedArrayIter'
 changed=0
 for root in "$@"; do
     find "$root" \( -name .git -o -name out -o -name node_modules \) -prune -o -type f -name '*.kama' -print
@@ -106,9 +135,9 @@ while IFS= read -r f; do
     # A bare name in a comment is prose, which usually means the whole family (`UnsafePtr<const T>`), not C's
     # `const void*`: it is rewritten like code, and the line listed to be read.
     grep -nE "//.*(^|[^A-Za-z0-9_])UnsafeConstPtr([^A-Za-z0-9_<[:space:]]|$)" "$f" | sed "s|^|check by hand: $f:|" || true
-    sed -f "$tmp/rules.sed" "$f" | awk -f "$tmp/dedupe.awk" > "$tmp/out"
+    sed -f "$tmp/rules.sed" "$f" | awk -f "$tmp/iters.awk" | awk -f "$tmp/dedupe.awk" > "$tmp/out"
     # What is left of `ConstView` is bare: a program's own type of that name, a renaming import, or prose.
-    grep -nE "(^|[^A-Za-z0-9_])ConstView" "$tmp/out" | sed "s|^|check by hand: $f:|" || true
+    grep -nE "(^|[^A-Za-z0-9_])(ConstView|SortedMapValueIterConst)" "$tmp/out" | sed "s|^|check by hand: $f:|" || true
     cmp -s "$tmp/out" "$f" && continue
     cat "$tmp/out" > "$f"   # keeps the file's own mode
     echo "respelled: $f"

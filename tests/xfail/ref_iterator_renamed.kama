@@ -1,0 +1,9 @@
+// KR-532's point e: `IteratorMut<T>` and `IteratorConst<T>` are one contract, `RefIterator<T>` and `RefIterator<const T>`. Either
+// old name in an `implements` clause is refused where it is written, naming the new spelling. Must fail.
+type value Up implements IteratorConst<int32> {
+    int32 of;
+    public ctor make() { this.of = 1; }
+    public fn bool hasNext() { return false; }
+    public fn const ref int32 next() { return this.of; }
+}
+fn uint8 main() { return 0; }

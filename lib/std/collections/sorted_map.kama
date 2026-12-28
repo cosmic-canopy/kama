@@ -86,10 +86,10 @@ type value BTreeConstFrame<K: Comparable<K>, V, A: Allocator = GlobalAllocator> 
 // keys (2B-1, B = 6), so every non-root node holds >= 5 keys and the branching factor is >= 6: a tree of
 // depth d holds at least 2*6^(d-1) entries, so depth 32 needs far more entries than an `isize` can even
 // address. Overflowing it is unreachable, which is why this can be a value that owns nothing — and that
-// matters, because `IteratorMut` is declared `for value, view`, so an iterator may never own heap. The read-only
+// matters, because `RefIterator` is declared `for value, view`, so an iterator may never own heap. The read-only
 // iterators below walk the same way through `BTreeWalk`; this one keeps its own stack because it walks WRITABLE
 // node addresses.
-type view SortedMapValueIterMut<K: Comparable<K>, V, A: Allocator = GlobalAllocator> implements IteratorMut<V> {
+type view SortedMapValueIterMut<K: Comparable<K>, V, A: Allocator = GlobalAllocator> implements RefIterator<V> {
     InlineArray<BTreeFrame<K,V,A>>#(32) path;
     isize depth;
     // The settled position `next()` is about to hand out. It is a FIELD rather than a local because a
@@ -99,7 +99,7 @@ type view SortedMapValueIterMut<K: Comparable<K>, V, A: Allocator = GlobalAlloca
     UnsafePtr<uint32> modsp; uint32 modsAt;
 
     // A view ctor may only assign fields from its parameters — it may not call a method on `this` — so the
-    // cursor is PRIMED lazily on the first `hasNext()`. The `IteratorMut` protocol runs `hasNext()` before
+    // cursor is PRIMED lazily on the first `hasNext()`. The `RefIterator` protocol runs `hasNext()` before
     // every `next()`, which is the same guarantee `Map`/`SlotMap` already rely on to advance their cursors.
     unsafe ctor make(UnsafePtr<BTreeNode<K,V,A>> root, UnsafePtr<uint32> modsp, uint32 modsAt) {
         // ⚠️ EVERY borrow field must trace to a borrowable parameter here — a view ctor is checked for
@@ -294,7 +294,7 @@ type view SortedMapEntryIter<K: Comparable<K> + Copyable<K>, V: Copyable<V>, A: 
 
 // The read-only twin of the mutable iterator (`foreach (const ref V v in sm.valuesConst())`, KR-175), for ANY value
 // type: `valuesConst()` is a `const fn`, so everything it can reach is read-only, and so is every place this hands out.
-type view SortedMapValueIterConst<K: Comparable<K>, V, A: Allocator = GlobalAllocator> implements IteratorConst<V> {
+type view SortedMapValueIterConst<K: Comparable<K>, V, A: Allocator = GlobalAllocator> implements RefIterator<const V> {
     BTreeWalk<K,V,A> walk;
     UnsafePtr<const BTreeNode<K,V,A>> cur = null; isize curI = 0;    // a field, as in the mutable twin: the result borrows `this`
     UnsafePtr<const uint32> modsp; uint32 modsAt;
