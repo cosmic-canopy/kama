@@ -6043,7 +6043,12 @@ generic body's inner calls are solved as written (hunks by hand in `kama.cemit.c
 `scanTypeInst`, and `seedParamTypes` keeps a parameter's `const`). Nothing moved but by origin's own commits. `0.9.1473` and `0.9.1474`
 came after. On `0.9.1473` native 4,715, the generator at 2 moves (27,433 chains, none moved), 5,159 fixtures and the twelve packages. The rest of the gate ran green on `0.9.1474`: the
 sanitizers 4,717, wasm 4,559 and 140 guards, and the bodies that run with recovery off are origin's, over 830 programs.
-The next session opens with a replay (*Done in a twenty-eighth session*, its last item).
+Then, the same day, onto origin's `2af20e861`, renumbered by six, with the fix that replay needed (`0.9.1475`; *Done in a twenty-eighth session*). On
+that head native 4,768, the generator (27,433 chains, none moved), 5,163 fixtures and the twelve packages. On `0.9.1477`, the typed route and the sorted map's
+key: native 4,778, no verdict and no package moved, 44 chains moved, each a raw pointer held as an element (KR-543's general half, as the brief says), the corpus C different
+in 871 programs of 1,710 by the deleted cast, and in 29 of them by the key's read; `kama check` 3 to 6% more CPU over 142 fixtures, 12% and 7% on the two programs of 100 types written
+against it; the bodies that run with recovery off are origin's, over 841 programs. Its sanitizers, wasm, guards and 3-move generator, and the suite on `0.9.1478`, were still
+running when this was written.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -7228,7 +7233,8 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   route two (its prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, KR-727's brief and the
   push one to two. **Again at its end:** replayed, and step 5 mapped. It stands: four to five. **Again on 2026-12-28,
   session 28:** a replay, two fixes, and the typed route prototyped and put. Three to four more: the rule, the rename and the
-  gate one, steps 5 and 6 one, KR-727's brief and the push one to two.
+  gate one, steps 5 and 6 one, KR-727's brief and the push one to two. **Again at its end:** a second replay, the rule built, and S4-9 put, ruled and built. About
+  three more: the rename and the gate one, steps 5 and 6 one, KR-727's brief and the push one.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
