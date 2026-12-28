@@ -1035,7 +1035,8 @@ kama test: 2 passed, 1 failed, 1 skipped in 0.14 s
 
 It builds one program of the project's tests and runs each test in a process of its own, as many at once as the computer has
 cores. Nothing lists the tests, so none can be forgotten. A `.kama` file on its own works too, and a workspace runs every
-member's tests, whichever of them fail.
+member's tests, whichever of them fail. Tests that share a costly value, one made by a `@testFixture(shared: true)` function,
+run in one process, in order.
 
 | option | |
 |---|---|
@@ -1043,8 +1044,9 @@ member's tests, whichever of them fail.
 | `--list` | name the tests, and run none |
 | `--jobs <n>` | how many run at once; `@test(alone: true)` still runs with nothing beside it |
 | `--timeout <seconds>` | how long a test may run that has no `timeout:` of its own; 60 with neither |
+| `--no-skip` | a test that its `unless:` function skips is a failure, for a machine that is meant to run them all |
 | `--release` | test the release build |
-| `--json` | one object on standard output: `ok`, the counts, and each test's `name`, `file`, `line`, `status`, `seconds`, `why` and, for a failure, `output`. With `--list`, the tests. For a workspace, one line for each member |
+| `--json` | one object on standard output: `ok`, the counts, and each test's `name`, `file`, `line`, `status`, `seconds`, `why` and, for a failure, `output`. With `--list`, the tests and what each one's `@test` says. For a workspace, one line for each member |
 | `-- <words>` | what `args()` holds in a test |
 
 The status is 0 when every test passed; 1 when one failed, the filter matched none or the project has none; and 2 when the
@@ -1281,7 +1283,7 @@ registry metadata keys — so no registry version is unreadable to an older comp
 | `kama seed [<dir>] [--kind executable\|library\|app\|monorepo]` | Turn a directory into a project — manifest, starter source, `.gitignore`, README, optionally `AGENTS.md` — or, with `monorepo`, into a workspace of them. Interactive on a terminal; a pipe or a script behaves as `--yes`. Also `--name`, `--version` (projects only), `--id <id>` (app only, required), `--members a,b` (monorepo only), `--license mit|apache-2.0|mit-or-apache` (the license file(s) plus the manifest's `license`), `--holder <name>` (the holder an MIT license names; default git's `user.name`), `--force`. |
 | `kama run <kama.json> [-- <args>]` | Build the project and run it: here, an Android app on a device (`--target <android triple>`, `--device <serial>`), or a wasm build's page in a browser (`--target WASM`, `--headless`, `--scale <n>`, `--window <W>x<H>`). A workspace errors and names its executable members. |
 | `kama build <file>…\|<kama.json>\|<kama_workspace.json> [--dev]` | Build a native/wasm/embedded artifact. The operand picks the mode; a workspace builds every member. |
-| `kama test <file>…\|<kama.json>\|<kama_workspace.json> [--filter <text>] [--list] [--jobs <n>] [--timeout <s>] [--release] [--json] [-- <args>]` | Build the project's `@test` functions and run each in a process of its own ([Tests](#tests--kama-test)). |
+| `kama test <file>…\|<kama.json>\|<kama_workspace.json> [--filter <text>] [--list] [--jobs <n>] [--timeout <s>] [--no-skip] [--release] [--json] [-- <args>]` | Build the project's `@test` functions and run each in a process of its own ([Tests](#tests--kama-test)). |
 | `kama pkg install <kama.json>\|<kama_workspace.json> [--verify]` | Resolve `kama.json` (dev-)dependencies into `.kama/{deps,dev-deps}` + `kama.lock`; `--verify` requires + checks registry signatures. |
 | `kama pkg add [--dev] <kama.json> <name> (--git U [--rev R \| --version V] \| --url U [--integrity H] \| --path P \| --version V [--registry BASE])` | Add a dependency and install (bare `--version` = a registry dep). |
 | `kama pkg remove <kama.json> <name>` | Drop a dependency and install. |

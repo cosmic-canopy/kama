@@ -1,0 +1,7 @@
+// A handle to a contract lends its object as any call's argument does, by value: `ref Shape` would reseat a variable.
+import { std::memory::Owned };
+type contract Shape for resource { const fn int32 area(); }
+type resource Square implements Shape { public ctor make() { } public const fn int32 area() { return 4; } }
+@testFixture fn Owned<Shape> shape() { return new Square.make(); }
+@test(fixture: shape) fn void t(ref Shape s) { }
+fn uint8 main() { return 0; }

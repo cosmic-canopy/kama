@@ -2369,6 +2369,8 @@ test_attr_skip_no_reason	test_attr_skip_no_reason.kama:2:6
 test_attr_timeout_zero	test_attr_timeout_zero.kama:2:6
 test_attr_unknown_arg	test_attr_unknown_arg.kama:2:6
 test_attr_unnamed_arg	test_attr_unnamed_arg.kama:2:0
+test_fixture_contract_ref	test_fixture_contract_ref.kama:6:32
+test_fixture_import_ungated	main.kama:3:9
 test_fixture_no_param	test_fixture_no_param.kama:3:18
 test_fixture_no_such	test_fixture_no_such.kama:2:15
 test_fixture_param	test_fixture_param.kama:2:13

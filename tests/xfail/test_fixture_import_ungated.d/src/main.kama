@@ -1,0 +1,5 @@
+// A build has no fixtures, so the import would be of nothing there: `kama check` says it as `kama build` does, though it
+// reads the fixture. A file gated on KAMA_TEST may import one.
+import { seven };
+@test(fixture: seven) fn void isSeven(int32 n) { assert(cond: n == 7, msg: ""); }
+fn uint8 main() { return 0; }

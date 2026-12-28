@@ -3,6 +3,9 @@
 // A PROCESS EACH, because a process is what contains every way a test can end: a panic, a crash in C, a sanitizer's
 // report, an `exit`, a hang. Nothing a test does reaches the next one.
 //
+// The tests that share a fixture's value are the exception, which the source asks for: one process runs them in order. The
+// first that fails ends it, and the ones it had not reached go to a new process, with a value made again.
+//
 // Its output goes to a FILE and not a pipe. A process the test started and left behind keeps a pipe open, and a reader
 // waiting for the pipe's end would wait on it; the file is read when the test's own process has ended.
 //
@@ -17,6 +20,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <map>
 #include <memory>
 #include <random>
 
@@ -46,7 +51,7 @@ struct Ended {
 };
 
 struct Child {
-    size_t            slot = 0;    // its place in `chosen`
+    std::vector<size_t> slots;     // its tests, by their places in `chosen`
     std::string       out;
     Clock::time_point start, deadline;
     bool              timedOut = false;
@@ -292,10 +297,12 @@ void removeOutput(const std::string& p) { remove(p.c_str()); }
 // pieces and the end of it kept.
 const size_t kKept = 256 * 1024;
 
-// What the program said of a test, and what the test printed.
+// What a program said of one of its tests, and what the test printed.
 struct Said {
-    bool        began = false, ok = false, failed = false;
-    std::string why;         // `failed`'s
+    std::string step;        // the last of kama_test.h's words that says where the test is, "" before any
+    bool        skipped = false, failed = false, unmade = false;
+    std::string why;         // ...of those three
+    double      from = 0, to = 0;   // seconds since the program began: when it came to the test, and its last word of it
     std::string text;
     uint64_t    left = 0;    // bytes of the text's start that are not kept
     void add(const char* s, size_t n)
@@ -315,15 +322,38 @@ struct Said {
         return cut ? "(" + std::to_string(cut) + " bytes before this are left out)\n" + t : t;
     }
 };
+struct Heard {
+    std::map<size_t, Said> tests;   // by number
+    size_t                 now;     // the one the program is at, or was at when it ended
+    size_t                 count;   // no test has this number
+    void report(const std::string& line)
+    {
+        char what[16];
+        unsigned long long n = 0, ms = 0;
+        int read = 0;
+        if (sscanf(line.c_str(), "%15s %llu %llu%n", what, &n, &ms, &read) != 3 || n >= count) return;
+        Said& s = tests[(size_t)n];
+        s.to = (double)ms / 1000;
+        if (now != (size_t)n) { s.from = s.to; now = (size_t)n; }
+        const std::string w = what;
+        if (w == "skip") s.skipped = true;
+        else if (w == "failed") s.failed = true;
+        else if (w == "unmade") s.unmade = true;
+        else { s.step = w; return; }
+        if ((size_t)read + 1 < line.size()) s.why = line.substr((size_t)read + 1);
+    }
+};
 
-Said readOutput(const std::string& path, const std::string& token)
+Heard readOutput(const std::string& path, const std::string& token, size_t first, size_t count)
 {
-    Said said;
+    Heard heard;
+    heard.now = first; heard.count = count;
     FILE* f = openOutput(path);
-    if (!f) return said;
+    if (!f) return heard;
     const std::string mark = "\x1E" + token + " ";
     std::string buf;
     std::vector<char> piece(64 * 1024);
+    auto text = [&](size_t n) { heard.tests[heard.now].add(buf.data(), n); };
     for (bool more = true; more;) {
         const size_t n = fread(piece.data(), 1, piece.size(), f);
         more = n > 0;
@@ -333,28 +363,19 @@ Said readOutput(const std::string& path, const std::string& token)
             if (at == std::string::npos) {
                 // The tail may be the start of a report whose rest has not been read.
                 const size_t keep = more ? std::min(buf.size(), mark.size() - 1) : 0;
-                said.add(buf.data(), buf.size() - keep);
+                text(buf.size() - keep);
                 buf.erase(0, buf.size() - keep);
                 break;
             }
+            text(at);
             const size_t end = buf.find('\n', at);
-            if (end == std::string::npos && more) { said.add(buf.data(), at); buf.erase(0, at); break; }
-            said.add(buf.data(), at);
-            const std::string line = buf.substr(at + mark.size(), end == std::string::npos ? end : end - at - mark.size());
+            if (end == std::string::npos && more) { buf.erase(0, at); break; }
+            if (end != std::string::npos) heard.report(buf.substr(at + mark.size(), end - at - mark.size()));
             buf.erase(0, end == std::string::npos ? end : end + 1);
-            const size_t sp = line.find(' ');
-            const std::string what = line.substr(0, sp);
-            if (what == "begin") said.began = true;
-            else if (what == "ok") said.ok = true;
-            else if (what == "failed") {
-                said.failed = true;
-                const size_t text = sp == std::string::npos ? sp : line.find(' ', sp + 1);
-                if (text != std::string::npos) said.why = line.substr(text + 1);
-            }
         }
     }
     fclose(f);
-    return said;
+    return heard;
 }
 
 // The last panic a test printed, from its line to the end: the runtime writes `kama: `, or an assertion's own words, at the
@@ -375,30 +396,62 @@ std::string panicWhy(const std::string& panic)
     return s.compare(0, 18, "assertion failed: ") == 0 ? s : "it panicked: " + s;
 }
 
-TestResult judge(const TestCase& t, const Said& said, const Ended& end, bool timedOut, int limit, double seconds)
+int limitOf(const TestCase& t, const TestRun& run) { return t.timeout ? t.timeout : run.timeout; }
+
+// The test its process was at when it ended.
+TestResult judge(const TestCase& t, const Said& said, const Ended& end, bool timedOut, int limit)
 {
     TestResult r;
-    r.seconds = seconds;
     r.output = said.output();
     const std::string panic = lastPanic(said.text);
-    const bool panicked = !end.clean && !panic.empty() && !said.ok && !said.failed;
+    const bool ok = said.step == "ok", panicked = !end.clean && !panic.empty() && !ok && !said.failed;
     if (panicked) r.panic = panic.substr(0, panic.find('\n'));
-    auto fail = [&](const std::string& why) { r.end = TestEnd::Failed; r.why = why; return r; };
-    if (timedOut)
-        return fail("stopped after " + std::to_string(limit) + (limit == 1 ? " second" : " seconds"));
-    if (said.failed)
-        return fail(said.why.empty() ? "it returned an `Err`" : "it returned an `Err`: " + said.why);
-    if (!t.panics.empty()) {
+    // What the program was doing for the test, when that was not the test itself.
+    const std::string part = said.step == "ask"  ? "its `unless:` function `" + t.unless + "` did not answer: "
+                           : said.step == "make" ? "its fixture `" + t.fixture + "` was not made: "
+                           : said.step == "drop" ? "what its fixture `" + t.fixture + "` made did not drop: " : "";
+    auto fail = [&](const std::string& why) { r.end = TestEnd::Failed; r.why = part + why; return r; };
+    const std::string err = said.why.empty() ? "it returned an `Err`" : "it returned an `Err`: " + said.why;
+    if (said.failed) { r.end = TestEnd::Failed; r.why = err; return r; }   // before anything its value did
+    if (said.unmade) return fail(err);
+    if (timedOut)    return fail("stopped after " + std::to_string(limit) + (limit == 1 ? " second" : " seconds"));
+    if (!t.panics.empty() && part.empty()) {
         if (panicked && panic.find(t.panics) != std::string::npos) { r.end = TestEnd::Passed; return r; }
         if (panicked) return fail("`panics:` says \"" + t.panics + "\", and " + panicWhy(panic));
-        if (said.ok)  return fail("it ended with no panic, and `panics:` says one with \"" + t.panics + "\"");
+        if (ok)       return fail("it ended with no panic, and `panics:` says one with \"" + t.panics + "\"");
     }
-    if (said.ok && end.clean) { r.end = TestEnd::Passed; return r; }
-    if (said.ok)     return fail("it passed, and the program then ended " + end.how);
+    if (ok && end.clean) { r.end = TestEnd::Passed; return r; }
+    if (ok)                      return fail("it passed, and the program then ended " + end.how);
     if (panicked && end.aborted) return fail(panicWhy(panic));
-    if (!said.began) return fail("the program ended " + end.how + " before the test began");
-    return fail(end.how.compare(0, 2, "by") == 0 ? "it was ended " + end.how
-                                                 : "the program ended " + end.how + " before the test did");
+    if (said.step.empty())       return fail("the program ended " + end.how + " before the test began");
+    if (end.how.compare(0, 2, "by") == 0) return fail("it was ended " + end.how);
+    return fail("the program ended " + end.how + (part.empty() ? " before the test did" : ""));
+}
+
+// Every test of a process that has ended, in order: `tell` has the ones it settled, and `left` the ones it never reached.
+void judgeAll(const std::vector<TestCase>& tests, const std::vector<size_t>& chosen, const TestRun& run, const Child& c,
+              Heard heard, const Ended& end, double seconds,
+              const std::function<void(size_t, TestResult)>& tell, std::vector<size_t>& left)
+{
+    const TestCase& last = tests[heard.now];
+    TestResult lastResult = judge(last, heard.tests[heard.now], end, c.timedOut, limitOf(last, run));
+    const Said& at = heard.tests[heard.now];
+    lastResult.seconds = c.slots.size() == 1 ? seconds : seconds - at.from;
+    const bool unmade = at.unmade || at.step == "make";   // a value they share is tried once
+    for (size_t slot : c.slots) {
+        const TestCase& t = tests[chosen[slot]];
+        const Said& said = heard.tests[chosen[slot]];
+        TestResult r;
+        if (said.skipped) {
+            r.end = run.noSkip ? TestEnd::Failed : TestEnd::Skipped;
+            r.why = run.noSkip ? "`" + t.unless + "` skips it, and `--no-skip` was given: " + said.why : said.why;
+        }
+        else if (chosen[slot] == heard.now) r = lastResult;
+        else if (said.step == "ok") { r.end = TestEnd::Passed; r.seconds = said.to - said.from; }
+        else if (unmade) r.why = lastResult.why;
+        else { left.push_back(slot); continue; }
+        tell(slot, std::move(r));
+    }
 }
 
 } // namespace
@@ -438,36 +491,50 @@ int runTests(const std::vector<TestCase>& tests, const std::vector<size_t>& chos
         progress(ended < chosen.size());
     };
 
-    // Two passes: the tests that may run beside others, then each `alone: true` one with nothing beside it.
-    std::vector<size_t> beside, alone;
+    // Two passes: what may run beside others, then each process that has an `alone: true` test, with nothing beside it.
+    struct Work { std::vector<size_t> slots; bool alone = false; };
+    std::vector<Work> work;
+    std::map<int, size_t> sharing;
     for (size_t i = 0; i < chosen.size(); ++i) {
         const TestCase& t = tests[chosen[i]];
-        if (t.skip.empty()) { (t.alone ? alone : beside).push_back(i); continue; }
-        TestResult r;
-        r.end = TestEnd::Skipped; r.why = t.skip;
-        finish(i, r);
+        if (!t.skip.empty()) {
+            TestResult r;
+            r.end = TestEnd::Skipped; r.why = t.skip;
+            finish(i, r);
+            continue;
+        }
+        size_t at = work.size();
+        if (t.shares >= 0) at = sharing.emplace(t.shares, at).first->second;
+        if (at == work.size()) work.emplace_back();
+        work[at].slots.push_back(i);
+        work[at].alone = work[at].alone || t.alone;
     }
+    std::deque<std::vector<size_t>> beside, alone;
+    for (Work& w : work) (w.alone ? alone : beside).push_back(std::move(w.slots));
 
     Watch watch;
     std::vector<std::unique_ptr<Child>> live;
-    auto pass = [&](const std::vector<size_t>& slots, size_t jobs) {
-        size_t next = 0;
-        while (next < slots.size() || !live.empty()) {
-            while (next < slots.size() && live.size() < jobs) {
+    auto pass = [&](std::deque<std::vector<size_t>>& todo, size_t jobs) {
+        while (!todo.empty() || !live.empty()) {
+            while (!todo.empty() && live.size() < jobs) {
                 std::unique_ptr<Child> c(new Child);
-                c->slot = slots[next++];
-                const TestCase& t = tests[chosen[c->slot]];
-                c->out = run.scratch + "/" + std::to_string(chosen[c->slot]) + ".out";
-                std::vector<std::string> argv = { run.program,
-                                                  std::string("--kama-test=") + token + ":" + std::to_string(chosen[c->slot]) };
+                c->slots = std::move(todo.front());
+                todo.pop_front();
+                const size_t first = chosen[c->slots[0]];
+                c->out = run.scratch + "/" + std::to_string(first) + ".out";
+                std::string word = std::string("--kama-test=") + token;
+                for (size_t slot : c->slots) word += (slot == c->slots[0] ? ":" : ",") + std::to_string(chosen[slot]);
+                std::vector<std::string> argv = { run.program, word };
                 argv.insert(argv.end(), run.words.begin(), run.words.end());
                 c->start = Clock::now();
-                c->deadline = c->start + std::chrono::seconds(t.timeout ? t.timeout : run.timeout);
+                c->deadline = c->start + std::chrono::seconds(limitOf(tests[first], run));
                 std::string why;
                 if (startChild(argv, run.dir, *c, why)) { live.push_back(std::move(c)); continue; }
-                TestResult r;
-                r.why = "its process did not start: " + why;
-                finish(c->slot, r);
+                for (size_t slot : c->slots) {
+                    TestResult r;
+                    r.why = "its process did not start: " + why;
+                    finish(slot, r);
+                }
             }
             if (live.empty()) continue;
             Clock::time_point soonest = Clock::time_point::max();
@@ -480,18 +547,27 @@ int runTests(const std::vector<TestCase>& tests, const std::vector<size_t>& chos
             if (watch.stopped()) return;
             for (size_t i = 0; i < live.size();) {
                 Child& c = *live[i];
-                const TestCase& t = tests[chosen[c.slot]];
+                const size_t first = chosen[c.slots[0]];
                 Ended e;
                 if (hasEnded(c, e)) {
                     const double s = std::chrono::duration<double>(Clock::now() - c.start).count();
-                    TestResult r = judge(t, readOutput(c.out, token), e, c.timedOut, t.timeout ? t.timeout : run.timeout, s);
+                    Heard heard = readOutput(c.out, token, first, tests.size());
                     removeOutput(c.out);
-                    const size_t slot = c.slot;
+                    const std::unique_ptr<Child> over = std::move(live[i]);
                     live.erase(live.begin() + (long)i);
-                    finish(slot, std::move(r));
+                    std::vector<size_t> left;
+                    judgeAll(tests, chosen, run, *over, std::move(heard), e, s, finish, left);
+                    if (!left.empty()) todo.push_front(std::move(left));
                     continue;
                 }
-                if (!c.timedOut && Clock::now() >= c.deadline) { c.timedOut = true; endChild(c); }
+                if (!c.timedOut && Clock::now() >= c.deadline) {
+                    // A process of several tests has a limit for each, counted from when the program came to it.
+                    const Heard heard = readOutput(c.out, token, first, tests.size());
+                    const auto from = std::chrono::duration<double>(heard.tests.count(heard.now) ? heard.tests.at(heard.now).from : 0);
+                    c.deadline = c.start + std::chrono::duration_cast<Clock::duration>(from)
+                               + std::chrono::seconds(limitOf(tests[heard.now], run));
+                    if (Clock::now() >= c.deadline) { c.timedOut = true; endChild(c); }
+                }
                 ++i;
             }
         }

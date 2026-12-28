@@ -57438,7 +57438,8 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
                               &_onPanicFns[name].inputs);
         }
     }
-    if (fn->block) {
+    if (emitTestLend(*fn)) {
+    } else if (fn->block) {
         checkDefiniteAssignment(fn->block, fn->parameters);   // owning LOCAL read-before-assign + `out` params (free fn)
         ScopedPtr<FrameState> _rf(_rootFrame, framed ? &frame : nullptr);
         emitBlockScoped(fn->block.get(), 0, /*loopBoundary=*/false, /*functionRoot=*/true);
@@ -69186,7 +69187,7 @@ void CEmitter::judgeTestAttr(FunctionDeclarationNode* fn, const CompilationUnit&
         unsupported((who + " names a fixture, so it takes one parameter, the fixture's value").c_str(), fn);
     if (unit.exportList)
         for (size_t i = 0; i < unit.exportList->size(); ++i)
-            if ((*unit.exportList)[i] && *(*unit.exportList)[i] == fname)
+            if (!fixture && (*unit.exportList)[i] && *(*unit.exportList)[i] == fname)
                 unsupported((who + " is exported, and nothing can use it: only `kama test` calls it").c_str(),
                             i < unit.exportListPos.size() ? unit.exportListPos[i].line : fn->line);
 }
@@ -69203,83 +69204,243 @@ void CEmitter::rejectTestFnUse(const std::string& key, const std::string& name, 
                      "leaves it out. Put what both need in a function of its own").c_str(), site);
 }
 
-// `kama test`'s program: one function for each test, in the test's own file, where the test and every name it uses can be
-// reached, and a `main` of the command's own in place of the project's. They are written as kama, so what a test returns is
-// matched and dropped by the rules every function has, and each one stands on its test's line. emitTestDispatch picks
-// between them.
-void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnits)
+// `kama test`'s program has a `main` of the command's own, so the project's is gone before anything collects it.
+void CEmitter::dropMains(const std::vector<SharedCompilationUnit>& userUnits)
 {
-    _tests.clear(); _testUnits.clear(); _testEntries.clear();
     if (!_testParse) return;
-    SharedCompilationUnit first;
-    auto add = [&](const SharedCompilationUnit& u, const std::string& text) {
-        SharedCompilationUnit made = _testParse(text, *u->name);
-        if (!made || !made->codeDeclarationList) { unsupported("the function that calls a test did not parse", 0); return; }
-        for (auto& d : *made->codeDeclarationList) { _testEntries.insert(d.get()); u->codeDeclarationList->push_back(d); }
-    };
     for (auto& u : userUnits) {
         if (!u || !u->codeDeclarationList || !u->name || !_underTest || !_underTest(*u->name)) continue;
         auto& decls = *u->codeDeclarationList;
-        decls.erase(std::remove_if(decls.begin(), decls.end(), [&](const SharedStatement& d) {
+        decls.erase(std::remove_if(decls.begin(), decls.end(), [](const SharedStatement& d) {
             auto* fn = dynamic_cast<FunctionDeclarationNode*>(d.get());
             return fn && fn->block && fn->name && fn->name->value && *fn->name->value == "main";
         }), decls.end());
-        std::string text;
-        int at = 1;
-        for (auto& decl : decls) {
+    }
+}
+
+// The first type argument as it is written, which is what `Result<T, E>`, `Owned<T>` and `Shared<T>` hold.
+static SharedIdentifier firstTypeArg(const SharedIdentifier& t)
+{
+    if (!t) return t;
+    return t->genericArgs && !t->genericArgs->empty() ? (*t->genericArgs)[0] : t->genericArg;
+}
+
+CEmitter::FixtureValue CEmitter::fixtureValueOf(const FuncSig& f)
+{
+    FixtureValue v;
+    v.type = f.node->returnType;
+    // Its types are read in the fixture's own file, where they are written.
+    const NsCtx saved = _nsCtx;
+    auto uc = _unitCtx.find(unitOfDecl(f.node));
+    if (uc != _unitCtx.end()) _nsCtx = uc->second;
+    std::string ok, err;
+    v.result = resultSides(f.retCType, ok, err);
+    if (v.result) v.type = firstTypeArg(v.type);
+    v.cType = v.result && v.type ? cType(v.type) : f.retCType;
+    v.lent = v.type;
+    v.lentC = v.cType;
+    // A handle to an object is a type of the library's, and one to a contract the compiler's own.
+    if (!heapOwnerTarget(v.cType).empty() || (isSmartPtrClass(v.cType) && smartKind(v.cType) != CollKind::Weak)) {
+        v.lent = firstTypeArg(v.type);
+        v.lentC = v.lent ? cType(v.lent) : std::string();
+        v.contract = isInterface(v.lentC);
+    }
+    _nsCtx = saved;
+    return v;
+}
+
+// The one parameter of a test that names a fixture, against what the fixture makes: whether it borrows the value (`lent`)
+// or takes it, or false when it does neither.
+bool CEmitter::takesFixture(FunctionParameterNode* p, const FixtureValue& v, bool shared, bool& lent)
+{
+    const std::string pt = cType(p->type);
+    const bool byRef = paramByRef(p);
+    lent = byRef || (v.contract && pt == v.lentC);
+    if (paramIsOut(p)) return false;
+    return lent ? pt == v.lentC && byRef != v.contract : pt == v.cType && !shared;
+}
+
+// `kama test`'s program: one function for each test, in the test's own file, where the test and every name it uses can be
+// reached, and a `main` of the command's own in place of the project's. They are written as kama, so what a test returns is
+// matched, and what its fixture made is lent, handed on and dropped, by the rules every function has, and each one stands on
+// its test's line. emitTestDispatch picks between them.
+//
+// A type is not spelled in that text: it stands as `int32` there and is then the test's or the fixture's own type node, in
+// the file that node was written in. So a fixture whose value is lent makes it in a function of ITS file, and hands it over
+// through one whose body is C (emitTestLend), since the tests may be in any file and are private to theirs.
+//
+// Here in the collection, because what a fixture makes is known once the types it names are registered, and the passes that
+// read a body for the instances it needs are still ahead.
+void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnits)
+{
+    _tests.clear(); _testUnits.clear(); _testDecls.clear(); _testFixtures.clear(); _testEntries.clear();
+    if (!_testParse) return;
+    const NsCtx saved = _nsCtx;
+    std::map<const CompilationUnit*, std::vector<std::pair<int, std::string>>> texts;   // by the line each stands on
+    std::map<std::string, SharedIdentifier> types;   // what `int32` stands for in the function of that name
+    auto onErr = [&](const std::string& what) {
+        return "case Err(error: kama_e): { "
+             + (_noHeapProgram ? "kama_test_" + what + "_unsaid(); "
+                               : "string kama_m = kama_e.message(); kama_test_" + what + "(why: ref kama_m); ") + "} ";
+    };
+    for (auto& u : userUnits) {
+        if (!u || !u->codeDeclarationList || !u->name || !_underTest || !_underTest(*u->name)) continue;
+        _nsCtx = _unitCtx[u.get()];
+        ScopedStr _cu(_collectingUnitPath, _nsCtx.unitPath);
+        for (auto& decl : *u->codeDeclarationList) {
             auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get());
             if (!fn || !fn->block || !fn->name || !fn->name->value || !hasAttr(fn->attributes, "test")) continue;
-            if (fn->isComptime || (fn->typeParams && !fn->typeParams->empty())) continue;   // refused (judgeTestAttr)
+            // One that judgeTestAttr or checkTests refuses has no entry: one mistake, said once.
+            if (fn->isComptime || (fn->typeParams && !fn->typeParams->empty())) continue;
             const TestAttr t = testAttrOf(*fn);
-            if (t.fixture || t.unless) {
-                unsupported(("`@test fn " + *fn->name->value + "`: `kama test` does not run a test with `fixture:` or "
-                             "`unless:` yet (KR-747)").c_str(), decl);
-                continue;
-            }
+            const size_t params = fn->parameters ? fn->parameters->size() : 0;
+            if (params != (t.fixture ? 1u : 0u)) continue;
+            const size_t i = _tests.size();
+            const std::string id = std::to_string(i), name = *fn->name->value;
             TestCase c;
-            c.name = *fn->name->value; c.file = *u->name; c.line = fn->line;
+            c.name = _nsCtx.module.empty() ? name : demangleForDisplay(qualify(name));
+            c.file = *u->name; c.line = fn->line;
             c.skip = t.skip; c.panics = t.panics; c.alone = t.alone; c.timeout = t.timeout;
-            for (; at < fn->line; ++at) text += '\n';
-            const std::string entry = "fn void kama_test_" + std::to_string(_tests.size()) + "() { ", call = c.name + "()";
-            // A test of another type is refused (checkTests), and called here all the same: one mistake, said once.
+            if (t.unless) c.unless = *t.unless->value;
+
             const bool result = fn->returnType && fn->returnType->value && *fn->returnType->value == "Result";
-            if (!result) text += entry + call + "; }";
-            else text += "unsafe " + entry + "match (" + call + ") { case Ok(value: kama_u): { } case Err(error: kama_e): { "
-                      + (_noHeapProgram ? "kama_test_failed_unsaid(); "
-                                        : "string kama_m = kama_e.message(); kama_test_failed(why: ref kama_m); ") + "} }; }";
+            auto call = [&](const std::string& arg) {
+                const std::string text = name + "(" + arg + ")";
+                return result ? "match (" + text + ") { case Ok(value: kama_u): { } " + onErr("failed") + "}; " : text + "; ";
+            };
+            std::string text;
+            if (!t.fixture) text = "unsafe fn void kama_test_" + id + "() { " + call("") + "}";
+            else {
+                auto f = _funcs.find(resolveFuncImpl(*t.fixture->value, t.fixture->qualifier));
+                if (f == _funcs.end() || !f->second.node || !hasAttr(f->second.node->attributes, "testFixture")) continue;
+                const FixtureValue v = fixtureValueOf(f->second);
+                const bool shared = testAttrOf(*f->second.node).shared;
+                FunctionParameterNode* p = (*fn->parameters)[0].get();
+                bool lent = false;
+                if (!v.type || !v.lent || !takesFixture(p, v, shared, lent)) continue;
+                c.fixture = *t.fixture->value;
+                const std::string param = *p->identifier->value + ": ";
+                types["kama_test_" + id] = p->type;
+                if (lent) {
+                    size_t k = 0;
+                    while (k < _testFixtures.size() && _testFixtures[k].node != f->second.node) ++k;
+                    if (k == _testFixtures.size()) {
+                        TestFixture made;
+                        made.node = f->second.node; made.shared = shared;
+                        _testFixtures.push_back(made);
+                        const std::string n = std::to_string(k), lend = "kama_test_lend_" + n, ref = v.contract ? "" : "ref ";
+                        const std::string hand = lend + "(kama_v: " + ref + "kama_v); ", call = *f->second.node->name->value + "()";
+                        types[lend] = v.lent;
+                        types["kama_test_make_" + n] = v.type;
+                        texts[unitOfDecl(f->second.node)].emplace_back(f->second.node->line,
+                            "fn void " + lend + "(" + ref + "int32 kama_v) { } unsafe fn void kama_test_make_" + n + "() { "
+                            + (v.result ? "match (" + call + ") { case Ok(value: kama_v): { " + hand + "} " + onErr("unmade") + "}; "
+                                        : "int32 kama_v = " + call + "; " + hand) + "}");
+                    }
+                    _testFixtures[k].tests.push_back(i);
+                    if (shared) c.shares = (int)k;
+                    text = "unsafe fn void kama_test_" + id + "(" + (v.contract ? "" : p->isConst ? "const ref " : "ref ")
+                         + "int32 kama_v) { " + call(param + (v.contract ? "" : "ref ") + "kama_v") + "}";
+                } else {
+                    const std::string run = "kama_test_begin(); " + call(param + "give kama_v"), made = c.fixture + "()";
+                    text = "unsafe fn void kama_test_" + id + "() { "
+                         + (v.result ? "match (" + made + ") { case Ok(value: kama_v): { " + run + "} " + onErr("unmade") + "}; "
+                                     : "int32 kama_v = " + made + "; " + run) + "}";
+                }
+            }
+            if (t.unless)
+                text += " unsafe fn void kama_test_unless_" + id + "() { match (" + c.unless + "()) { case Some(value: kama_w): "
+                        "kama_test_skip(why: ref kama_w); case None: { } }; }";
+            texts[u.get()].emplace_back(fn->line, text);
             _tests.push_back(c);
             _testUnits.push_back(u.get());
+            _testDecls.insert(fn);
         }
-        if (text.empty()) continue;
-        text = "extern \"kama_test.h\"; extern fn int32 kama_test_next(); extern fn void kama_test_failed(const ref string why); "
-               "extern fn void kama_test_failed_unsaid(); " + text;
-        if (!first) { first = u; text += " fn uint8 main() { return 0; }"; }
-        add(u, text);
     }
-}
-
-// ...and once each file's module is known, the names the tests are shown by.
-void CEmitter::nameTests()
-{
-    const NsCtx saved = _nsCtx;
-    for (size_t i = 0; i < _tests.size(); ++i) {
-        _nsCtx = _unitCtx[_testUnits[i]];
-        if (!_nsCtx.module.empty()) _tests[i].name = demangleForDisplay(qualify(_tests[i].name));
+    bool first = true;
+    for (auto& u : userUnits) {
+        auto own = texts.find(u.get());
+        if (own == texts.end()) continue;
+        std::stable_sort(own->second.begin(), own->second.end(), [](const std::pair<int, std::string>& a,
+                         const std::pair<int, std::string>& b) { return a.first < b.first; });
+        std::string text = "extern \"kama_test.h\"; extern fn void kama_test_begin(); ";
+        for (const char* what : { "failed", "unmade" })
+            text += "extern fn void kama_test_" + std::string(what) + "(const ref string why); extern fn void kama_test_" + what + "_unsaid(); ";
+        text += "extern fn void kama_test_skip(const ref string why); ";
+        int at = 1;
+        for (auto& e : own->second) {
+            for (; at < e.first; ++at) text += '\n';
+            text += e.second + " ";
+        }
+        if (first) text += "fn uint8 main() { return 0; }";
+        first = false;
+        SharedCompilationUnit made = _testParse(text, *u->name);
+        if (!made || !made->codeDeclarationList) { unsupported("the function that calls a test did not parse", 0); continue; }
+        for (auto& d : *made->codeDeclarationList)
+            if (auto* fn = dynamic_cast<FunctionDeclarationNode*>(d.get())) {
+                auto ty = types.find(*fn->name->value);
+                if (ty == types.end()) continue;
+                if (fn->parameters && !fn->parameters->empty()) (*fn->parameters)[0]->type = ty->second;
+                else if (auto* body = dynamic_cast<BlockNode*>(fn->block.get()))
+                    if (body->statements && !body->statements->empty())
+                        if (auto* local = dynamic_cast<LocalVariableDeclaration*>((*body->statements)[0].get())) local->type = ty->second;
+            }
+        _nsCtx = _unitCtx[u.get()];
+        ScopedStr _cu(_collectingUnitPath, _nsCtx.unitPath);
+        collectSignatures(made);
+        collectCollections(made);
+        for (auto& d : *made->codeDeclarationList) {
+            _testEntries.insert(d.get());
+            _declUnit[d.get()] = u.get();
+            u->codeDeclarationList->push_back(d);
+        }
     }
     _nsCtx = saved;
 }
 
-// The run, in the program's `main`: each number the command handed over, and the function that runs that test.
+// The C name of a function addTestEntries wrote for a test: `what` is "" for the one that runs it.
+std::string CEmitter::testEntry(const std::string& what, const CompilationUnit* unit, size_t n)
+{
+    const NsCtx saved = _nsCtx;
+    _nsCtx = _unitCtx[unit];
+    const std::string name = qualify("kama_test_" + what + std::to_string(n));
+    _nsCtx = saved;
+    return name;
+}
+
+// The body of a `kama_test_lend_<n>`: every test this process was given borrows the one value, in order. A fixture that is
+// not shared has a process for each of its tests, so the loop goes round once.
+bool CEmitter::emitTestLend(const FunctionDeclarationNode& fn)
+{
+    static const std::string lead = "kama_test_lend_";
+    if (!_testParse || !_testEntries.count(&fn) || fn.name->value->compare(0, lead.size(), lead) != 0) return false;
+    *_out << "{\n    int32_t kama_i = kama__test.at;\n    do {\n        kama_test_begin();\n        switch (kama_i) {\n";
+    for (size_t t : _testFixtures[std::stoul(fn.name->value->substr(lead.size()))].tests)
+        *_out << "        case " << t << ": " << testEntry("", _testUnits[t], t) << "(k_kama_v); break;\n";
+    *_out << "        default: break;\n        }\n    } while ((kama_i = kama_test_next()) >= 0);\n    kama_test_dropping();\n}";
+    return true;
+}
+
+// The run, in the program's `main`: every `unless:` among the tests the command named, then the first test there is left,
+// whose fixture's value the others share.
 void CEmitter::emitTestDispatch()
 {
-    const NsCtx saved = _nsCtx;
-    *_out << "    for (int32_t kama_i; (kama_i = kama_test_next()) >= 0;) switch (kama_i) {\n";
+    std::string asks;
+    for (size_t i = 0; i < _tests.size(); ++i)
+        if (!_tests[i].unless.empty())
+            asks += "    case " + std::to_string(i) + ": kama_test_ask(); " + testEntry("unless_", _testUnits[i], i) + "(); break;\n";
+    if (!asks.empty())
+        *_out << "    for (int32_t kama_i; (kama_i = kama_test_asking()) >= 0;) switch (kama_i) {\n" << asks << "    default: break;\n    }\n";
+    std::map<size_t, size_t> lender;
+    for (size_t k = 0; k < _testFixtures.size(); ++k) for (size_t t : _testFixtures[k].tests) lender[t] = k;
+    *_out << "    switch (kama_test_next()) {\n";
     for (size_t i = 0; i < _tests.size(); ++i) {
-        _nsCtx = _unitCtx[_testUnits[i]];
-        *_out << "    case " << i << ": " << qualify("kama_test_" + std::to_string(i)) << "(); break;\n";
+        auto k = lender.find(i);
+        *_out << "    case " << i << ": " << (_tests[i].fixture.empty() ? "kama_test_begin(); " : "kama_test_making(); ")
+              << (k == lender.end() ? testEntry("", _testUnits[i], i)
+                                    : testEntry("make_", unitOfDecl(_testFixtures[k->second].node), k->second)) << "(); break;\n";
     }
-    *_out << "    default: break;\n    }\n";
-    _nsCtx = saved;
+    *_out << "    default: break;\n    }\n    kama_test_end();\n";
 }
 
 // The two sides of a `Result` type, as C, or false for any other type.
@@ -69350,24 +69511,30 @@ void CEmitter::checkTests(const std::vector<SharedCompilationUnit>& units)
                 unsupported(("`fixture: " + *t.fixture->value + "` names a function that is not a `@testFixture`").c_str(), t.fixture);
                 continue;
             }
-            const TestAttr ft = testAttrOf(*f->node);
-            std::string value = f->retCType, ferr;
-            SharedIdentifier valueType = f->node->returnType;
-            if (resultSides(f->retCType, ok, ferr)) { value = ok; valueType = _genericTypeInsts[f->retCType].typeArgs[0]; }
+            const FixtureValue v = fixtureValueOf(*f);
+            const bool shared = testAttrOf(*f->node).shared;
             FunctionParameterNode* p = (*fn->parameters)[0].get();
-            const std::string pt = cType(p->type);
-            const bool byRef = paramByRef(p);
-            // A `ref` borrows what an `Owned`/`Shared` points at, as any call's argument does: no `ref` names the pointer.
-            const std::string shown = kamaTypeText(valueType);
-            SharedIdentifier lent = valueType;
-            if (!heapOwnerTarget(value).empty()) lent = _genericTypeInsts[value].typeArgs[0];
-            const std::string lentText = kamaTypeText(lent);
-            if (paramIsOut(p) || pt != (byRef ? cType(lent) : value) || (ft.shared && !byRef))
-                unsupported((who + " is handed " + (ft.shared ? "the value `" + *t.fixture->value + "` made, which other tests "
-                             "share, so its parameter is " : "what `" + *t.fixture->value + "` makes, so its parameter is `" + shown + "`, ")
-                             + "`ref " + lentText + "` or `const ref " + lentText + "`").c_str(), p);
+            bool lent = false;
+            if (!v.type || !v.lent || takesFixture(p, v, shared, lent)) continue;
+            // A `ref` borrows what an `Owned` or a `Shared` points at, as any call's argument does: no `ref` names the pointer.
+            const std::string lentText = kamaTypeText(v.lent);
+            const std::string borrow = v.contract ? "`" + lentText + "`" : "`ref " + lentText + "` or `const ref " + lentText + "`";
+            unsupported((who + " is handed " + (shared ? "the value `" + *t.fixture->value + "` made, which other tests share, so its "
+                         "parameter is " : "what `" + *t.fixture->value + "` makes, so its parameter is `" + kamaTypeText(v.type)
+                         + (v.contract ? "` or " : "`, ")) + borrow).c_str(), p);
         }
     }
+    // A test with no entry is one that was refused, so an error says so. Never one that is left out in silence.
+    if (!_testParse || _unsupported > 0) return;
+    for (auto& u : units)
+        if (u && u->codeDeclarationList && u->name && _underTest && _underTest(*u->name))
+            for (auto& decl : *u->codeDeclarationList) {
+                auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get());
+                ScopedStr _cu(_collectingUnitPath, *u->name);
+                if (fn && fn->block && hasAttr(fn->attributes, "test") && !_testDecls.count(fn))
+                    unsupported(("`@test fn " + *fn->name->value + "` has no way to run, and nothing here says why: this is a bug "
+                                 "in kama").c_str(), fn);
+            }
 }
 
 // Drop every top-level decl whose `@compileFor` gate is inactive (as if never written), and strip
@@ -69477,6 +69644,7 @@ void CEmitter::pruneInactiveDecls(SharedCompilationUnit unit)
                 if (!_keepTests || (_underTest && !_underTest(_collectingUnitPath))) {
                     const std::string n = nameOf(f);
                     if (!n.empty()) { _prunedNames.insert(n); unit->prunedNames.insert(n); }
+                    if (hasAttr(filtered, "testFixture")) _prunedFixtures.insert(n);
                     unit->heldTests.push_back(decl);
                     continue;
                 }
@@ -69616,7 +69784,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
         for (auto& u : userUnits) if (u) for (auto& g : u->declGates) if (g && gateNames(*g, kTestFlag)) _keepTests = false;
     }
     for (auto& u : units) pruneInactiveDecls(u);
-    addTestEntries(userUnits);
+    dropMains(userUnits);
 
     // Decl -> owning unit, needed DURING emission (M6 B3): a generic instance's body is emitted from the
     // header pass, and its use-sites belong to the TEMPLATE's unit, which only unitOfDecl can name. Must
@@ -69670,7 +69838,6 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
             _privateFileScopes[ctx.privScope] = ctx.scope;   // demangleForDisplay drops the file segment, keeps the module
         }
     }
-    nameTests();
     // Record each module's PUBLIC SURFACE from its top-of-file `export { … };` manifest. Everything
     // unlisted is module-private and cannot be pulled in by another module's per-symbol `import`
     // (enforced below). A listed name is validated against real declarations after collect.
@@ -69990,6 +70157,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
     // never gets the per-instantiation walk that resolves it (the symptom is an unresolved `relocate`
     // reported inside the stdlib's own view.kama).
     registerIntrinsicViews();
+    addTestEntries(userUnits);
 
     // discover generic-function instantiations after collections (a specialization may use
     // one) and before the destructibility fixpoint. Runs with _typeSubst empty (concrete mangles).
@@ -70234,7 +70402,18 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                 const long said = _diagAttempts;   // did one of the refusals below fire? (KR-389)
                 bool bareMetal = false;
                 for (const auto& f : _activeFlags) bareMetal = bareMetal || f == "OS_NONE";
-                if (!live && bareMetal && _prunedHostedNames.count(*sym->identifier->value))
+                // A fixture is in no build, so a file a build reads may not import one: said by every verb, since `kama
+                // check` has the fixture and would let it by.
+                auto fx = _funcs.find(q);
+                const bool fixture = fx != _funcs.end() ? fx->second.node && hasAttr(fx->second.node->attributes, "testFixture")
+                                                        : !live && _prunedFixtures.count(*sym->identifier->value) != 0;
+                if (fixture && !_testsProject && !(u->fileGate && gateNames(*u->fileGate, kTestFlag)))
+                    unsupported(("`" + *sym->identifier->value + "` is a `@testFixture`, which a build leaves out, so the file "
+                                 "that imports it is one only the tests use: say `file @compileFor(KAMA_TEST);` at its top").c_str(), imp);
+                else if (fixture && !live)
+                    unsupported(("`" + *sym->identifier->value + "` is another project's `@testFixture`, and only that project's "
+                                 "own `kama test` has it").c_str(), imp);
+                else if (!live && bareMetal && _prunedHostedNames.count(*sym->identifier->value))
                     unsupported(("`" + *sym->identifier->value + "` needs an operating system, and a bare-metal build has "
                                  "none: its declaration is gated `@compileFor(HOSTED)`").c_str(), imp);
                 else if (!live && _prunedNames.count(*sym->identifier->value))

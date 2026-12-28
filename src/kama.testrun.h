@@ -1,5 +1,6 @@
-// kama.testrun.h — `kama test`'s runner (KR-747): it starts the built test program, once for each test, several at a
-// time, and says how each test ended. What the program does on its side is include/kama_test.h.
+// kama.testrun.h — `kama test`'s runner (KR-747): it starts the built test program, once for each test or for the tests that
+// share a fixture's value, several at a time, and says how each test ended. What the program does on its side is
+// include/kama_test.h.
 #pragma once
 #include <functional>
 #include <string>
@@ -13,6 +14,9 @@ struct TestCase {
     std::string skip, panics;    // the attribute's texts, empty where it has none
     bool        alone = false;
     int         timeout = 0;     // seconds, 0 where the attribute names none
+    std::string fixture;         // the `@testFixture` that makes its value, by name, empty where it names none
+    int         shares = -1;     // the tests with the same number here share one value, so they run in one process
+    std::string unless;          // the function that says why it cannot run here
 };
 
 enum class TestEnd { Passed, Failed, Skipped };
@@ -31,6 +35,7 @@ struct TestRun {
     std::string              scratch;    // absolute, and there already: a process's output goes to a file in it
     int                      jobs = 1;
     int                      timeout = 60;
+    bool                     noSkip = false;     // a test its `unless:` skips is a failure
     bool                     progress = false;   // say how many have ended, on stderr
 };
 

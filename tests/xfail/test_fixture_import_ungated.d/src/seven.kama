@@ -1,0 +1,2 @@
+export { seven };
+@testFixture fn int32 seven() { return 7; }

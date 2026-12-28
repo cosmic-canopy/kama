@@ -13375,10 +13375,11 @@ void usage(FILE* out = stderr)
         "                   Chromium and Firefox found, with no window under --headless; --scale 1.5 sets its device\n"
         "                   scale and --window 1280x1024 its window's size)\n"
         "  kama test      <kama.json>|<kama_workspace.json>|<file>... [--filter <text>] [--list] [--jobs <n>]\n"
-        "                  [--timeout <seconds>] [--release] [--json] [-- <program args>]\n"
+        "                  [--timeout <seconds>] [--no-skip] [--release] [--json] [-- <program args>]\n"
         "                  (build the project's `@test` functions and run each in a process of its own: a test fails when it\n"
         "                   panics, returns an `Err`, ends the program or is still running after 60 seconds. --filter\n"
-        "                   runs the tests whose `module::name` holds the text, --list names them and runs none.\n"
+        "                   runs the tests whose `module::name` holds the text, --list names them and runs none;\n"
+        "                   with --no-skip a test that its `unless:` function skips is a failure.\n"
         "                   0: every test passed; 1: one failed, or there is none; 2: the program did not build)\n"
         "  kama check     <in.kama>... [--each] [--json] [<configuration flags>]\n"
         "                  analyze without emitting C or invoking a C compiler\n"
@@ -13959,6 +13960,8 @@ static int chooseTests(const std::string& subject, const std::string& filter, bo
             if (!t.panics.empty()) r.set("panics", t.panics);
             if (t.alone)           r.set("alone", true);
             if (t.timeout)         r.set("timeout", t.timeout);
+            if (!t.fixture.empty()) r.set("fixture", t.fixture);
+            if (!t.unless.empty())  r.set("unless", t.unless);
             rs.push(r);
         }
         j.set("results", rs);
@@ -17834,7 +17837,7 @@ static int kamaMain(int argc, char** argv)
     const bool  testMode   = (subcommand == "test");  // `kama test`: build the project's tests, run each one (KR-747)
     const bool  startMode  = runMode || testMode;     // what either builds is started here, and gone after
     std::string testFilter;                // `--filter`: only the tests whose name holds it
-    bool        testFiltered = false, testList = false;
+    bool        testFiltered = false, testList = false, testNoSkip = false;
     bool        testMember = false;        // `--member` (hidden): one member of a workspace's run, which may hold no test
     int         testTimeout = 60;
     std::vector<std::string> progArgs;     // args after `--`, forwarded to the run child (run-only)
@@ -17957,6 +17960,7 @@ static int kamaMain(int argc, char** argv)
         else if (a == "--each")                     eachMode = true;                 // check: one program per input
         else if (testMode && a == "--filter" && i + 1 < argc) { testFilter = argv[++i]; testFiltered = true; }
         else if (testMode && a == "--list")       testList = true;
+        else if (testMode && a == "--no-skip")    testNoSkip = true;
         else if (testMode && a == "--member")     testMember = true;
         else if (testMode && a == "--timeout" && i + 1 < argc) {
             char* end = nullptr;
@@ -21793,7 +21797,7 @@ static int kamaMain(int argc, char** argv)
                 TestRun tr;
                 tr.program = absolutePath(linkDest); tr.words = progArgs; tr.scratch = runDir;
                 tr.dir = manifestOperand.empty() ? std::string() : absolutePath(dirName(manifestOperand));
-                tr.jobs = buildJobs ? buildJobs : machineCores(); tr.timeout = testTimeout;
+                tr.jobs = buildJobs ? buildJobs : machineCores(); tr.timeout = testTimeout; tr.noSkip = testNoSkip;
                 prc = reportTests(manifestOperand.empty() ? input : manifestOperand, chosenTests, tr, jsonOut);
             } else {
                 std::ostringstream run;

@@ -5704,6 +5704,10 @@ A test is a free function with a body, and returns `void` or a `Result<Unit, E>`
 **Nothing calls a test**, exports one or takes its address: such code would compile under `kama test` and nowhere <!-- xfail: test_fn_called, test_fn_as_value, test_fn_spawned, test_fn_exported -->
 else, so what a test and other code both need goes in a function of its own. A type may name a test its `friend`.
 
+**`unless:` names a function that says why the test cannot run here**, or `None`. It is asked first, and with a reason the
+test is skipped and the report gives it. `kama test --no-skip` makes that a failure, for a machine that is meant to run them
+all; a `skip:` says the same on every machine and stays one.
+
 **A test passes when it returns**, or returns `Ok`. It fails when it panics, returns an `Err`, crashes in C, ends the program
 (an `exit` with status 0 is no pass) or is still running after its `timeout:`, which is 60 seconds unless it says. With
 `panics:` it passes by panicking with that text and in no other way. Since its process is its own, a failure costs one test,
@@ -5729,11 +5733,20 @@ parameter, and the value drops when the test ends, so whatever undoes the set-up
 @test(fixture: server) fn void answersPing(const ref Server s) { ... }
 ```
 
-Each test gets a value of its own unless the fixture says `shared: true`; then one value serves every test that names it,
-in order, and drops after the last. The parameter is `ref T`, `const ref T` or, for a value that is not shared, `T` itself. <!-- xfail: test_fixture_wrong_type, test_fixture_shared_by_value, test_fixture_no_param, test_fn_param_no_fixture -->
-A fixture that makes an `Owned<T>` or a `Shared<T>` lends its `T` to a `ref` parameter, as any call does. A fixture takes no
+The parameter is `ref T`, `const ref T` or, for a value that is not shared, `T` itself. A fixture that makes an `Owned<T>` or <!-- xfail: test_fixture_wrong_type, test_fixture_shared_by_value, test_fixture_no_param, test_fn_param_no_fixture -->
+a `Shared<T>` lends its `T`, as any call does: to a `ref` parameter, or by value when `T` is a contract. A fixture takes no <!-- xfail: test_fixture_contract_ref -->
 parameters, and may return a `Result`, whose `Err` fails the tests that name it. One that returns nothing is refused: <!-- xfail: test_fixture_param, test_fixture_void, test_fixture_unknown_arg, test_fixture_no_such, test_fixture_plain_fn, test_fn_and_fixture -->
 set-up that leaves something to undo returns a guard, and set-up that leaves nothing is a call in the test.
+
+**Each test has a value of its own unless the fixture says `shared: true`.** Then one value serves every test that names it,
+whichever file each is in, and drops after the last. Those tests run in order in one process, so each sees what the ones
+before it did to the value and to a `static`; each still has its own time limit and its own output. A test that fails ends
+that process, and the tests after it start again with a value made anew. When one of them is `alone: true`, they all run with
+nothing beside them. A shared value that could not be made fails its tests and is not tried again, and a panic in its
+destructor fails the test that had it last. When `unless:` skips every test of a fixture, its value is never made.
+
+A fixture may be exported for the tests in other files, where a test may not. Only a file gated on `KAMA_TEST` may import <!-- xfail: test_fixture_import_ungated -->
+one, or a file in a project of tests, since a build has no fixtures.
 
 **`KAMA_TEST` is on under `kama test`, for the project under test alone.** A file that only the tests use says
 `file @compileFor(KAMA_TEST);`, and may then import a dev-dependency, which `kama test` resolves with no `--dev`; a helper beside

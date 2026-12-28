@@ -2754,14 +2754,24 @@ private:
     std::set<std::string>                     _prunedHostedNames;        // ...of them, gated `@compileFor(HOSTED)` alone: on bare metal, "needs an OS" (KR-341)
                                                                          // export manifest / import naming one says "not in this
                                                                          // configuration" instead of "no such declaration".
+    std::set<std::string>                     _prunedFixtures;           // the `@testFixture` functions this build has not got
     bool                                      _dropTests = false;        // setTests
     bool                                      _keepTests = true;         // ...and what this program's collection decided
     std::function<bool(const std::string&)>   _underTest;
     std::function<SharedCompilationUnit(const std::string&, const std::string&)> _testParse;   // setTestProgram
     bool                                      _testsProject = false;
+    // A fixture as `kama test`'s program uses it: `kama_test_make_<n>` makes the value, in the fixture's own file, and
+    // `kama_test_lend_<n>` hands it to the tests, which may be in any (emitTestLend).
+    struct TestFixture {
+        FunctionDeclarationNode* node = nullptr;
+        bool                     shared = false;
+        std::vector<size_t>      tests;      // the ones that borrow what it makes
+    };
     std::vector<TestCase>                     _tests;                    // addTestEntries', and the unit each is in
     std::vector<const CompilationUnit*>       _testUnits;
-    std::set<const ASTNode*>                  _testEntries;              // the functions addTestEntries wrote
+    std::set<const ASTNode*>                  _testDecls;                // ...and the `@test` functions they run
+    std::vector<TestFixture>                  _testFixtures;             // ...the fixtures that lend them a value
+    std::set<const ASTNode*>                  _testEntries;              // ...and the functions it wrote
     bool                                      _strictFlags   = false;    // a manifest was loaded -> validate `@compileFor`/`--define` names
     std::string                               _logDefault;               // baked `KAMA_LOG` project default (M5), seeded in main
     std::string                               _compilerVersion;          // the build mark's version (setCompilerVersion)
@@ -6502,10 +6512,22 @@ private:
     void readTestAttr(const AttributeNode& at, TestAttr& out);
     TestAttr testAttrOf(const FunctionDeclarationNode& fn);
     void judgeTestAttr(FunctionDeclarationNode* fn, const CompilationUnit& unit);
+    // What a `@testFixture` function makes, and what a test's `ref` parameter is lent of it: an `Owned`'s or a `Shared`'s
+    // object, as at any call, and otherwise the value itself.
+    struct FixtureValue {
+        bool             result = false;     // the function returns a `Result`, whose `Ok` holds the value
+        bool             contract = false;   // the object lent is a contract's, which a parameter borrows by value
+        std::string      cType, lentC;
+        SharedIdentifier type, lent;
+    };
+    FixtureValue fixtureValueOf(const FuncSig& f);
+    bool takesFixture(FunctionParameterNode* p, const FixtureValue& v, bool shared, bool& lent);
     void checkTests(const std::vector<SharedCompilationUnit>& units);
+    void dropMains(const std::vector<SharedCompilationUnit>& userUnits);
     void addTestEntries(const std::vector<SharedCompilationUnit>& userUnits);
-    void nameTests();
     void emitTestDispatch();
+    bool emitTestLend(const FunctionDeclarationNode& fn);
+    std::string testEntry(const std::string& what, const CompilationUnit* unit, size_t n);
     void rejectTestFnUse(const std::string& key, const std::string& name, const IdentifierNode* site);
     bool resultSides(const std::string& cls, std::string& ok, std::string& err);
 
