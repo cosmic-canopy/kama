@@ -13901,7 +13901,7 @@ or an exported C symbol names. The larger answer, emitting only what a program r
 
 ### Every generic instance is written whole, called or not (KR-767)
 
-**Brief, 2026-12-27, for rulings. No code before them.** KR-501 (what an import loads) and KR-750 (unused functions handed
+**Briefed 2026-12-27, and all 8 decisions ruled as recommended the same day.** KR-501 (what an import loads) and KR-750 (unused functions handed
 to clang) are the same question asked of a dependency's code and of the C compiler, so the decisions below cover all three.
 
 **Where it stands, `0.9.1369`, Windows box.** `kama check` of a generated project of `n` value types, each held by a
@@ -13937,7 +13937,9 @@ box's VM, minimum of 7, interleaved, ms:
 `tests/xfail/` as decision 1 would: no instance's body at first, then each one the C names, until no new name appears. **All 2,283 are
 still refused,** one of them with a follow-on error fewer. (With no instance's body at all, 33 are accepted.) The as-written walk, which checks each
 generic once with its parameters opaque, settles 1,713 of the 1,722 uses in std that depend on a parameter, and the 9 it
-leaves are in the derived members of `Optional` and `Result`. Two kinds of program do change:
+leaves are in the derived members of `Optional` and `Result`. That count leaves out a call
+whose type arguments are inferred: the walk's tally has no entry for one, solved or not, so it sees less than those
+numbers say, and KR-286 counts them first. Two kinds of program do change:
 - `Holder<int64>`, where a method nobody calls holds `comptime assert(cond: sizeof(T) <= 4, …)`: refused today, built then.
 - A mistake the as-written walk cannot see yet. `fn int32 wrong() { return ident(x: this.v); }` in a `Box<T>` returns a `T` as
   an `int32`; an instance reports it, called or not, and the walk does not. That hole is KR-286.
@@ -13971,7 +13973,8 @@ leaves are in the derived members of `Optional` and `Result`. Two kinds of progr
 5. **A fetched package's and std's ordinary bodies are written when reached too (KR-501).** *Recommended:* `math` 291 ms to 146. The project's own files,
    its workspace members and its `path` dependencies are still judged whole, since nobody else has judged them.
    *It needs one thing first:* `kama publish` does not run `kama check`, so a package can be published with a body that does not
-   compile. It should refuse one, as `cargo publish` does by building the package.
+   compile. It should refuse one, as `cargo publish` does by building the package. A git dependency never passes through
+   `publish`, so a broken body in one is reported when a program first reaches it, not when it is imported.
 6. **std's generics are not checked as written again in every program.** *Recommended.* That walk is a third of the
    instructions `map` still costs with no instance body at all, its answer depends on std and the target alone, and kama's own gate already asks it
    (`check-self-import.sh` runs `kama check` over `lib/`). *Sacrifice:* the language server's index of references inside std's
@@ -14023,7 +14026,7 @@ With both, the 383 accepted fixtures tried are still accepted. The arc's generat
   at run time.
 - **Which first:** KR-767. The arc is some sessions from being pushed and replays over it; waiting would only cost both.
 
-**Order, if ruled as recommended:** KR-286 (M), then 1 with 3 and 4 (L), 2 (M), 6 (S), 5 with `publish`'s check (M). KR-501 and KR-750
+**Order, as ruled:** KR-286 (M), then 1 with 3 and 4 (L), 2 (M), 6 (S), 5 with `publish`'s check (M). KR-501 and KR-750
 close with 5 and 2.
 
 <a id="s9-unchanged-build"></a>
