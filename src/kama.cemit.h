@@ -1906,6 +1906,16 @@ private:
     std::string trapLoc(int line);                           // `"file", line` — the location a trap reports
     bool messageIsBuilt(const SharedExpression& m);         // a panic's/assert's message built for it, the runtime's to drop
     bool emitAssertStatement(InvocationNode* call, int depth);   // `assert(…);` builds its message only when it fails
+    // What a failed `assert` of a test says of one side of its comparison (KR-747), and what reads that side again.
+    struct AssertSide {
+        enum Show { Nothing, Scalar, Char, Text, Formatted } show = Nothing;
+        std::string      text;   // as it is written
+        SharedExpression read;
+        std::string      own;    // the local a fresh value was put in, if it was
+    };
+    struct AssertSides { BinaryExpressionNode* cmp = nullptr; AssertSide side[2]; };
+    bool readAssertSides(const SharedExpression& cond, AssertSides& out);
+    void showAssertSides(const AssertSides& sides);
     // `@trackCaller` (KR-179): the C names of every function and method that takes its caller's location as two
     // hidden trailing arguments, and whether the body being emitted is one — where `trapLoc` then answers
     // `kama_cf, kama_cl`, the location it was handed, so a trap or `panic` in it names the caller's line.

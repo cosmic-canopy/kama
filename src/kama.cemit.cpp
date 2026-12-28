@@ -16080,10 +16080,14 @@ bool CEmitter::emitAssertStatement(InvocationNode* call, int depth)
     if (!cond || !msg) return false;                   // the expression form says what is missing
     if (name == "debugAssert" && _release) return true;   // stripped in release builds, its message with it
     const bool ph = _hoistOK; _hoistOK = true;
-    const std::string c = emitExpression(cond);
+    AssertSides sides;
+    const bool shown = readAssertSides(cond, sides);
+    const std::string c = shown ? emitBinaryInOrder(sides.cmp->token, sides.side[0].read, sides.side[1].read, sides.cmp->line)
+                                : emitExpression(cond);
     flushHoisted(depth);                               // the condition's temporaries, dropped at the statement's end
     indent(depth); *_out << "if (!(" << c << ")) {\n";
     const size_t msgPre = _scopes.empty() ? 0 : _scopes.back().locals.size();
+    if (shown) showAssertSides(sides);
     const std::string m = emitExpression(msg);
     flushHoisted(depth + 1);
     indent(depth + 1);
@@ -16091,8 +16095,117 @@ bool CEmitter::emitAssertStatement(InvocationNode* call, int depth)
           << "\", " << m << ", " << trapLoc(call->line) << ");\n";
     dropCondTemps(msgPre, depth + 1);
     indent(depth); *_out << "}\n";
+    if (shown) for (auto& side : sides.side) {
+        _chainTemps.erase(side.read.get());
+        if (side.own.empty()) continue;
+        _localTypes.erase(side.own); _localCTypes.erase(side.own);
+    }
     _hoistOK = ph;
     return true;
+}
+
+// In `kama test`'s program an `assert` over a comparison says what its two sides were (KR-747), so each is held where it
+// is evaluated and read again only when the comparison has failed: a number in a C temporary, a fresh value of a class in
+// a local the statement drops, a place reached by a call or an index through its address, and any other named place as it
+// is. The comparison itself is emitted by the path every comparison takes. Answers false, with nothing emitted, for any
+// condition it leaves as it was: one that is no comparison, one whose sides cannot be formatted, and one whose left side
+// is a place found by a call while the right side acts too, since the place may not be there afterwards.
+bool CEmitter::readAssertSides(const SharedExpression& cond, AssertSides& out)
+{
+    auto* cmp = dynamic_cast<BinaryExpressionNode*>(cond.get());
+    if (!_testParse || !_underTest || !_underTest(diagFile()) || !cmp || !isComparisonToken(cmp->token)
+        || _probingTemplate || _ctCheck || _scopes.empty()) return false;
+    typeOperandMatches(cmp->token, cmp->LHS, cmp->RHS);
+    enum How { AsIs, Value, Fresh, Place } how[2];
+    bool acts[2];
+    for (int i = 0; i < 2; ++i) {
+        AssertSide& side = out.side[i];
+        const SharedExpression& e = side.read = i ? cmp->RHS : cmp->LHS;
+        ASTNode* n = e.get();
+        how[i] = AsIs;
+        acts[i] = operandMayAct(e);
+        side.text = unparseExpr(e);
+        if (side.text.empty()) side.text = i ? "right side" : "left side";
+        auto* id = dynamic_cast<IdentifierNode*>(n);
+        // Written in the source, so the condition's own text says it: a literal, an enum's case.
+        if (argIsConstant(e) || isUnsuffixedLiteralTree(n) || isVariantCtorExpr(n) || dynamic_cast<ArrayLiteralNode*>(n)
+            || (id && !isNamedValue(id) && !isTextConstant(id))) { side.show = AssertSide::Nothing; continue; }
+        const std::string cls = exprClass(e), ty = typeOfExpr(e);
+        const bool text = exprIsString(e);
+        if (cls.empty() && !text) {
+            if (!cNumBits(ty) && ty != "bool") return false;
+            side.show = exprIsChar(e) ? AssertSide::Char : AssertSide::Scalar;
+            how[i] = Value;
+            continue;
+        }
+        if (!text && (isInterface(cls) || isViewCType(cls) || !satisfiesBound(cls, "Formattable")
+                      || _noHeapActive || _noHeapProgram || !_globalAllocator.empty())) return false;
+        side.show = text ? AssertSide::Text : AssertSide::Formatted;
+        auto* iv = dynamic_cast<InvocationNode*>(n);
+        const bool place = isNamedValue(n);
+        if (place && !acts[i]) continue;
+        if (dynamic_cast<TernaryExpressionNode*>(n) || (dynamic_cast<MemberAccessNode*>(n) && isCRvalue(e))) return false;
+        if (place) how[i] = Place;
+        else if (iv || dynamic_cast<BinaryExpressionNode*>(n) || dynamic_cast<SimpleUnaryExpressionNode*>(n)
+                 || dynamic_cast<MatchNode*>(n) || dynamic_cast<CastNode*>(n) || dynamic_cast<InterpolatedStringNode*>(n)) how[i] = Fresh;
+        else return false;
+    }
+    if (out.side[0].show == AssertSide::Nothing && out.side[1].show == AssertSide::Nothing) return false;
+    if ((how[0] == Place && acts[1]) || (how[1] == Place && acts[0])) return false;
+    for (int i = 0; i < 2; ++i) {
+        AssertSide& side = out.side[i];
+        const SharedExpression e = side.read;
+        const std::string t = "kama_side" + std::to_string(_tempCounter++);
+        if (how[i] == Value || how[i] == Place) {
+            const std::string v = how[i] == Place ? "&(" + emitPlace(e) + ")" : emitExpression(e);
+            _hoisted.push_back("__auto_type " + t + " = " + v + ";");
+            _chainTemps[e.get()] = how[i] == Place ? "(*" + t + ")" : t;
+        } else if (how[i] == Fresh) {
+            const std::string ct = exprIsString(e) ? "kama_string" : exprClass(e);
+            std::string own = hoistCtorIfInline(e);
+            if (own.empty()) {
+                own = t;
+                const std::string v = emitHoistedInit(e);
+                _hoisted.push_back(ct + " " + own + " = " + v + ";");
+                recordDestructibleLocal(own, ct);
+            }
+            _localTypes[own] = isClass(ct) ? ct : "";
+            _localCTypes[own] = ct;
+            side.own = own;
+            auto id = synthId(own);
+            id->line = e->line;
+            side.read = id;
+            _chainTemps[id.get()] = own;   // its name in the C is its own, with no `k_` ahead of it
+        }
+    }
+    out.cmp = cmp;
+    return true;
+}
+
+// ...and says them, ahead of the failure's own line, so a message that panics has not hidden them.
+void CEmitter::showAssertSides(const AssertSides& sides)
+{
+    for (const AssertSide& side : sides.side) {
+        const std::string lead = "(\"" + cEscapeStringBody(side.text) + "\", ";
+        switch (side.show) {
+            case AssertSide::Nothing: break;
+            case AssertSide::Scalar: _hoisted.push_back("kama_test_show_scalar" + lead + emitExpression(side.read) + ");"); break;
+            case AssertSide::Char:   _hoisted.push_back("kama_test_show_char" + lead + emitExpression(side.read) + ");"); break;
+            case AssertSide::Text:   _hoisted.push_back("kama_test_show_string" + lead + "&(" + emitPlace(side.read) + "));"); break;
+            case AssertSide::Formatted: {
+                auto is = std::make_shared<InterpolatedStringNode>(*_synthCtx);
+                for (int i = 0; i < 2; ++i) is->parts.push_back(std::make_shared<std::string>());
+                is->holes.push_back(side.read);
+                is->specs.push_back(nullptr);
+                is->line = side.read->line;
+                const std::string v = emitExpression(is), t = "kama_side" + std::to_string(_tempCounter++);
+                _hoisted.push_back("kama_string " + t + " = " + v + ";");
+                recordDestructibleLocal(t, "kama_string");
+                _hoisted.push_back("kama_test_show_text" + lead + "&" + t + ");");
+                break;
+            }
+        }
+    }
 }
 
 bool CEmitter::isDiscardTarget(SharedExpression lhs) const

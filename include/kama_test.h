@@ -109,4 +109,64 @@ static inline void kama_test_failed_unsaid(void) {
     kama__test.failed = 1;
     kama__test_say("failed", "", 0);
 }
+
+// ---- what the two sides of a failed `assert` were ---------------------------------------------------------------------
+// A line each, `got = 7`, ahead of the failure's own, on the standard error stream that one goes to. A string is quoted and
+// escaped, so a space or a newline at its end is there to see. Nothing here allocates: an `assert` may be anywhere.
+static inline void kama__test_side(const char* side, const char* v, size_t n, char quote) {
+    char b[512]; size_t p = 0;
+    (void)fflush(stdout);
+#define KAMA__TEST_PUT(c) do { if (p == sizeof b) { (void)kama_raw_write(2, b, p); p = 0; } b[p++] = (c); } while (0)
+    for (; *side; ++side) KAMA__TEST_PUT(*side == '\n' ? ' ' : *side);
+    KAMA__TEST_PUT(' '); KAMA__TEST_PUT('='); KAMA__TEST_PUT(' ');
+    if (quote) KAMA__TEST_PUT(quote);
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char c = (unsigned char)v[i];
+        if (quote && (c == (unsigned char)quote || c == '\\' || c == '\n' || c == '\r' || c == '\t')) {
+            KAMA__TEST_PUT('\\'); KAMA__TEST_PUT(c == '\n' ? 'n' : c == '\r' ? 'r' : c == '\t' ? 't' : (char)c);
+        } else if (quote && (c < 0x20 || c == 0x7F)) {
+            char u[8]; const int k = snprintf(u, sizeof u, "\\u{%x}", (unsigned)c);
+            for (int j = 0; j < k; ++j) KAMA__TEST_PUT(u[j]);
+        } else KAMA__TEST_PUT((char)c);
+    }
+    if (quote) KAMA__TEST_PUT(quote);
+    KAMA__TEST_PUT('\n');
+#undef KAMA__TEST_PUT
+    (void)kama_raw_write(2, b, p);
+}
+static inline void kama__test_i64(const char* side, int64_t v) {
+    char b[24]; kama__test_side(side, b, (size_t)snprintf(b, sizeof b, "%lld", (long long)v), 0);
+}
+static inline void kama__test_u64(const char* side, uint64_t v) {
+    char b[24]; kama__test_side(side, b, (size_t)snprintf(b, sizeof b, "%llu", (unsigned long long)v), 0);
+}
+static inline void kama__test_f64(const char* side, double v) {
+    char b[64]; kama__test_side(side, b, (size_t)kama__fmt_float_shortest(b, (int)sizeof b, v, 0), 0);
+}
+static inline void kama__test_f32(const char* side, float v) {
+    char b[64]; kama__test_side(side, b, (size_t)kama__fmt_float_shortest(b, (int)sizeof b, (double)v, 1), 0);
+}
+static inline void kama__test_bool(const char* side, bool v) { kama__test_side(side, v ? "true" : "false", v ? 4 : 5, 0); }
+#define kama_test_show_scalar(side, v) _Generic((v), bool: kama__test_bool, float: kama__test_f32, double: kama__test_f64, \
+    unsigned int: kama__test_u64, unsigned long: kama__test_u64, unsigned long long: kama__test_u64, default: kama__test_i64)(side, v)
+static inline void kama_test_show_char(const char* side, uint32_t c) {
+    char b[4]; size_t n = 0;
+    if (c < 0x80) b[n++] = (char)c;
+    else {
+        if (c < 0x800) b[n++] = (char)(0xC0 | (c >> 6));
+        else {
+            if (c < 0x10000) b[n++] = (char)(0xE0 | (c >> 12));
+            else { b[n++] = (char)(0xF0 | (c >> 18)); b[n++] = (char)(0x80 | ((c >> 12) & 0x3F)); }
+            b[n++] = (char)(0x80 | ((c >> 6) & 0x3F));
+        }
+        b[n++] = (char)(0x80 | (c & 0x3F));
+    }
+    kama__test_side(side, b, n, '\'');
+}
+static inline void kama_test_show_string(const char* side, const kama_string* v) {
+    kama__test_side(side, v->kama_data ? v->kama_data : "", v->kama_len, '"');
+}
+static inline void kama_test_show_text(const char* side, const kama_string* v) {   // what a `Formattable` says of itself
+    kama__test_side(side, v->kama_data ? v->kama_data : "", v->kama_len, 0);
+}
 #endif

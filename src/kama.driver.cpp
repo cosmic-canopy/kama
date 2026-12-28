@@ -3574,13 +3574,6 @@ static std::vector<std::string> g_assetFrom;
 // gated declaration a real build keeps and KEPT every negated one — the editor described a program
 // nobody was building (LSP M6 A1). Collapsing the block makes a missing setter impossible rather than
 // merely unlikely: the next construction site cannot forget what it never spells out.
-// The emitted program's tests, each file by its whole path: the runner goes to another folder, and an editor asks by path.
-static void takeTests(const CEmitter& e)
-{
-    g_tests = e.tests();
-    for (TestCase& t : g_tests) t.file = absolutePath(t.file);
-}
-
 static void configureEmitter(CEmitter& e)
 {
     // ...and where that source lives on disk, so go-to-definition on `Optional` opens the declaration
@@ -9873,7 +9866,7 @@ int transpileUnitToFile(SharedCompilationUnit unit, const std::string& srcPath,
     CEmitter emitter(text, srcPath, emitLines);
     configureEmitter(emitter);
     int unsupported = emitter.emit(unit);
-    takeTests(emitter);
+    g_tests = emitter.tests();
     const std::string c = emitter.elideCallAccesses(emitter.pruneUnreached(text.str()));
     if (externsMathH) *externsMathH = emitter.externsHeader("<math.h>") || emitter.externsHeader("kama_math.h");   // -> the driver appends -lm
     if (externsNetWeb) *externsNetWeb = emitter.externsHeader("kama_net_web.h");   // -> wasm --js-library
@@ -9940,7 +9933,7 @@ int emitProgramUnits(const std::vector<SharedCompilationUnit>& units,
     configureEmitter(emitter);
     emitter.setOneTranslationUnit(fold != nullptr);
     int unsupported = emitter.emitProgram(units, headerName, headerText, moduleStreams, sourcePaths);
-    takeTests(emitter);
+    g_tests = emitter.tests();
     ProgramText text;
     text.header = emitter.elideCallAccesses(headerText.str());
     for (auto& m : moduleTexts) text.units.push_back(emitter.elideCallAccesses(emitter.pruneUnreached(m->str())));
@@ -13931,7 +13924,7 @@ static int cmdWorkspaceTest(char** argv, int argc, const std::string& wsFile, bo
     return worst;
 }
 
-static std::string testPlace(const TestCase& t) { return relativizeToCwd(t.file) + ":" + std::to_string(t.line); }
+static std::string testPlace(const TestCase& t) { return t.file + ":" + std::to_string(t.line); }
 
 // Bytes a program printed, as the text a JSON string may hold: each byte that is no part of UTF-8 becomes U+FFFD.
 static std::string asUtf8(const std::string& s)
@@ -13961,7 +13954,7 @@ static int chooseTests(const std::string& subject, const std::string& filter, bo
         for (size_t i : chosen) {
             const TestCase& t = g_tests[i];
             Json r = Json::object();
-            r.set("name", t.name); r.set("file", t.file); r.set("line", t.line);
+            r.set("name", t.name); r.set("file", absolutePath(t.file)); r.set("line", t.line);
             if (!t.skip.empty())   r.set("skip", t.skip);
             if (!t.panics.empty()) r.set("panics", t.panics);
             if (t.alone)           r.set("alone", true);
@@ -13989,8 +13982,8 @@ static int reportTests(const std::string& subject, const std::vector<size_t>& ch
     const auto t0 = std::chrono::steady_clock::now();
     int passed = 0, failed = 0, skipped = 0;
     Json rs = Json::array();
-    std::vector<std::string> places;   // spelled from here, before the runner goes to the project's folder
-    for (const TestCase& t : g_tests) places.push_back(testPlace(t));
+    std::vector<std::string> files;   // a tool is given whole paths, read from here: the runner goes to the project's folder
+    if (json) for (const TestCase& t : g_tests) files.push_back(absolutePath(t.file));
 #ifdef _WIN32
     run.progress = _isatty(2) != 0;
 #else
@@ -14002,7 +13995,7 @@ static int reportTests(const std::string& subject, const std::vector<size_t>& ch
         ++(r.end == TestEnd::Passed ? passed : r.end == TestEnd::Skipped ? skipped : failed);
         if (json) {
             Json j = Json::object();
-            j.set("name", t.name); j.set("file", t.file); j.set("line", t.line);
+            j.set("name", t.name); j.set("file", files[i]); j.set("line", t.line);
             j.set("status", status);
             j.set("seconds", (double)(long long)(r.seconds * 1000 + 0.5) / 1000);
             if (!r.why.empty()) j.set("why", asUtf8(r.why));
@@ -14011,7 +14004,7 @@ static int reportTests(const std::string& subject, const std::vector<size_t>& ch
             return;
         }
         if (r.end == TestEnd::Passed) return;
-        printf("%s  %s (%s): %s\n", r.end == TestEnd::Skipped ? "skip" : "FAIL", t.name.c_str(), places[i].c_str(), r.why.c_str());
+        printf("%s  %s (%s): %s\n", r.end == TestEnd::Skipped ? "skip" : "FAIL", t.name.c_str(), testPlace(t).c_str(), r.why.c_str());
         // What it printed, less the panic it ended in, which the line above says.
         std::string out = r.output;
         auto trim = [&] { while (!out.empty() && out.back() == '\n') out.pop_back(); };

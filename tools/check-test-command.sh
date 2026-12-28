@@ -5,10 +5,11 @@
 #      dependency's, whose tests are its own project's; `kama check` analyzes both sides of a gate on it;
 #   2. a file gated on it may import a dev-dependency with no `--dev`, and an ungated file that does is told so;
 #   3. a build is byte for byte the program it would be with no tests written;
-#   4. a panic, a failed `assert`, a crash in C, a hang, an `exit(0)` and an `Err` each cost one test and are told apart; what
+#   4. a failed `assert` in the project under test says what its two sides were, and a build's does not;
+#   5. a panic, a failed `assert`, a crash in C, a hang, an `exit(0)` and an `Err` each cost one test and are told apart; what
 #      a test started ends with it, a run leaves no file, and `--jobs 1` answers what the default does;
-#   5. `--filter`, `--list`, `--json`, `--release`, the words after `--`, and the statuses 0, 1 and 2;
-#   6. a project of kind "tests" is refused by every command that makes a program of it, and a workspace runs every member's
+#   6. `--filter`, `--list`, `--json`, `--release`, the words after `--`, and the statuses 0, 1 and 2;
+#   7. a project of kind "tests" is refused by every command that makes a program of it, and a workspace runs every member's
 #      tests whichever fail.
 set -eu
 
@@ -181,6 +182,77 @@ said ends 'kama test: 4 passed, 9 failed, 1 skipped in '
 ! grep -q 'aPasses\|a test that passes' "$tmp/ends.out" || fail "a test that passed is in the report:" "$tmp/ends.out"
 [ "$(grep -c ^FAIL "$tmp/ends.out")" = 9 ] || fail "nine tests fail, and the report has another number:" "$tmp/ends.out"
 
+said ends '    three() = 3'
+
+# What a failed `assert` says of its two sides: each evaluated once, in the order written, a literal's not repeated, from a
+# file that holds no test of its own too. A test that passes says nothing, and one that fails drops what it held.
+cat > "$tmp/sides.kama" <<'KAMA'
+import { core::println };
+@generate(Equatable, Formattable) type value Point { public int32 x; public int32 y; public ctor make(int32 x, int32 y) { this.x = x; this.y = y; } }
+type resource Name implements Equatable<This>, Formattable {
+    string text;
+    public ctor make(string text) { this.text = give text; }
+    ~Name() { println(s: "drop ${this.text}"); }
+    public const fn bool equals(const ref This other) { return this.text == other.text; }
+    public const fn void format(ref Formatter f) { f.writeStr(s: ref this.text); }
+}
+type enum Plain { One, Two }
+static int32 calls = 0;
+fn int32 next() { calls = calls + 1; return calls; }
+fn string shout(const ref string w) { return "${w}!\n"; }
+fn Point at(int32 x) { return Point.make(x: x, y: 2); }
+fn Name named(string n) { return Name.make(text: give n); }
+fn Plain plain() { return Plain::Two; }
+fn uint64 big() { return 18446744073709551615; }
+@test fn void once() { assert(cond: next() == next(), msg: "called ${calls} times"); }
+@test fn void strings() { string s = "a \"b\""; assert(cond: s == shout(w: s), msg: ""); }
+@test fn void numbers() { assert(cond: big() < 5, msg: ""); }
+@test fn void narrow() { int8 a = -3; assert(cond: a == 4, msg: ""); }
+@test fn void floats() { float64 d = 0.1; assert(cond: d + 0.2 == 0.3, msg: ""); }
+@test fn void chars() { char c = 'é'; assert(cond: c == 'x', msg: ""); }
+@test fn void values() { assert(cond: at(x: 1) == Point.make(x: 1, y: 3), msg: ""); }
+@test fn void owners() { Name n = Name.make(text: "n"); assert(cond: n == named(n: "m"), msg: ""); }
+@test fn void element() { InlineArray<int32>#(3) xs = [4, 5, 6]; assert(cond: xs[next()] == 4, msg: ""); }
+@test fn void unshowable() { assert(cond: plain() == Plain::One, msg: ""); }
+@test fn void holds() { Name n = Name.make(text: "n"); assert(cond: n == named(n: "n"), msg: ""); assert(cond: next() == 1, msg: ""); assert(cond: calls == 1, msg: ""); }
+KAMA
+run 1 sides "$tmp/sides.kama"
+sed -n '/^FAIL/s/.*assertion failed: \(.*\) (sides.kama:[0-9]*)$/> \1/p; s/^    /  /p' "$tmp/sides.out" > "$tmp/sides.got"
+cat > "$tmp/sides.want" <<'WANT'
+> next() == next() — called 2 times
+  next() = 1
+  next() = 2
+> s == shout(w: s)
+  s = "a \"b\""
+  shout(w: s) = "a \"b\"!\n"
+> big() < 5
+  big() = 18446744073709551615
+> a == 4
+  a = -3
+> d + 0.2 == 0.3
+  d + 0.2 = 0.30000000000000004
+> c == 120
+  c = 'é'
+> at(x: 1) == Point.make(x: 1, y: 3)
+  at(x: 1) = Point { x: 1, y: 2 }
+  Point.make(x: 1, y: 3) = Point { x: 1, y: 3 }
+> n == named(n: "m")
+  n = n
+  named(n: "m") = m
+> xs[next()] == 4
+  xs[next()] = 5
+> plain() == Plain::One
+WANT
+cmp -s "$tmp/sides.got" "$tmp/sides.want" || { diff "$tmp/sides.want" "$tmp/sides.got" >&2 || true; fail "a failed assert does not say its two sides as it should"; }
+# ...and without a heap, everything but what a `Formattable` would build a string for.
+{ sed -n '2p' "$tmp/sides.kama"; grep '^fn Point at\|void floats\|void values' "$tmp/sides.kama"; } > "$tmp/noheap.kama"
+run 1 noheap "$tmp/noheap.kama" --no-heap
+said noheap '    d + 0.2 = 0.30000000000000004' && ! grep -q '^    at(' "$tmp/noheap.out" || fail "a no-heap test formatted a value:" "$tmp/noheap.out"
+printf 'fn uint8 main() { int32 got = 7; assert(cond: got == 3, msg: ""); return 0; }\n' > "$tmp/plain.kama"
+"$KAMA" build "$tmp/plain.kama" -o "$tmp/plain" >/dev/null 2>&1 || fail "a program with an assert did not build"
+( "$tmp/plain"; exit $? ) 2> "$tmp/plain.err" && fail "a false assert passed"
+! grep -q 'got = ' "$tmp/plain.err" || fail "a build's assert says its sides, as only a test's does:" "$tmp/plain.err"
+
 # Nothing outlives the run: the process eHangs left behind, and the run's own files. It ran in the project's folder.
 [ -s "$tmp/suite/child.pid" ] || fail "eHangs did not leave its child's process id in the project's folder"
 gone() {
@@ -293,4 +365,4 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *)
     [ -z "$(ls -A "$TMPDIR")" ] || fail "a stopped run left files in the temporary folder: $(ls "$TMPDIR")" ;;
 esac
 
-echo "check-test-command: OK (KAMA_TEST reaches the project under test alone; every way a test ends is told apart and costs one test; projects, loose files and workspaces; a build is the same without its tests; 100 processes one at a time in $cost s)"
+echo "check-test-command: OK (KAMA_TEST reaches the project under test alone; every way a test ends is told apart and costs one test; a failed assert says its two sides; projects, loose files and workspaces; a build is the same without its tests; 100 processes one at a time in $cost s)"

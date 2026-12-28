@@ -5712,6 +5712,12 @@ runs in the project's folder, reads an empty standard input, and `args()` holds 
 prints is shown when it fails. Tests run several at once, in no order; [packages.md § Tests](packages.md#tests--kama-test) has
 the command.
 
+**A failed `assert` in a test says what its two sides were.** When the whole condition is a comparison of values an
+interpolation could show, a line for each side goes ahead of the failure: `got = 7`, `parse(text: line) = "a b\n"`, a string
+quoted and escaped. A side written in the source, a literal or an enum's case, is not repeated. Each side is still evaluated
+once. So there is no `assertEq`: `assert(cond: got == want, msg: "")` is the one spelling. Only the code of the project under
+test is compiled so; a build's `assert` prints its condition and its message, as ever.
+
 **A `@testFixture` function makes the value a test is handed.** The test names it and takes the value as its one
 parameter, and the value drops when the test ends, so whatever undoes the set-up is its destructor:
 
