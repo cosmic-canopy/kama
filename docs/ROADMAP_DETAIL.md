@@ -14900,7 +14900,23 @@ Sources, read 2026-12-27: <https://doc.rust-lang.org/rustc/tests/index.html>,
 <https://doc.rust-lang.org/cargo/reference/cargo-targets.html>, <https://nexte.st/docs/design/how-it-works/>, Zig's
 `lib/std/Build.zig`, and the pages named above.
 
-#### The brief, 2026-12-27: fifteen decisions, one ruled
+#### The brief, 2026-12-27: fifteen decisions, all ruled 2026-12-28
+
+**Ruled 2026-12-28: every recommendation below is taken**, the forks as recommended: `assert` prints both sides only in
+what `kama test` builds (5); decisions 12, 13 and 14 ship with the command; many legs is KR-778 (15) and property tests
+are KR-779 (9); a test that waits is KR-3's step 10 and no form of its own (11).
+**One thing is open, decision 10's spelling.** That tests may share a value a set-up function makes is ruled. The
+maintainer first read `@testGroup` and `@test` as two spellings of one thing, so the names do not yet say what each
+is. To weigh, with pytest's fixtures, JUnit's `@BeforeAll`, Swift Testing's suites and Go's `TestMain` read first:
+the two attributes as written, or one attribute and an ordinary function, `@test(with: device)` over
+`fn Result<Device, GpuError> device()`.
+**The next session opens in plan mode** (maintainer, 2026-12-28), to dig into what the brief has not weighed before
+any code: that spelling; what ends a group's value, and a set-up that answers `Err`; test-only imports in a file
+`kama build` also reads (3); which operands `assert` can print (5); the shape of `unless:` beside a group (12); how
+`refused/` states its expected error (13); the environment variable's name, and a workspace with several executables
+(14); how the runner and a built test program talk; a process start on Windows, unmeasured; what `kama query`, the
+language server, `kama seed` and the shipped `agents/` pages gain or must stop saying ("`tests/` is one program");
+sanitizer runs; examples in a package's docs as tests; and which suite is moved first as the proof.
 
 **The problem.** A suite is one program written by hand. A group its `main` forgets is dropped in silence. One panic
 hides every test after it. A failed `assert` prints its condition and not the two values. A suite that needs its own
