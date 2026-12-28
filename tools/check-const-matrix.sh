@@ -59,6 +59,7 @@
 #
 #     KAMA_CONST_MATRIX_DUMP=/tmp/answers sh tools/check-const-matrix.sh     # every cell's answer, one to a line:
 #                                                                            # what the new cells' lines are written from
+#     KAMA_CONST_MATRIX_JOBS=12 …                                          # programs at once (default 4, and 1 in ./dev check)
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -70,6 +71,7 @@ case "$KAMA" in /*) ;; *) KAMA=$(CDPATH= cd -- "$(dirname -- "$KAMA")" && pwd)/$
 DATA="$ROOT/tests/const_matrix"
 SOLO="${KAMA_CONST_MATRIX_SOLO:-0}"
 DUMP="${KAMA_CONST_MATRIX_DUMP:-}"
+JOBS="${KAMA_CONST_MATRIX_JOBS:-${KAMA_BUILD_JOBS:-4}}"   # tools/run-checks.sh sets KAMA_BUILD_JOBS=1: its pool is already wide
 [ -z "$DUMP" ] || : >"$DUMP"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -228,13 +230,16 @@ nhead=$(cat "$tmp/nhead")
 # ---- 2. check the shared programs -----------------------------------------------------------------------------
 # From inside the directory, by a relative name: a diagnostic then starts with the name this script gave, on every
 # host (msys2 rewrites an absolute path on its way to a native program).
+cat >"$tmp/check.sh" <<'SH'
+rc=0; cd "$1" && { "$KAMA" check "$2.kama" >"$2.log" 2>&1 || rc=$?; echo "$rc" >"$2.rc"; }
+SH
+export KAMA
+checkall() { xargs -n 1 -P "$JOBS" sh "$tmp/check.sh" "$1"; }   # the programs of directory $1 named on stdin, each with its log and status
 nprog=0
 if [ "$SOLO" != 1 ]; then
-    for f in "$tmp"/grp/*.kama; do
-        p=$(basename "$f" .kama); rc=0
-        ( cd "$tmp/grp" && "$KAMA" check "$p.kama" >"$p.log" 2>&1 ) || rc=$?
-        echo "$rc" >"$tmp/grp/$p.rc"; nprog=$((nprog + 1))
-    done
+    for f in "$tmp"/grp/*.kama; do basename "$f" .kama; done >"$tmp/progs"
+    nprog=$(($(wc -l <"$tmp/progs")))
+    checkall "$tmp/grp" <"$tmp/progs"
 fi
 
 # ---- 3. each cell's answer from its programs, `?` where they did not settle it ---------------------------------
@@ -276,10 +281,14 @@ AWK
 awk -v dir="$tmp/grp" -v solo="$SOLO" -f "$tmp/read.awk" "$tmp/index" >"$tmp/table"
 
 # ---- 4. a cell that is not settled, or not as expected, is checked alone; that answer is the one reported -------
+while read -r n name kind want got why; do
+    [ "$got" != "$want" ] || continue
+    echo "$n.const"; [ ! -f "$tmp/solo/$n.ctl.kama" ] || echo "$n.ctl"
+done <"$tmp/table" >"$tmp/again"
+[ ! -s "$tmp/again" ] || checkall "$tmp/solo" <"$tmp/again"
 alone() {
-    _c=0; ( cd "$tmp/solo" && "$KAMA" check "$1.const.kama" >"$1.const.log" 2>&1 ) || _c=$?
-    _t=0
-    if [ -f "$tmp/solo/$1.ctl.kama" ]; then ( cd "$tmp/solo" && "$KAMA" check "$1.ctl.kama" >"$1.ctl.log" 2>&1 ) || _t=$?; fi
+    _c=$(cat "$tmp/solo/$1.const.rc")
+    _t=0; [ ! -f "$tmp/solo/$1.ctl.kama" ] || _t=$(cat "$tmp/solo/$1.ctl.rc")
     if [ "$_c" -gt 1 ] || [ "$_t" -gt 1 ]; then echo crashed
     elif [ "$_t" = 1 ]; then echo none
     elif [ "$_c" = 1 ]; then echo refused
