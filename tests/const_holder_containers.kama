@@ -1,0 +1,53 @@
+// Every container of std over a type that holds a handle, built, copied and read through `const`. `kama check` answers for
+// a container's bodies and not for the C they become, so each is built here. Until 0.9.1474 a copied `SortedMap` of such
+// values was no C: the assertion that checks a node's size against the C compiler named the read-only form by the byte that marks
+// it inside the compiler. (As a KEY of a `SortedMap` such a type does not build yet: KR-746.) Returns 42.
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray, std::collections::Deque,
+         std::collections::FixedArray, std::collections::InlineDynamicArray, std::collections::Map, std::collections::OrderedMap,
+         std::collections::SortedMap, std::collections::Set, std::collections::OrderedSet, std::collections::PriorityQueue,
+         std::collections::PopOrder, std::collections::SlotMap };
+
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } }
+type resource Name implements Copyable<This>(bare: copy), Comparable<This>, Equatable<This>, Hashable {
+    Shared<Leaf> l;
+    public ctor make(int32 n) { Shared<Leaf> x = new Leaf.make(n: n); this.l = give x; }
+    public ctor copy(ref This source) { this.l = copy source.l; }
+    public const fn Ordering compareTo(const ref This other) {
+        if (this.l.get() < other.l.get()) { return Ordering::Less; }
+        return this.l.get() == other.l.get() ? Ordering::Equal : Ordering::Greater;
+    }
+    public const fn bool equals(const ref This other) { return this.l.get() == other.l.get(); }
+    public const fn uint64 hash() { return cast<uint64>(this.l.get()); }
+    public const fn int32 get() { return this.l.get(); }
+}
+fn int32 sorted(const ref SortedMap<int32, Name> m) { return m.getRef(key: 1).get() + m.getRef(key: 2).get(); }
+fn int32 list(const ref DynamicArray<Name> a) { int32 t = 0; foreach (const ref Name v in a) { t = t + v.get(); } return t; }
+fn int32 queue(const ref Deque<Name> a) { int32 t = 0; foreach (const ref Name v in a) { t = t + v.get(); } return t; }
+fn int32 keys(const ref Map<Name, int32> m) { return m.contains(key: Name.make(n: 6)) ? 6 : 0; }
+fn int32 vals(const ref OrderedMap<int32, Name> m) { return m.getRef(key: 1).get(); }
+fn int32 set(const ref Set<Name> s) { return s.contains(key: Name.make(n: 8)) ? 8 : 0; }
+
+fn uint8 main() {
+    int32 t = 0;
+    SortedMap<int32, Name> sm = SortedMap.empty(); sm.put(key: 1, value: Name.make(n: 1)); sm.put(key: 2, value: Name.make(n: 2));
+    SortedMap<int32, Name> sm2 = copy sm; t = t + sorted(m: sm2);                                                       // 3
+    DynamicArray<Name> da = DynamicArray.empty(); da.add(item: Name.make(n: 4)); DynamicArray<Name> da2 = copy da;
+    t = t + list(a: da2);                                                                                               // 7
+    Deque<Name> dq = Deque.empty(); dq.pushBack(item: Name.make(n: 5)); Deque<Name> dq2 = copy dq; t = t + queue(a: dq2);  // 12
+    Map<Name, int32> mk = Map.empty(); mk.put(key: Name.make(n: 6), value: 1); Map<Name, int32> mk2 = copy mk;
+    t = t + keys(m: mk2);                                                                                               // 18
+    OrderedMap<int32, Name> om = OrderedMap.empty(); om.put(key: 1, value: Name.make(n: 7)); OrderedMap<int32, Name> om2 = copy om;
+    t = t + vals(m: om2);                                                                                               // 25
+    Set<Name> st = Set.empty(); st.add(key: Name.make(n: 8)); t = t + set(s: st);                                       // 33
+    FixedArray<Name> fa = FixedArray.filled(size: 2, value: Name.make(n: 0)); FixedArray<Name> fa2 = copy fa; t = t + fa2[1].get();
+    OrderedSet<Name> os = OrderedSet.empty(); os.add(key: Name.make(n: 1)); t = t + cast<int32>(os.length());              // 34
+    PriorityQueue<Name> pq = PriorityQueue.empty(order: PopOrder::SmallestFirst); pq.push(item: Name.make(n: 3));
+    PriorityQueue<Name> pq2 = copy pq;
+    t = t + match (pq2.pop()) { case Some(value: v): v.get(); case None: 0; };                                          // 37
+    SlotMap<Name> sl = SlotMap.empty(); _ = sl.insert(value: Name.make(n: 1)); t = t + cast<int32>(sl.length());           // 38
+    InlineDynamicArray<Name>#(2) il = InlineDynamicArray.empty(); _ = il.add(item: Name.make(n: 2)); t = t + il[0].get();  // 40
+    DynamicArray<Map<int32, Name>> nest = DynamicArray.empty(); nest.add(item: Map.empty());
+    DynamicArray<Map<int32, Name>> nest2 = copy nest; t = t + cast<int32>(nest2.length());                                 // 41
+    Owned<DynamicArray<Name>> ow = new DynamicArray::<Name>.empty(); ow.add(item: Name.make(n: 1)); t = t + ow.deref()[0].get();   // 42
+    return truncate<uint8>(t);
+}

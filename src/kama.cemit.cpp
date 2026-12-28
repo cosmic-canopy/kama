@@ -20338,7 +20338,7 @@ void CEmitter::noteBakedLayout(SharedIdentifier t, int64_t size, int64_t align, 
         at += "\"\n";
     }
     _fileScopeHelpers.push_back({ "", at + "_Static_assert(sizeof(" + ct + ") == " + n + " && _Alignof(" + ct + ") == " + a
-        + ", \"kama: `" + cEscapeStringBody(kamaTypeText(t)) + "` was folded as " + n + " bytes aligned to " + a + " on "
+        + ", \"kama: `" + cEscapeStringBody(eraseConstMark(kamaTypeText(t))) + "` was folded as " + n + " bytes aligned to " + a + " on "
         + arch + ", and this C compiler lays it out differently: kama's layout model of the target is wrong\");\n" });
 }
 
