@@ -4355,6 +4355,58 @@ is refused. `derefCoercionC` reports the read-only step, the `ref` argument asks
 object is lent as before, since nothing of it is ever written: a `Shared` over one has no `derefMut()` either. It is written
 with KR-532's arc, where the same question is asked of a read-only handle. **Size:** S.
 
+<a id="s2-match-copy-moves"></a>
+
+### `match (copy x)` moves `x` (KR-770)
+
+Found 2026-12-27 on the Linux box; built and run on `0.9.1369`. Beside a declaration, whose `copy` is one:
+
+| program | answer |
+|---|---|
+| `match (copy o) { … }`, then `match (o) { … }`, over an `Optional<DynamicArray<int32>>` | refused: "use of `o` after it was moved (a `give` consumed it)" |
+| the same, `o` a `const ref` parameter | refused: "cannot `give` out of `const o` … `copy` it, or drop the `const`" |
+| `match (copy this.o)` | refused: "cannot `give` out of a field/element" |
+| `match (copy o)` over an `Optional<int32>` | refused: "cannot `give` `o` — it is a plain value … drop the `give`" |
+| `match (copy o)` over an `Optional` of a type that is not `Copyable`, `o` not used again | builds, and moves the payload |
+| `Optional<DynamicArray<int32>> c = copy o; match (c) { … }`, then `match (o) { … }` | builds, both read |
+
+**Cause:** `emitMatchSwitch` takes the subject for consumed when it is any `HandoffNode` (`subjConsumed`), and never reads
+`isGive`, so both markers take the path that moves the source. **Fix:** a `copy` fills the owning temp as a declaration's `copy`
+fills its local, from a place that may be `const`, a field or an element, and is refused where the type is not `Copyable`; the
+arms then own the payload as they do under `give`. SPEC writes `match (give x)` alone: it gains the sentence. A fixture that
+reads the source after the `match`, and two xfails (a type with no `copy`; the source after a `give`, still refused). **Size:** S.
+
+<a id="s2-handle-field-infer"></a>
+
+### Inside a handle type, a generic call infers from the pointee's field where both have one of that name (KR-771)
+
+Found 2026-12-27 on the Linux box, building a `Shared` over a `Shared`; built and run on `0.9.1369`.
+
+```kama fragment
+type value Pt { public int64 p; public ctor make(int64 p) { this.p = p; } }
+fn usize sizeOf<T>(T v) { return sizeof(T); }
+type resource Hd implements Deref<Pt> {
+    int8 p; Pt o;
+    public ctor make() { this.p = 3; this.o = Pt.make(p: 5); }
+    public const fn const ref Pt deref() { return this.o; }
+    public const fn usize ask() { return sizeOf(v: this.p); }   // refused: "expects `int64`, … given an `int8`"
+}
+```
+
+| program, in `Hd` | answer |
+|---|---|
+| `sizeOf::<int8>(v: this.p)`, or through a local `int8 k = this.p;` | builds, 1 |
+| `this.p` read anywhere but as what a generic infers from | the handle's own, 3 |
+| with `Shared<Leaf> p` beside the pointee's `Shared<Src> p`, `Leaf` a `Src`: `sizeOf(v: copy this.p)` | builds the instance for `Shared<Src>`, not for `Shared<Leaf>` |
+| `Shared<Shared<Ba>>`, `Shared<Owned<Ba>>`, `Shared<Weak<Ba>>`, however made: a field declared so is enough | refused at the program's line 0: "cannot unify type parameter 'T' (Ba vs …)", raised in `shared.kama`'s `intoInner` |
+| `Owned<Shared<Ba>>`, `Owned<Owned<Ba>>`, `Shared<DynamicArray<Shared<Ba>>>` | builds |
+
+**Cause:** `exprTypeNode` asks `fieldOnWrapper` whether the field is the handle's own, and that asks whether this site may name
+it (`0.9.1269`, so that `s.c` on a `Shared<Inner>` reaches `Inner`'s `c`). When a generic type's or a type's members are walked
+to discover instances, no type is the current one yet, so the handle's private field reads as closed to its own method, and the
+name goes to the pointee. **Fix:** the walk sets the type whose member it is in, as the body's emission does. A
+fixture with the program above and the three `Shared`s; the silent instance checked by what it answers. **Size:** S.
+
 <a id="s2-plain-write-inexact-window"></a>
 
 ### A write that frees nothing is refused beside a window whose mint names nothing narrower (KR-717)
