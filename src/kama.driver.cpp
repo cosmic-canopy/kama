@@ -525,6 +525,13 @@ std::string resolveStdlibDir(const char* argv0)
 // is handed an emitter and nothing else, and the answer is a process constant either way.
 static const char* g_argv0 = nullptr;
 
+// Is `path` one of the stdlib's own files?
+static bool isStdSource(const std::string& path)
+{
+    const std::string root = absolutePath(resolveStdlibDir(g_argv0)) + "/";
+    return absolutePath(path).compare(0, root.size(), root) == 0;
+}
+
 // The text the BINARY compiled for a compiler-owned unit, or null when it carries none. `<prelude>` and
 // the triad are embedded (tools/embed_prelude.sh); `<builtin>` is a documentation file read off disk, so
 // it IS its own source and has nothing to be checked against.
@@ -3580,8 +3587,12 @@ static std::vector<std::string> g_assetFrom;
 // gated declaration a real build keeps and KEPT every negated one — the editor described a program
 // nobody was building (LSP M6 A1). Collapsing the block makes a missing setter impossible rather than
 // merely unlikely: the next construction site cannot forget what it never spells out.
-static void configureEmitter(CEmitter& e)
+//
+// `stdAsWritten`: check std's own generics as written too (CEmitter::setStdAsWritten). For whoever checks std itself, and for
+// an index, whose references inside those generics come from that walk.
+static void configureEmitter(CEmitter& e, bool stdAsWritten = false)
 {
+    e.setStdAsWritten(stdAsWritten || g_probeTemplates);
     // ...and where that source lives on disk, so go-to-definition on `Optional` opens the declaration
     // instead of landing nowhere. The unit keeps its synthetic `<prelude>` NAME — see builtinSourcePath.
     e.setPrelude(preludeUnit(), builtinSourcePath("<prelude>"));   // Optional/Result available implicitly
@@ -14264,7 +14275,7 @@ SharedLspIndex lspAnalyze(const std::string& path, const std::string& text,
     }
 
     auto emitter = std::make_shared<CEmitter>(path);   // analysis mode: no C emitted
-    configureEmitter(*emitter);   // M6 A1: the SAME configuration a build uses, not a subset of it
+    configureEmitter(*emitter, isStdSource(path));   // M6 A1: the SAME configuration a build uses, not a subset of it
     { Stopwatch sw(&timing().analyze); emitter->analyze(units); }
     // Only the OPEN file's diagnostics go back to the editor (the server publishes to one URI); imported
     // modules are analyzed for context, not surfaced. Their diagnostics carry a different `file`.
@@ -14582,7 +14593,7 @@ SharedLspIndex lspAnalyzeWorkspace(const std::vector<std::string>& files,
     }
 
     auto emitter = std::make_shared<CEmitter>(files.front());
-    configureEmitter(*emitter);   // M6 A1: refs/rename must span the same decls the build compiles
+    configureEmitter(*emitter, /*stdAsWritten*/ true);   // M6 A1: refs/rename must span the same decls the build compiles
     { Stopwatch sw(&timing().analyze); emitter->analyze(units); }
     auto h = std::make_shared<LspIndex>();
     h->idx  = emitter;
@@ -19178,7 +19189,7 @@ static int kamaMain(int argc, char** argv)
                     return false;
                 }
                 CEmitter idx(src);                   // analysis mode: no output stream
-                configureEmitter(idx);
+                configureEmitter(idx, std::any_of(roots.begin(), roots.end(), isStdSource));
                 { Stopwatch sw(&timing().analyze); idx.analyze(units); }
                 ++configs;
                 for (const auto& p : unitPaths) unitNames.insert(p);
@@ -19431,7 +19442,7 @@ static int kamaMain(int argc, char** argv)
                 if (u && u->name && absolutePath(*u->name) == queryUri) { queryUri = *u->name; break; }
 
         CEmitter idx(input);
-        configureEmitter(idx);
+        configureEmitter(idx, /*stdAsWritten*/ true);
         { Stopwatch sw(&timing().analyze); idx.analyze(units); }
 
         // `kama query <f> --symbols` is a faithful proxy for one lspAnalyze, so timing it here is what

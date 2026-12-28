@@ -204,6 +204,28 @@ if ! "$KAMA" check "$ROOT/lib/kama.json" > "$tmp/stdlib-project.out" 2>&1; then
     exit 1
 fi
 
+# 4c. And that check is the only one that reads std's generics AS WRITTEN: a program that uses std leaves it to this one
+# (KR-767). So it has to see a mistake in a generic nobody instantiates, and a program importing that file must not pay to
+# look for it. Asked of a copy of the compiler beside a copy of its stdlib, with the mistake planted in the copy.
+kit="$tmp/kit"
+mkdir -p "$kit"
+cp -R "$ROOT/lib" "$ROOT/include" "$kit/"
+ln "$KAMA" "$kit/$(basename "$KAMA")" 2>/dev/null || cp "$KAMA" "$kit/"
+printf '\nfn int32 planted<T>(T x) { int32 a = "text"; return a; }\n' >> "$kit/lib/std/collections/set.kama"
+printf 'import { std::collections::Set };\nfn uint8 main() { Set<int32> s = Set.empty(); return cast<uint8>(s.length()); }\n' > "$tmp/uses-set.kama"
+rc=0
+"$kit/$(basename "$KAMA")" check "$kit/lib/kama.json" > "$tmp/planted.out" 2>&1 || rc=$?
+if [ "$rc" -eq 0 ] || ! grep -q "set.kama.*error" "$tmp/planted.out"; then
+    echo "check-self-import: FAIL — std's own check missed a mistake in a generic nobody instantiates (exit $rc):" >&2
+    head -5 "$tmp/planted.out" >&2
+    exit 1
+fi
+if ! "$kit/$(basename "$KAMA")" check "$tmp/uses-set.kama" > "$tmp/uses-set.out" 2>&1; then
+    echo "check-self-import: FAIL — a program that imports a std file checked std's generics as written again:" >&2
+    head -5 "$tmp/uses-set.out" >&2
+    exit 1
+fi
+
 # 4b. The control, and it has to be chosen carefully — MEASURED, not assumed, because the deletion of the
 # `namespace` declaration moved which stdlib files a loose build can still manage:
 #
@@ -228,4 +250,4 @@ rc=0
     exit 1
 }
 
-echo "check-self-import: OK (a module's files load together through its project and through a loose build that names them all; one file alone is refused by name; stdlib clean through its manifest, and not without it)"
+echo "check-self-import: OK (a module's files load together through its project and through a loose build that names them all; one file alone is refused by name; stdlib clean through its manifest, and not without it; its own check reads its generics as written, and a program that uses it does not)"

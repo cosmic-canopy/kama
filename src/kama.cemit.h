@@ -1092,6 +1092,9 @@ public:
     // diagnostic raised while emitting a generic instance whose template lives under one names the INSTANTIATION
     // site instead (KR-38): see attributeToInstSite.
     void setForeignRoots(const std::vector<std::string>& roots) { _foreignRoots = roots; }
+    // Whether std's own generics are checked as written too (checkTemplatesAsWritten). What that finds depends on std and
+    // the target alone, so a program that only uses std leaves it to std's own check, `kama check lib/kama.json`.
+    void setStdAsWritten(bool on) { _stdAsWritten = on; }
     // Maps a unit's source path to the manifest of the package that owns it ("" when nothing does, and
     // for the synthetic prelude units). Supplied by the driver — resolving it is filesystem work, and it
     // is consulted only when a diagnostic has to say which package a conformance came from.
@@ -4827,6 +4830,8 @@ private:
     // Runs LAST, after every real emission: instantiation discovery is finished by then, so the walk
     // cannot register work the program does not use, and nothing downstream reads what it touches.
     void checkTemplatesAsWritten();
+    bool _stdAsWritten = true;                           // see setStdAsWritten
+    bool walkedAsWritten(const std::string& declFile) const;   // is a generic declared there one this walk takes?
     // The same walk for a generic TYPE or `enum` nobody instantiates. It could not exist before opaque
     // parameters: a `_genericTypes` entry is a SHAPE AWAITING SPECIALIZATION, not a class — its `when`
     // gates are unevaluated and its `ctors` map is not the one an instance gets — so handing it straight

@@ -14028,7 +14028,7 @@ the decisions below cover all three.
 42% of the time at 100 instances, 49% at 30, `alloc` 85%, `map` 92%, `math` 95%. The C of 1,644 programs, compared
 function by function, is the old C less whole functions, tables and declarations that nothing left in it names: 28.5% of the
 text, instances in a header several files share among them, which the old cut did not reach. Of 2,546 refusal fixtures 2,545
-are still refused, and the other is of the second kind named below. **What is left:** 6, then 5.
+are still refused, and the other is of the second kind named below. **What is left:** 5.
 
 **Shipped in `0.9.1388`: decision 2.** A conformance's table waits as a body does, and is written when a finished text names it.
 The conformance itself is judged for every type, converted or not. A build then follows a table from the bodies that name it
@@ -14052,6 +14052,13 @@ lends and `@onPanic` read their targets from the tables in the C, so one that is
 refuse less, never more. The other answer was to go on judging every type that implements the contract. A contract value comes only from a
 conversion, so that refused a call for code it could not run. One fixture changed sides
 (`xfail/noheap_flag_reached_dispatch`, whose allocating type nothing converted; now something does).
+
+**Shipped in `0.9.1389`: decision 6.** Only std's own check, `kama check lib/kama.json`, checks std's generics as written, with the
+queries and the editor's index, which read the references inside them, and the editor's pass over an open std file. `kama check`
+against `0.9.1388`, minimum of 7, interleaved, on an idle Windows box: `map` 264 to 176 ms, `alloc` 157 to 132, 30 instances 334 to
+285, 100 instances 847 to 747, `math` 351 to 339. The C of 1,665 programs is byte-identical and every refusal fixture is still
+refused. `check-self-import.sh` plants a mistake in a std generic nobody instantiates and holds both halves: std's own check finds
+it, and a program importing that file does not look.
 
 **What still writes a table nothing converts to:** a graph's resolvers and a boxed contract's serde, which list every implementor
 of a contract that is on an edge, since the data may name any of them.
@@ -14130,7 +14137,7 @@ it was built, by the one fixture of 2,546 that it accepted):
    *It needs one thing first:* `kama publish` does not run `kama check`, so a package can be published with a body that does not
    compile. It should refuse one, as `cargo publish` does by building the package. A git dependency never passes through
    `publish`, so a broken body in one is reported when a program first reaches it, not when it is imported.
-6. **std's generics are not checked as written again in every program.** *Recommended.* That walk is a third of the
+6. **std's generics are not checked as written again in every program.** *Shipped `0.9.1389`.* That walk is a third of the
    instructions `map` still costs with no instance body at all, its answer depends on std and the target alone, and kama's own gate already asks it
    (`check-self-import.sh` runs `kama check` over `lib/`). *Sacrifice:* the language server's index of references inside std's
    generics comes from that walk, so a query still runs it.

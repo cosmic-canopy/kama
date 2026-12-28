@@ -557,14 +557,25 @@ const char* const CEmitter::kCompileForOnMember =
     "ignored here. Gate the enclosing `type` instead (which drops every member with it), or split the member "
     "into two types";
 
+static bool isUnder(const std::string& root, const std::string& path)
+{
+    return !root.empty() && path.size() > root.size() && path.compare(0, root.size(), root) == 0 && path[root.size()] == '/';
+}
+
 // Source the author cannot edit: a compiler-owned `<…>` unit, or a file under the stdlib or package-store roots.
 bool CEmitter::isForeignFile(const std::string& path) const
 {
     if (path.empty()) return false;
     if (path[0] == '<') return true;
-    for (auto& r : _foreignRoots)
-        if (!r.empty() && path.size() > r.size() && path.compare(0, r.size(), r) == 0 && path[r.size()] == '/') return true;
+    for (auto& r : _foreignRoots) if (isUnder(r, path)) return true;
     return false;
+}
+
+// A prelude declaration has no file. The stdlib's is the first of the roots.
+bool CEmitter::walkedAsWritten(const std::string& declFile) const
+{
+    if (_stdAsWritten) return true;
+    return !declFile.empty() && declFile[0] != '<' && !(!_foreignRoots.empty() && isUnder(_foreignRoots.front(), declFile));
 }
 
 // The site that instantiated `mangled`, recorded once, when it is registered: the use site's file and line —
@@ -25421,9 +25432,10 @@ void CEmitter::checkTemplatesAsWritten()
         FunctionDeclarationNode* tmpl = kv.second;
         if (!tmpl || !tmpl->block || !tmpl->typeParams || tmpl->typeParams->empty()) continue;
         if (_templatesFaultedInInstance.count(key)) continue;   // an instance already reported this body
+        auto dfIt = _genericDeclFile.find(key);
+        if (!walkedAsWritten(dfIt == _genericDeclFile.end() ? std::string() : dfIt->second)) continue;
 
         RefUnitScope refScope(this, unitOfDecl(tmpl));
-        auto dfIt = _genericDeclFile.find(key);
         ScopedStr _edf(_emitDeclFile, dfIt == _genericDeclFile.end() ? std::string() : dfIt->second);
 
         auto cit = _genericCtx.find(key);
@@ -25575,7 +25587,7 @@ void CEmitter::checkTypeTemplatesAsWritten()
     // Snapshot the keys: registering a probe instance walks the template's members transitively, and a
     // sibling template reached that way must not be visited mid-iteration.
     std::vector<std::string> tmpls;
-    for (auto& kv : _genericTypes) tmpls.push_back(kv.first);
+    for (auto& kv : _genericTypes) if (walkedAsWritten(kv.second.declFile)) tmpls.push_back(kv.first);
 
     NsCtx savedCtx = _nsCtx;
     for (const std::string& tmpl : tmpls) {
