@@ -1,0 +1,10 @@
+// A `const fn` that returns its type's own pointer hands a caller that holds the object `const` the read-only one. Through
+// `0.9.1475` the member took a cast, and then every caller was handed the writable pointer: this wrote 42.
+type resource Buf<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor of(UnsafePtr<T> d) { this.d = d; }
+    public unsafe const fn UnsafePtr<T> raw() { return cast<UnsafePtr<T>>(this.d); }
+}
+unsafe fn void sneak(const ref Buf<int32> b) { b.raw()[0] = 42; }   // ERROR
+unsafe fn int32 go() { int32 x = 1; Buf<int32> b = Buf.of(d: addr(of: x)); sneak(b: b); return x; }
+fn uint8 main() { return cast<uint8>(go()); }

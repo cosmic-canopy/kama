@@ -18,9 +18,6 @@ userhandle.copy accepted KR-543
 userhandle.field accepted KR-543
 ptr.tparam.list.next accepted KR-543 a value that holds a raw pointer, copied whole out of a `const` place
 # KR-532 step 4: a shallow form (`Mk<const T>` over a bound handle) is made only by narrowing a writable one
-route.shallow.ctor.local accepted KR-532 a shallow form's constructor is named today, and step 4 refuses it (S4-3): its reads would yield a `T` its maker never had
-route.shallow.ctor.payload accepted KR-532 a shallow form's constructor is named today, and step 4 refuses it (S4-3): its reads would yield a `T` its maker never had
-route.shallow.ctor.minted accepted KR-532 a shallow form's constructor is named today, and step 4 refuses it (S4-3): its reads would yield a `T` its maker never had
 # ...and any type that holds one its type arguments do not name (found 2026-12-26)
 # KR-727: a copy constructor's source reads as `const` in its body, and a handle copied out of it is read as its source
 #   holds it, since the copy must hold what its source holds. So every copy out of the source is writable there, as on
@@ -64,59 +61,6 @@ match.constbinding refused right: `const` is not written here today (a parse err
 genbody.newlist.read refused right: point h as ruled (Javari's `romaybe`): the body borrows each element `const ref` and copies it on into the `T` list it hands back, which a caller holding the bag writable may not have back writable; taken by value (`genbody.newlist.byvalue.read`), it is accepted
 form.param.declared refused right: point b as amended (2026-12-16) and F: under a `const` path a form is one type with the plain type it is the form of, so a `const ref Bag<Shared<const Leaf>>` may hold a bag built over writable handles (`form.param.formref`), and what goes in takes the writable form; held `ref`, the bag built over read-only handles takes one
 genbody.visitor.borrowed refused right: decision 7's second part, through a type parameter the two forms are never one type: through a `const ref` bag `each` is its read-only form's, whose `Visitor<T>` is a `Visitor<Shared<const Leaf>>`, and a contract over writable handles is another contract; spelled over read-only handles the visitor is accepted (`ref_handle_visitor_const`)
-# KR-532: point h leaves a borrow type out (pointHApplies), so a generic view's `const fn T` is checked only as its
-#   read-only caller sees it, and a writable caller's handle copied out of its `View<T>` field is refused; step 4
-#   probes lifting it, beside `p41`'s question
-genview.field.handle refused KR-532 point h leaves a borrow type out, so a generic view's `const fn T` hands a writable caller nothing but a read-only handle
-# KR-532 step 4, the typed route: a program's own container over an `UnsafePtr<T>`. These flip with it, and the three
-#   constructors below (`route.shallow.ctor.*`) turn refused
-route.raw.writable.int refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-route.raw.reads.int refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-route.raw.nested.writable.int refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-route.it.reads.int refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-route.raw.writable.sh refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-route.raw.reads.sh refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-route.raw.nested.writable.sh refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-route.it.reads.sh refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-route.it.writable refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-route.loop.writable refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-route.loop.reads refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-route.raw.contract.reads refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.int.read refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.int.filled refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.int.read refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.int.filled refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.pt.valcopy refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.pt.constcall refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.pt.valcopy refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.pt.constcall refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.arr.read refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.sh.downgraderead refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.sh.constcopy refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.sh.read refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.sh.downgraderead refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.sh.constcopy refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.sh.read refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.ow.read refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.wk.upgraderead refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.wk.upgraderead refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.opt.matchread refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.shs.elemread refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.hold.handleconst refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.shi.copyread refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.shi.read refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.hv.read refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.hv.constcopy refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.hv.narrow refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.hv.mintread refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.hv.read refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.hv.constcopy refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.hv.narrow refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.hv.mintread refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.it.narrow refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-loop.it.mintread refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.it.narrow refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
-own-raw.it.mintread refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
 
 # ==== no control
 # R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the
@@ -213,10 +157,6 @@ ptrown.raw.contract.sh none a marked type's read-only form implements the contra
 ptrown.raw.noform.resource none E2's first condition (KR-532 step 4, *E2, corrected*): a marked resource that is not `Copyable` has no read-only form to check the member for its read-only caller, so its `const fn` reads the pointer through `const`, and `return this.d;` as an `UnsafePtr<T>` is refused for a writable caller too
 ptrown.raw.noform.clause none E2's first condition (KR-532 step 4, *E2, corrected*): an instance read-only by its type's own clause (`T: Immutable`) has no read-only form to check the member for its read-only caller, so its `const fn` reads the pointer through `const`, and `return this.d;` as an `UnsafePtr<T>` is refused for a writable caller too
 ptrown.raw.noform.bound none E2's first condition (KR-532 step 4, *E2, corrected*): an instance whose form fails the type's bound (`T: DerefMut<Leaf>` at a `Shared<Leaf>`) has no read-only form to check the member for its read-only caller, so its `const fn` reads the pointer through `const`, and `return this.d;` as an `UnsafePtr<T>` is refused for a writable caller too
-route.raw.nested.constfield.int none KR-532 step 4's typed route is not built, so the control, a writable caller's own program, is refused too
-route.raw.nested.rohandle.int none KR-532 step 4's typed route is not built, so the control, a writable caller's own program, is refused too
-route.raw.nested.constfield.sh none KR-532 step 4's typed route is not built, so the control, a writable caller's own program, is refused too
-route.raw.nested.rohandle.sh none KR-532 step 4's typed route is not built, so the control, a writable caller's own program, is refused too
 route.elem.peek.form none KR-543 a marked type over raw pointers does not `return` one it holds as an element, a plain `fn` no more than a `const fn`: its read-only form's body is judged with the pointer read-only and the result as written, so the control is refused too
 route.elem.peek none KR-543 a marked type over raw pointers does not `return` one it holds as an element, a plain `fn` no more than a `const fn`: its read-only form's body is judged with the pointer read-only and the result as written, so the control is refused too
 ptrown.body.refret none a `const fn` hands out no writable place, whatever it reads: `const fn ref T` is refused where it is declared

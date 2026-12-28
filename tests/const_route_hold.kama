@@ -1,0 +1,26 @@
+// A member that hands each caller its own pointer, through a handle: what it hands out is held as any place is.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+type resource Box {
+    DynamicArray<Shared<Leaf>> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 4; i++) { Shared<Leaf> l = new Leaf.of(n: i); this.xs.add(item: give l); } }
+    public const fn const ref DynamicArray<Shared<Leaf>> itemsC() { return this.xs; }
+    public fn ref DynamicArray<Shared<Leaf>> items() { return this.xs; }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); return 1; }
+}
+@onPanic(recover: 1) fn int32 t(int32 k) {
+    Shared<Box> h = new Box.make(); Shared<const Box> c = copy h; Shared<Box> g = copy h; int32 r = 0;
+    if (k == 0) { foreach (Shared<const Leaf> x in c.itemsC()) { if (x.get() == 1) { h.reset(); } r = r + x.get(); } }
+    if (k == 1) { foreach (Shared<Leaf> x in h.items()) { if (x.get() == 1) { g.reset(); } x.bump(); r = r + x.get(); } }
+    if (k == 2) { borrow c.itemsC().iterator() as it { h.reset(); r = match (it.next()) { case Some(value: v): v.get(); case None: 0; }; } }
+    if (k == 3) { borrow c.itemsC().view() as v { foreach (Shared<const Leaf> x in v) { h.reset(); r = r + x.get(); } } }
+    return 100 + r;
+}
+fn uint8 main() {
+    for (int32 k = 0; k < 4; k++) { if (t(k: k) != 1) { return cast<uint8>(100 + k); } }
+    Shared<Box> h = new Box.make(); Shared<const Box> c = copy h; int32 n = 0;
+    foreach (Shared<Leaf> x in h.items()) { x.bump(); }                      // 1 2 3 4
+    foreach (Shared<const Leaf> x in c.itemsC()) { n = n + x.get(); }       // 10
+    foreach (Shared<const Leaf> x in h.itemsC()) { n = n + x.get(); }       // 20
+    return cast<uint8>(n + 22);
+}

@@ -557,6 +557,12 @@ const_ref_override_drops	const_ref_override_drops.kama:15:0
 const_ref_param_as_mut_return	const_ref_param_as_mut_return.kama:6:57
 const_ref_refarg	const_ref_refarg.kama:11:4
 const_ref_write	const_ref_write.kama:11:4
+const_route_contract_fixed	const_route_contract_fixed.kama:7:0
+const_route_ctor_shallow	const_route_ctor_shallow.kama:11:55
+const_route_forward_plain	const_route_forward_plain.kama:8:64
+const_route_operator	const_route_operator.kama:5:45
+const_route_optional_pointer	const_route_optional_pointer.kama:6:65
+const_route_read_only_write	const_route_read_only_write.kama:8:47
 const_this_write	const_this_write.kama:12:23 const_this_write.kama:7:33
 const_two_marks_crossed	const_two_marks_crossed.kama:13:59 const_two_marks_crossed.kama:15:4 const_two_marks_crossed.kama:16:4 const_two_marks_crossed.kama:17:41 const_two_marks_crossed.kama:19:4
 const_view_form_write	const_view_form_write.kama:10:46 const_view_form_write.kama:11:38 const_view_form_write.kama:7:39 const_view_form_write.kama:8:104 const_view_form_write.kama:9:109

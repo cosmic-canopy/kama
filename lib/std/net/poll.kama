@@ -65,7 +65,7 @@ type resource Events implements Iterable<Event>, Sendable {
     // How many events the last wait reported.
     public const fn isize length() { return this.list.length(); }
 
-    public unsafe const fn DynamicArrayIter<Event> iterator() { return this.list.iterator(); }
+    public unsafe const fn DynamicArrayIter<const Event> iterator() { return this.list.iterator(); }
 
     unsafe ~Events() { kama_poll_events_free(events: this.native); }
 }

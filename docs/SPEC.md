@@ -6258,8 +6258,8 @@ An element with no equality is refused, naming it, and an `InlineArray` has no o
 `FixedArray` has `equals` too, as `DynamicArray` always had.
 
 **Every contiguous container hands out the same two bridges, `InlineArray` included.** `dataPtr()` <!-- test: inline_array_view, const_dataptr, string_cstr_empty -->
-(a `const fn`) returns an `UnsafePtr<const T>` for C and `dataPtrMut()` the writable `UnsafePtr<T>` —
-both safe to obtain, `unsafe` to dereference; `string.cstr()` is the same read-only bridge, and never null (an empty
+(a `const fn`) returns an `UnsafePtr<const T>` for C and `dataPtrMut()` the writable `UnsafePtr<T>` (an `InlineArray`
+held writable hands out the writable one from either) — both safe to obtain, `unsafe` to dereference; `string.cstr()` is the same read-only bridge, and never null (an empty
 string's is a NUL, whether written `""` or computed) — and `view()` returns
 the read-only `View<const T>` and `viewMut()` the writable `View<T>` for kama — which is what reaches `borrow`,
 `parallel_for` (`viewMut()`) and every view-taking algorithm in the stdlib (`sort`, `sortWith`,
@@ -7195,8 +7195,8 @@ conformance (`fn int32 width() when [T: value]`) and bounds a type parameter (`f
 the body may then copy a `T` as its bytes. <!-- test: kind_clause_bounds --> <!-- xfail: value_bound_owning, when_value_method_owning -->
 
 **`nonconst` is the third structural bound,** and it gates what writes through a handle. `@handleFor(T)` on a generic
-type, enum or contract marks the parameter it points at (std marks `Shared`, `Weak`, `Owned`, `HeapOwner`, `View` and
-the enum `ViewHalves`), and `when [T: nonconst]` on a member or a conformance holds unless what that parameter names is
+type, enum or contract marks the parameter it points at (std marks `Shared`, `Weak`, `Owned`, `HeapOwner`, `View`,
+the enum `ViewHalves` and each container's by-value iterator but `SortedMap`'s). Mark a type that points at a `T`, not one that holds a `T`. And `when [T: nonconst]` on a member or a conformance holds unless what that parameter names is
 read-only: `Shared`'s and `Owned`'s `derefMut()` and their `DerefMut<T>` are gated so, and so are `View`'s four writers <!-- xfail: const_view_form_writers -->
 (`swap`, `copyFrom`, `copyWithin`, `reverse`), its `iterMut()` and its `IterableMut<T>`. A handle whose `Sendable` clause asks its marked parameter to be
 `Immutable` makes an immutable argument read-only, so `Shared<Leaf>` over a `type immutable value Leaf` has no
@@ -7666,6 +7666,35 @@ What it hands back through a `const` place is read-only whether it is kept or us
 `const fn` called through a handle too: where `Frame` holds a `Shared<Pane>`, `s.get().raise()` is refused through a <!-- xfail: const_fn_result_write -->
 `const ref Slot<Frame> s`. A result that can write nothing is used as it is: `this.panes.iterator().next()` in a <!-- test: const_fn_result_read -->
 `const fn`.
+
+**A `const fn` that returns its type's own pointer hands each caller its own.** Where a generic type's `const fn` declares
+`UnsafePtr<T>`, or a marked type at `T`, at any depth (`Cursor<T>`, `Optional<Cursor<T>>`), over a parameter the type does not
+mark, a caller that holds the object writable gets the result as declared, and one that holds it `const` gets its read-only
+form: `UnsafePtr<const T>`, `Cursor<const T>`. So a container writes its by-value iterator once, with no cast, and a loop over <!-- test: const_typed_route -->
+it yields writable handles or read-only ones as the loop's caller holds the container:
+
+```kama fragment
+@handleFor(T) type view RingIter<T: Copyable<T>> implements Iterator<T> {
+    UnsafePtr<T> data; …
+    public unsafe fn Optional<T> next() { …; return Optional::Some(value: copy this.data[p]); }
+}
+public unsafe const fn RingIter<T> iterator() { return RingIter::<T>.make(data: this.data, …); }   // in `Ring<T>`
+```
+
+The body is checked once for each caller and must pass both; it is one C function. In the read-only check a marked type's
+constructor, handed the read-only pointer, makes the read-only form, which is how one line mints both. A caller that holds
+the object `const` is refused the writable pointer even where the body casts. An `InlineArray`'s `dataPtr()` is such a <!-- xfail: const_route_read_only_write -->
+member. What follows from it:
+
+- `Cursor::<const T>.make(…)`, over a `T` that is a handle, is refused: that form is read-only slots of writable handles, <!-- xfail: const_route_ctor_shallow -->
+  and only narrowing a `Cursor<T>` makes one. Write `Cursor::<T>.make(…)`, which narrows where a `Cursor<const T>` is expected.
+- A contract whose member fixes the result (`const fn UnsafePtr<int32> raw()`) promises the writable pointer to every <!-- xfail: const_route_contract_fixed -->
+  caller, so such a member does not implement it. One that names its own parameter (`const fn UnsafePtr<E> raw()`) is implemented,
+  and a call through it is typed per caller too.
+- A type that is not generic says what it hands out once: forwarding a list's `iterator()` from its own `const fn`, it <!-- xfail: const_route_forward_plain -->
+  declares `DynamicArrayIter<const Event>`.
+- An operator's result is the same for every caller, and so is an `Optional<UnsafePtr<T>>`: neither is typed this way, and a
+  body that would return the type's own pointer so is refused. <!-- xfail: const_route_operator, const_route_optional_pointer -->
 
 A result that holds handles is the same: read through `this`, an `Optional<Shared<Leaf>>` holds read-only handles, so <!-- xfail: const_copy_const_fn_result -->
 its `const fn` declares `Optional<Shared<const Leaf>>`, beside a `Mut` twin, and boxing it into an `Owned<Error>` whose

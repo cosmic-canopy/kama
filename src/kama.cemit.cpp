@@ -15742,7 +15742,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 indent(depth); *_out << (fallibleInto ? "*kama_out = " : "*self = ") << tmp << ";\n";
                 indent(depth); *_out << "return;\n";
             } else {
-                indent(depth); *_out << "return " << tmp << ";\n";
+                // The typed route's read-only view of a raw pointer goes back through the one C signature both callers share.
+                const bool shared = !_routedRetC.empty() && isConstRawCType(_currentReturnCType);
+                indent(depth); *_out << "return " << (shared ? "(" + _routedRetC + ")" : std::string()) << tmp << ";\n";
             }
         } else {
             emitUnwindAll(depth);
@@ -22206,12 +22208,12 @@ void CEmitter::registerFixed(SharedIdentifier fixedType)
     // Two halves, as on FixedArray/DynamicArray: `dataPtr()` is `const fn` and returns the read-only
     // `UnsafePtr<const T>` (what a const receiver may hand to a `const T*` C API); `dataPtrMut()` needs a
     // mutable receiver and returns the writable pointer.
-    addMethod("dataPtr", {}, constRawPtrTo(elem), true);
     auto ptrMutRet = synthId("UnsafePtr");
     ptrMutRet->genericArg  = elem;
     ptrMutRet->genericArgs = std::make_shared<IdentifierList>();
     ptrMutRet->genericArgs->push_back(elem);
     addMethod("dataPtrMut", {}, ptrMutRet, false);
+    addMethod("dataPtr", {}, ptrMutRet, true);   // read-only through a `const` place: resultNamesParam
 
     // `view()` -> `View<T>`, mirroring `string.find` -> `Optional<usize>` above: force-register the
     // generic instance so its C struct exists, give the method that return type, and emit the tiny
@@ -22313,10 +22315,10 @@ void CEmitter::registerStorage(SharedIdentifier storageType)
     if (!_synthCtx) _synthCtx = std::make_shared<CodeGenContext>(std::make_shared<std::string>("<generic>"));
     // The way in, and the only one: the raw-pointer containment check reads the `*`-suffixed return type at the call,
     // so a caller outside an `unsafe fn` is refused exactly as for `DynamicArray.dataPtrMut()`.
-    addMethod("dataPtr", constRawPtrTo(elem), true);
     auto ptrMutRet = synthId("UnsafePtr");
     ptrMutRet->genericArg = elem; ptrMutRet->genericArgs = std::make_shared<IdentifierList>(); ptrMutRet->genericArgs->push_back(elem);
     addMethod("dataPtrMut", ptrMutRet, false);
+    addMethod("dataPtr", ptrMutRet, true);   // read-only through a `const` place: resultNamesParam
     _classes[cName] = ci;
     _collections[cName].elem = absolutizeType(elem);
 }
@@ -27610,11 +27612,11 @@ void CEmitter::scanTypeInst(const std::string& mangled)
 // `of`: only these members, an adapter's.
 void CEmitter::scanReadViews(const ClassInfo& ci, const std::set<const ASTNode*>* of)
 {
-    if (!pointHApplies(ci, true, false)) return;
     std::vector<ASTNode*> bodies;   // listed first, as forEachBody does
     for (auto& kv : ci.methods) {
         ASTNode* m = kv.second.node ? static_cast<ASTNode*>(kv.second.node) : kv.second.opDecl;
-        if (m && kv.second.isConst && !kv.second.isStatic && (!of || of->count(m))) bodies.push_back(m);
+        if (m && kv.second.isConst && !kv.second.isStatic && (!of || of->count(m))
+            && pointHApplies(ci, true, false, kv.second.node ? kv.second.returnType : SharedIdentifier())) bodies.push_back(m);
     }
     for (ASTNode* m : bodies)
         visitBody(m, [&](SharedParameterList params, SharedIdentifier, SharedStatement body) {
@@ -27624,7 +27626,8 @@ void CEmitter::scanReadViews(const ClassInfo& ci, const std::set<const ASTNode*>
                 if (p && p->type && p->identifier && p->identifier->value)
                     bindScanName(lt, *p->identifier->value, paramIsOut(p.get()) ? p->type : deepSubstType(p->type), p->isConst);
             ScopedSubst _vs(_typeSubst, _typeSubst);
-            ScopedBool _rv(_readView, bindReadView(ci));
+            bindReadView(ci);
+            ScopedBool _rv(_readView, true);
             scanStmtForGenerics(body, lt);
         });
 }
@@ -36750,6 +36753,15 @@ void CEmitter::checkConformanceSignature(ClassInfo& tci, const std::string& cont
                          + "; a conformance must match the signature the contract declares").c_str(), at);
             continue;
         }
+        // The typed route: a member that hands each caller its own pointer implements a contract member that says so, over
+        // the contract's own parameter. One declared `const fn UnsafePtr<int32> raw()` promises the writable pointer to all.
+        if (!m.isCtor && m.isConst && !m.isStatic && mi->node && owner && resultCarriesPointer(owner->name, mi->node->returnType)
+            && !contractResultCarries(ii, m)) {
+            unsupported(("`" + tkey + "` implements `" + shown + "`, but its `" + member + "` hands a caller that holds it "
+                         "read-only a read-only `" + kamaTypeText(mi->node->returnType) + "`, where the contract declares `"
+                         + kamaTypeText(m.returnType) + "` for every caller; name the contract's own type parameter there").c_str(), at);
+            continue;
+        }
         // `give fn` is the receiver's other marker, matched as exactly (KR-261): a caller through a bound moves its
         // value only when the contract says the member consumes, and the implementation drops it only when it does.
         if (!m.isCtor && m.isConsuming != isConsumingMethod(mi)) {
@@ -43164,7 +43176,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         const std::string& pKindCType = p.kindCType.empty() ? p.className : p.kindCType;
         // A `const UnsafePtr<T>` parameter lowers to `const T*` and so accepts the read-only pointer; a
         // plain `UnsafePtr<T>` one is a writable sink.
-        if (!p.isConst) rejectConstPtrWiden(pKindCType, argExpr, argNoun(p.name).c_str(), srcLine);
+        // An element that is a raw pointer has no form of its own to be read as, so a form's slot of them goes into a value as
+        // `T` says (`Entry.make(value: copy this.vals[p])`, KR-543's general half), and nowhere else.
+        auto* hand = dynamic_cast<HandoffNode*>(argExpr.get());
+        if (!p.isConst && !shallowSlotRead(hand ? hand->value : argExpr)) rejectConstPtrWiden(pKindCType, argExpr, argNoun(p.name).c_str(), srcLine);
         // ...and a pointer lent `ref` or `out` comes back as the callee left it, so its type is the parameter's own: a
         // writable pointer lent as `ref UnsafePtr<const T>` could return holding a read-only one, for its owner to
         // write through. Through 0.9.1453 only the C compiler said so (`T**` as `const T**`), and `kama check` passed it.
@@ -49145,47 +49160,127 @@ bool CEmitter::constFnResultHeldConst(SharedExpression e)
 // (`when [T: nonconst]`) would have nothing checking them, and keep the deep reading.
 bool CEmitter::shallowAtHandleParam(SharedExpression e)
 {
-    if (!_bodyInForm || !_currentClass) return false;
+    return _bodyInForm && markedSlotParam(e) >= 0;
+}
+// The shallow form's own reads: `Iter<const T>`, `T` a writable handle, is made only by narrowing an `Iter<T>`, so its
+// slots are read-only and the handles in them are as `T` says: `copy this.data[p]` yields a `T`. Read from inside only: what the
+// form hands out is typed by its signature, and a place read out of it from outside is read through `const` as ever.
+bool CEmitter::shallowSlotRead(SharedExpression e)
+{
+    if (!_currentClass || !hasConstMark(_currentClass->name)) return false;
+    SharedExpression x = e;
+    while (x && !dynamic_cast<ElementAccessNode*>(x.get())) {
+        auto* ma = dynamic_cast<MemberAccessNode*>(x.get());
+        if (!ma) return false;
+        x = ma->expression;
+    }
+    if (!x) return false;
+    const int k = markedSlotParam(e);
+    std::string tk;
+    std::vector<SharedIdentifier> a;
+    return k >= 0 && instanceArgs(_currentClass->name, tk, a) && (size_t)k < a.size() && isConstTypeArg(a[k])
+        && (isRawPtrName(a[k]->genericArg) || mangleElem(constFormType(a[k]->genericArg)) != mangleElem(a[k]->genericArg));
+}
+// The marked parameter whose pointer `e` is reached through from `this`, in the current type: `this.data`, `this.data[p]`, `this.data[p].f`. -1: none.
+int CEmitter::markedSlotParam(SharedExpression e)
+{
+    if (!_currentClass) return -1;
     auto g = _genericTypeInstOf.find(_currentClass->name);
-    if (g == _genericTypeInstOf.end()) return false;
+    if (g == _genericTypeInstOf.end()) return -1;
     auto hp = _handleParams.find(g->second);
     auto tt = _genericTypes.find(g->second);
     auto ps = _genericTypeParams.find(g->second);
-    if (hp == _handleParams.end() || tt == _genericTypes.end() || ps == _genericTypeParams.end()) return false;
+    if (hp == _handleParams.end() || tt == _genericTypes.end() || ps == _genericTypeParams.end()) return -1;
     for (SharedExpression x = e; x; ) {
         if (auto* ea = dynamic_cast<ElementAccessNode*>(x.get())) {
             x = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
             continue;
         }
         auto* ma = dynamic_cast<MemberAccessNode*>(x.get());
-        if (!ma || !ma->identifier || !ma->identifier->value) return false;
+        if (!ma || !ma->identifier || !ma->identifier->value) return -1;
         if (!dynamic_cast<ThisAccessNode*>(ma->expression.get())) { x = ma->expression; continue; }
         for (auto& f : tt->second.fields) {
             if (f.name != *ma->identifier->value) continue;
             const SharedIdentifier& ft = f.type;   // `UnsafePtr<T>` exactly: not `UnsafePtr<UnsafePtr<T>>`, not `UnsafePtr<Box<T>>`
             if (!isRawPtrName(ft) || !ft->genericArg || !ft->genericArg->value || ft->genericArg->genericArg
-                || (ft->genericArg->genericArgs && !ft->genericArg->genericArgs->empty())) return false;
+                || (ft->genericArg->genericArgs && !ft->genericArg->genericArgs->empty())) return -1;
             for (size_t k : hp->second)
-                if (k < ps->second.size() && ps->second[k] == *ft->genericArg->value) return true;
-            return false;
+                if (k < ps->second.size() && ps->second[k] == *ft->genericArg->value) return (int)k;
+            return -1;
         }
-        return false;
+        return -1;
     }
-    return false;
+    return -1;
 }
 
 // Point h (KR-532's decision 1, Javari's `romaybe`): a `const` member of a generic instance made over something with a
 // read-only form is checked twice, as each caller sees it. Not a static member or a constructor, not one checked while
-// probing a template, and not a borrow type's. Nor for a parameter `@handleFor` marks: what a marked type points at is
+// probing a template. Nor for a parameter `@handleFor` marks: what a marked type points at is
 // its form's to check, and E2's (shallowAtHandleParam); one it holds beside that, `K` of a `Tag<T, K>`, is as any type's.
-bool CEmitter::pointHApplies(const ClassInfo& owner, bool isConstMethod, bool isStatic)
+//
+// The typed route: and where the member's result can carry the pointer its type holds, whatever `T` is, an `int32`
+// too. Only there do the two callers' views differ with no form to tell them apart: `result` is what the member declares.
+// Asked of a template as written as well, whose body is refused there before any instance is.
+bool CEmitter::pointHApplies(const ClassInfo& owner, bool isConstMethod, bool isStatic, const SharedIdentifier& result)
 {
-    if (!isConstMethod || isStatic || _inNamedCtorBody || _probingTemplate || _typeSubst.empty() || owner.isBorrow) return false;
+    if (!isConstMethod || isStatic || _inNamedCtorBody || _typeSubst.empty()) return false;
     if (!_genericTypeInstOf.count(owner.name)) return false;
     const std::set<std::string> marked = markedParams(owner);
-    for (auto& kv : _typeSubst)
-        if (kv.second && !marked.count(kv.first) && constFormType(kv.second) != kv.second) return true;
+    if (!_probingTemplate)
+        for (auto& kv : _typeSubst)
+            if (kv.second && !marked.count(kv.first) && constFormType(kv.second) != kv.second) return true;
+    return result && resultCarriesPointer(owner.name, result);
+}
+// Does what a member of the instance `cls` declares as its result name a pointer to one of its type's parameters: `UnsafePtr<T>`, or, at
+// any depth, a marked type at `T` (`Iter<T>`, `Optional<View<T>>`)? Not a parameter the type itself marks, which its form
+// answers for (shallowAtHandleParam). Asked of the template's own node, so once for all its instances.
+bool CEmitter::resultCarriesPointer(const std::string& cls, const SharedIdentifier& result)
+{
+    if (!result) return false;
+    auto memo = _carriesPointer.find(result);
+    if (memo != _carriesPointer.end()) return memo->second;
+    const std::string inst = eraseConstMark(cls);
+    auto g = _genericTypeInstOf.find(inst);
+    auto ci = _classes.find(inst);
+    auto ps = g == _genericTypeInstOf.end() ? _genericTypeParams.end() : _genericTypeParams.find(g->second);
+    if (ps == _genericTypeParams.end() || ci == _classes.end()) return false;
+    const std::set<std::string> marked = markedParams(ci->second);
+    std::vector<std::string> own;
+    for (auto& p : ps->second) if (!marked.count(p)) own.push_back(p);
+    ScopedClassHome home(*this, inst);
+    return _carriesPointer[result] = carriesPointerTo(result, own, true);
+}
+bool CEmitter::carriesPointerTo(const SharedIdentifier& t, const std::vector<std::string>& ps, bool top)
+{
+    if (!t || !t->value || isConstTypeArg(t)) return false;
+    auto bare = [&](const SharedIdentifier& a) {
+        return a && a->value && !a->genericArg && (!a->genericArgs || a->genericArgs->empty())
+            && (!a->qualifier || a->qualifier->empty()) && std::find(ps.begin(), ps.end(), *a->value) != ps.end();
+    };
+    if (isRawPtrName(t)) return top && bare(t->genericArg);   // one level down it has no form: `Optional<UnsafePtr<T>>`
+    std::vector<SharedIdentifier> args;
+    if (t->genericArgs) args.assign(t->genericArgs->begin(), t->genericArgs->end());
+    else if (t->genericArg) args.push_back(t->genericArg);
+    if (args.empty()) return false;
+    const std::string tmpl = resolveUserName(*t->value, t->qualifier);
+    for (size_t i = 0; i < args.size(); ++i)
+        if ((handleParam(tmpl, i) && bare(args[i])) || carriesPointerTo(args[i], ps, false)) return true;
     return false;
+}
+// The declared result of the member `emitMethodOrCtorBody` writes as `cName`, in the type's own parameters. An operator is emitted
+// with no member name, and is found under its key (`kama_op_index__const`). An adapter's member is under its contract's key,
+// beside an own one of its name, and its MethodInfo's result is already the plain instance's: the declaration says what it is.
+SharedIdentifier CEmitter::declaredResult(const ClassInfo& owner, const std::string& cName, const char* memberName)
+{
+    const size_t opAt = memberName ? std::string::npos : cName.find("kama_op_");
+    const std::string key = memberName ? std::string(memberName) : opAt != std::string::npos ? ownBodyName(cName).substr(opAt) : std::string();
+    auto mit = !key.empty() ? owner.methods.find(key) : owner.methods.end();
+    SharedIdentifier rt = mit != owner.methods.end() ? mit->second.returnType : SharedIdentifier();
+    for (auto& kv : owner.methods)
+        if (kv.second.fromAdapter && kv.second.cName == ownBodyName(cName))
+            rt = kv.second.node ? kv.second.node->returnType
+               : kv.second.opDecl && kv.second.opDecl->operatorDeclarator ? kv.second.opDecl->operatorDeclarator->returnType : rt;
+    return rt;
 }
 // The names of the parameters `owner`'s template marks `@handleFor`.
 std::set<std::string> CEmitter::markedParams(const ClassInfo& owner)
@@ -49251,34 +49346,62 @@ std::string CEmitter::holderThroughConst(const std::string& from, const std::str
     return (recv && isConstReceiver(recv)) || readOnlyStepTo(from, holder) ? allConst(holder) : holder;
 }
 
+// A `const fn` that calls another of its own type's, whose result carries the type's pointer: it is one of the read-only callers,
+// whether or not it is walked twice itself (`const fn void poke(T v) { UnsafePtr<T> p = this.raw(); … }`).
+bool CEmitter::ownCallCarries(const MethodInfo* mi, const ClassInfo* owner)
+{
+    return mi && owner && mi->node && resultCarriesPointer(owner->name, mi->node->returnType);
+}
+
 // R3 for what a `const fn` hands back through a `const` place when its declared result names a parameter of its type:
 // it is read-only, whether or not the instance has a read-only form to type it (an instance whose bound fails for the
 // form's arguments has none). On a `const` receiver, or on `this` in the read-only caller's view.
 bool CEmitter::constFnTypeParamResult(InvocationNode* inv)
 {
     if (!inv) return false;
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get()))
+        return ma->identifier && ma->identifier->value
+            && memberResultNamesParam(exprClass(ma->expression), *ma->identifier->value, readThroughConst(ma->expression),
+                                      dynamic_cast<ThisAccessNode*>(ma->expression.get()) != nullptr);
+    if (!inv->identifier || !inv->identifier->value || (inv->identifier->qualifier && !inv->identifier->qualifier->empty())
+        || !_currentClass || callsThroughLocal(inv)) return false;
     ClassInfo* oc = nullptr;
-    MethodInfo* mi = nullptr;
-    bool ro = false;
-    if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
-        if (!ma->identifier || !ma->identifier->value) return false;
-        const std::string recv = exprClass(ma->expression);
-        std::string rcls = recv;
-        if (isSmartPtrClass(rcls)) rcls = _classes[rcls].collElemClass;
-        if (rcls.empty() || !_classes.count(rcls)) return false;
-        // The method's own type, on the receiver or as far down its `Deref` chain as the call reaches (KR-664).
-        const std::string h = memberHolder(rcls, *ma->identifier->value, /*field=*/false);
-        if (h.empty() || !_classes.count(h)) return false;
-        mi = findMethod(&_classes[h], *ma->identifier->value, &oc);
-        if (!mi) return false;
-        ro = (isConstReceiver(ma->expression) || readOnlyStepTo(recv, h))
-          && (_readView || !dynamic_cast<ThisAccessNode*>(ma->expression.get()));
-    } else if (inv->identifier && inv->identifier->value && (!inv->identifier->qualifier || inv->identifier->qualifier->empty())
-               && _currentClass && !callsThroughLocal(inv)) {
-        mi = findMethod(_currentClass, *inv->identifier->value, &oc);
-        ro = _readView && _constLocals.count("this") != 0;
+    MethodInfo* mi = findMethod(_currentClass, *inv->identifier->value, &oc);
+    return (_readView || ownCallCarries(mi, oc)) && _constLocals.count("this") != 0 && resultNamesParam(mi, oc);
+}
+// The same for a call spelled `recv.name(…)`, `roRecv` whether the receiver is read through `const`.
+bool CEmitter::memberResultNamesParam(const std::string& recv, const std::string& name, bool roRecv, bool onThis)
+{
+    std::string rcls = recv;
+    if (isSmartPtrClass(rcls)) rcls = _classes[rcls].collElemClass;
+    if (isInterface(rcls)) {   // a contract's `const fn UnsafePtr<E> raw()`: whoever implements it may hand each caller its own
+        InterfaceInfo& ii = _interfaces[rcls];
+        if (roRecv || isReadOnlyHandle(recv))
+            for (auto& m : ii.methods) if (m.name == name) return contractResultCarries(ii, m);
+        return false;
     }
-    if (!ro || !mi || !mi->isConst || mi->isStatic || !mi->node || !mi->node->returnType) return false;
+    if (rcls.empty() || !_classes.count(rcls)) return false;
+    // The method's own type, on the receiver or as far down its `Deref` chain as the call reaches (KR-664).
+    const std::string h = memberHolder(rcls, name, /*field=*/false);
+    if (h.empty() || !_classes.count(h)) return false;
+    ClassInfo* oc = nullptr;
+    MethodInfo* mi = findMethod(&_classes[h], name, &oc);
+    return mi && (roRecv || readOnlyStepTo(recv, h)) && (_readView || !onThis || ownCallCarries(mi, oc)) && resultNamesParam(mi, oc);
+}
+// Does a contract's member hand each caller its own pointer: `const fn UnsafePtr<E> raw()`, over the contract's own parameter?
+bool CEmitter::contractResultCarries(InterfaceInfo& ii, const InterfaceMethod& m)
+{
+    auto cp = _genericContractParams.find(ii.templateKey);
+    if (cp == _genericContractParams.end() || !m.isConst || !m.returnType) return false;
+    ScopedContractNs _cns(_nsCtx, _collectingUnitPath, ii);
+    return carriesPointerTo(m.returnType, cp->second, true);
+}
+bool CEmitter::resultNamesParam(const MethodInfo* mi, const ClassInfo* oc)
+{
+    // An inline array's `dataPtr()` is `const fn UnsafePtr<T> dataPtr()`, written by the compiler: each caller's own.
+    if (mi && mi->isIntrinsic && mi->isConst && oc && (oc->collKind == CollKind::Fixed || oc->collKind == CollKind::Storage)
+        && isRawPtrName(mi->returnType)) return true;
+    if (!mi || !mi->isConst || mi->isStatic || !mi->node || !mi->node->returnType) return false;
     const std::string on = oc ? oc->name : std::string();
     auto io = _genericTypeInstOf.find(eraseConstMark(on));
     if (io == _genericTypeInstOf.end()) return false;
@@ -49304,7 +49427,7 @@ std::string CEmitter::constFormIfReadOnly(const std::string& cls, SharedExpressi
     if (auto* inv = dynamic_cast<InvocationNode*>(n))
         ro = invocationIsConstPlace(inv) || constFnTypeParamResult(inv)
           || (ownFormsOnly(cf->second, cls) && !isVariantCtorExpr(n) && !invocationReturnsPlace(inv) && constDerived(e));
-    else ro = readThroughConst(e) || !constFieldStep(n).empty() || !constFieldInChain(e).empty();
+    else ro = !shallowSlotRead(e) && (readThroughConst(e) || !constFieldStep(n).empty() || !constFieldInChain(e).empty());
     _r3Busy.erase(n);
     return ro ? cf->second : cls;
 }
@@ -49591,6 +49714,7 @@ bool CEmitter::boundToConst(const SharedIdentifier& t) const
     return s != _typeSubst.end() && isConstTypeArg(s->second);
 }
 
+std::string CEmitter::constRawCType(const std::string& ct) { return ct.substr(0, ct.size() - 1) + " const*"; }   // `T*` to `T const*`
 bool CEmitter::isConstRawCType(const std::string& ct)
 {
     static const std::string suf = " const*";
@@ -61756,7 +61880,10 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     }
     // Point h: the writable caller's view of a generic `const fn` (`T` plain, `this` `const`), checked and its C dropped.
     // The read-only caller's view, below, is the one emitted.
-    if (!_emittingCheckedTwin && pointHApplies(owner, isConstMethod, isStatic)) {
+    const SharedIdentifier declRes = isConstMethod && !isStatic ? declaredResult(owner, cName, memberName) : SharedIdentifier();
+    // An operator's result is typed where no receiver is asked, so one hands every caller the same: not the typed route's.
+    const SharedIdentifier routed = memberName ? declRes : SharedIdentifier();
+    if (!_emittingCheckedTwin && pointHApplies(owner, isConstMethod, isStatic, routed)) {
         ScopedBool _mv(_emittingMutView, true);
         ScopedBool _tw(_emittingCheckedTwin, true);
         DiscardC _drop(*this, true);
@@ -62034,28 +62161,22 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     // parameters, whether or not the whole has a registered form (an `Owned` on the way has none). A form's C is its
     // plain C, so the C is the same.
     struct ViewScope {
-        CEmitter& e; std::map<std::string, SharedIdentifier> saved; std::string savedRet, savedElem; bool on; bool savedRv;
+        CEmitter& e; std::map<std::string, SharedIdentifier> saved; std::string savedRet, savedElem; bool on; bool savedRv; std::string savedRouted;
         ~ViewScope() {
             if (on) { e._typeSubst = saved; e._currentReturnCType = savedRet; e._placeElemCType = savedElem; e._readView = savedRv; }
+            e._routedRetC = savedRouted;
         }
-    } _view{ *this, _typeSubst, _currentReturnCType, _placeElemCType, false, _readView };
-    if (!_emittingMutView && pointHApplies(owner, isConstMethod, isStatic)) {
-        _view.on = bindReadView(owner);
+    } _view{ *this, _typeSubst, _currentReturnCType, _placeElemCType, false, _readView, _routedRetC };
+    _routedRetC.clear();
+    if (!_emittingMutView && pointHApplies(owner, isConstMethod, isStatic, routed)) {
+        const bool carries = routed && resultCarriesPointer(owner.name, routed);
+        _view.on = bindReadView(owner) || carries;
         if (_view.on) {
-            // An operator is emitted with no member name, and is found under its key (`kama_op_index__const`): a `const ref
-            // T operator[]` reads `this` as `const`, and its result is its declared `T` under this binding, as a method's is.
-            const std::string key = memberName ? std::string(memberName)
-                                  : opAt != std::string::npos ? cName.substr(opAt) : std::string();
-            auto mit = !key.empty() ? owner.methods.find(key) : owner.methods.end();
-            SharedIdentifier rt = mit != owner.methods.end() ? mit->second.returnType : SharedIdentifier();
-            // An adapter's member is under its contract's key, beside an own one of its name, and its MethodInfo's result is
-            // already the plain instance's: the declaration says what it is here.
-            for (auto& kv : owner.methods)
-                if (kv.second.fromAdapter && kv.second.cName == ownBodyName(cName))
-                    rt = kv.second.node ? kv.second.node->returnType
-                       : kv.second.opDecl && kv.second.opDecl->operatorDeclarator ? kv.second.opDecl->operatorDeclarator->returnType : rt;
             // Unfound, it is held to the plain type, which nothing read through `this` meets: the strict answer.
-            const std::string viewRet = rt ? cType(rt) : _currentReturnCType;
+            std::string viewRet = declRes ? cType(declRes) : _currentReturnCType;
+            // The typed route: what carries the type's own pointer is its read-only form here, and a raw one the read-only pointer.
+            if (carries && isTypedMutRawCType(viewRet)) { _routedRetC = viewRet; viewRet = constRawCType(viewRet); }
+            else if (carries) viewRet = allConst(viewRet);
             if (_returnIsPlace) _placeElemCType = viewRet;
             else if (!viewRet.empty() && std::string(retType) != "void") _currentReturnCType = viewRet;
             _readView = true;
@@ -67476,7 +67597,9 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
                 // path makes for `This operator+`. Without it `t.merge(…)` on a named receiver reaches
                 // cType with `_thisType` empty and dies as "`This` is only valid inside a type".
                 ScopedStr _ts(_thisType, ownerCls);
-                return cTypeInInstance(ownerCls, mi->returnType);
+                const std::string rc = cTypeInInstance(ownerCls, mi->returnType);
+                // The typed route: a pointer a `const fn` hands back through a `const` place is the read-only one.
+                return isTypedMutRawCType(rc) && constFnTypeParamResult(inv) ? constRawCType(rc) : rc;
             }
         }
         // A PRIMITIVE receiver through a bound (`x.toInt64()` where `T` is `int8`): its member is an adapter's, kept on
@@ -67512,7 +67635,7 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
                 ScopedContractNs _cns(_nsCtx, _collectingUnitPath, ii);
                 std::string rc;
                 { ContractSubst _cs(*this, ii); rc = cType(m.returnType); }   // binds T for a generic-contract instance
-                return rc;
+                return isTypedMutRawCType(rc) && constFnTypeParamResult(inv) ? constRawCType(rc) : rc;
             }
             return "";
         }
@@ -70380,7 +70503,60 @@ bool CEmitter::isTypeReceiver(MemberAccessNode* ma, std::string& outType)
 // `Pair.make::<int32>()`), or inference from the enclosing typed position (`Pair<int32> q = Pair.make(…)`).
 // Returns `typeName` unchanged for a concrete type, and for a generic whose instance cannot be pinned down —
 // callers distinguish by whether the result is in `_classes`. #M7-E2/E3
+//
+// Is the marked type's instance `cls` the form `const T` names over a writable `T`, asked where a constructor makes one? Then what `T`
+// is, spelled, else "". Inside the body of a type that is that form itself, its `T` is this one, and whoever made it narrowed:
+// `Wp<const T>`'s own `Mk::<T>.over(at: this.d)`. Of a generic's own parameter it is always asked, since `T` may be a handle.
+std::string CEmitter::madeShallow(const std::string& cls)
+{
+    std::string tk, ck;
+    std::vector<SharedIdentifier> a, own;
+    if (!hasConstMark(cls) || !instanceArgs(cls, tk, a)) return "";
+    if (_currentClass) instanceArgs(_currentClass->name, ck, own);
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (!handleParam(tk, i) || !isConstTypeArg(a[i])) continue;
+        const SharedIdentifier in = a[i]->genericArg;
+        auto oc = _classes.find(cType(in));
+        const bool opaque = oc != _classes.end() && oc->second.isOpaqueParam;
+        if (!opaque && mangleElem(constFormType(in)) == mangleElem(in)) continue;   // nothing to write through: `const int32`
+        bool mine = false;
+        for (size_t k = 0; k < own.size(); ++k) mine = mine || (handleParam(ck, k) && mangleElem(own[k]) == mangleElem(a[i]));
+        if (!mine) return kamaTypeText(in);
+    }
+    return "";
+}
+// The typed route's mint: in a `const fn` of a generic type, checked as its read-only caller sees it, `Iter::<T>.over(at: this.data)` hands a
+// marked type's constructor the read-only pointer for its `UnsafePtr<T>`, and what it makes is `Iter`'s read-only form. The
+// deep form, never the one `const T` names over a writable `T`, which only narrowing makes.
 std::string CEmitter::dotOnTypeInstance(MemberAccessNode* recv, const std::string& typeName, InvocationNode* call)
+{
+    const std::string inst = dotOnTypeInstanceImpl(recv, typeName, call);
+    if (_emittingMutView || !_currentClass || _typeSubst.empty() || !_constLocals.count("this") || !call || !call->args
+        || !recv || !recv->identifier || !recv->identifier->value) return inst;
+    auto g = _genericTypeInstOf.find(inst);
+    auto hp = g == _genericTypeInstOf.end() ? _handleParams.end() : _handleParams.find(g->second);
+    auto ps = g == _genericTypeInstOf.end() ? _genericTypeParams.end() : _genericTypeParams.find(g->second);
+    auto c = _classes.find(inst);
+    if (hp == _handleParams.end() || ps == _genericTypeParams.end() || c == _classes.end() || allConst(inst) == inst) return inst;
+    std::string tk;
+    std::vector<SharedIdentifier> made;
+    if (!instanceArgs(inst, tk, made)) return inst;
+    auto m = c->second.methods.find(ctorNameOfCall(c->second, *recv->identifier->value));
+    if (m == c->second.methods.end() || !m->second.node || !m->second.node->params) return inst;
+    for (auto& a : *call->args) {
+        if (!a || !a->name || !a->name->value) continue;
+        for (auto& p : *m->second.node->params) {
+            if (!p || !p->identifier || !p->identifier->value || *p->identifier->value != *a->name->value) continue;
+            const SharedIdentifier& pt = p->type;
+            if (!isRawPtrName(pt) || !pt->genericArg || !pt->genericArg->value || pt->genericArg->genericArg) continue;
+            for (size_t k : hp->second)
+                if (k < ps->second.size() && ps->second[k] == *pt->genericArg->value && k < made.size() && !isConstTypeArg(made[k])   // spelled `const T`, it is that
+                    && exprIsConstRawPtr(a->expression)) return allConst(inst);
+        }
+    }
+    return inst;
+}
+std::string CEmitter::dotOnTypeInstanceImpl(MemberAccessNode* recv, const std::string& typeName, InvocationNode* call)
 {
     if (!recv || _classes.count(typeName) || !_genericTypeParams.count(typeName)) return typeName;
     IdentifierNode* rid = dynamic_cast<IdentifierNode*>(recv->expression.get());
@@ -70759,7 +70935,10 @@ std::string CEmitter::emitDotOnTypeCtorCall(InvocationNode* call, MemberAccessNo
     //
     // The diagnostic replaces canAccess's generic "'make' is private in 'View'", which would be true and
     // useless — it names an access-control fact and leaves the reader to rediscover the whole model.
-    if (stci->isBorrow && mi->visibility != Visibility::Public && _currentClass != owner
+    // ...the view itself in either of its caller's views: the read-only one makes the form of what the plain one makes.
+    const bool itself = _currentClass == owner
+        || (_currentClass && owner && eraseConstMark(_currentClass->name) == eraseConstMark(owner->name));
+    if (stci->isBorrow && mi->visibility != Visibility::Public && !itself
         && eraseConstMark(_mintGrant) != eraseConstMark(tn)) {   // a read-only form's grant is its plain form's
         unsupported(("`" + disp + "` is a `view`, so only the type it views may mint one — and `"
                      + (_currentClass ? _currentClass->name : std::string("this function"))
@@ -70767,13 +70946,24 @@ std::string CEmitter::emitDotOnTypeCtorCall(InvocationNode* call, MemberAccessNo
                        "returns `" + disp + "`, and mint it from that member's body").c_str(), call);
         return "0";
     }
-    if (!stci->isBorrow || eraseConstMark(_mintGrant) != eraseConstMark(tn))
+    if (!(stci->isBorrow && itself) && (!stci->isBorrow || eraseConstMark(_mintGrant) != eraseConstMark(tn)))
         canAccess(owner, mi->visibility, method, call->line);
+    const std::string shallow = madeShallow(dotOnTypeInstanceImpl(recv, typeName, call));   // as spelled: the mint's own form is the deep one
+    if (!shallow.empty()) {
+        const std::string head = demangleForDisplay(_genericTypeInstOf[tn]);
+        unsupported(("`" + head + "<const " + shallow + ">` is made by narrowing a `" + head + "<" + shallow + ">`, never by a constructor: "
+                     "where `" + shallow + "` is a handle it is read-only slots of writable handles, and whoever makes one must have held "
+                     "those slots writable. Make the `" + head + "::<" + shallow + ">`, which narrows where a `" + head + "<const " + shallow
+                     + ">` is expected").c_str(), call);
+        return "0";
+    }
     recordNodeRef(recv->identifier.get(), mi->node);   // M6 B3a: `Type.name(...)` references the ctor
     // The site's own value, and a ctor that builds into storage: build it where the site keeps it (KR-120). The
     // offer is the innermost one and names this very call, so a call nested in the arguments cannot take it.
     if (!_ctorIntoOffers.empty() && _ctorIntoOffers.back().node == call && !_ctorIntoOffers.back().used
-        && owner && ctorBuildsInto(*owner, *mi, method) && ctorReturnCType(*owner, *mi) == _ctorIntoOffers.back().type) {
+        && owner && ctorBuildsInto(*owner, *mi, method)
+        // ...or where its read-only form is kept, whose C is the same: `View<const T> view() { return View::<T>.over(…); }`.
+        && eraseConstMark(ctorReturnCType(*owner, *mi)) == eraseConstMark(_ctorIntoOffers.back().type)) {
         _ctorIntoOffers.back().used = true;
         const std::string dst = _ctorIntoOffers.back().dst;
         return emitReorderedCall(disp + "." + method, mi->cName + "__into", dst, mi->params, call->args, call->line);

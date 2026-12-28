@@ -9,9 +9,9 @@ extern fn UnsafePtr memcpy(UnsafePtr d, UnsafePtr<const void> s, usize n);
 // Like the DynamicArray iterator it snapshots the deque's mutation counter and rejects a structural change
 // made mid-iteration (a push may have reallocated + re-homed the buffer, so a cursor would dangle). The
 // logical position `pos` maps to the physical slot `(head + pos) % cap` — the ring wraps.
-type view DequeIter<T: Copyable<T>> implements Iterator<T> {
-    UnsafePtr<const T> data; isize head; isize cap; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<const T> data, isize head, isize cap, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
+@handleFor(T) type view DequeIter<T: Copyable<T>> implements Iterator<T> {
+    UnsafePtr<T> data; isize head; isize cap; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<T> data, isize head, isize cap, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.data = data; this.head = head; this.cap = cap; this.pos = 0; this.len = len;
         this.modsp = modsp; this.modsAt = modsAt;
     }
@@ -19,9 +19,7 @@ type view DequeIter<T: Copyable<T>> implements Iterator<T> {
         if (this.modsp[0] != this.modsAt) { panic(msg: "Deque modified during iteration"); }
         if (this.pos >= this.len) { return Optional::None; }
         isize idx = (this.head + this.pos) % this.cap; this.pos = this.pos + 1;
-        // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
-        UnsafePtr<T> d = cast<UnsafePtr<T>>(this.data);
-        return Optional::Some(value: copy d[idx]);   // yield a COPY (the deque keeps its element)
+        return Optional::Some(value: copy this.data[idx]);   // yield a COPY (the deque keeps its element)
     }
 }
 

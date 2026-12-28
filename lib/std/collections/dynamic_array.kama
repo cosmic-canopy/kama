@@ -11,18 +11,16 @@ extern fn UnsafePtr memmove(UnsafePtr d, UnsafePtr<const void> s, usize n);
 // A by-value iterator (the `foreach (T x in list)` protocol): yields each element by value. It keeps a
 // live pointer to the list's mutation counter + the value it saw at creation, and rejects a structural
 // change (an `add`) made mid-iteration — the buffer may have reallocated, so its cursor would dangle.
-type view DynamicArrayIter<T: Copyable<T>> implements Iterator<T> {
-    UnsafePtr<const T> data; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<const T> data, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
+@handleFor(T) type view DynamicArrayIter<T: Copyable<T>> implements Iterator<T> {
+    UnsafePtr<T> data; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<T> data, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.data = data; this.pos = 0; this.len = len; this.modsp = modsp; this.modsAt = modsAt;
     }
     public unsafe fn Optional<T> next() {
         if (this.modsp[0] != this.modsAt) { panic(msg: "DynamicArray modified during iteration"); }
         if (this.pos >= this.len) { return Optional::None; }
         isize p = this.pos; this.pos = this.pos + 1;
-        // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
-        UnsafePtr<T> d = cast<UnsafePtr<T>>(this.data);
-        return Optional::Some(value: copy d[p]);   // yield a COPY (the list keeps its element)
+        return Optional::Some(value: copy this.data[p]);   // yield a COPY (the list keeps its element)
     }
 }
 
@@ -253,7 +251,7 @@ type resource DynamicArray<T, A: Allocator = GlobalAllocator> implements Copyabl
     // so a `const ref` array can open one), `viewMut()` the mutate-through `View<T>`, which writes back to
     // this array's buffer. Either may be passed DOWN the call stack but never stored (the `view` kind's
     // escape check enforces that), and is valid only while the array isn't resized.
-    public unsafe const fn View<const T> view() { return View::<const T>.over(at: this.data, count: this.len); }
+    public unsafe const fn View<const T> view() { return View::<T>.over(at: this.data, count: this.len); }
     public unsafe fn View<T> viewMut() { return View::<T>.over(at: this.data, count: this.len); }
 
     // Borrow the sub-range `[from, from+count)`, bounds-checked (panics on overrun) — the same two halves.

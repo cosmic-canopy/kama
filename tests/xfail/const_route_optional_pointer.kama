@@ -1,0 +1,9 @@
+// A raw pointer inside another type is not typed per caller: `Optional<UnsafePtr<T>>` is one type for every caller, so a `const fn`
+// cannot put its type's own pointer in one. `Optional<Cursor<T>>`, over a marked `Cursor`, can be.
+type resource Buf<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor of(UnsafePtr<T> d) { this.d = d; }
+    public unsafe const fn Optional<UnsafePtr<T>> opt() { return Optional::Some(value: this.d); }   // ERROR
+}
+unsafe fn void go() { int32 x = 1; Buf<int32> b = Buf.of(d: addr(of: x)); b.opt(); }
+fn uint8 main() { go(); return 0; }

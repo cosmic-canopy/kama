@@ -1,0 +1,8 @@
+// An operator reads its operands and says one result for every caller, so it cannot return its type's own pointer as writable.
+type resource Buf<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor of(UnsafePtr<T> d) { this.d = d; }
+    public unsafe UnsafePtr<T> operator-() { return this.d; }   // ERROR
+}
+unsafe fn void go() { int32 x = 1; Buf<int32> b = Buf.of(d: addr(of: x)); UnsafePtr<int32> p = -b; p[0] = 2; }
+fn uint8 main() { go(); return 0; }

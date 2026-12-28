@@ -1,0 +1,15 @@
+// `Cur<const T>` over a `T` that is a handle is read-only slots of writable handles. Only narrowing a `Cur<T>` makes one, so its
+// constructor is not to be named: whoever does need not have held the slots writable.
+@handleFor(T) type value Cur<T: Copyable<T>> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> d) { this.d = d; }
+    public unsafe fn T first() { return copy this.d[0]; }
+}
+type resource Bag<T: Copyable<T>> {
+    UnsafePtr<T> d;
+    public unsafe ctor of(UnsafePtr<T> d) { this.d = d; }
+    public unsafe const fn T leak() { Cur<const T> c = Cur::<const T>.over(d: this.d); return c.first(); }   // ERROR
+}
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } }
+unsafe fn void go() { Shared<Leaf> l = new Leaf.of(n: 1); Bag<Shared<Leaf>> b = Bag.of(d: addr(of: l)); }
+fn uint8 main() { go(); return 0; }

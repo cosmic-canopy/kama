@@ -48,9 +48,9 @@ type value Handle implements Sendable, Serializable, Deserializable<This> {
 // Copyable value. It borrows the value + generation buffers, walks only OCCUPIED slots (odd generation), and
 // yields each value BY VALUE (a copy). Rejects a structural change (insert/remove) made mid-iteration via the
 // `mods` snapshot — same contract as `MapValueIter`.
-type view SlotMapValueIter<V: Copyable<V>> implements Iterator<V> {
-    UnsafePtr<const V> values; UnsafePtr<const uint32> gens; isize slotCount; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<const V> values, UnsafePtr<const uint32> gens, isize slotCount, UnsafePtr<const uint32> modsp, uint32 modsAt) {
+@handleFor(V) type view SlotMapValueIter<V: Copyable<V>> implements Iterator<V> {
+    UnsafePtr<V> values; UnsafePtr<const uint32> gens; isize slotCount; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<V> values, UnsafePtr<const uint32> gens, isize slotCount, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.values = values; this.gens = gens; this.slotCount = slotCount; this.pos = 0;
         this.modsp = modsp; this.modsAt = modsAt;
     }
@@ -59,8 +59,7 @@ type view SlotMapValueIter<V: Copyable<V>> implements Iterator<V> {
         while (this.pos < this.slotCount) {
             isize p = this.pos; this.pos = this.pos + 1;
             uint32 g = this.gens[p];
-            // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
-            if ((g & 1ui32) == 1ui32) { UnsafePtr<V> vs = cast<UnsafePtr<V>>(this.values); return Optional::Some(value: copy vs[p]); }
+            if ((g & 1ui32) == 1ui32) { return Optional::Some(value: copy this.values[p]); }
         }
         return Optional::None;
     }

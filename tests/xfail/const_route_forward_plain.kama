@@ -1,0 +1,10 @@
+// A type that is not generic says what it hands out once, for every caller: forwarding a list's iterator from a `const fn`, it is the
+// read-only one, `DynamicArrayIter<const Shared<Leaf>>`.
+import { std::collections::DynamicArray, std::collections::DynamicArrayIter };
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource Leaves implements Iterable<Shared<Leaf>> {
+    DynamicArray<Shared<Leaf>> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); }
+    public const fn DynamicArrayIter<Shared<Leaf>> iterator() { return this.xs.iterator(); }   // ERROR
+}
+fn uint8 main() { Leaves l = Leaves.make(); int32 n = 0; foreach (Shared<Leaf> x in l) { n = n + 1; } return cast<uint8>(n); }

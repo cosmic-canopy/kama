@@ -4950,14 +4950,28 @@ private:
     std::string allConst(const std::string& cls) const { auto f = _constFormOf.find(cls); return f == _constFormOf.end() ? cls : f->second; }
     std::string constFormIfReadOnly(const std::string& cls, SharedExpression e);
     bool _readView = false;          // point h: a generic `const fn` checked as its read-only caller sees it (emitted)
+    std::string _routedRetC;   // the plain C type a read-only view's raw pointer is handed back as
     bool _emittingMutView = false;   // point h: ...and as its writable caller sees it, its C dropped
-    bool pointHApplies(const ClassInfo& owner, bool isConstMethod, bool isStatic);
+    bool pointHApplies(const ClassInfo& owner, bool isConstMethod, bool isStatic, const SharedIdentifier& result);
+    // The typed route: a member whose result can carry its type's own pointer, and what follows from it
+    int markedSlotParam(SharedExpression e);
+    bool shallowSlotRead(SharedExpression e);
+    std::map<SharedIdentifier, bool> _carriesPointer;   // by node, each kept alive
+    bool resultCarriesPointer(const std::string& cls, const SharedIdentifier& result);
+    bool carriesPointerTo(const SharedIdentifier& t, const std::vector<std::string>& ps, bool top);
+    SharedIdentifier declaredResult(const ClassInfo& owner, const std::string& cName, const char* memberName);
+    bool ownCallCarries(const MethodInfo* mi, const ClassInfo* owner);
+    static std::string constRawCType(const std::string& ct);
+    std::string dotOnTypeInstanceImpl(MemberAccessNode* recv, const std::string& typeName, InvocationNode* call);
     bool bindReadView(const ClassInfo& owner);
     bool constFnResultHeldConst(SharedExpression e);
     std::string writesPastForm(const std::string& cls, const std::string& path);
     std::set<std::string> markedParams(const ClassInfo& owner);
     void scanReadViews(const ClassInfo& ci, const std::set<const ASTNode*>* of = nullptr);
     bool constFnTypeParamResult(InvocationNode* inv);
+    bool memberResultNamesParam(const std::string& recv, const std::string& name, bool roRecv, bool onThis);
+    bool resultNamesParam(const MethodInfo* mi, const ClassInfo* oc);
+    bool contractResultCarries(InterfaceInfo& ii, const InterfaceMethod& m);
     bool readOnlyStepTo(const std::string& from, const std::string& to);
     std::string holderThroughConst(const std::string& from, const std::string& holder, SharedExpression recv);   // R3 for an auto-deref's receiver
     // A handle's instance (`Shared<…>`, `Weak<…>`, `Owned<…>`, `HeapOwner<…>`, read-only forms too): its template marks a
@@ -5367,6 +5381,7 @@ private:
     bool        isTypeReceiver(MemberAccessNode* ma, std::string& outType);            // X.name -> X is a type?
     std::string unpinnedCtor(const std::string& disp, const std::string& method);   // "cannot tell which `Box` …"
     std::string unpinnedCtorReceiver(SharedExpression receiver);   // that sentence when `receiver` is such a ctor
+    std::string madeShallow(const std::string& cls);
     std::string dotOnTypeInstance(MemberAccessNode* recv, const std::string& typeName,
                                   InvocationNode* call = nullptr); // X::<A>.name -> the instance
     std::string newVariantEnum(ObjectCreationNode* oc, const std::string& elem);

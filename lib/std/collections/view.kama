@@ -4,17 +4,15 @@ export { View, ViewIter, ViewIterMut, ViewIterConst, ViewHalves };
 // A by-value iterator (the `foreach (T x in view)` protocol): yields each element by value. A view is a
 // FIXED borrow, so — unlike the growable containers — there is no `mods` counter to snapshot (nothing
 // structural can change under it; the borrowed buffer's owner is responsible for not resizing while a
-// view is live). Mirrors `FixedArrayIter`. It only READS, so it holds the read-only pointer, which a `View<T>`'s
-// `UnsafePtr<T>` narrows to.
-type view ViewIter<T: Copyable<T>> implements Iterator<T> {
-    UnsafePtr<const T> data; isize pos; isize len;
-    unsafe ctor make(UnsafePtr<const T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
+// view is live). Mirrors `FixedArrayIter`. It points at `T` and says so (`@handleFor`), so a `const` view's
+// `iterator()` hands out the one that yields read-only handles.
+@handleFor(T) type view ViewIter<T: Copyable<T>> implements Iterator<T> {
+    UnsafePtr<T> data; isize pos; isize len;
+    unsafe ctor make(UnsafePtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
     public unsafe fn Optional<T> next() {
         if (this.pos >= this.len) { return Optional::None; }
         isize p = this.pos; this.pos = this.pos + 1;
-        // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
-        UnsafePtr<T> d = cast<UnsafePtr<T>>(this.data);
-        return Optional::Some(value: copy d[p]);   // yield a COPY (the view owns nothing)
+        return Optional::Some(value: copy this.data[p]);   // yield a COPY (the view owns nothing)
     }
 }
 
@@ -88,7 +86,7 @@ type view ViewIterConst<T> implements IteratorConst<T> {
     // The read-only window over the same run, the one way to ask anything for one. `Viewable<View<const T>>` is what
     // lets this body mint it (a view's ctor is private, and the grant says so); a `View<T>` also narrows to it at
     // every sink by itself.
-    public unsafe const fn View<const T> view() { return View::<const T>.over(at: this.data, count: this.len); }
+    public unsafe const fn View<const T> view() { return View::<T>.over(at: this.data, count: this.len); }
 
     // The read-only pointer to the first element — the FFI bridge (`kama_write(fd, bytes.dataPtr(), n)`), valid for
     // `length()` elements. Obtaining it is safe; dereferencing it is `unsafe`.

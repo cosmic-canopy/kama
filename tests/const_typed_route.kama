@@ -1,0 +1,97 @@
+// The typed route: a `const fn` whose result carries its type's own pointer hands each caller its own. One body, one C
+// function, and every shape of result goes through it here, at a plain element and at a handle, for a caller that holds the
+// container writable and for one that holds it `const`. No cast is written anywhere.
+import { std::collections::DynamicArray, std::collections::View, std::collections::Map, std::collections::Deque,
+         std::collections::InlineDynamicArray };
+
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+
+@handleFor(T) type value It<T: Copyable<T>> implements Iterator<T> {
+    UnsafePtr<T> d; isize at; isize len;
+    public unsafe ctor over(UnsafePtr<T> d, isize len) { this.d = d; this.at = 0; this.len = len; }
+    public unsafe fn Optional<T> next() {
+        if (this.at >= this.len) { return Optional::None; }
+        isize p = this.at; this.at = this.at + 1;
+        return Optional::Some(value: copy this.d[p]);
+    }
+    public unsafe fn void put(T v) when [T: nonconst] { this.d[0] = give v; }
+}
+type resource Raw<T: Copyable<T>> implements Iterable<T> {
+    UnsafePtr<T> d; isize len;
+    public unsafe ctor of(UnsafePtr<T> d, isize len) { this.d = d; this.len = len; }
+    public unsafe const fn UnsafePtr<T> raw() { return this.d; }
+    public unsafe const fn UnsafePtr<T> again() { return this.raw(); }
+    public unsafe const fn UnsafePtr<T> from(isize i) { return addr(of: this.d[i]); }
+    public unsafe const fn It<T> iterator() { return It::<T>.over(d: this.d, len: this.len); }
+    public unsafe const fn It<T> tail() { return It::<T>.over(d: addr(of: this.d[1]), len: this.len - 1); }
+    public unsafe const fn It<T> fwd() { return It::<T>.over(d: this.raw(), len: this.len); }
+    public unsafe const fn Optional<It<T>> maybe(bool b) { if (!b) { return Optional::None; } return Optional::Some(value: It::<T>.over(d: this.d, len: this.len)); }
+    public unsafe const fn UnsafePtr<T> pick(bool b) { return b ? this.d : this.from(i: 1); }
+}
+type resource Inl<T: Copyable<T>> {
+    InlineArray<T>#(3) xs;
+    public ctor of(InlineArray<T>#(3) xs) { this.xs = give xs; }
+    public unsafe const fn UnsafePtr<T> raw() { return this.xs.dataPtr(); }
+    public unsafe const fn It<T> iterator() { return It::<T>.over(d: this.xs.dataPtr(), len: 3); }
+    public unsafe const fn UnsafePtr<T> first() { return addr(of: this.xs[0]); }
+}
+
+unsafe fn int32 reads(const ref Raw<int32> r) {
+    int32 n = 0;
+    foreach (int32 x in r) { n = n + x; }                                  // 1+2+3
+    UnsafePtr<const int32> p = r.raw(); UnsafePtr<const int32> q = r.again(); UnsafePtr<const int32> s = r.from(i: 2);
+    It<const int32> t = r.tail(); It<const int32> f = r.fwd();
+    Optional<It<const int32>> m = r.maybe(b: true);
+    int32 a = match (t.next()) { case Some(value: v): v; case None: 0; };  // 2
+    int32 b = match (f.next()) { case Some(value: v): v; case None: 0; };  // 1
+    int32 c = match (m) { case Some(value: i): 1; case None: 0; };
+    return n + p[0] + q[0] + s[0] + r.pick(b: false)[0] + a + b + c;       // 6+1+1+3+2+2+1+1 = 17
+}
+unsafe fn void writes(ref Raw<int32> r) {
+    r.raw()[0] = 1; r.again()[1] = 2; r.from(i: 2)[0] = 3;
+    It<int32> i = r.tail(); i.put(v: 2);
+    It<int32> f = r.fwd(); f.put(v: 1);
+    UnsafePtr<int32> p = r.pick(b: true); p[0] = 1;
+    match (r.maybe(b: true)) { case Some(value: j): { j.put(v: 1); } case None: { } };
+}
+fn int32 readsHandles(const ref Raw<Shared<Leaf>> r) {
+    int32 n = 0;
+    foreach (Shared<const Leaf> x in r) { n = n + x.get(); }
+    return n;
+}
+fn void writesHandles(ref Raw<Shared<Leaf>> r) { foreach (Shared<Leaf> x in r) { x.bump(); } }
+unsafe fn int32 inlined(const ref Inl<int32> c, ref Inl<int32> w) {
+    w.raw()[0] = 5; w.first()[0] = w.first()[0] + 1;
+    It<int32> i = w.iterator(); i.put(v: w.raw()[0] + 1);
+    UnsafePtr<const int32> p = c.raw();
+    return w.raw()[0] + p[0] + c.first()[0];                               // 7+1+1
+}
+fn int32 std(ref DynamicArray<Shared<Leaf>> l, const ref DynamicArray<Shared<Leaf>> c) {
+    int32 n = 0;
+    foreach (Shared<Leaf> x in l) { x.bump(); }
+    foreach (Shared<const Leaf> x in c) { n = n + x.get(); }
+    Map<int32, Shared<Leaf>> m = Map.empty(); Deque<Shared<Leaf>> d = Deque.empty(); InlineDynamicArray<Shared<Leaf>>#(2) i = InlineDynamicArray.empty();
+    foreach (Shared<Leaf> x in l) { m.put(key: n, value: copy x); d.pushBack(item: copy x); _ = i.add(item: copy x); }
+    foreach (Shared<Leaf> x in m.values()) { x.bump(); }
+    foreach (Shared<Leaf> x in d) { x.bump(); }
+    foreach (Shared<Leaf> x in i) { x.bump(); }
+    borrow i.view() as v { foreach (Shared<Leaf> x in v) { n = n + x.get(); } }
+    return n;
+}
+
+unsafe fn int32 run() {
+    DynamicArray<int32> xs = DynamicArray.empty(); xs.add(item: 9); xs.add(item: 9); xs.add(item: 9);
+    Raw<int32> r = Raw::<int32>.of(d: xs.dataPtrMut(), len: 3);
+    writes(r: ref r);
+    int32 n = reads(r: r);                                                 // 17
+    DynamicArray<Shared<Leaf>> hs = DynamicArray.empty(); Shared<Leaf> l = new Leaf.of(n: 1); hs.add(item: l);
+    Raw<Shared<Leaf>> h = Raw::<Shared<Leaf>>.of(d: hs.dataPtrMut(), len: 1);
+    writesHandles(r: ref h);
+    n = n + readsHandles(r: h);                                            // +2
+    Inl<int32> c = Inl::<int32>.of(xs: [1, 1, 1]); Inl<int32> w = Inl::<int32>.of(xs: [0, 0, 0]);
+    n = n + inlined(c: c, w: ref w);                                       // +9
+    DynamicArray<Shared<Leaf>> two = copy hs;
+    return n + std(l: ref hs, c: two);                                     // the leaf: 3, then 6 -> +9
+}
+fn uint8 main() { return cast<uint8>(run() + 5); }

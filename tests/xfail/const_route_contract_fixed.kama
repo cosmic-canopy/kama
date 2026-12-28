@@ -1,0 +1,10 @@
+// A member that hands each caller its own pointer cannot stand for a contract's member that promises the writable one to all. The
+// contract says it over a parameter of its own, `type contract Raw<E> { const fn UnsafePtr<E> raw(); }`, and then it may.
+type contract Raw for resource { const fn UnsafePtr<int32> raw(); }
+type resource Buf<T> implements Raw {
+    UnsafePtr<T> d;
+    public unsafe ctor of(UnsafePtr<T> d) { this.d = d; }
+    public unsafe const fn UnsafePtr<T> raw() { return this.d; }   // ERROR
+}
+unsafe fn void go() { int32 x = 1; Buf<int32> b = Buf.of(d: addr(of: x)); }
+fn uint8 main() { go(); return 0; }

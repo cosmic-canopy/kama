@@ -72,17 +72,16 @@ unsafe fn isize firstOf(uint64 slots) { return cast<isize>(kama_ctz_u64(x: slots
 // It borrows the map's key + state buffers, walks only FULL slots, and yields each key BY VALUE (a copy),
 // so it exists only for a `Copyable` key. Like `DynamicArrayIter` it snapshots the map's mutation counter and
 // rejects a structural change (a `put`/`remove` that could rehash) made mid-iteration.
-type view MapKeyIter<K: Copyable<K>> implements Iterator<K> {
-    UnsafePtr<const K> keys; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<const K> keys, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
+@handleFor(K) type view MapKeyIter<K: Copyable<K>> implements Iterator<K> {
+    UnsafePtr<K> keys; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<K> keys, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.keys = keys; this.state = state; this.cap = cap; this.pos = 0; this.modsp = modsp; this.modsAt = modsAt;
     }
     public unsafe fn Optional<K> next() {
         if (this.modsp[0] != this.modsAt) { panic(msg: "a map or set was modified during iteration"); }
         while (this.pos < this.cap) {
             isize p = this.pos; this.pos = this.pos + 1;
-            // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
-            if (isLive(tag: this.state[p])) { UnsafePtr<K> ks = cast<UnsafePtr<K>>(this.keys); return Optional::Some(value: copy ks[p]); }
+            if (isLive(tag: this.state[p])) { return Optional::Some(value: copy this.keys[p]); }
         }
         return Optional::None;
     }
@@ -91,17 +90,16 @@ type view MapKeyIter<K: Copyable<K>> implements Iterator<K> {
 // A by-value iterator over a map's VALUES (`foreach (V v in map.values())`), present only for a Copyable
 // value. Like `MapKeyIter` it borrows the value + state buffers, walks only FULL slots, yields each value BY
 // VALUE (a copy), and rejects a structural change made mid-iteration via the `mods` snapshot.
-type view MapValueIter<V: Copyable<V>> implements Iterator<V> {
-    UnsafePtr<const V> vals; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<const V> vals, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
+@handleFor(V) type view MapValueIter<V: Copyable<V>> implements Iterator<V> {
+    UnsafePtr<V> vals; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<V> vals, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.vals = vals; this.state = state; this.cap = cap; this.pos = 0; this.modsp = modsp; this.modsAt = modsAt;
     }
     public unsafe fn Optional<V> next() {
         if (this.modsp[0] != this.modsAt) { panic(msg: "a map or set was modified during iteration"); }
         while (this.pos < this.cap) {
             isize p = this.pos; this.pos = this.pos + 1;
-            // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
-            if (isLive(tag: this.state[p])) { UnsafePtr<V> vs = cast<UnsafePtr<V>>(this.vals); return Optional::Some(value: copy vs[p]); }
+            if (isLive(tag: this.state[p])) { return Optional::Some(value: copy this.vals[p]); }
         }
         return Optional::None;
     }
@@ -199,9 +197,9 @@ type view SetDrain<K: Hashable + Equatable<K>, V, H: Hasher, A: Allocator> imple
 // BOTH key and value are Copyable — the pair analogue of `MapKeyIter`/`MapValueIter`. It borrows the key +
 // value + state buffers, walks only FULL slots, yields each pair BY VALUE (a deep copy of both), and rejects
 // a structural change made mid-iteration via the `mods` snapshot.
-type view MapEntryIter<K: Copyable<K>, V: Copyable<V>> implements Iterator<Entry<K,V>> {
-    UnsafePtr<const K> keys; UnsafePtr<const V> vals; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafePtr<const K> keys, UnsafePtr<const V> vals, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
+@handleFor(K, V) type view MapEntryIter<K: Copyable<K>, V: Copyable<V>> implements Iterator<Entry<K,V>> {
+    UnsafePtr<K> keys; UnsafePtr<V> vals; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<K> keys, UnsafePtr<V> vals, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.keys = keys; this.vals = vals; this.state = state; this.cap = cap; this.pos = 0;
         this.modsp = modsp; this.modsAt = modsAt;
     }
@@ -210,10 +208,8 @@ type view MapEntryIter<K: Copyable<K>, V: Copyable<V>> implements Iterator<Entry
         while (this.pos < this.cap) {
             isize p = this.pos; this.pos = this.pos + 1;
             if (isLive(tag: this.state[p])) {
-                // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
-                UnsafePtr<K> ks = cast<UnsafePtr<K>>(this.keys); UnsafePtr<V> vs = cast<UnsafePtr<V>>(this.vals);
-                return Optional::Some(value: Entry.make(key: copy ks[p],
-                                                        value: copy vs[p]));
+                return Optional::Some(value: Entry.make(key: copy this.keys[p],
+                                                        value: copy this.vals[p]));
             }
         }
         return Optional::None;

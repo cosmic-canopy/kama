@@ -12,15 +12,13 @@ extern fn UnsafePtr memset(UnsafePtr p, int32 value, usize n);
 // pointer to one never dangles; what changes is which of them hold an element, and a `pop` or `remove` made through
 // an alias the static window cannot see (two `Shared` handles to one holder) only shortens the walk. The array
 // itself has no modification counter: its bytes are its contents, nothing else.
-type view InlineDynamicArrayIter<T: Copyable<T>> implements Iterator<T> {
-    UnsafePtr<const T> data; isize pos; UnsafePtr<const int32> lenp;
-    unsafe ctor make(UnsafePtr<const T> data, UnsafePtr<const int32> lenp) { this.data = data; this.pos = 0; this.lenp = lenp; }
+@handleFor(T) type view InlineDynamicArrayIter<T: Copyable<T>> implements Iterator<T> {
+    UnsafePtr<T> data; isize pos; UnsafePtr<const int32> lenp;
+    unsafe ctor make(UnsafePtr<T> data, UnsafePtr<const int32> lenp) { this.data = data; this.pos = 0; this.lenp = lenp; }
     public unsafe fn Optional<T> next() {
         if (this.pos >= cast<isize>(this.lenp[0])) { return Optional::None; }
         isize p = this.pos; this.pos = this.pos + 1;
-        // the plain value it yields, read through a read-only pointer (KR-532: steps 3 and 4 delete the cast)
-        UnsafePtr<T> d = cast<UnsafePtr<T>>(this.data);
-        return Optional::Some(value: copy d[p]);   // yield a COPY (the array keeps its element)
+        return Optional::Some(value: copy this.data[p]);   // yield a COPY (the array keeps its element)
     }
 }
 
@@ -79,7 +77,7 @@ type resource InlineDynamicArray<T> comptime(int32 N) value when [T: value]
     public unsafe const fn UnsafePtr<const T> dataPtr() { return this.items.dataPtr(); }
     public unsafe fn UnsafePtr<T> dataPtrMut() { return this.items.dataPtrMut(); }
 
-    public unsafe const fn View<const T> view() { return View::<const T>.over(at: this.items.dataPtr(), count: this.length()); }
+    public unsafe const fn View<const T> view() { return View::<T>.over(at: this.items.dataPtr(), count: this.length()); }
     public unsafe fn View<T> viewMut() { return View::<T>.over(at: this.items.dataPtrMut(), count: this.length()); }
 
     @trackCaller
