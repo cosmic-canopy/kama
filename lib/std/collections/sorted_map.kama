@@ -1,7 +1,7 @@
 import { std::memory::Owned, std::memory::AllocError, std::memory::replace, std::memory::swap, DynamicArray, InlineDynamicArray,
          CapacityFull, ValuesIterable, ValuesIterableMut, ValuesIterableConst, EntriesIterable, Drainable, Entry, MapKeyText,
          MapKeyReader };
-export { SortedMap, SortedMapKeyIter, SortedMapValueIter, SortedMapEntryIter, SortedMapValueIterMut, SortedMapValueIterConst,
+export { SortedMap, SortedMapKeyIter, SortedMapValueIter, SortedMapEntryIter, SortedMapValueRefIter,
          SortedMapDrain, SortedSetDrain };
 
 // Moving a `SortedMap`'s pairs out, in ascending key order (`foreach (Entry<K, V> e in m.drain())`, KR-263): each step
@@ -55,110 +55,31 @@ type view SortedSetDrain<K: Comparable<K>, V, A: Allocator> implements Iterator<
 // non-root node (borrow/merge below it). MEDIAN = B-1 = 5 is the index that rises on a split.
 //   (kept as small helper fns — a value read at each use, no module-level mutable state.)
 
-// One frame of the in-order cursor below: the node being walked and the index of the NEXT key to yield
-// in it. A `value` that owns nothing, so the iterator holding a stack of these owns nothing either.
+// One frame of the in-order walk below: the node being walked and the index of the NEXT key to yield in it. A `value` that
+// owns nothing, so the iterator holding a stack of these owns nothing either.
 type value BTreeFrame<K: Comparable<K>, V, A: Allocator = GlobalAllocator> {
-    public UnsafePtr<BTreeNode<K,V,A>> node = null;
-    public isize i = 0;
-    public unsafe ctor at(UnsafePtr<BTreeNode<K,V,A>> node, isize i) { this.node = node; this.i = i; }
-    // Elected so an iterator's `path` stack of these is filled frame by frame when it is made (KR-106: an
-    // `InlineArray` has a default only element by element). A view ctor may assign only from its
-    // parameters, so the fill is the one way the stack starts out as frames rather than as bytes.
-    public default ctor empty() { }
-}
-// The read-only iterator's frame: the same, over a read-only node address.
-type value BTreeConstFrame<K: Comparable<K>, V, A: Allocator = GlobalAllocator> {
     public UnsafePtr<const BTreeNode<K,V,A>> node = null;
     public isize i = 0;
     public unsafe ctor at(UnsafePtr<const BTreeNode<K,V,A>> node, isize i) { this.node = node; this.i = i; }
+    // Elected so a walk's `path` stack of these is filled frame by frame when it is made (KR-106: an
+    // `InlineArray` has a default only element by element).
     public default ctor empty() { }
 }
 
-// A MUTABLE in-order iterator over a sorted map's VALUES (`foreach (ref V v in sm.valuesMut())`), for ANY
-// value type — the borrow accessor that lets a SortedMap of move-only values be walked + mutated in place.
+// The in-order cursor every iterator walks with, from the smallest key or from the least key >= a bound, and up to an end
+// position or the last key. It is the one walk in std's containers that is NOT a flat cursor: the others go through a raw
+// buffer with a pointer and an index, and a B-tree has no such buffer, so this keeps an explicit PATH STACK and does the
+// classic interleaved walk: subtree kids[0], key 0, subtree kids[1], key 1, … kids[n].
 //
-// It is the one container iterator in the stdlib that is NOT a flat cursor. Every other one
-// (`DynamicArray`, `Deque`, `FixedArray`, `View`, `Map`, `SlotMap`) walks a raw buffer with a pointer and
-// an index; a B-tree has no such buffer, so this keeps an explicit PATH STACK and does the classic
-// interleaved walk: subtree kids[0], key 0, subtree kids[1], key 1, … kids[n].
+// ⚠️ The stack is an `InlineArray`, and its depth is a PROVEN bound, not a guess. `full()` splits at 11 keys (2B-1,
+// B = 6), so every non-root node holds >= 5 keys and the branching factor is >= 6: a tree of depth d holds at least
+// 2*6^(d-1) entries, so depth 32 needs far more entries than an `isize` can even address.
 //
-// ⚠️ The stack is an `InlineArray`, and its depth is a PROVEN bound, not a guess. `full()` splits at 11
-// keys (2B-1, B = 6), so every non-root node holds >= 5 keys and the branching factor is >= 6: a tree of
-// depth d holds at least 2*6^(d-1) entries, so depth 32 needs far more entries than an `isize` can even
-// address. Overflowing it is unreachable, which is why this can be a value that owns nothing — and that
-// matters, because `RefIterator` is declared `for value, view`, so an iterator may never own heap. The read-only
-// iterators below walk the same way through `BTreeWalk`; this one keeps its own stack because it walks WRITABLE
-// node addresses.
-type view SortedMapValueIterMut<K: Comparable<K>, V, A: Allocator = GlobalAllocator> implements RefIterator<V> {
-    InlineArray<BTreeFrame<K,V,A>>#(32) path;
-    isize depth;
-    // The settled position `next()` is about to hand out. It is a FIELD rather than a local because a
-    // `ref V` result must borrow `this` — a place read out of a local raw pointer cannot be returned.
-    UnsafePtr<BTreeNode<K,V,A>> cur = null; isize curI = 0;
-    UnsafePtr<BTreeNode<K,V,A>> root = null; bool primed = false;
-    UnsafePtr<uint32> modsp; uint32 modsAt;
-
-    // A view ctor may only assign fields from its parameters — it may not call a method on `this` — so the
-    // cursor is PRIMED lazily on the first `hasNext()`. The `RefIterator` protocol runs `hasNext()` before
-    // every `next()`, which is the same guarantee `Map`/`SlotMap` already rely on to advance their cursors.
-    unsafe ctor make(UnsafePtr<BTreeNode<K,V,A>> root, UnsafePtr<uint32> modsp, uint32 modsAt) {
-        // ⚠️ EVERY borrow field must trace to a borrowable parameter here — a view ctor is checked for
-        // that, and `cur` is only really set by `next()`. Seed it from the root: the same tree, so the
-        // borrow is honest, and it is overwritten before it is ever read.
-        this.depth = 0; this.root = root; this.cur = root; this.curI = 0; this.primed = false;
-        this.modsp = modsp; this.modsAt = modsAt;
-    }
-
-    // Push the leftmost path from `n` down to a leaf — every node on it yields its key 0 first.
-    unsafe fn void descend(UnsafePtr<BTreeNode<K,V,A>> n) {
-        UnsafePtr<BTreeNode<K,V,A>> walk = n;
-        while (this.depth < 32) {
-            this.path[this.depth] = BTreeFrame::<K,V,A>.at(node: walk, i: 0);
-            this.depth = this.depth + 1;
-            if (walk[0].isLeaf()) { return; }
-            walk = walk[0].childPtr(at: 0);
-        }
-        panic(msg: "SortedMap depth exceeded 32 — the tree is corrupt");
-    }
-
-    // Drop any frame whose keys are exhausted, so the top always points at a real next key (or the stack
-    // is empty and iteration is over). An empty tree settles to depth 0 immediately.
-    unsafe fn void settle() {
-        while (this.depth > 0) {
-            isize d = this.depth - 1;
-            UnsafePtr<BTreeNode<K,V,A>> n = this.path[d].node;
-            if (this.path[d].i < n[0].keyCount()) { return; }
-            this.depth = d;
-        }
-    }
-
-    // Not `const fn` — `Map`/`SlotMap`'s are not either, and this one likewise advances the cursor: it
-    // primes it on the first call and settles it on every call.
-    public unsafe fn bool hasNext() {
-        if (this.modsp[0] != this.modsAt) { panic(msg: "SortedMap modified during iteration"); }
-        if (!this.primed) { this.primed = true; this.descend(n: this.root); this.settle(); }
-        return this.depth > 0;
-    }
-
-    public unsafe fn ref V next() {
-        isize d = this.depth - 1;
-        UnsafePtr<BTreeNode<K,V,A>> n = this.path[d].node;
-        isize i = this.path[d].i;
-        this.cur = n; this.curI = i;                    // the place to hand out, before the cursor moves
-        this.path[d] = BTreeFrame::<K,V,A>.at(node: n, i: i + 1);
-        // In-order: the subtree BETWEEN this key and the next comes before the next key.
-        if (!n[0].isLeaf()) { this.descend(n: n[0].childPtr(at: i + 1)); } else { this.settle(); }
-        return this.cur[0].valAt(at: this.curI);
-    }
-}
-
-// The read-only in-order cursor every iterator but the mutable one walks with: the path stack above, over READ-ONLY
-// node addresses, from the smallest key or from the least key >= a bound, and up to an end position or the last key.
 // A `value` that owns nothing (KR-424), so a map is listed in order with no allocation, whatever allocator it names.
 // Both ends of a window are found when the walk is made, as positions in the tree (Rust's `BTreeMap::range` finds its
 // two leaf edges up front), so the iterator holds neither bound: a bound may be a temporary of the call.
 type value BTreeWalk<K: Comparable<K>, V, A: Allocator = GlobalAllocator> {
-    InlineArray<BTreeConstFrame<K,V,A>>#(32) path;
+    InlineArray<BTreeFrame<K,V,A>>#(32) path;
     isize depth = 0;
     UnsafePtr<const BTreeNode<K,V,A>> end = null; isize endI = 0;   // the first key NOT to yield; null = none
     public default ctor empty() { }
@@ -167,7 +88,7 @@ type value BTreeWalk<K: Comparable<K>, V, A: Allocator = GlobalAllocator> {
     unsafe fn void descend(UnsafePtr<const BTreeNode<K,V,A>> n) {
         UnsafePtr<const BTreeNode<K,V,A>> walk = n;
         while (this.depth < 32) {
-            this.path[this.depth] = BTreeConstFrame::<K,V,A>.at(node: walk, i: 0);
+            this.path[this.depth] = BTreeFrame::<K,V,A>.at(node: walk, i: 0);
             this.depth = this.depth + 1;
             if (walk[0].isLeaf()) { return; }
             walk = walk[0].childConstPtr(at: 0);
@@ -191,7 +112,7 @@ type value BTreeWalk<K: Comparable<K>, V, A: Allocator = GlobalAllocator> {
         UnsafePtr<const BTreeNode<K,V,A>> walk = root;
         while (this.depth < 32) {
             isize i = walk[0].lowerBound(key: lo);
-            this.path[this.depth] = BTreeConstFrame::<K,V,A>.at(node: walk, i: i);
+            this.path[this.depth] = BTreeFrame::<K,V,A>.at(node: walk, i: i);
             this.depth = this.depth + 1;
             if (walk[0].isLeaf()) { this.settle(); return; }
             walk = walk[0].childConstPtr(at: i);
@@ -216,13 +137,13 @@ type value BTreeWalk<K: Comparable<K>, V, A: Allocator = GlobalAllocator> {
         return this.path[d].node == this.end && this.path[d].i == this.endI;
     }
     // The position to yield now, and the walk moved past it: the subtree between this key and the next comes first.
-    public unsafe fn BTreeConstFrame<K,V,A> step() {
+    public unsafe fn BTreeFrame<K,V,A> step() {
         isize d = this.depth - 1;
         UnsafePtr<const BTreeNode<K,V,A>> n = this.path[d].node;
         isize i = this.path[d].i;
-        this.path[d] = BTreeConstFrame::<K,V,A>.at(node: n, i: i + 1);
+        this.path[d] = BTreeFrame::<K,V,A>.at(node: n, i: i + 1);
         if (!n[0].isLeaf()) { this.descend(n: n[0].childConstPtr(at: i + 1)); } else { this.settle(); }
-        return BTreeConstFrame::<K,V,A>.at(node: n, i: i);
+        return BTreeFrame::<K,V,A>.at(node: n, i: i);
     }
 }
 
@@ -247,7 +168,7 @@ type view SortedMapKeyIter<K: Comparable<K> + Copyable<K>, V, A: Allocator = Glo
     public unsafe fn Optional<K> next() {
         if (this.modsp[0] != this.modsAt) { panic(msg: "SortedMap modified during iteration"); }
         if (this.walk.done()) { return Optional::None; }
-        BTreeConstFrame<K,V,A> at = this.walk.step();
+        BTreeFrame<K,V,A> at = this.walk.step();
         UnsafePtr<const BTreeNode<K,V,A>> n = at.node;
         // the plain key it yields, read through a read-only pointer: the walk points at a node, not at a `K`, so no mark types it
         UnsafePtr<K> ks = cast<UnsafePtr<K>>(n[0].keysPtr());
@@ -265,7 +186,7 @@ type view SortedMapValueIter<K: Comparable<K>, V: Copyable<V>, A: Allocator = Gl
     public unsafe fn Optional<V> next() {
         if (this.modsp[0] != this.modsAt) { panic(msg: "SortedMap modified during iteration"); }
         if (this.walk.done()) { return Optional::None; }
-        BTreeConstFrame<K,V,A> at = this.walk.step();
+        BTreeFrame<K,V,A> at = this.walk.step();
         UnsafePtr<const BTreeNode<K,V,A>> n = at.node;
         // the plain value it yields, read as `SortedMapKeyIter` reads its key
         UnsafePtr<V> vs = cast<UnsafePtr<V>>(n[0].valsPtr());
@@ -283,7 +204,7 @@ type view SortedMapEntryIter<K: Comparable<K> + Copyable<K>, V: Copyable<V>, A: 
     public unsafe fn Optional<Entry<K,V>> next() {
         if (this.modsp[0] != this.modsAt) { panic(msg: "SortedMap modified during iteration"); }
         if (this.walk.done()) { return Optional::None; }
-        BTreeConstFrame<K,V,A> at = this.walk.step();
+        BTreeFrame<K,V,A> at = this.walk.step();
         UnsafePtr<const BTreeNode<K,V,A>> n = at.node;
         // the plain pair it yields, read as `SortedMapKeyIter` reads its key
         UnsafePtr<K> ks = cast<UnsafePtr<K>>(n[0].keysPtr());
@@ -292,24 +213,30 @@ type view SortedMapEntryIter<K: Comparable<K> + Copyable<K>, V: Copyable<V>, A: 
     }
 }
 
-// The read-only twin of the mutable iterator (`foreach (const ref V v in sm.valuesConst())`, KR-175), for ANY value
-// type: `valuesConst()` is a `const fn`, so everything it can reach is read-only, and so is every place this hands out.
-type view SortedMapValueIterConst<K: Comparable<K>, V, A: Allocator = GlobalAllocator> implements RefIterator<const V> {
+// The iterator over a sorted map's VALUES by place, for ANY value type, so a map of move-only values can be walked, and
+// changed, where it lives: `foreach (ref V v in sm.valuesMut())`, and at `const V`, its places read-only,
+// `foreach (const ref V v in sm.valuesConst())` (KR-175).
+@handleFor(V) type view SortedMapValueRefIter<K: Comparable<K>, V, A: Allocator = GlobalAllocator> implements RefIterator<V> {
     BTreeWalk<K,V,A> walk;
-    UnsafePtr<const BTreeNode<K,V,A>> cur = null; isize curI = 0;    // a field, as in the mutable twin: the result borrows `this`
+    // The values of the node last stepped into, and which one: FIELDS rather than locals because a `ref V` result must borrow
+    // `this`, and a place read out of a local raw pointer cannot be returned. `next()` sets both before it reads them; `vals`
+    // starts as the root's, the same tree, so the borrow is honest.
+    UnsafePtr<V> vals; isize at = 0;
     UnsafePtr<const uint32> modsp; uint32 modsAt;
-    // `cur` is only really set by `next()`; it is seeded from the root, the same tree, so the borrow is honest.
     unsafe ctor make(BTreeWalk<K,V,A> walk, UnsafePtr<const BTreeNode<K,V,A>> root, UnsafePtr<const uint32> modsp, uint32 modsAt) {
-        this.walk = walk; this.cur = root; this.curI = 0; this.modsp = modsp; this.modsAt = modsAt;
+        this.walk = walk; this.vals = cast<UnsafePtr<V>>(root[0].valsPtr()); this.at = 0; this.modsp = modsp; this.modsAt = modsAt;
     }
     public unsafe fn bool hasNext() {
         if (this.modsp[0] != this.modsAt) { panic(msg: "SortedMap modified during iteration"); }
         return !this.walk.done();
     }
-    public unsafe fn const ref V next() {
-        BTreeConstFrame<K,V,A> at = this.walk.step();
-        this.cur = at.node; this.curI = at.i;
-        return this.cur[0].valConst(at: this.curI);
+    public unsafe fn ref V next() {
+        BTreeFrame<K,V,A> f = this.walk.step();
+        UnsafePtr<const BTreeNode<K,V,A>> n = f.node;
+        // The walk points at read-only nodes, not at a `V`, so no mark types it. A `V` is as writable here as the map was held:
+        // only the map makes one of these, and a writable one in `valuesMut()` alone.
+        this.vals = cast<UnsafePtr<V>>(n[0].valsPtr()); this.at = f.i;
+        return this.vals[this.at];
     }
 }
 
@@ -475,13 +402,10 @@ type resource BTreeNode<K: Comparable<K>, V, A: Allocator = GlobalAllocator> imp
         panic(msg: "SortedMap: a leaf has no children (the tree is corrupt)");
     }
 
-    // The two accessors `SortedMapValueIterMut` needs on top of the existing `keyCount()`/`isLeaf()`. The
-    // cursor walks node ADDRESSES rather than `Owned` boxes, because a path stack cannot hold borrows.
+    // The accessors the walk and its iterators need on top of the existing `keyCount()`/`isLeaf()`. The
+    // walk holds node ADDRESSES rather than `Owned` boxes, because a path stack cannot hold borrows.
     // (Visibility is per-TYPE, so `public` here means "reachable from the iterator", not exported — the
     // node type itself is module-internal and never named outside this file.)
-    public fn ref V valAt(isize at) { return this.vals[at]; }
-    public unsafe fn UnsafePtr<BTreeNode<K,V,A>> childPtr(isize at) { return addr(of: this.kids()[at].derefMut()); }
-    public const fn const ref V valConst(isize at) { return this.vals[at]; }                  // the read-only twins
     public unsafe const fn UnsafePtr<const K> keysPtr() { return this.keys.dataPtr(); }   // the by-value iterators copy through these two
     public unsafe const fn UnsafePtr<const V> valsPtr() { return this.vals.dataPtr(); }
     public unsafe const fn UnsafePtr<const BTreeNode<K,V,A>> childConstPtr(isize at) { return addr(of: this.kidsConst()[at].deref()); }
@@ -970,8 +894,8 @@ type resource SortedMap<K: Comparable<K>, V, A: Allocator = GlobalAllocator>
         implements Copyable<This>(bare: give) when [K: Copyable<K>, V: Copyable<V>], Iterable<K> when [K: Copyable<K>],
                    ValuesIterable<SortedMapValueIter<K,V,A>> when [V: Copyable<V>],
                    EntriesIterable<SortedMapEntryIter<K,V,A>> when [K: Copyable<K>, V: Copyable<V>],
-                   ValuesIterableMut<SortedMapValueIterMut<K,V,A>>,
-                   ValuesIterableConst<SortedMapValueIterConst<K,V,A>>,
+                   ValuesIterableMut<SortedMapValueRefIter<K,V,A>>,
+                   ValuesIterableConst<SortedMapValueRefIter<K,const V,A>>,
                    Drainable<SortedMapDrain<K,V,A>>,
                    Serializable when [K: Serializable, V: Serializable],
                    Deserializable<This> when [K: Deserializable<K>, V: Deserializable<V>, A: default],
@@ -1128,16 +1052,18 @@ type resource SortedMap<K: Comparable<K>, V, A: Allocator = GlobalAllocator>
     // holds its edges in its VALUES — a key cannot be rewired in place, since that would move it in the
     // ordering/hash — so the marked accessor is `valuesMut()`, not a key or entry one.
     @serializedGraphEdges
-    public unsafe fn SortedMapValueIterMut<K,V,A> valuesMut() {
-        return SortedMapValueIterMut::<K,V,A>.make(root: addr(of: this.root.derefMut()),
+    public unsafe fn SortedMapValueRefIter<K,V,A> valuesMut() {
+        BTreeWalk<K,V,A> w = BTreeWalk::<K,V,A>.empty();
+        w.first(root: addr(of: this.root.deref()));
+        return SortedMapValueRefIter::<K,V,A>.make(walk: w, root: addr(of: this.root.deref()),
                                                    modsp: addr(of: this.mods), modsAt: this.mods);
     }
     // `foreach (const ref V v in sm.valuesConst())` — the in-order walk, read-only, for ANY value type.
-    public unsafe const fn SortedMapValueIterConst<K,V,A> valuesConst() {
+    public unsafe const fn SortedMapValueRefIter<K,const V,A> valuesConst() {
         BTreeWalk<K,V,A> w = BTreeWalk::<K,V,A>.empty();
         w.first(root: addr(of: this.root.deref()));
-        return SortedMapValueIterConst::<K,V,A>.make(walk: w, root: addr(of: this.root.deref()),
-                                                     modsp: addr(of: this.mods), modsAt: this.mods);
+        return SortedMapValueRefIter::<K,V,A>.make(walk: w, root: addr(of: this.root.deref()),
+                                                   modsp: addr(of: this.mods), modsAt: this.mods);
     }
 
     // `foreach (K k in m.range(from:, to:))` — the keys in the half-open window [from, to), ascending, empty when

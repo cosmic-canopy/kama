@@ -1,0 +1,16 @@
+// A sorted map of move-only values walked in key order by place, several node levels deep: `valuesMut()` writes each value,
+// `valuesConst()` reads each from a `const ref` map, and an empty map yields none.
+import { std::collections::SortedMap };
+type resource Leaf { int32 v; public ctor make(int32 v) { this.v = v; } public fn void bump() { this.v = this.v + 1; } public const fn int32 get() { return this.v; } }
+fn int32 sum(const ref SortedMap<int32, Leaf> m) { int32 s = 0; foreach (const ref Leaf l in m.valuesConst()) { s = s * 3 % 1000 + l.get(); } return s; }
+fn uint8 main() {
+    SortedMap<int32, Leaf> m = SortedMap.empty();
+    int32 i = 0;
+    while (i < 200) { m.put(key: i * 37 % 200, value: Leaf.make(v: i * 37 % 200)); i = i + 1; }
+    foreach (ref Leaf l in m.valuesMut()) { l.bump(); }
+    int32 want = 0; i = 0;
+    while (i < 200) { want = want * 3 % 1000 + i + 1; i = i + 1; }
+    SortedMap<int32, Leaf> none = SortedMap.empty();
+    foreach (ref Leaf l in none.valuesMut()) { return 9; }
+    return sum(m: m) == want ? 42 : 1;
+}
