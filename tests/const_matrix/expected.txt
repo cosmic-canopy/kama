@@ -16,6 +16,7 @@
 ptr.arg.cast accepted KR-543
 userhandle.copy accepted KR-543
 userhandle.field accepted KR-543
+ptr.tparam.list.next accepted KR-543 a value that holds a raw pointer, copied whole out of a `const` place
 # KR-532 step 4: a shallow form (`Mk<const T>` over a bound handle) is made only by narrowing a writable one
 route.shallow.ctor.local accepted KR-532 a shallow form's constructor is named today, and step 4 refuses it (S4-3): its reads would yield a `T` its maker never had
 route.shallow.ctor.payload accepted KR-532 a shallow form's constructor is named today, and step 4 refuses it (S4-3): its reads would yield a `T` its maker never had

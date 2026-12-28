@@ -1,0 +1,28 @@
+// An inline array of read-only handles lays its elements out by value, so its C struct comes after theirs. A read-only
+// form is its plain instance's struct, and a field of the form waited on that one where an array of it did not (through
+// `0.9.1472`): every program below passed `kama check` and was no C, "array has incomplete element type".
+import { std::collections::DynamicArray };
+
+type resource Leaf { int32 v; public ctor of(int32 v) { this.v = v; } public const fn int32 id() { return this.v; } }
+type resource Row {
+    InlineArray<Shared<const Leaf>>#(2) cells;
+    public ctor of(Shared<Leaf> a, Shared<Leaf> b) { this.cells = [copy a, copy b]; }
+    public const fn int32 sum() { return this.cells[0].id() + this.cells[1].id(); }
+}
+
+fn int32 nested(Shared<Leaf> a) {
+    InlineArray<InlineArray<Shared<const Leaf>>#(1)>#(2) k = [[copy a], [copy a]];
+    return k[0][0].id() + k[1][0].id();
+}
+fn int32 held(Shared<Leaf> a) {
+    DynamicArray<InlineArray<Shared<const Leaf>>#(1)> k = DynamicArray.empty();
+    k.add(item: [copy a]);
+    return k[0][0].id();
+}
+
+fn uint8 main() {
+    Shared<Leaf> a = new Leaf.of(v: 7);
+    Shared<Leaf> b = new Leaf.of(v: 14);
+    Row r = Row.of(a: a, b: b);
+    return cast<uint8>(r.sum() + nested(a: a) + held(a: a));   // 21 + 14 + 7
+}

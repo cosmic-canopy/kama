@@ -22099,6 +22099,15 @@ void CEmitter::registerCollection(SharedIdentifier collType)
 // so it is a `CollKind::Fixed` carved out of the ownership machinery. It reuses the collection path
 // only for bounds-checked indexing + `foreach`. The element must be a `value` (own nothing) and N a
 // positive compile-time integer (a literal, or a bound `const N: int` param).
+// A read-only form's C is its plain instance's (KR-532), so that one is registered with it, as registerGenericTypeInst does.
+// Through 0.9.1472 an inline array of read-only handles went without: its C was laid out ahead of its element's struct, and
+// a container of such arrays could not name its own element.
+void CEmitter::registerPlainTwin(const std::string& cName, SharedIdentifier type)
+{
+    if (!hasConstMark(cName) || _collections.count(eraseConstMark(cName))) return;
+    registerCollection(plainTypeOf(deepSubstType(type)));
+}
+
 void CEmitter::registerFixed(SharedIdentifier fixedType)
 {
     // Every refusal here is about the USE SITE, and `_nsCtx` is its context. A collect pass that leaves
@@ -22158,6 +22167,7 @@ void CEmitter::registerFixed(SharedIdentifier fixedType)
     info.constValue = n;
     _collections[cName] = info;
     _collectionOrder.push_back(cName);
+    registerPlainTwin(cName, fixedType);
 
     // Synthetic ClassInfo: a value struct (NOT destructible, no ctor) with intrinsic get/set/length.
     // Indexing (`v[i]`) and `foreach` go through collectionElemAccess/the foreach path directly;
@@ -22287,6 +22297,7 @@ void CEmitter::registerStorage(SharedIdentifier storageType)
     info.constValue = n;
     _collections[cName] = info;
     _collectionOrder.push_back(cName);
+    registerPlainTwin(cName, storageType);
 
     ClassInfo ci;
     ci.name = cName;
@@ -49675,7 +49686,10 @@ void CEmitter::rejectConstPtrWiden(const std::string& dstCType, SharedExpression
 // value that holds a raw pointer, copied whole, is KR-543's general half. The template's own walk asks what it writes itself.
 void CEmitter::rejectConstPtrInside(const std::string& dstCType, SharedExpression src, const char* what, int line)
 {
-    for (auto& kv : _typeSubst) if (kv.second && isRawPtrName(kv.second) && cType(kv.second) == dstCType) return;
+    for (auto& kv : _typeSubst) {
+        const SharedIdentifier t = isConstTypeArg(kv.second) ? kv.second->genericArg : kv.second;
+        if (t && isRawPtrName(t) && cType(t) == dstCType) return;
+    }
     rejectConstPtrWiden(dstCType, src, what, line);
 }
 

@@ -3720,6 +3720,7 @@ private:
     std::string mangleElem(SharedIdentifier elem);
     void registerCollection(SharedIdentifier collType);
     void registerFixed(SharedIdentifier fixedType);   // InlineArray<T,N> — the comptime-sized value array
+    void registerPlainTwin(const std::string& cName, SharedIdentifier type);
     void registerStorage(SharedIdentifier storageType);   // InlineStorage<T,N> — places for T, never constructed
     bool isStorageColl(const std::string& cls) const;
     std::string storageCopyRefusal(const std::string& cls);
