@@ -19,6 +19,7 @@
 #include <climits>     // INT_MAX — kViewUnbounded, the window rule's "nothing bounds it"
 #include "kama.forward.h"
 #include "kama.diagnostic.h"   // structured Diagnostic accumulated by unsupported() (query surface)
+#include "kama.testrun.h"      // TestCase: what `kama test` runs (KR-747)
 #include "kama.query.h"        // LSP query surface: SrcRange / DefSite / PosEntry / SymbolInfo / Location
 
 // ---------------------------------------------------------------------------------------------
@@ -1053,6 +1054,13 @@ public:
     // own, since a dependency's tests are its own project's to run.
     void setTests(bool drop, std::function<bool(const std::string& unitPath)> underTest)
     { _dropTests = drop; _underTest = underTest; }
+    // This program is `kama test`'s: its `main` runs the tests, and the project's own is left out. `parse` turns kama
+    // text into a unit, for the function that calls each test.
+    void setTestProgram(std::function<SharedCompilationUnit(const std::string& text, const std::string& path)> parse)
+    { _testParse = std::move(parse); }
+    // The project's `kind` is "tests", so a `main` in it would never run.
+    void setTestsProject(bool on) { _testsProject = on; }
+    const std::vector<TestCase>& tests() const { return _tests; }
 
     // Why a gate can NEVER be active under any configuration, or "" when some configuration could activate
     // it. A callback because the answer needs the manifest's single-select groups, which are the driver's
@@ -2739,6 +2747,11 @@ private:
     bool                                      _dropTests = false;        // setTests
     bool                                      _keepTests = true;         // ...and what this program's collection decided
     std::function<bool(const std::string&)>   _underTest;
+    std::function<SharedCompilationUnit(const std::string&, const std::string&)> _testParse;   // setTestProgram
+    bool                                      _testsProject = false;
+    std::vector<TestCase>                     _tests;                    // addTestEntries', and the unit each is in
+    std::vector<const CompilationUnit*>       _testUnits;
+    std::set<const ASTNode*>                  _testEntries;              // the functions addTestEntries wrote
     bool                                      _strictFlags   = false;    // a manifest was loaded -> validate `@compileFor`/`--define` names
     std::string                               _logDefault;               // baked `KAMA_LOG` project default (M5), seeded in main
     std::string                               _compilerVersion;          // the build mark's version (setCompilerVersion)
@@ -6480,6 +6493,9 @@ private:
     TestAttr testAttrOf(const FunctionDeclarationNode& fn);
     void judgeTestAttr(FunctionDeclarationNode* fn, const CompilationUnit& unit);
     void checkTests(const std::vector<SharedCompilationUnit>& units);
+    void addTestEntries(const std::vector<SharedCompilationUnit>& userUnits);
+    void nameTests();
+    void emitTestDispatch();
     void rejectTestFnUse(const std::string& key, const std::string& name, const IdentifierNode* site);
     bool resultSides(const std::string& cls, std::string& ok, std::string& err);
 

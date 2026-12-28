@@ -4,8 +4,8 @@
 // token enum (BOOL, CHAR, CONST, INT8, VOID, …) collides with the Win32 typedefs and macros. For years
 // that was answered by hand-declaring the two or three Win32 entry points the driver needed. The things
 // below cannot be hand-declared away — FindFirstFile wants WIN32_FIND_DATA, CreateProcess wants
-// STARTUPINFO — so they live here, behind narrow std::string signatures, in the one file under src/ that
-// includes <windows.h>. Everything the driver stores or compares stays the `/`-joined UTF-8 spelling
+// STARTUPINFO — so they live here, behind narrow std::string signatures, in a file that can include
+// <windows.h>. Everything the driver stores or compares stays the `/`-joined UTF-8 spelling
 // absolutePath mints; what crosses into here is handed to the OS and never comes back into a comparison.
 //
 // The two path facts these rest on are measured in docs/platforms/windows.md § "Things that are true on

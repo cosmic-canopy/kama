@@ -44989,7 +44989,10 @@ void CEmitter::checkDeclaredNames(const std::vector<SharedCompilationUnit>& unit
         };
         for (auto& decl : *u->codeDeclarationList) {
             if (auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get())) {
-                if (!isExtern(fn)) { topLevel(fn->name, "function"); joined(fn->name, "function", !isExposed(fn)); }
+                if (!isExtern(fn)) {
+                    topLevel(fn->name, "function");
+                    joined(fn->name, "function", !isExposed(fn) && !_testEntries.count(fn));
+                }
                 kindWordParams(fn->typeParamIds, fn->constTypes);
                 continue;
             }
@@ -57412,12 +57415,15 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
         }
         // kama__exit_status (kama_runtime.h) is the status, but for an iOS app under `kama run`, which reads it back from the
         // file the program leaves (KR-281 decision 10c).
+        if (_testParse) emitTestDispatch();
         *_out << "    return kama__exit_status((int)kama_main());\n"
              << "}\n"
+             << (_testParse ? "kama_test_state kama__test;\n" : "")
              << "int main(int argc, char** argv) {\n"
              << "#if !defined(__wasm__)\n"
              << "    (void)*(volatile const char*)kama__build_mark;\n"
              << "#endif\n"
+             << (_testParse ? "    kama_test_init(&argc, argv);\n" : "")
              << "    kama_args_init(argc, argv);\n"
              << "    return kama_platform_run(argc, argv, kama__program);\n"
              << "}\n"
@@ -69075,12 +69081,92 @@ void CEmitter::judgeTestAttr(FunctionDeclarationNode* fn, const CompilationUnit&
 // A test function is in no build but `kama test`'s, so a call to one would compile there and nowhere else.
 void CEmitter::rejectTestFnUse(const std::string& key, const std::string& name, const IdentifierNode* site)
 {
+    if (_testParse && _currentFunc.find("kama_test_") != std::string::npos) return;   // addTestEntries': no name of the user's
     auto f = _funcs.find(key);
     if (f == _funcs.end() || !f->second.node || !f->second.node->attributes) return;
     const bool test = hasAttr(f->second.node->attributes, "test");
     if (test || hasAttr(f->second.node->attributes, "testFixture"))
         unsupported(("`" + name + "` is a `" + (test ? "@test" : "@testFixture") + "`, which only `kama test` calls: a build "
                      "leaves it out. Put what both need in a function of its own").c_str(), site);
+}
+
+// `kama test`'s program: one function for each test, in the test's own file, where the test and every name it uses can be
+// reached, and a `main` of the command's own in place of the project's. They are written as kama, so what a test returns is
+// matched and dropped by the rules every function has, and each one stands on its test's line. emitTestDispatch picks
+// between them.
+void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnits)
+{
+    _tests.clear(); _testUnits.clear(); _testEntries.clear();
+    if (!_testParse) return;
+    SharedCompilationUnit first;
+    auto add = [&](const SharedCompilationUnit& u, const std::string& text) {
+        SharedCompilationUnit made = _testParse(text, *u->name);
+        if (!made || !made->codeDeclarationList) { unsupported("the function that calls a test did not parse", 0); return; }
+        for (auto& d : *made->codeDeclarationList) { _testEntries.insert(d.get()); u->codeDeclarationList->push_back(d); }
+    };
+    for (auto& u : userUnits) {
+        if (!u || !u->codeDeclarationList || !u->name || !_underTest || !_underTest(*u->name)) continue;
+        auto& decls = *u->codeDeclarationList;
+        decls.erase(std::remove_if(decls.begin(), decls.end(), [&](const SharedStatement& d) {
+            auto* fn = dynamic_cast<FunctionDeclarationNode*>(d.get());
+            return fn && fn->block && fn->name && fn->name->value && *fn->name->value == "main";
+        }), decls.end());
+        std::string text;
+        int at = 1;
+        for (auto& decl : decls) {
+            auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get());
+            if (!fn || !fn->block || !fn->name || !fn->name->value || !hasAttr(fn->attributes, "test")) continue;
+            if (fn->isComptime || (fn->typeParams && !fn->typeParams->empty())) continue;   // refused (judgeTestAttr)
+            const TestAttr t = testAttrOf(*fn);
+            if (t.fixture || t.unless) {
+                unsupported(("`@test fn " + *fn->name->value + "`: `kama test` does not run a test with `fixture:` or "
+                             "`unless:` yet (KR-747)").c_str(), decl);
+                continue;
+            }
+            TestCase c;
+            c.name = *fn->name->value; c.file = *u->name; c.line = fn->line;
+            c.skip = t.skip; c.panics = t.panics; c.alone = t.alone; c.timeout = t.timeout;
+            for (; at < fn->line; ++at) text += '\n';
+            const std::string entry = "fn void kama_test_" + std::to_string(_tests.size()) + "() { ", call = c.name + "()";
+            // A test of another type is refused (checkTests), and called here all the same: one mistake, said once.
+            const bool result = fn->returnType && fn->returnType->value && *fn->returnType->value == "Result";
+            if (!result) text += entry + call + "; }";
+            else text += "unsafe " + entry + "match (" + call + ") { case Ok(value: kama_u): { } case Err(error: kama_e): { "
+                      + (_noHeapProgram ? "kama_test_failed_unsaid(); "
+                                        : "string kama_m = kama_e.message(); kama_test_failed(why: ref kama_m); ") + "} }; }";
+            _tests.push_back(c);
+            _testUnits.push_back(u.get());
+        }
+        if (text.empty()) continue;
+        text = "extern \"kama_test.h\"; extern fn int32 kama_test_next(); extern fn void kama_test_failed(const ref string why); "
+               "extern fn void kama_test_failed_unsaid(); " + text;
+        if (!first) { first = u; text += " fn uint8 main() { return 0; }"; }
+        add(u, text);
+    }
+}
+
+// ...and once each file's module is known, the names the tests are shown by.
+void CEmitter::nameTests()
+{
+    const NsCtx saved = _nsCtx;
+    for (size_t i = 0; i < _tests.size(); ++i) {
+        _nsCtx = _unitCtx[_testUnits[i]];
+        if (!_nsCtx.module.empty()) _tests[i].name = demangleForDisplay(qualify(_tests[i].name));
+    }
+    _nsCtx = saved;
+}
+
+// The run, in the program's `main`: each number the command handed over, and the function that runs that test.
+void CEmitter::emitTestDispatch()
+{
+    const NsCtx saved = _nsCtx;
+    *_out << "    for (int32_t kama_i; (kama_i = kama_test_next()) >= 0;) switch (kama_i) {\n";
+    for (size_t i = 0; i < _tests.size(); ++i) {
+        _nsCtx = _unitCtx[_testUnits[i]];
+        *_out << "    case " << i << ": " << qualify("kama_test_" + std::to_string(i)) << "(); break;\n";
+    }
+    *_out << "    default: break;\n    }\n";
+    _nsCtx = saved;
 }
 
 // The two sides of a `Result` type, as C, or false for any other type.
@@ -69234,6 +69320,10 @@ void CEmitter::pruneInactiveDecls(SharedCompilationUnit unit)
     StatementList kept;
     kept.reserve(unit->codeDeclarationList->size());
     for (auto& decl : *unit->codeDeclarationList) {
+        if (_testsProject && decl && nameOf(decl.get()) == "main" && _underTest && _underTest(_collectingUnitPath))
+            unsupported("a project of kind \"tests\" has no `main`: `kama test` calls its `@test` functions, and nothing calls "
+                        "this. Move each check into a `@test fn void`, or say \"kind\": \"executable\" to keep running it "
+                        "with `kama run`", decl);
         SharedAttributeList* ap = decl ? attrsOf(decl.get()) : nullptr;
         if (!ap || !*ap) { kept.push_back(decl); continue; }
         // A gate that can never be active gates DEAD code — no configuration compiles it — so it is a
@@ -69413,6 +69503,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
         for (auto& u : userUnits) if (u) for (auto& g : u->declGates) if (g && gateNames(*g, kTestFlag)) _keepTests = false;
     }
     for (auto& u : units) pruneInactiveDecls(u);
+    addTestEntries(userUnits);
 
     // Decl -> owning unit, needed DURING emission (M6 B3): a generic instance's body is emitted from the
     // header pass, and its use-sites belong to the TEMPLATE's unit, which only unitOfDecl can name. Must
@@ -69466,6 +69557,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
             _privateFileScopes[ctx.privScope] = ctx.scope;   // demangleForDisplay drops the file segment, keeps the module
         }
     }
+    nameTests();
     // Record each module's PUBLIC SURFACE from its top-of-file `export { … };` manifest. Everything
     // unlisted is module-private and cannot be pulled in by another module's per-symbol `import`
     // (enforced below). A listed name is validated against real declarations after collect.

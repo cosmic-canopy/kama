@@ -311,7 +311,12 @@ reject nokind 'no `kind`' "a project with no \`kind\` is refused"
 proj badkind <<'JSON'
 { "name": "badkind", "version": "0.1.0", "kind": "libary", "modules": { ".": { "visibility": "internal" } } }
 JSON
-reject badkind '`kind` must be "library", "executable" or "app"' "a misspelled \`kind\` value names the three"
+reject badkind '`kind` must be "library", "executable", "app" or "tests"' "a misspelled \`kind\` value names the four"
+
+proj badkind <<'JSON'
+{ "name": "badkind", "version": "0.1.0", "kind": "tests", "entry": "src/app.kama", "modules": { ".": { "visibility": "internal" } } }
+JSON
+reject badkind 'has no `entry`' "\`kind\`: a project of tests with an \`entry\` is refused"
 
 proj badkind <<'JSON'
 { "name": "badkind", "version": "0.1.0", "kind": "library", "modules": { ".": { "visibility": "public" } } }

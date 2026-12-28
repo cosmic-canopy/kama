@@ -5687,7 +5687,6 @@ code.
 
 A **test** is a function marked `@test`. `kama test` runs it, each test in a process of its own, and nothing else does:
 a build leaves every test out, so a program is the same with its tests and without them. <!-- test: test_functions -->
-(The command is KR-747 and is being built; what stands today is what a test may say, and that every command judges it.)
 
 ```kama fragment
 @test fn void parsesEmpty() { assert(cond: parse(text: "").isNone(), msg: ""); }
@@ -5704,6 +5703,14 @@ A test is a free function with a body, and returns `void` or a `Result<Unit, E>`
 `expose`, `unsafe`, `extern` or a member of a type, and its arguments are the ones above and no others. <!-- xfail: test_fn_expose, test_fn_unsafe, test_fn_extern, test_fn_on_member, test_fn_on_type, test_attr_unknown_arg, test_attr_unnamed_arg, test_attr_arg_twice, test_attr_skip_no_reason, test_attr_alone_not_bool, test_attr_timeout_zero, test_unless_not_a_reason -->
 **Nothing calls a test**, exports one or takes its address: such code would compile under `kama test` and nowhere <!-- xfail: test_fn_called, test_fn_as_value, test_fn_spawned, test_fn_exported -->
 else, so what a test and other code both need goes in a function of its own. A type may name a test its `friend`.
+
+**A test passes when it returns**, or returns `Ok`. It fails when it panics, returns an `Err`, crashes in C, ends the program
+(an `exit` with status 0 is no pass) or is still running after its `timeout:`, which is 60 seconds unless it says. With
+`panics:` it passes by panicking with that text and in no other way. Since its process is its own, a failure costs one test,
+no test sees what another left in a `static`, and a process it started ends with it. The project's `main` does not run. A test
+runs in the project's folder, reads an empty standard input, and `args()` holds what follows `--` on the command line. What it
+prints is shown when it fails. Tests run several at once, in no order; [packages.md § Tests](packages.md#tests--kama-test) has
+the command.
 
 **A `@testFixture` function makes the value a test is handed.** The test names it and takes the value as its one
 parameter, and the value drops when the test ends, so whatever undoes the set-up is its destructor:

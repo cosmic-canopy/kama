@@ -2599,6 +2599,10 @@ static bool g_noHeap = false;
 // A command that makes a program has none of its `@test` functions in it: `kama test` alone has (KR-747). Every other
 // command reads them, so an error in one shows in a check and a name in one answers a query.
 static bool g_dropTests = false;
+// `kama test`: the program this command builds holds the project's tests and no `main` of the project's (KR-747).
+static bool g_testProgram = false;
+static bool g_testsProject = false;       // the manifest's `kind` is "tests"
+static std::vector<TestCase> g_tests;     // ...and the tests of the program just emitted
 
 // `--strict-numeric` (M5a): TALLY every numeric hand-off whose source and destination types differ,
 // as a TSV on stdout. Rejects nothing. Hidden — deliberately absent from `usage()` and the docs,
@@ -3570,6 +3574,13 @@ static std::vector<std::string> g_assetFrom;
 // gated declaration a real build keeps and KEPT every negated one — the editor described a program
 // nobody was building (LSP M6 A1). Collapsing the block makes a missing setter impossible rather than
 // merely unlikely: the next construction site cannot forget what it never spells out.
+// The emitted program's tests, each file by its whole path: the runner goes to another folder, and an editor asks by path.
+static void takeTests(const CEmitter& e)
+{
+    g_tests = e.tests();
+    for (TestCase& t : g_tests) t.file = absolutePath(t.file);
+}
+
 static void configureEmitter(CEmitter& e)
 {
     // ...and where that source lives on disk, so go-to-definition on `Optional` opens the declaration
@@ -3586,6 +3597,9 @@ static void configureEmitter(CEmitter& e)
     e.setLocations(!(g_release && g_target.locations == 0));
     e.setPruneUnreached(g_pruneUnreached);   // a build leaves what its program never reaches uncompiled (KR-130)
     e.setTests(g_dropTests, isUnderTest);      // `@test` functions, and whose they are (KR-747)
+    e.setTestsProject(g_testsProject);
+    if (g_testProgram)
+        e.setTestProgram([](const std::string& text, const std::string& path) { return parseString(text.c_str(), path); });
     e.setSlotsInFirstUnit(g_slotsInFirstUnit); // SHARED/OBJECT: define the runtime slots in a module with no `main`
     // `@compileFor` conditional compilation — what is active, what the project declared, and what any
     // known target could produce (the last is what makes a misspelled triple component an error, KR-69).
@@ -5573,6 +5587,7 @@ struct ManifestReader {
     std::string ownName_;   // `name`, wherever it sits in the file — read at the end against localNames_
     // `kind`, `version` and `app`, wherever they sit — an app's identity and version are checked at the end (KR-283).
     std::string kind_, version_;
+    bool hasEntry_ = false;
     AppSettings app_;
 
     bool depsObject(std::map<std::string, DepSpec>* target, DepSection section) {   // { "name": { "git":.., "rev":.., "url":.., "integrity":.., "path":.., "version":.. }, ... }
@@ -6176,14 +6191,14 @@ struct ManifestReader {
                 return fail("`projects` now lives in kama_workspace.json at the monorepo root — a "
                             "workspace is not a project. Move it there, one entry per member, each "
                             "stating \"optional\"");
-            else if (key == "entry") { if (entryOut) { if (!str(*entryOut)) return false; } else if (!skipValue()) return false; }   // entry `.kama` (read by `kama run`)
+            else if (key == "entry") { hasEntry_ = true; if (entryOut) { if (!str(*entryOut)) return false; } else if (!skipValue()) return false; }   // entry `.kama` (read by `kama run`)
             // Validated HERE rather than only where it is consumed, because the value set is closed and a
             // caller that does not read `kind` would otherwise let `"kind": "libary"` through unexamined.
             else if (key == "kind") {
                 std::string k;
                 if (!str(k)) return false;
-                if (k != "library" && k != "executable" && k != "app")
-                    return fail("`kind` must be \"library\", \"executable\" or \"app\", not \"" + k + "\"");
+                if (k != "library" && k != "executable" && k != "app" && k != "tests")
+                    return fail("`kind` must be \"library\", \"executable\", \"app\" or \"tests\", not \"" + k + "\"");
                 kind_ = k;
                 if (kindOut) *kindOut = k;
             }
@@ -6306,6 +6321,11 @@ struct ManifestReader {
                 ? "a library's `app` states only what an API it binds needs, `android.permissions` and `ios.requires` — "
                   "the rest of `app` is the app's own"
                 : "`app` describes an app the OS launches — say \"kind\": \"app\" (an executable is what a shell runs)";
+            return false;
+        }
+        if (kind_ == "tests" && hasEntry_) {
+            err = "a project of kind \"tests\" has no `entry`: `kama test` finds its `@test` functions — drop the key, or say "
+                  "\"kind\": \"executable\" for a suite with a `main` of its own";
             return false;
         }
         if (appOut && app_.present) { *appOut = app_; appOut->version = version_; }
@@ -8280,6 +8300,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
     g_logDefault.clear();
     g_target  = TargetSpec();
     g_release = false;
+    g_testsProject = false;
 
     g_buildConfigRequest = req;
     std::map<std::string, std::string> depDirs;   // a dependency's name -> its real directory (joinDependencyFlags)
@@ -8316,6 +8337,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
                   "\"executable\" (add \"kind\": \"executable\")";
             return false;
         }
+        g_testsProject = kind == "tests";
 
         // `source` is validated here rather than only in its loader because all three of the loader's
         // other callers discard `err` on purpose — they run on the resolution and editor paths, which
@@ -9851,6 +9873,7 @@ int transpileUnitToFile(SharedCompilationUnit unit, const std::string& srcPath,
     CEmitter emitter(text, srcPath, emitLines);
     configureEmitter(emitter);
     int unsupported = emitter.emit(unit);
+    takeTests(emitter);
     const std::string c = emitter.elideCallAccesses(emitter.pruneUnreached(text.str()));
     if (externsMathH) *externsMathH = emitter.externsHeader("<math.h>") || emitter.externsHeader("kama_math.h");   // -> the driver appends -lm
     if (externsNetWeb) *externsNetWeb = emitter.externsHeader("kama_net_web.h");   // -> wasm --js-library
@@ -9917,6 +9940,7 @@ int emitProgramUnits(const std::vector<SharedCompilationUnit>& units,
     configureEmitter(emitter);
     emitter.setOneTranslationUnit(fold != nullptr);
     int unsupported = emitter.emitProgram(units, headerName, headerText, moduleStreams, sourcePaths);
+    takeTests(emitter);
     ProgramText text;
     text.header = emitter.elideCallAccesses(headerText.str());
     for (auto& m : moduleTexts) text.units.push_back(emitter.elideCallAccesses(emitter.pruneUnreached(m->str())));
@@ -10065,6 +10089,18 @@ static std::string shellProgram(const std::string& p)
 #else
     return shellArg(p);
 #endif
+}
+
+// How many things may run at once when nobody says. (Not std::thread's count: <pthread.h> cannot come into this TU.)
+static int machineCores()
+{
+#if defined(_WIN32)
+    const char* n = getenv("NUMBER_OF_PROCESSORS");
+    const int cores = n ? atoi(n) : 0;
+#else
+    const int cores = (int)sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+    return cores < 1 ? 4 : cores;
 }
 
 int runCmd(const std::string& cmd)
@@ -12187,6 +12223,12 @@ int cmdPublish(const std::string& base, const std::string& registryArg, const st
     if (!parseSemVer(version, sv)) {
         fprintf(stderr, "kama publish: version \"%s\" is not a MAJOR.MINOR.PATCH SemVer\n", version.c_str()); return 2;
     }
+    std::string kind;
+    if (loadManifestKind(manifest, kind, err) && kind == "tests") {
+        fprintf(stderr, "kama publish: %s is a project of kind \"tests\": nothing can depend on it, so there is nothing to "
+                "publish\n", manifest.c_str());
+        return 1;
+    }
     std::map<std::string, DepSpec> deps;
     if (!loadManifestDeps(manifest, deps, err)) { fprintf(stderr, "kama publish: %s: %s\n", manifest.c_str(), err.c_str()); return 2; }
     // A `path` dependency names a directory on THIS machine, and a fetched package arrives without it: the
@@ -13339,6 +13381,12 @@ void usage(FILE* out = stderr)
         "                   --target WASM runs the page in a browser, $KAMA_BROWSER or the first of Chrome, Edge,\n"
         "                   Chromium and Firefox found, with no window under --headless; --scale 1.5 sets its device\n"
         "                   scale and --window 1280x1024 its window's size)\n"
+        "  kama test      <kama.json>|<kama_workspace.json>|<file>... [--filter <text>] [--list] [--jobs <n>]\n"
+        "                  [--timeout <seconds>] [--release] [--json] [-- <program args>]\n"
+        "                  (build the project's `@test` functions and run each in a process of its own: a test fails when it\n"
+        "                   panics, returns an `Err`, ends the program or is still running after 60 seconds. --filter\n"
+        "                   runs the tests whose `module::name` holds the text, --list names them and runs none.\n"
+        "                   0: every test passed; 1: one failed, or there is none; 2: the program did not build)\n"
         "  kama check     <in.kama>... [--each] [--json] [<configuration flags>]\n"
         "                  analyze without emitting C or invoking a C compiler\n"
         "                  (name resolution, named arguments, ownership/move and serde analysis, and type\n"
@@ -13824,6 +13872,8 @@ static int cmdWorkspaceFanOut(char** argv, int argc, const std::string& subcomma
     const std::string self = selfExePath(argv[0]);
     int n = 0;
     for (const auto& m : members) {
+        std::string kind, kerr;   // a project of tests is `kama test`'s to build (KR-747)
+        if (subcommand == "build" && loadManifestKind(m + "/kama.json", kind, kerr) && kind == "tests") continue;
         const std::string rel = memberAsSpelled(wsFile, m);
         printf("kama %s: %s\n", subcommand.c_str(), rel.c_str());
         fflush(stdout);
@@ -13843,6 +13893,159 @@ static int cmdWorkspaceFanOut(char** argv, int argc, const std::string& subcomma
     }
     printf("kama %s: %d project(s) in %s\n", subcommand.c_str(), n, wsFile.c_str());
     return 0;
+}
+
+// ---- `kama test` (KR-747) ---------------------------------------------------------------------------------------------
+// Its status: 0 when every test passed, 1 when one did not or there is none to run, 2 when the program did not build. One
+// member of a workspace answers kNoTestsHere for "none", which is a failure only when it is every member's answer.
+static const int kNoTestsHere = 5;
+static bool g_testsRan = false;   // past the build: a failure is a test's from here on
+
+// `kama test kama_workspace.json`: every member's tests, each member its own process as every fan-out's is, and all of
+// them whatever one answers. `--json` is one line a member, so the headings stay out of it.
+static int cmdWorkspaceTest(char** argv, int argc, const std::string& wsFile, bool json)
+{
+    std::set<std::string> members;
+    std::string err;
+    if (!expandWorkspace(dirName(wsFile), members, err)) { fprintf(stderr, "kama: %s\n", err.c_str()); return 2; }
+    g_testsRan = true;
+    int worst = 0, ran = 0;
+    std::string failed;
+    for (const auto& m : members) {
+        const std::string rel = memberAsSpelled(wsFile, m);
+        if (!json) { printf("kama test: %s\n", rel.c_str()); fflush(stdout); }
+        std::string cmd = shellProgram(selfExePath(argv[0])) + " test " + shellArg(rel + "/kama.json") + " --member";
+        for (int i = 2; i < argc; ++i) if (argv[i] != wsFile) cmd += " " + shellArg(argv[i]);
+        const int rc = runCmd(cmd);
+        if (rc == kNoTestsHere) continue;
+        ++ran;
+        if (rc != 0) failed += (failed.empty() ? "" : ", ") + rel;
+        if (rc > 2) return rc;   // stopped by a signal, or something no member means to answer
+        worst = std::max(worst, rc);
+    }
+    if (ran == 0) { fprintf(stderr, "kama test: no project of %s has a test to run\n", wsFile.c_str()); return 1; }
+    if (!json) {
+        if (failed.empty()) printf("kama test: every project of %s passed\n", wsFile.c_str());
+        else printf("kama test: failed in %s\n", failed.c_str());
+    }
+    return worst;
+}
+
+static std::string testPlace(const TestCase& t) { return relativizeToCwd(t.file) + ":" + std::to_string(t.line); }
+
+// Bytes a program printed, as the text a JSON string may hold: each byte that is no part of UTF-8 becomes U+FFFD.
+static std::string asUtf8(const std::string& s)
+{
+    std::string o;
+    for (size_t at = 0; at < s.size();) {
+        Utf8Fault f;
+        if (!utf8Fault(s.data() + at, s.size() - at, 0, f)) { o.append(s, at, std::string::npos); break; }
+        o.append(s, at, f.offset);
+        o += "\xEF\xBF\xBD";
+        at += f.offset + 1;
+    }
+    return o;
+}
+
+// The program is emitted, so its tests are known: which of them this run is for. Answers the command's status when there is
+// nothing to run (`--list` among them), and -1 to go on.
+static int chooseTests(const std::string& subject, const std::string& filter, bool filtered, bool list, bool member,
+                       bool json, std::vector<size_t>& chosen)
+{
+    for (size_t i = 0; i < g_tests.size(); ++i)
+        if (!filtered || g_tests[i].name.find(filter) != std::string::npos) chosen.push_back(i);
+    if (!chosen.empty() && !list) return -1;
+    g_testsRan = true;
+    if (list && json) {
+        Json j = jsonEnvelope("tests", subject), rs = Json::array();
+        for (size_t i : chosen) {
+            const TestCase& t = g_tests[i];
+            Json r = Json::object();
+            r.set("name", t.name); r.set("file", t.file); r.set("line", t.line);
+            if (!t.skip.empty())   r.set("skip", t.skip);
+            if (!t.panics.empty()) r.set("panics", t.panics);
+            if (t.alone)           r.set("alone", true);
+            if (t.timeout)         r.set("timeout", t.timeout);
+            rs.push(r);
+        }
+        j.set("results", rs);
+        jsonPrint(j);
+    } else if (list)
+        for (size_t i : chosen) printf("%s  %s\n", g_tests[i].name.c_str(), testPlace(g_tests[i]).c_str());
+    if (!chosen.empty()) return 0;
+    if (member) return kNoTestsHere;
+    if (g_tests.empty())
+        fprintf(stderr, "kama test: %s has no tests: a test is a function marked `@test`, in any of its files\n", subject.c_str());
+    else
+        fprintf(stderr, "kama test: no test's name holds `%s`: `kama test %s --list` names the %zu there are\n", filter.c_str(),
+                subject.c_str(), g_tests.size());
+    return 1;
+}
+
+// ...and the run: a line for each test that did not pass, with what it printed, and one that counts them.
+static int reportTests(const std::string& subject, const std::vector<size_t>& chosen, TestRun& run, bool json)
+{
+    g_testsRan = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    int passed = 0, failed = 0, skipped = 0;
+    Json rs = Json::array();
+    std::vector<std::string> places;   // spelled from here, before the runner goes to the project's folder
+    for (const TestCase& t : g_tests) places.push_back(testPlace(t));
+#ifdef _WIN32
+    run.progress = _isatty(2) != 0;
+#else
+    run.progress = isatty(2) != 0;
+#endif
+    const int stopped = runTests(g_tests, chosen, run, [&](size_t i, const TestResult& r) {
+        const TestCase& t = g_tests[i];
+        const char* status = r.end == TestEnd::Passed ? "passed" : r.end == TestEnd::Skipped ? "skipped" : "failed";
+        ++(r.end == TestEnd::Passed ? passed : r.end == TestEnd::Skipped ? skipped : failed);
+        if (json) {
+            Json j = Json::object();
+            j.set("name", t.name); j.set("file", t.file); j.set("line", t.line);
+            j.set("status", status);
+            j.set("seconds", (double)(long long)(r.seconds * 1000 + 0.5) / 1000);
+            if (!r.why.empty()) j.set("why", asUtf8(r.why));
+            if (r.end == TestEnd::Failed) j.set("output", asUtf8(r.output));
+            rs.push(j);
+            return;
+        }
+        if (r.end == TestEnd::Passed) return;
+        printf("%s  %s (%s): %s\n", r.end == TestEnd::Skipped ? "skip" : "FAIL", t.name.c_str(), places[i].c_str(), r.why.c_str());
+        // What it printed, less the panic it ended in, which the line above says.
+        std::string out = r.output;
+        auto trim = [&] { while (!out.empty() && out.back() == '\n') out.pop_back(); };
+        trim();
+        const size_t n = r.panic.size();
+        if (n && out.size() >= n && out.compare(out.size() - n, n, r.panic) == 0
+            && (out.size() == n || out[out.size() - n - 1] == '\n')) { out.resize(out.size() - n); trim(); }
+        if (!out.empty()) {
+            for (size_t at = 0; at <= out.size();) {
+                const size_t nl = std::min(out.find('\n', at), out.size());
+                printf("    %.*s\n", (int)(nl - at), out.c_str() + at);
+                at = nl + 1;
+            }
+        }
+        fflush(stdout);
+    });
+    if (stopped < 0) return 2;
+    if (stopped) { fprintf(stderr, "kama test: stopped, with %d of %zu tests done\n", passed + failed + skipped, chosen.size()); return 128 + stopped; }
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (json) {
+        Json j = jsonEnvelope("test", subject);
+        j.set("ok", failed == 0);
+        j.set("passed", passed); j.set("failed", failed); j.set("skipped", skipped);
+        j.set("results", rs);
+        jsonPrint(j);
+    } else {
+        printf("kama test: %d passed", passed);
+        if (failed)  printf(", %d failed", failed);
+        if (skipped) printf(", %d skipped", skipped);
+        printf(" in %.2f s", s);
+        if (chosen.size() < g_tests.size()) printf(", %zu left out by --filter", g_tests.size() - chosen.size());
+        printf("\n");
+    }
+    return failed ? 1 : 0;
 }
 
 } // namespace
@@ -17635,6 +17838,12 @@ static int kamaMain(int argc, char** argv)
     bool        lldbInit = false, lldbInitPath = false;
     bool        demangleTable = false;     // `kama demangle <operand> --table`: every name the program emits (KR-472)
     const bool  runMode    = (subcommand == "run");   // `kama run`: build to a temp binary, exec it, forward exit
+    const bool  testMode   = (subcommand == "test");  // `kama test`: build the project's tests, run each one (KR-747)
+    const bool  startMode  = runMode || testMode;     // what either builds is started here, and gone after
+    std::string testFilter;                // `--filter`: only the tests whose name holds it
+    bool        testFiltered = false, testList = false;
+    bool        testMember = false;        // `--member` (hidden): one member of a workspace's run, which may hold no test
+    int         testTimeout = 60;
     std::vector<std::string> progArgs;     // args after `--`, forwarded to the run child (run-only)
     std::string device;                    // `--device <serial>`: the Android device `kama run` installs an app on
     bool        headless = false;          // `--headless`: a browser run's page opens with no window (KR-377)
@@ -17753,6 +17962,18 @@ static int kamaMain(int argc, char** argv)
         else if (a == "--undefine" && i + 1 < argc) undefines.push_back(argv[++i]);  // `@compileFor` flag off
         else if (a == "--dev")                      devBuild = true;                 // also resolve dev-dependencies
         else if (a == "--each")                     eachMode = true;                 // check: one program per input
+        else if (testMode && a == "--filter" && i + 1 < argc) { testFilter = argv[++i]; testFiltered = true; }
+        else if (testMode && a == "--list")       testList = true;
+        else if (testMode && a == "--member")     testMember = true;
+        else if (testMode && a == "--timeout" && i + 1 < argc) {
+            char* end = nullptr;
+            const long v = strtol(argv[++i], &end, 10);
+            if (!end || *end || v < 1 || v > 1000000) {
+                fprintf(stderr, "kama test: --timeout takes a number of seconds, 1 or more (got '%s')\n", argv[i]);
+                return 2;
+            }
+            testTimeout = (int)v;
+        }
         // `kama query` modes. Appended in ARGV ORDER, and repeatable: `--def 1:1 --def 9:9` is two
         // questions, not last-wins. (Before this was a list, the second silently vanished.)
         else if (a == "--symbols")                  questions.push_back({QMode::Symbols,  ""});
@@ -17782,8 +18003,8 @@ static int kamaMain(int argc, char** argv)
 
     // `-- <args>` are forwarded to the program `kama run` launches, and are the names `kama demangle`
     // answers when it is not being fed over stdin. They mean nothing to build/transpile.
-    if (!runMode && subcommand != "demangle" && !progArgs.empty()) {
-        fprintf(stderr, "kama: `-- <args>` is only meaningful for `kama run` and `kama demangle`\n");
+    if (!startMode && subcommand != "demangle" && !progArgs.empty()) {
+        fprintf(stderr, "kama: `-- <args>` is only meaningful for `kama run`, `kama test` and `kama demangle`\n");
         usage(); return 2;
     }
     if (demangleTable && (subcommand != "demangle" || !progArgs.empty())) {
@@ -17900,7 +18121,7 @@ static int kamaMain(int argc, char** argv)
             std::vector<std::string> named;
             for (const auto& m : members) {
                 std::string kind, kerr;
-                if (runMode && loadManifestKind(m + "/kama.json", kind, kerr) && kind == "library") continue;
+                if (runMode && loadManifestKind(m + "/kama.json", kind, kerr) && (kind == "library" || kind == "tests")) continue;
                 named.push_back(m);
             }
             if (named.empty()) {
@@ -17915,6 +18136,7 @@ static int kamaMain(int argc, char** argv)
                         memberAsSpelled(manifestOperand, m).c_str());
             return 2;
         }
+        if (testMode) return cmdWorkspaceTest(argv, argc, manifestOperand, jsonOut);
         return cmdWorkspaceFanOut(argv, argc, subcommand, manifestOperand);
     }
 
@@ -17946,7 +18168,8 @@ static int kamaMain(int argc, char** argv)
     bcReq.release         = release;
     bcReq.releaseExplicit = releaseExplicit;
     bcReq.dev             = devBuild;
-    bcReq.test            = subcommand == "query";   // as the editor: a question may be about a test (KR-747)
+    bcReq.test            = testMode || subcommand == "query";   // a query as the editor: it may be about a test (KR-747)
+    g_testProgram         = testMode;
     g_dropTests           = subcommand == "build" || runMode || subcommand == "transpile";
     // A dependency's malformed manifest is fatal for anything that produces an artifact, and merely
     // skipped for `kama query` — the same split `strictImports` draws, for the same reason: refusing to
@@ -17961,6 +18184,11 @@ static int kamaMain(int argc, char** argv)
         if (!resolveBuildConfig(bcReq, bcfg, cerr)) { fprintf(stderr, "kama: error: %s\n", cerr.c_str()); return 2; }
     }
     release = bcfg.release;
+    if (g_testsProject && g_dropTests) {
+        fprintf(stderr, "kama %s: %s is a project of kind \"tests\", which `kama test %s` builds and runs\n",
+                subcommand.c_str(), manifestOperand.c_str(), manifestOperand.c_str());
+        return 2;
+    }
     // The manifest's `webgpu`, resolved through the same project -> target precedence as `link`.
     // `g_noHeap` was folded in inside resolveBuildConfig, because the NOHEAP `@compileFor` flag is
     // installed there and a value applied after that would be invisible to conditional compilation.
@@ -18029,7 +18257,7 @@ static int kamaMain(int argc, char** argv)
                         bcfg.manifest.c_str(), mdir.c_str(), bcfg.manifest.c_str());
                 return 2;
             }
-            if (devBuild && !devDeps.empty() && !dirExists(mdir + "/.kama/dev-deps")) {
+            if ((devBuild || testMode) && !devDeps.empty() && !dirExists(mdir + "/.kama/dev-deps")) {
                 fprintf(stderr, "kama: %s declares dev-dependencies but %s/.kama/dev-deps is missing — run `kama pkg install %s`\n",
                         bcfg.manifest.c_str(), mdir.c_str(), bcfg.manifest.c_str());
                 return 2;
@@ -18049,6 +18277,11 @@ static int kamaMain(int argc, char** argv)
     // `kama run` builds an executable and runs it, so it needs a target with something to run: bare metal emits a
     // freestanding object with no runnable entry. A wasm build is a page, and runs in a browser (KR-377), found here,
     // before anything is built.
+    if (testMode && (wasm || embedded || g_target.os != hostTarget().os || !g_target.packager.empty())) {
+        fprintf(stderr, "kama test starts the tests' program on this computer, which cannot run one built for %s\n",
+                g_target.triple().c_str());
+        return 2;
+    }
     if (runMode && embedded) {
         fprintf(stderr, "kama run cannot run a bare-metal target: it emits a freestanding object, with no entry to run "
                         "here — use `kama build --target %s`\n", target.c_str());
@@ -18209,6 +18442,16 @@ static int kamaMain(int argc, char** argv)
                            : projectKind == "library"       ? "STATIC"
                            : "EXE";
     if (shared) outputKind = "SHARED";
+    // A test build is a program whatever the project builds: the tests, and what they reach.
+    if (testMode) {
+        if (shared || !output.empty()) {
+            fprintf(stderr, "kama test: it builds a program of its own and removes it after, so `%s` has nothing to say\n",
+                    shared ? "--shared" : "-o");
+            return 2;
+        }
+        outputKind = "EXE";
+        if (!manifestOutStem.empty()) manifestOutStem += "-test";   // beside the project's own build, in `out/`, and apart from it
+    }
     // `kama run` execs what it built, so only an executable can be its output. It used to build the archive or
     // DLL under the throwaway executable's name and run THAT: Windows answered "not compatible with the version
     // of Windows" for a `.a` and "Access is denied" for a DLL. `cargo run` and `go run` refuse the same way. An Android
@@ -19411,7 +19654,7 @@ static int kamaMain(int argc, char** argv)
         return rc;
     }
 
-    if (subcommand == "build" || runMode) {
+    if (subcommand == "build" || startMode) {
         // `kama run` reuses the whole native build path, but builds into a directory of its own, `kama-run-<pid>` in
         // the temp directory, which it removes afterward (mirrors the store staging name at fetchToStore). Force the
         // output there so any stray `-o` can't leave an artifact behind. An Android app builds as `kama build` builds
@@ -19451,8 +19694,8 @@ static int kamaMain(int argc, char** argv)
         const std::string runStem = manifestOutStem.empty() ? baseName(stripExtension(input)) : manifestOutStem;
         // An app a device runs (Android's, iOS's) is built where `kama build` builds it, and installed from there.
         const bool deviceApp = androidApp || iosApp;
-        const bool runShares = runMode && !deviceApp && !noCache && !projectOutDir.empty();
-        const bool runTemp = runMode && !deviceApp && !runShares;
+        const bool runShares = startMode && !deviceApp && !noCache && !projectOutDir.empty();
+        const bool runTemp = startMode && !deviceApp && !runShares;
         std::string runOut;
         // A snap browser's (KR-535) goes in the snap's own `~/snap/<snap>/common`, which the snap reads and writes whatever
         // its plugs, since the profile in it is the browser's to open and the snap's /tmp is not the host's.
@@ -19461,7 +19704,9 @@ static int kamaMain(int argc, char** argv)
         const std::string snap = runMode && wasm ? browserSnap(webRunBrowser) : "";
         if (!snap.empty()) if (const char* home = getenv("HOME")) if (*home) runBase = std::string(home) + "/snap/" + snap + "/common";
 #endif
-        if (runMode && !deviceApp) runDir = runBase + "/kama-run-" + std::to_string((long)getpid());
+        // A test's directory is spelled in full: the tests run in another one.
+        if (testMode) runBase = absolutePath(runBase);
+        if (startMode && !deviceApp) runDir = runBase + "/kama-" + subcommand + "-" + std::to_string((long)getpid());
         if (runMode && wasm) {
             runOut = runDir + "/page/" + runStem + ".html";
             auto write = [](const std::string& path, const char* body) {
@@ -19476,7 +19721,7 @@ static int kamaMain(int argc, char** argv)
                 fprintf(stderr, "kama run: cannot write the run's files into %s\n", runDir.c_str());
                 return 1;
             }
-        } else if (runMode && !deviceApp) {
+        } else if (startMode && !deviceApp) {
             runOut = runDir + "/" + runStem;
             // ...under the name the build will produce: a Windows executable is `.exe` (KR-474, at `outPath`). Without
             // it the `remove()` at the end of runMode unlinked a path that never existed and every `kama run` leaked
@@ -19486,7 +19731,7 @@ static int kamaMain(int argc, char** argv)
 #endif
             // A private run's build creates the directory, as it does any output's; a shared one builds in `out/`.
             if (runShares && !dirExists(runDir) && !makeDirs(runDir)) {
-                fprintf(stderr, "kama run: cannot create the run's directory %s\n", runDir.c_str());
+                fprintf(stderr, "kama %s: cannot create the run's directory %s\n", subcommand.c_str(), runDir.c_str());
                 return 1;
             }
         }
@@ -20010,6 +20255,11 @@ static int kamaMain(int argc, char** argv)
             cFiles   = cPaths;
         }
         if (wroteSlots) cFiles.push_back(slotsPath);
+        std::vector<size_t> chosenTests;
+        if (testMode) {
+            const int trc = chooseTests(manifestOperand.empty() ? input : manifestOperand, testFilter, testFiltered, testList, testMember, jsonOut, chosenTests);
+            if (trc >= 0) return trc;   // listed, or there is nothing to run
+        }
         // The program is sound; now the toolchain it needs (see `toolchainRefusal`).
         if (!toolchainRefusal.empty()) { fputs(toolchainRefusal.c_str(), stderr); return 2; }
 
@@ -20992,10 +21242,7 @@ static int kamaMain(int argc, char** argv)
         int nJobs = buildJobs;
         if (nJobs < 1) {
             if (const char* e = getenv("KAMA_BUILD_JOBS")) nJobs = atoi(e);
-#if !defined(_WIN32)
-            if (nJobs < 1) nJobs = (int)sysconf(_SC_NPROCESSORS_ONLN);
-#endif
-            if (nJobs < 1) nJobs = 4;
+            if (nJobs < 1) nJobs = machineCores();
         }
         // Clamped to 1 — i.e. today's single invocation, byte for byte — when splitting cannot pay:
         //
@@ -21374,7 +21621,7 @@ static int kamaMain(int argc, char** argv)
         }
         // The assets beside a native executable, where std::asset reads them (step 3). A run reads the project's own
         // directories instead (`$KAMA_ASSET_DIR`, below), rather than copying them for every run; the web preloads them.
-        if (!g_assetDirs.empty() && !androidApp && !wasm && !runMode && outputKind == "EXE") {
+        if (!g_assetDirs.empty() && !androidApp && !wasm && !startMode && outputKind == "EXE") {
             std::string serr;
             if (!syncAssets(g_assetNames, g_assetFrom, dirName(outPath) + "/assets", serr)) { fprintf(stderr, "kama: %s\n", serr.c_str()); return 1; }
         }
@@ -21470,7 +21717,7 @@ static int kamaMain(int argc, char** argv)
         // `kama run`: exec the freshly built binary, forward its exit code, then remove the temp. `-- <args>`
         // are forwarded (quoted) — inert until argv marshaling lands, but wired at the process boundary now.
         // The build is done, so the next kama building this project may go on while the program runs (KR-433).
-        if (runMode) { genCleanup.now(); buildLock.release(); }
+        if (startMode) { genCleanup.now(); buildLock.release(); }
         // A target with a packager starts a program as its platform does (KR-463 decision D): the packager is handed the
         // context, which names the package it made or the program, with the program's arguments, and its status is the run's.
         if (runMode && !packagerExe.empty()) return runPackager(packagerExe, "run", packagerContext, progArgs);
@@ -21529,7 +21776,7 @@ static int kamaMain(int argc, char** argv)
             return 2;
 #endif
         }
-        if (runMode) {
+        if (startMode) {
             // std::asset reads the project's own `assets` (ruled 2026-11-08): the binary is a temporary file with none. Its
             // directories (KR-432) are a list as PATH spells one, `;` between them on Windows and `:` elsewhere.
             if (!g_assetDirs.empty()) {
@@ -21548,10 +21795,19 @@ static int kamaMain(int argc, char** argv)
                 setenv("KAMA_ASSET_DIR", list.c_str(), 1);
 #endif
             }
-            std::ostringstream run;
-            run << "\"" << linkDest << "\"";
-            for (auto& pa : progArgs) run << " \"" << pa << "\"";
-            int prc = runCmd(run.str());   // system() -> WEXITSTATUS: the child's exit code
+            int prc;
+            if (testMode) {
+                TestRun tr;
+                tr.program = absolutePath(linkDest); tr.words = progArgs; tr.scratch = runDir;
+                tr.dir = manifestOperand.empty() ? std::string() : absolutePath(dirName(manifestOperand));
+                tr.jobs = buildJobs ? buildJobs : machineCores(); tr.timeout = testTimeout;
+                prc = reportTests(manifestOperand.empty() ? input : manifestOperand, chosenTests, tr, jsonOut);
+            } else {
+                std::ostringstream run;
+                run << "\"" << linkDest << "\"";
+                for (auto& pa : progArgs) run << " \"" << pa << "\"";
+                prc = runCmd(run.str());   // system() -> WEXITSTATUS: the child's exit code
+            }
 #if defined(_WIN32)
             // Windows holds the image section of an executable open a little past process exit, so the
             // remove() below fails outright the instant the child returns — measured at ~774 spins before
@@ -21585,5 +21841,9 @@ int kama_main_on_own_stack(int (*body)(int, char**), int argc, char** argv);
 
 int main(int argc, char** argv)
 {
-    return kama_main_on_own_stack(kamaMain, argc, argv);
+    // `kama test` answers 2 for a program that did not build, whatever the step that refused it answers.
+    return kama_main_on_own_stack([](int c, char** v) {
+        const int rc = kamaMain(c, v);
+        return g_testProgram && !g_testsRan && rc != 0 ? 2 : rc;
+    }, argc, argv);
 }

@@ -4,7 +4,12 @@
 #   1. `KAMA_TEST` is a fact about the project under test and about nothing it is built from: on in its files, off in a
 #      dependency's, whose tests are its own project's; `kama check` analyzes both sides of a gate on it;
 #   2. a file gated on it may import a dev-dependency with no `--dev`, and an ungated file that does is told so;
-#   3. a build is byte for byte the program it would be with no tests written.
+#   3. a build is byte for byte the program it would be with no tests written;
+#   4. a panic, a failed `assert`, a crash in C, a hang, an `exit(0)` and an `Err` each cost one test and are told apart; what
+#      a test started ends with it, a run leaves no file, and `--jobs 1` answers what the default does;
+#   5. `--filter`, `--list`, `--json`, `--release`, the words after `--`, and the statuses 0, 1 and 2;
+#   6. a project of kind "tests" is refused by every command that makes a program of it, and a workspace runs every member's
+#      tests whichever fail.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -81,4 +86,211 @@ grep -v '^@test' "$tmp/app/src/main.kama" > "$tmp/m" && cp "$tmp/m" "$tmp/app/sr
 "$KAMA" build "$tmp/app/kama.json" --release -o "$tmp/without/app" >/dev/null 2>"$tmp/build.err" || fail "the project did not build without its tests:" "$tmp/build.err"
 cmp -s "$tmp/with/app" "$tmp/without/app" || fail "a release build differs by the tests written beside it"
 
-echo "check-test-command: OK (KAMA_TEST reaches the project under test alone, dev-dependencies resolve there, and a build is the same without its tests)"
+
+# ---- 4: every way a test ends, told apart ---------------------------------------------------------
+# A project of tests beside the dependency, with C in it to crash with and to leave a process behind.
+pkg suite suite '"kind": "tests", "dependencies": { "dep": { "path": "../dep" } }, "cflags": ["-Iffi"], "csources": ["ffi/ends.c"],'
+mkdir "$tmp/suite/ffi"
+printf '#pragma once\nvoid ends_crash(void);\nvoid ends_leave(int code);\nvoid ends_child(void);\nvoid ends_flood(void);\n' > "$tmp/suite/ffi/ends.h"
+cat > "$tmp/suite/ffi/ends.c" <<'C'
+#include "ends.h"
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef _WIN32
+#include <process.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+void ends_crash(void) { volatile int* p = 0; *p = 1; }
+void ends_leave(int code) { exit(code); }
+/* A child that outlives its test unless somebody ends it, its process id in a file. */
+void ends_child(void)
+{
+    long pid;
+#ifdef _WIN32
+    intptr_t h = _spawnlp(_P_NOWAIT, "ping", "ping", "-n", "300", "127.0.0.1", NULL);
+    pid = (long)GetProcessId((HANDLE)h);
+#else
+    pid = (long)fork();
+    if (pid == 0) { execlp("sleep", "sleep", "300", (char*)0); _exit(1); }
+#endif
+    FILE* f = fopen("child.pid", "w");
+    if (f) { fprintf(f, "%ld\n", pid); fclose(f); }
+}
+void ends_flood(void) { for (int i = 0; i < 200000; ++i) printf("line %d\n", i); fflush(stdout); }
+C
+cat > "$tmp/suite/src/ends.kama" <<'KAMA'
+import { dep::three, core::env::args };
+extern "ends.h";
+extern fn void ends_crash();
+extern fn void ends_leave(int32 code);
+extern fn void ends_child();
+extern fn void ends_flood();
+unsafe fn void crash() { ends_crash(); }
+unsafe fn void leave(int32 code) { ends_leave(code: code); }
+unsafe fn void child() { ends_child(); }
+unsafe fn void flood() { ends_flood(); }
+fn int32 spin(int32 from) { int32 n = from; while (n != 1000003) { n = n == 1000002 ? 0 : n + 1; } return n; }
+
+type enum Broken implements Error {
+    Because(string why);
+    public const fn string message() { return match (this) { case Because(why: w): "because ${w}"; }; }
+}
+
+@test fn void aPasses() { println(s: "a test that passes is quiet"); assert(cond: three() == 3, msg: ""); }
+@test fn void bPanics() { println(s: "said on the way"); panic(msg: "on purpose"); }
+@test fn void cAsserts() { assert(cond: three() == 4, msg: "three"); }
+@test fn void dCrashes() { crash(); }
+@test(timeout: 1) fn void eHangs() { child(); assert(cond: spin(from: 0) == 1, msg: ""); }
+@test fn void fStopsHalfway() { leave(code: 0); assert(cond: false, msg: "not reached"); }
+@test fn Result<Unit, Broken> gErrs() { return Result::Err(error: Broken::Because(why: "it broke")); }
+@test fn Result<Unit, Broken> hIsOk() { return Result::Ok(value: Unit::Unit); }
+@test(panics: "on purpose") fn void iPanicsAsItSays() { panic(msg: "it was on purpose"); }
+@test(panics: "on purpose") fn void jPanicsOtherwise() { panic(msg: "by mistake"); }
+@test(panics: "on purpose") fn void kDoesNotPanic() { }
+@test(skip: "no device here") fn void lIsSkipped() { crash(); }
+@test(alone: true) fn void mHasItsWords() { assert(cond: args().count() == 0, msg: "the runner's own word was left in"); }
+@test fn void nFloods() { flood(); panic(msg: "after all that"); }
+KAMA
+sed -i.bak '1s/.*/import { dep::three, core::env::args, core::println };/' "$tmp/suite/src/ends.kama" && rm "$tmp/suite/src/ends.kama.bak"
+"$KAMA" pkg install "$tmp/suite/kama.json" >/dev/null 2>"$tmp/install.err" || fail "could not install the project of tests:" "$tmp/install.err"
+
+export TMPDIR="$tmp/scratch"; mkdir "$TMPDIR"
+run() {   # run <status> <out> <words...>
+    want=$1; out=$2; shift 2; rc=0
+    "$KAMA" test "$@" > "$tmp/$out.out" 2> "$tmp/$out.err" || rc=$?
+    [ "$rc" = "$want" ] || fail "[kama test $*] answered $rc, not $want:" "$tmp/$out.err" "$tmp/$out.out"
+}
+run 1 ends "$tmp/suite/kama.json"
+said() { grep -qF -- "$2" "$tmp/$1.out" || fail "the report of [$1] does not say: $2" "$tmp/$1.out"; }
+said ends 'bPanics (' && said ends ': it panicked: on purpose ('
+said ends '    said on the way'
+said ends ': assertion failed: three() == 4'
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) crashed='by an access violation' ;; *) crashed='it was ended by SIG' ;; esac
+grep 'dCrashes (' "$tmp/ends.out" | grep -qF "$crashed" || fail "a crash in C is not told as one:" "$tmp/ends.out"
+said ends ': stopped after 1 second'
+said ends ': the program ended with status 0 before the test did'
+said ends ': it returned an `Err`: because it broke'
+said ends ': `panics:` says "on purpose", and it panicked: by mistake ('
+said ends ': it ended with no panic, and `panics:` says one with "on purpose"'
+said ends 'lIsSkipped (' && said ends ': no device here'
+said ends ': it panicked: after all that (' && said ends '    line 199999'
+said ends ' bytes before this are left out)'
+said ends 'kama test: 4 passed, 9 failed, 1 skipped in '
+! grep -q 'aPasses\|a test that passes' "$tmp/ends.out" || fail "a test that passed is in the report:" "$tmp/ends.out"
+[ "$(grep -c ^FAIL "$tmp/ends.out")" = 9 ] || fail "nine tests fail, and the report has another number:" "$tmp/ends.out"
+
+# Nothing outlives the run: the process eHangs left behind, and the run's own files. It ran in the project's folder.
+[ -s "$tmp/suite/child.pid" ] || fail "eHangs did not leave its child's process id in the project's folder"
+gone() {
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) ! tasklist //FI "PID eq $1" | grep -qw "$1" ;;
+        *) ! kill -0 "$1" 2>/dev/null ;;
+    esac
+}
+tries=0
+until gone "$(cat "$tmp/suite/child.pid")"; do
+    tries=$((tries + 1)); [ $tries -lt 50 ] || fail "a process a test started was still running after the run"
+    sleep 0.1
+done
+[ -z "$(ls -A "$TMPDIR")" ] || fail "the run left files in the temporary folder: $(ls "$TMPDIR")"
+
+# One at a time answers what many at once do, and what a report counts is not a matter of when a test ended.
+run 1 serial "$tmp/suite/kama.json" --jobs 1
+results() { grep -a '^FAIL\|^skip\|^kama test' "$tmp/$1.out" | sed 's/ in [0-9.]* s$//'; }
+[ "$(results ends)" = "$(results serial)" ] || fail "[--jobs 1] answered otherwise than the default:" "$tmp/serial.out"
+
+# ---- 5: the options, the statuses and the machine's form ------------------------------------------
+run 0 some "$tmp/suite/kama.json" --filter Is
+said some 'kama test: 1 passed, 1 skipped in ' && said some ', 12 left out by --filter'
+run 1 none "$tmp/suite/kama.json" --filter nothingIsNamedThis
+grep -qF "no test's name holds" "$tmp/none.err" || fail "a filter that matches nothing was not said to:" "$tmp/none.err"
+run 0 list "$tmp/suite/kama.json" --list
+[ "$(wc -l < "$tmp/list.out" | tr -d ' ')" = 14 ] && said list 'suite::aPasses  ' || fail "[--list] does not name the 14 tests:" "$tmp/list.out"
+run 1 json "$tmp/suite/kama.json" --json
+run 0 listed "$tmp/suite/kama.json" --json --list
+! command -v node >/dev/null 2>&1 || node - "$tmp/json.out" "$tmp/listed.out" <<'JS' || fail "[--json] is not what docs/packages.md says it is"
+const fs = require("fs"), assert = require("assert");
+const [run, list] = process.argv.slice(2).map((p) => JSON.parse(fs.readFileSync(p, "utf8")));
+assert.deepStrictEqual([run.ok, run.passed, run.failed, run.skipped, run.results.length], [false, 4, 9, 1, 14]);
+const of = (n) => run.results.find((r) => r.name === "suite::" + n);
+assert.strictEqual(of("aPasses").status, "passed");
+assert.strictEqual(of("lIsSkipped").why, "no device here");
+assert.ok(of("bPanics").output.startsWith("said on the way\n") && of("bPanics").why.startsWith("it panicked: on purpose"));
+assert.strictEqual(list.results.length, 14);
+assert.ok(require("path").isAbsolute(of("aPasses").file) && of("aPasses").line === 18);
+assert.deepStrictEqual(list.results.find((r) => r.name === "suite::eHangs").timeout, 1);
+JS
+
+# The program's own `main` is not what runs, its dev-dependency is there with no `--dev`, and words after `--` reach a test.
+cp -R "$tmp/ungated" "$tmp/tool"
+printf 'file @compileFor(KAMA_TEST);\nimport { helper::near, total, core::env::args };\n@test fn void isNear() { assert(cond: near(a: total(), b: 5), msg: ""); }\n@test fn void isTold() { foreach (string a in args()) { assert(cond: a == "two words", msg: ""); } assert(cond: args().count() == 1, msg: ""); }\n' > "$tmp/tool/src/main_test.kama"
+run 0 tool "$tmp/tool/kama.json" -- "two words"
+said tool 'kama test: 3 passed in '
+run 0 released "$tmp/tool/kama.json" --release --filter i -- "two words"
+said released 'kama test: 2 passed in '
+
+# A loose file, one that does not build, one with no tests, and one that says too much.
+printf '@test fn void holds() { }\n' > "$tmp/loose.kama"
+run 0 loose "$tmp/loose.kama"
+printf '@test fn void holds() { int32 n = "text"; }\n' > "$tmp/broken.kama"
+run 2 broken "$tmp/broken.kama"
+printf 'fn uint8 main() { return 0; }\n' > "$tmp/bare.kama"
+run 1 bare "$tmp/bare.kama"
+grep -qF 'has no tests' "$tmp/bare.err" || fail "a program with no tests was not said to have none:" "$tmp/bare.err"
+
+# What a process each costs: a hundred tests that do nothing, as the run times them. Printed for CI's slowest start (Windows).
+i=0; while [ $i -lt 100 ]; do echo "@test fn void nothing$i() { }"; i=$((i + 1)); done > "$tmp/hundred.kama"
+run 0 hundred "$tmp/hundred.kama" --jobs 1
+cost=$(sed -n 's/^kama test: 100 passed in \([0-9.]*\) s$/\1/p' "$tmp/hundred.out")
+[ -n "$cost" ] || fail "a hundred empty tests did not all pass:" "$tmp/hundred.out"
+
+# ---- 6: a project of tests is no program, and a workspace is every member's tests -------------------
+for verb in build run; do
+    if "$KAMA" $verb "$tmp/suite/kama.json" >/dev/null 2>"$tmp/verb.err"; then fail "[kama $verb] took a project of kind \"tests\""; fi
+    grep -qF 'kama test' "$tmp/verb.err" || fail "[kama $verb] on a project of tests does not point at [kama test]:" "$tmp/verb.err"
+done
+if "$KAMA" publish "$tmp/suite/kama.json" --dry-run >/dev/null 2>"$tmp/verb.err"; then fail "[kama publish] took a project of kind \"tests\""; fi
+grep -qF 'nothing can depend on it' "$tmp/verb.err" || fail "[kama publish] did not say why it refuses a project of tests:" "$tmp/verb.err"
+pkg mained mained '"kind": "tests",'
+printf 'fn uint8 main() { return 0; }\n' > "$tmp/mained/src/mained.kama"
+run 2 mained "$tmp/mained/kama.json"
+grep -qF 'has no `main`' "$tmp/mained.err" || fail "a \`main\` in a project of tests was not refused:" "$tmp/mained.err"
+
+mkdir "$tmp/ws"
+for m in one two three; do cp -R "$tmp/dep" "$tmp/ws/$m"; sed -i.bak "s/\"dep\"/\"$m\"/" "$tmp/ws/$m/kama.json"; rm -f "$tmp/ws/$m/kama.json.bak" "$tmp/ws/$m/src/dep_test.kama"; done
+grep -v '^@test' "$tmp/dep/src/dep.kama" > "$tmp/ws/three/src/dep.kama"
+sed -i.bak 's/"kind": "library"/"kind": "tests"/; s/"modules"/"dependencies": { "one": { "path": "..\/one" } }, "modules"/' "$tmp/ws/two/kama.json" && rm "$tmp/ws/two/kama.json.bak"
+cp "$tmp/loose.kama" "$tmp/ws/two/src/dep.kama"
+printf '{ "projects": { "one": { "optional": false }, "two": { "optional": false }, "three": { "optional": false } } }\n' > "$tmp/ws/kama_workspace.json"
+"$KAMA" pkg install "$tmp/ws/two/kama.json" >/dev/null 2>"$tmp/install.err" || fail "could not install a member:" "$tmp/install.err"
+run 0 ws "$tmp/ws/kama_workspace.json"
+[ "$(grep -c '^kama test: 1 passed' "$tmp/ws.out")" = 2 ] && said ws 'every project of ' || fail "a workspace did not run two members' tests:" "$tmp/ws.out"
+run 1 wsnone "$tmp/ws/kama_workspace.json" --filter nothingIsNamedThis
+printf '@test fn void fails() { panic(msg: "in one"); }\n' >> "$tmp/ws/one/src/dep.kama"
+run 1 wsfail "$tmp/ws/kama_workspace.json"
+said wsfail 'one::fails (' && said wsfail 'kama test: failed in ' && [ "$(grep -c '^kama test: 1 passed' "$tmp/wsfail.out")" = 2 ] \
+    || fail "a member's failed test stopped the others:" "$tmp/wsfail.out"
+printf 'fn int32 wrong() { return "text"; }\n' >> "$tmp/ws/three/src/dep.kama"
+run 2 wsbroken "$tmp/ws/kama_workspace.json"
+said wsbroken 'one::fails ('
+"$KAMA" build "$tmp/ws/kama_workspace.json" >/dev/null 2>&1 && fail "a workspace with a broken member built"
+printf 'export { three };\nfn int32 three() { return 3; }\n' > "$tmp/ws/three/src/dep.kama"
+"$KAMA" build "$tmp/ws/kama_workspace.json" >/dev/null 2>"$tmp/verb.err" || fail "a workspace build did not pass over its project of tests:" "$tmp/verb.err"
+
+# Stopped halfway, it stops what it started and leaves nothing.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *)
+    rm "$tmp/suite/child.pid"
+    sed -i.bak 's/timeout: 1)/timeout: 100)/' "$tmp/suite/src/ends.kama" && rm "$tmp/suite/src/ends.kama.bak"
+    "$KAMA" test "$tmp/suite/kama.json" --filter eHangs >/dev/null 2>"$tmp/stop.err" & runner=$!
+    tries=0
+    until [ -s "$tmp/suite/child.pid" ]; do tries=$((tries + 1)); [ $tries -lt 300 ] || fail "eHangs never started" "$tmp/stop.err"; sleep 0.1; done
+    kill -TERM $runner; rc=0; wait $runner || rc=$?
+    [ "$rc" = 143 ] || fail "a run stopped by SIGTERM answered $rc, not 143:" "$tmp/stop.err"
+    tries=0
+    until gone "$(cat "$tmp/suite/child.pid")"; do tries=$((tries + 1)); [ $tries -lt 50 ] || fail "a stopped run left a process behind"; sleep 0.1; done
+    [ -z "$(ls -A "$TMPDIR")" ] || fail "a stopped run left files in the temporary folder: $(ls "$TMPDIR")" ;;
+esac
+
+echo "check-test-command: OK (KAMA_TEST reaches the project under test alone; every way a test ends is told apart and costs one test; projects, loose files and workspaces; a build is the same without its tests; 100 processes one at a time in $cost s)"
