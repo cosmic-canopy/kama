@@ -4388,8 +4388,10 @@ bound and not cast. Inside one it stays, for an address looked up by name. A `ca
 one to a C header's typedef (`callback_qsort`) is how a callback crosses. An xfail for each row of the table. **Size:** S.
 
 **What it breaks:** nothing found. No `.kama` file or doc example in this repo casts to one of its 74 `fnptr` names (searched 2026-12-28), and the
-first three rows still end in a segfault on `0.9.1386`. **Not ruled yet:** SPEC lets a `cast` convert between pointers, a `fnptr` among them, so
-this narrows a written rule.
+first three rows still end in a segfault on `0.9.1386`. SPEC lets a `cast` convert between pointers, a `fnptr` among them, so this
+narrows a written rule, and SPEC's sentence changes with it.
+
+**Ruled 2026-12-28: as proposed.** A `cast` to a `fnptr` type is refused outside an `unsafe fn`, whatever its source.
 
 <a id="s2-deref-only-contract"></a>
 
@@ -5533,8 +5535,10 @@ refuses what could move it.
    rules, and so do a string's `==` and a class's.
 
 **Recommendation: 1.** It is what kama already ruled for every other operator ("An operator is a call: its receiver … is judged against its
-operand … as its method twin is", since `0.9.1284`, in `tests/xfail/operator_receiver_argument.kama`), and Rust's answer. An `=` differs because it reaches its place only to store. **Not ruled yet:**
-the answer refuses a program that builds today.
+operand … as its method twin is", since `0.9.1284`, in `tests/xfail/operator_receiver_argument.kama`), and Rust's answer. An `=` differs because it reaches its place only to store.
+
+**Ruled 2026-12-28: answer 1.** A string's `==`, `!=` and `+` reach the left place first, and a right side that writes what that place is in is
+refused, as `.equals` and `.concat` refuse it.
 
 **Where.** `emitBinaryInOrder` already gives a left operand a temporary ahead of what the right side hoisted (`kama_opl`), and
 `_chainTemps` already stands for a place as `(*t)` where an `assert` shows its sides. The refusal is the receiver rule,
