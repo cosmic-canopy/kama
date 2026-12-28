@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-777**
+**Next id: KR-778**
 
 **Three machines work this list** (the Mac, a Linux box and a Windows box). A row one of them is building starts with *Claimed: <machine>, <date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is released.
 
@@ -104,6 +104,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-774 | **Two sound ways to return a view are refused as one over a local** — `return rec(w: ref w, k: k - 1);` in `fn View<int32> rec(ref W w, int32 k)`, and `return match (k) { case Some(value: v): Optional::Some(value: w.viewMut()); case None: Optional::None; };`, both rooted in a `ref` parameter; the `match` with block arms builds | S | [§2](ROADMAP_DETAIL.md#s2-view-return-refused) |
 | KR-775 | **A view of a local leaves in an enum case, wrapped by a generic view whose arguments are inferred** — `return Optional::Some(value: Wg.of(w: d.viewMut()));`, `Wg<T>` a program's own `type view` and `d` a local list, builds, and the caller reads the freed list (ASan, `0.9.1374`, and before); `Wg::<int32>.of(…)` and a bare `return Wg.of(…)` are refused | M | [§2](ROADMAP_DETAIL.md#s2-view-inferred-ctor-variant) |
 | KR-776 | **An element of a view a method hands back is refused as a returned place** — `return this.i.allC()[i];` in a `const fn const ref int32`, `allC()` a `const fn ConstView<int32>` over `i`'s own list, says "returning a place into a local would dangle", and so does `return this.xs.view()[i];`; the element is in `this`, and `return this.xs[i];` builds (`0.9.1374`, and before) | S | [§2](ROADMAP_DETAIL.md#s2-ref-return-view-element) |
+| KR-777 | **`./dev test frames` fails on 34 fixtures, for a handle over a contract that is given away** — the check that a recovery's list of owners matches what the program drops stops at `Owned<Getter> p … eat(p: give p)`, `Getter` a contract, and at every failed `deserialize`, whose error is one; the programs drop each value once (`0.9.1359`, and now). The leg is in no gate, so nothing said so, and a real miss would go unread among them | S | [§2](ROADMAP_DETAIL.md#s2-frame-check-contract-handle) |
 
 ## NOW — the next features, in build order
 
