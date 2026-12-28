@@ -81,6 +81,7 @@ route.it.reads.sh refused KR-532 step 4's typed route is not built: a `const fn`
 route.it.writable refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
 route.loop.writable refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
 route.loop.reads refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
+route.raw.contract.reads refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
 own-loop.int.read refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
 own-loop.int.filled refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
 own-raw.int.read refused KR-532 step 4's typed route is not built: a `const fn` reads its own pointer through `const` for every caller, so it hands a writable one nothing but a read-only pointer
@@ -212,6 +213,12 @@ ptrown.raw.contract.sh none a marked type's read-only form implements the contra
 ptrown.raw.noform.resource none E2's first condition (KR-532 step 4, *E2, corrected*): a marked resource that is not `Copyable` has no read-only form to check the member for its read-only caller, so its `const fn` reads the pointer through `const`, and `return this.d;` as an `UnsafePtr<T>` is refused for a writable caller too
 ptrown.raw.noform.clause none E2's first condition (KR-532 step 4, *E2, corrected*): an instance read-only by its type's own clause (`T: Immutable`) has no read-only form to check the member for its read-only caller, so its `const fn` reads the pointer through `const`, and `return this.d;` as an `UnsafePtr<T>` is refused for a writable caller too
 ptrown.raw.noform.bound none E2's first condition (KR-532 step 4, *E2, corrected*): an instance whose form fails the type's bound (`T: DerefMut<Leaf>` at a `Shared<Leaf>`) has no read-only form to check the member for its read-only caller, so its `const fn` reads the pointer through `const`, and `return this.d;` as an `UnsafePtr<T>` is refused for a writable caller too
+route.raw.nested.constfield.int none KR-532 step 4's typed route is not built, so the control, a writable caller's own program, is refused too
+route.raw.nested.rohandle.int none KR-532 step 4's typed route is not built, so the control, a writable caller's own program, is refused too
+route.raw.nested.constfield.sh none KR-532 step 4's typed route is not built, so the control, a writable caller's own program, is refused too
+route.raw.nested.rohandle.sh none KR-532 step 4's typed route is not built, so the control, a writable caller's own program, is refused too
+route.elem.peek.form none KR-543 a marked type over raw pointers does not `return` one it holds as an element, a plain `fn` no more than a `const fn`: its read-only form's body is judged with the pointer read-only and the result as written, so the control is refused too
+route.elem.peek none KR-543 a marked type over raw pointers does not `return` one it holds as an element, a plain `fn` no more than a `const fn`: its read-only form's body is judged with the pointer read-only and the result as written, so the control is refused too
 ptrown.body.refret none a `const fn` hands out no writable place, whatever it reads: `const fn ref T` is refused where it is declared
 # a view is not made by a `cast`
 shallow.cast none a view is not made by a `cast`: its result is a view of storage that nothing bounds, refused with or without `const`
