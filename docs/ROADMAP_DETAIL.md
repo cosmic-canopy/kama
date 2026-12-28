@@ -6047,8 +6047,10 @@ Then, the same day, onto origin's `2af20e861`, renumbered by six, with the fix t
 that head native 4,768, the generator (27,433 chains, none moved), 5,163 fixtures and the twelve packages. On `0.9.1477`, the typed route and the sorted map's
 key: native 4,778, no verdict and no package moved, 44 chains moved, each a raw pointer held as an element (KR-543's general half, as the brief says), the corpus C different
 in 871 programs of 1,710 by the deleted cast, and in 29 of them by the key's read; `kama check` 3 to 6% more CPU over 142 fixtures, 12% and 7% on the two programs of 100 types written
-against it; the bodies that run with recovery off are origin's, over 841 programs. Its sanitizers, wasm, guards and 3-move generator, and the suite on `0.9.1478`, were still
-running when this was written.
+against it; the bodies that run with recovery off are origin's, over 841 programs. Its sanitizers, wasm, guards and 3-move generator, and the suite and instruments on `0.9.1478`, were still running when this was written, as `kama-q43` and
+then `kama-q44`. **Read their sheets first,** `.scratch/kr532/runs/queue43.txt` and `queue44.txt`, each ending in `DONE`: expect 0 failures but `shared_operands_bound` under the sanitizers
+(KR-780, origin's), every minimal hole of the 3-move run explained, and no verdict, package or C moved between `s43` and `s44`. Do not build or switch `../kama-gate` and
+`../kama-fix` while either unit is active; the main tree is free. Anything else red is fixed before the rename.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -6072,7 +6074,7 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
    that is none.
 
-**Nothing next in the order waits on the maintainer.** S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
+**Nothing next in the order waits on the maintainer.** S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
 *Built:* records under it). Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
 decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-const-audit) 2 and 3 (the call-result defect closes
@@ -6097,8 +6099,8 @@ waiting programs, its whole gate green.
    Origin's evening batch reached the fold's ground (*What origin's batch changed for the fold*, below): read it before
    commit 4.
 3. Step 4, the iterators: `IteratorConst<T>` and `IteratorMut<T>` into `RefIterator<T>` (point e), each collection's
-   `…IterConst` and `…IterMut` into its `…RefIter`, `BTreeConstFrame` into `BTreeFrame`, and the eleven launder casts in
-   std's by-value iterators deleted. **Next.** Prototyped in a twenty-fourth session (*Done in a twenty-fourth
+   `…IterConst` and `…IterMut` into its `…RefIter`, `BTreeConstFrame` into `BTreeFrame`, and nine of the eleven launder casts in
+   std's by-value iterators deleted (**built**, `0.9.1476`). Prototyped in a twenty-fourth session (*Done in a twenty-fourth
    session*) and ruled the same day (*Step 4, ruled*, below): the typed route, E2 first, the casts deleted by typing
    and kept only as the fallback. Its step 1's probe found E2 unsound as prototyped (*Done in a twenty-fifth
    session*); *E2, corrected* was ruled the same day and is built (`0.9.1455`), and the order's step 2, the typed
@@ -6106,7 +6108,7 @@ waiting programs, its whole gate green.
    (*Done in a twenty-sixth session*), and its step 4's directions run. S4-6, ruled 2026-12-26
    (*Plain types that hold a handle*), is built (*Done in a twenty-seventh session*). The order's step 5, the prototype,
    is built and judged, ruled (S4-3, and the mark keeps its name), and of its step 6 the rule is on `dev` (`0.9.1476`, *Done in a
-   twenty-eighth session*). **What comes next** is the rest of step 6: point e's rename, then the step's whole gate.
+   twenty-eighth session*). **What comes next** is the rest of step 6: point e's rename (*Point e, mapped*), then the step's whole gate.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -6545,6 +6547,40 @@ Four traps the prototype fell into, each a cell or a fixture now:
 - a member that calls another of its own type's is one of its read-only callers, though it is not walked twice itself;
 - a form's slot of raw pointers may be handed on as an argument, and nowhere else: a wider exemption let `route.elem.peek.form` write;
 - `view()` must stay built in place: the prototype built it and assigned it, at 3,258 sites of the corpus C.
+
+**Point e, mapped (2026-12-28): the two by-place iterators into `RefIterator<T>`.** Ruled in 2026-12-15's table (row e). Read on `dev` at
+`0.9.1478`; each claim marked *(run)* is a program in `.scratch/kr532/probes/pointe` (box-local). Nothing here waits on the maintainer.
+
+*What it becomes.* `@handleFor(T) type contract RefIterator<T> for value, view { fn bool hasNext(); fn ref T next(); }`, and per collection one marked type:
+
+    @handleFor(T) type view ViewRefIter<T> implements RefIterator<T> { UnsafePtr<T> data; …  public unsafe fn ref T next() { …; return this.data[p]; } }
+    public unsafe fn       ViewRefIter<T>       iterMut()   { return ViewRefIter::<T>.make(data: this.data, len: this.len); }
+    public unsafe const fn ViewRefIter<const T> iterConst() { return ViewRefIter::<T>.make(data: this.data, len: this.len); }
+
+`foreach (ref T x …)` asks for `RefIterator<T>`, `foreach (const ref T x …)` for `RefIterator<const T>`. `IterableMut`, `IterableConst` and the method names stay.
+
+*In this order, each its own commit:*
+1. **The compiler first: a marked contract at a `const` argument hands out a read-only place.** Today it does not *(run: `e1`, `e6`)*: `RefIt<const int32>` still
+   declares `ref const int32`, so a marked type's read-only form fails the conformance, and with it the type, at any argument. A type does this in one line, at the end of
+   its instance's registration (`isPlaceReturn && boundToConst(returnType)` sets `isConstPlace`); `registerGenericContractInst` wants the same for its
+   members. `refcontract.conform` and `refcontract.bound.write` in the matrix hold it: both lines leave `expected.txt` with this commit. Then run `e1` to `e11`, and
+   see that a `RefIt<int32>` bound refuses the read-only one (`e7`, it does today) and that a `RefIt<const int32>` bound refuses a writable one (`e8`, as today: nothing narrows
+   through a bound).
+2. **The lowering and the prelude together,** `emitForeachIterator`: the `const ref` arm looks for `IteratorConst` in four places and the `ref` arm for `IteratorMut` in three, by
+   template name. With one template the *argument* tells them apart: `foreach (ref …)` over a `RefIterator<const T>` must be refused with words of its own, and
+   `foreach (const ref …)` over a writable one (`m.valuesMut()`) may be taken, since it only narrows. Three more places ask the name: the region-input rule
+   (`writes = marked.empty() && implementsContractTemplate(&ci, "IteratorMut")`, already right for a read-only form), and `mutIterOf` with `graphEdgeElemType`, which must refuse
+   `RefIterator<const T>` for `@serializedGraphEdges`: the graph reader writes through it.
+3. **The collections:** `View`, `DynamicArray`, `Deque`, `InlineDynamicArray`, `Map`'s and `SlotMap`'s values, each pair into its `…RefIter`; `FixedArray`'s three deleted for `View`'s (by
+   value, `ref` and `const ref`, never a mix). `iterConst()` mints at `T` and narrows, as `view()` does, never at `const T` (`route.shallow.ctor.*`).
+4. **`SortedMap` last.** The frame folds with no cast, marked over the *node*: `@handleFor(N) type value BTreeFrame<N>`, at `BTreeNode<K, V, A>` and at
+   `const BTreeNode<K, V, A>` *(run: `f3`, `f4`, `f5`)*. The value iterator is marked at `V` over a node pointer, which does not follow the mark, so `valuesConst()` needs one cast
+   to the writable node pointer behind the private constructor *(run: `f1` refused, `f2` builds)*. That is the ruled fallback (S4-2) once more, and is said in the comment. If the two bodies differ
+   by more than that (one walks a `BTreeWalk`, the other its own path), folding them onto `BTreeWalk` is part of it.
+5. **The words:** SPEC (the protocol's section, and seven more mentions), `docs/FLOOR.md`, twelve fixtures and the matrix's `own-loop` and `route.*` cells. A name that is gone gets a refusal
+   that says the new one only if other retired names do.
+
+*Then the step's whole gate:* `both.sh <tag>` against `s44`, `recover.sh`, CPU, and `gate-rest.sh`. The corpus C should differ by names alone.
 
 <a id="s2-const-plain-holders"></a>
 **Plain types that hold a handle (2026-12-26): ruled the same day, B.** Found by the order's step 4 and by the generator's
