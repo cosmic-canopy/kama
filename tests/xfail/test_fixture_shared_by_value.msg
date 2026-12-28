@@ -1,0 +1,1 @@
+is handed the value `f` made, which other tests share

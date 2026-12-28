@@ -1,0 +1,3 @@
+// A test answers by returning at all, or with a `Result` whose `Err` fails it. A bare number says neither.
+@test fn int32 t() { return 1; }
+fn uint8 main() { return 0; }

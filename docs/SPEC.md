@@ -5610,7 +5610,7 @@ Gate on the **derived** flag rather than a target name: `@compileFor(OS_NONE)` h
 build was spelled — which is why built-in target names are not flags at all.
 
 **A derived fact is set only by what derives it.** `OS_LINUX` and `PTR64` come from the target, `RELEASE` from `--release`,
-`NOHEAP` from `no-heap`, `CC_CLANG` from the C compiler (testable by a build-flag entry alone, [targets.md](targets.md)),
+`NOHEAP` from `no-heap`, `KAMA_TEST` from `kama test`, `CC_CLANG` from the C compiler (testable by a build-flag entry alone, [targets.md](targets.md)),
 and nothing else can switch one on or off: `--define OS_LINUX` and `--undefine` of one are
 refused, and so are a `select` value named for one, a value that `inherits` one, and a target named for one <!-- xfail: select_value_derived_name, select_inherits_derived, target_named_derived -->
 (each would hold the fact in every build that chose it, so a Windows build would compile, and run, Linux's code,
@@ -5682,6 +5682,53 @@ was undeclared in its consumer's build: both refused its gates, and `--define` o
 ([packages.md](packages.md), [targets.md](targets.md)). It is parsed by the compiler driver (C++), not by the
 language's own JSON library — the compiler is not self-hosted, so its build-time config can't run kama-level
 code.
+
+### Tests — `@test`, `@testFixture`, `KAMA_TEST` ✅
+
+A **test** is a function marked `@test`. `kama test` runs it, each test in a process of its own, and nothing else does:
+a build leaves every test out, so a program is the same with its tests and without them. <!-- test: test_functions -->
+(The command is KR-747 and is being built; what stands today is what a test may say, and that every command judges it.)
+
+```kama fragment
+@test fn void parsesEmpty() { assert(cond: parse(text: "").isNone(), msg: ""); }
+
+@test fn Result<Unit, IoError> readsBack() { ... }              // an `Err` fails it
+@test(skip: "needs a device") fn void rumbles() { ... }         // does not run, and the report says why
+@test(panics: "past the end") fn void refusesIndex() { ... }    // passes when it panics with that text
+@test(alone: true) fn void bindsPort() { ... }                  // no other test runs beside it
+@test(timeout: 300) fn void compactsLargeLog() { ... }          // seconds, for this test
+@test(unless: noNetwork) fn void fetches() { ... }              // asks `fn Optional<string> noNetwork()` first
+```
+
+A test is a free function with a body, and returns `void` or a `Result<Unit, E>`. It is not generic, `comptime`, <!-- xfail: test_fn_returns_value, test_fn_generic, test_fn_comptime -->
+`expose`, `unsafe`, `extern` or a member of a type, and its arguments are the ones above and no others. <!-- xfail: test_fn_expose, test_fn_unsafe, test_fn_extern, test_fn_on_member, test_fn_on_type, test_attr_unknown_arg, test_attr_unnamed_arg, test_attr_arg_twice, test_attr_skip_no_reason, test_attr_alone_not_bool, test_attr_timeout_zero, test_unless_not_a_reason -->
+**Nothing calls a test**, exports one or takes its address: such code would compile under `kama test` and nowhere <!-- xfail: test_fn_called, test_fn_as_value, test_fn_spawned, test_fn_exported -->
+else, so what a test and other code both need goes in a function of its own. A type may name a test its `friend`.
+
+**A `@testFixture` function makes the value a test is handed.** The test names it and takes the value as its one
+parameter, and the value drops when the test ends, so whatever undoes the set-up is its destructor:
+
+```kama fragment
+@testFixture fn TempDir workDir() { return TempDir.make(); }
+@test(fixture: workDir) fn void writesConfig(ref TempDir dir) { ... }
+
+@testFixture(shared: true) fn Result<Server, IoError> server() { ... }
+@test(fixture: server) fn void answersPing(const ref Server s) { ... }
+```
+
+Each test gets a value of its own unless the fixture says `shared: true`; then one value serves every test that names it,
+in order, and drops after the last. The parameter is `ref T`, `const ref T` or, for a value that is not shared, `T` itself. <!-- xfail: test_fixture_wrong_type, test_fixture_shared_by_value, test_fixture_no_param, test_fn_param_no_fixture -->
+A fixture that makes an `Owned<T>` or a `Shared<T>` lends its `T` to a `ref` parameter, as any call does. A fixture takes no
+parameters, and may return a `Result`, whose `Err` fails the tests that name it. One that returns nothing is refused: <!-- xfail: test_fixture_param, test_fixture_void, test_fixture_unknown_arg, test_fixture_no_such, test_fixture_plain_fn, test_fn_and_fixture -->
+set-up that leaves something to undo returns a guard, and set-up that leaves nothing is a call in the test.
+
+**`KAMA_TEST` is on under `kama test`, for the project under test alone.** A file that only the tests use says
+`file @compileFor(KAMA_TEST);`, and may then import a dev-dependency, which `kama test` resolves with no `--dev`; a helper beside
+the code it tests is a `@compileFor(KAMA_TEST)` declaration. A dependency's gates on it are off and its tests are not run: they
+are its own project's. It is a fact kama derives, as `OS_LINUX` is, so nothing else sets it.
+
+`kama check` analyzes the tests too. Where a declaration is gated on `KAMA_TEST` it analyzes a second configuration, with the
+flag on, and tags what only that one finds `[kama test]`. The editor and `kama query` read a project as `kama test` does.
 
 ### Writing a collection *in* kama — `sizeof`, `panic`/`assert`, place-returning methods ✅
 

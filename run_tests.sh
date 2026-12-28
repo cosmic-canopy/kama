@@ -1236,6 +1236,13 @@ diag_lines() {   # diag_lines <errfile> <fixture.kama>...  -> "a.kama:3:5 a.kama
     done | sort -u | tr '\n' ' ' | sed 's/ *$//'
 }
 
+# The command that must refuse it: `kama build`, or `kama check` for a fixture with a `@test` function, since a build
+# leaves those out before anything reads their types. Sets rc; reads xfail_one's own fsrcs, xwd, name and err.
+xfail_judge() {
+    # shellcheck disable=SC2086
+    if LC_ALL=C grep -qE '^ *@test' $fsrcs; then "$KAMA" check "$@" >/dev/null 2>"$err"; rc=$?
+    else "$KAMA" build "$@" -o "$xwd/$name" >/dev/null 2>"$err"; rc=$?; fi
+}
 xfail_one() {
     local src="$1" name out res err rc msg_file fsrcs faults got want dup
     name="${src##*/}"; name="${name%.kama}"; name="${name%.d}"
@@ -1287,15 +1294,15 @@ xfail_one() {
                     { echo "FAIL xfail/$name (pkg install failed)"; cat "$err"; } >"$out"; echo FAIL >"$res"; return
                 fi
             fi
-            "$KAMA" build "$proj/kama.json" -o "$xwd/$name" >/dev/null 2>"$err"; rc=$?
+            xfail_judge "$proj/kama.json"
         else
             # shellcheck disable=SC2086
-            "$KAMA" build $fsrcs -o "$xwd/$name" >/dev/null 2>"$err"; rc=$?
+            xfail_judge $fsrcs
         fi
     else
         msg_file="$TESTS_DIR/xfail/$name.msg"
         fsrcs="$src"
-        "$KAMA" build "$src" -o "$xwd/$name" >/dev/null 2>"$err"; rc=$?
+        xfail_judge "$src"
     fi
     if [ "$rc" -eq 0 ]; then
         echo "FAIL xfail/$name (compiled, but must be REJECTED)" >"$out"; echo FAIL >"$res"; return

@@ -1,0 +1,4 @@
+// ...and one marked as a fixture, so a reader of that function knows what calls it.
+fn int32 f() { return 1; }
+@test(fixture: f) fn void t(ref int32 n) { }
+fn uint8 main() { return 0; }

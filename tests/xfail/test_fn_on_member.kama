@@ -1,0 +1,6 @@
+// A member needs a receiver, and `kama test` has none to call it on.
+type value V {
+    int32 x;
+    @test public fn void t() { }
+}
+fn uint8 main() { return 0; }

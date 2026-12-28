@@ -1,0 +1,5 @@
+// ...nor may its address be taken: a build has none to give.
+fnptr void Work();
+@test fn void t() { }
+fn void helper() { Work w = t; w(); }
+fn uint8 main() { return 0; }

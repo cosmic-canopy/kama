@@ -1,0 +1,3 @@
+// An argument `@test` has no word for is refused: ignored, it would be a promise the runner does not keep.
+@test(retries: 3) fn void t() { }
+fn uint8 main() { return 0; }

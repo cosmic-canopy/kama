@@ -1,0 +1,38 @@
+// A build has none of its `@test` and `@testFixture` functions (KR-747): this one would not link if it had them, since
+// `noSuchSymbol` is defined nowhere, and a type may still name one of them its `friend`. `kama check` reads them all.
+import { std::collections::DynamicArray };
+extern fn int32 noSuchSymbol();
+unsafe fn int32 missing() { return noSuchSymbol(); }
+
+type resource Db {
+    int32 rows;
+    friend countsRows[rows];
+    public ctor make(int32 rows) { this.rows = rows; }
+    public const fn int32 size() { return this.rows; }
+    ~Db() { }
+}
+type enum Bad implements Error { Broke; public const fn string message() { return "broke"; } }
+
+@testFixture fn Db db() { return Db.make(rows: 3); }
+@testFixture(shared: true) fn Result<Db, Bad> sharedDb() { return Result::Ok(value: Db.make(rows: 3)); }
+@testFixture fn Owned<Db> ownedDb() { return new Db.make(rows: 3); }
+fn Optional<string> noNetwork() { return Optional::None; }
+
+@test fn void adds() { assert(cond: 1 + 1 == 2, msg: ""); }
+@test fn void links() { assert(cond: missing() == 0, msg: ""); }
+@test(fixture: db) fn void countsRows(const ref Db d) { assert(cond: d.rows == 3, msg: ""); }
+@test(fixture: db, unless: noNetwork, timeout: 5) fn void writes(ref Db d) { assert(cond: d.size() == 3, msg: ""); }
+@test(fixture: db) fn void takes(Db d) { assert(cond: d.size() == 3, msg: ""); }
+@test(fixture: sharedDb, alone: true) fn void reads(const ref Db d) { assert(cond: d.size() == 3, msg: ""); }
+@test(fixture: ownedDb) fn void borrowsOwned(ref Db d) { assert(cond: d.size() == 3, msg: ""); }
+@test(fixture: ownedDb) fn void takesOwned(Owned<Db> d) { assert(cond: d.size() == 3, msg: ""); }
+@test(skip: "needs a device") fn void later() { }
+@test(panics: "past the end") fn void refusesIndex() { panic(msg: "index 3 is past the end"); }
+@test fn Result<Unit, Bad> tries() { return Result::Ok(value: Unit::Unit); }
+
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 41);
+    Db d = Db.make(rows: 1);
+    return cast<uint8>(xs[0] + d.size());
+}

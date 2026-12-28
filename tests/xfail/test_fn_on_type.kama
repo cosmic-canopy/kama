@@ -1,0 +1,3 @@
+// `@test` marks a function, which is what `kama test` calls.
+@test type value V { int32 x; }
+fn uint8 main() { return 0; }

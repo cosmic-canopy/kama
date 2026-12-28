@@ -1,0 +1,1 @@
+returns `int32`: a test returns `void`, or a `Result<Unit, E>`

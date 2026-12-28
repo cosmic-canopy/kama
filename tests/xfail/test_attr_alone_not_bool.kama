@@ -1,0 +1,3 @@
+// `alone:` is `true` or `false`.
+@test(alone: 1) fn void t() { }
+fn uint8 main() { return 0; }

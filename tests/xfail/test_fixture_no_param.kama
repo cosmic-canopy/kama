@@ -1,0 +1,4 @@
+// A test that names a fixture takes its value: the value drops when the test ends, so it is the test's to hold.
+@testFixture fn int32 f() { return 1; }
+@test(fixture: f) fn void t() { }
+fn uint8 main() { return 0; }

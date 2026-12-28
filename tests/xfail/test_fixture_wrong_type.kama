@@ -1,0 +1,4 @@
+// The parameter is the value the fixture makes, not one like it.
+@testFixture fn int32 f() { return 1; }
+@test(fixture: f) fn void t(ref int64 n) { }
+fn uint8 main() { return 0; }

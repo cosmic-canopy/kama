@@ -1,0 +1,4 @@
+// `unless:` is asked for the reason a test cannot run here, so a `bool` would skip it without one.
+fn bool offline() { return true; }
+@test(unless: offline) fn void t() { }
+fn uint8 main() { return 0; }

@@ -1,0 +1,1 @@
+`@testFixture fn f` makes no value

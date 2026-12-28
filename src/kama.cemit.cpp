@@ -5156,8 +5156,10 @@ std::string CEmitter::resolveFunc(const std::string& name, SharedStringList qual
         unsupported("`main` is the program's entry point, not a callable function — the runtime calls it "
                     "once. Move the body you want to share into a function of its own and call that",
                     site);
-    if (site && !site->synthesized)                                        // chokepoint: see resolveUserName
+    if (site && !site->synthesized) {                                      // chokepoint: see resolveUserName
         checkReach(key, name, "a call", site->line, refFilePath(), qualifier && !qualifier->empty());
+        rejectTestFnUse(key, name, site);
+    }
     recordRef(key, site);
     return key;
 }
@@ -7652,6 +7654,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                 // Recorded on a HIT only: handed the site, `resolveFunc` would record its fallback key on
                 // every name that is not a function, and the index keeps the first key at a position (KR-97).
                 recordRef(fit->first, v);
+                if (!v->synthesized) rejectTestFnUse(fit->first, nm, v);
                 // `twice::<int32>` — an instance named as a value (KR-420): the one discovery recorded.
                 FnPtrTarget inst;
                 if (v->genericArgs && resolveInstanceFn(v, inst)) {
@@ -30588,6 +30591,7 @@ const FuncSig* CEmitter::spawnEntry(IsolateNode* iso, InvocationNode* inv)
     if (SharedIdentifier r = genericCallReturnNode(inv, key)) sig.retCType = cType(r);
     return &(_instSigs[inst] = sig);
     }();
+    if (entry && entry->node && entry->node->name) rejectTestFnUse(entry->cName, *entry->node->name->value, inv->identifier.get());
     // KR-502 step 2: an `@onPanic` entry an isolate starts is its boundary; started as a fiber or a job it is a region a
     // trampoline calls, which S1 refuses beside the boundary use (checkOnPanicRegions). First of each wins.
     if (entry && !_probingTemplate && entry->node && hasAttr(entry->node->attributes, "onPanic"))
@@ -49742,7 +49746,10 @@ std::string CEmitter::emitFnPtrBind(const std::string& sigCName, SharedExpressio
     FnPtrTarget t;
     if (resolveFnPtrTarget(init, t)) {
         if (t.kind == FnPtrTarget::SigValue) return emitExpression(init);
-        if (t.kind == FnPtrTarget::Function) recordRef(t.sig.cName, t.id);   // a function bound BY NAME (KR-97)
+        if (t.kind == FnPtrTarget::Function) {
+            recordRef(t.sig.cName, t.id);   // a function bound BY NAME (KR-97)
+            if (t.id && t.id->value) rejectTestFnUse(t.sig.cName, *t.id->value, t.id);
+        }
         else if (t.id) recordNodeRef(t.id, t.node);   // M6 B3a: `Type::m` as a fn pointer references m
         checkFnPtrBind(sigCName, t, line);
         return t.cName;
@@ -53682,6 +53689,11 @@ std::string CEmitter::declAttrPrefix(const SharedAttributeList& attrs, FunctionD
         // field, but a general declaration marker (a use-site warning, on a method as readily as a field)
         // is already scheduled — baking "field-only" into a diagnostic we plan to contradict is worse than
         // letting a misplaced one fall to the catch-all unknown-attribute message.
+        } else if (an == "test" || an == "testFixture") {
+            // Judged by judgeTestAttr, in the pass every verb runs (pruneInactiveDecls), which strips one from any
+            // declaration but a function. A member is not a top-level declaration, so it is refused here.
+            if (onMember)
+                unsupported(("`@" + an + "` marks a free function, not a member: `kama test` calls it with no receiver").c_str(), line);
         } else if (an == "panicHandler" && !onMember) {
             // Judged in collectSignatures and emitted as the runtime's `kama_panic_handler` (emitRuntimeSlotDefinitions).
         } else if (an == "heap") {
@@ -68775,7 +68787,7 @@ bool kamaIsTargetFact(const std::string& n)
 
 bool kamaIsBuildConfigFlag(const std::string& n)
 {
-    if (n == "DEBUG" || n == "RELEASE" || n == "NOHEAP") return true;
+    if (n == "DEBUG" || n == "RELEASE" || n == "NOHEAP" || n == kTestFlag) return true;
     // The C compiler's family (KR-483) is kama's too: derived from the driver, never declared or defined.
     return kamaIsTargetFact(n) || kamaIsCcFamilyFlag(n);
 }
@@ -68876,7 +68888,9 @@ bool kamaGateLitActive(const std::string& name, bool neg,
     } else if (strict && !kamaIsBuildConfigFlag(name) && !universe.declared.count(name))
         report("`@compileFor` references undeclared flag `" + name +
                "` (add it to the `flags` object in " + universe.manifest + ")");
-    return active.count(name) ? !neg : neg;
+    // `kama test`'s own flag is a fact about the project under test and about nothing it is built from (KR-747).
+    const bool on = active.count(name) && (universe.underTest || name != kTestFlag);
+    return on ? !neg : neg;
 }
 
 bool kamaCompileForActive(const SharedAttributeList& attrs,
@@ -68929,6 +68943,234 @@ bool CEmitter::compileForActive(const SharedAttributeList& attrs, int line)
                                 [&](const std::string& m) { unsupported(m.c_str(), line); });
 }
 
+// Does a gate name `flag`, either way round?
+static bool gateNames(const AttributeList& attrs, const char* flag)
+{
+    for (auto& at : attrs) {
+        if (!at || !at->name || *at->name != "compileFor" || !at->args) continue;
+        for (auto& a : *at->args) {
+            if (!a) continue;
+            if (a->name && a->name->value && !a->expression && *a->name->value == flag) return true;
+            auto* su = a->expression ? dynamic_cast<SimpleUnaryExpressionNode*>(a->expression.get()) : nullptr;
+            auto* id = su && su->expression ? dynamic_cast<IdentifierNode*>(su->expression.get()) : nullptr;
+            if (id && id->value && *id->value == flag) return true;
+        }
+    }
+    return false;
+}
+
+// `@test(…)` or `@testFixture(…)` as written (KR-747), into `out`. Every argument is a name, a string, `true`/`false` or a
+// number of seconds, so all of it is read here, off the tree, and an argument the attribute has no word for is refused:
+// ignored, it would be a promise the runner does not keep.
+void CEmitter::readTestAttr(const AttributeNode& at, TestAttr& out)
+{
+    const bool fixture = *at.name == "testFixture";
+    const std::string an = "`@" + *at.name + "`";
+    std::set<std::string> seen;
+    if (at.args) for (auto& a : *at.args) {
+        const std::string n = a && a->name && a->name->value && a->expression ? *a->name->value : std::string();
+        if (n.empty()) {
+            unsupported((an + " takes named arguments: " + (fixture ? "`@testFixture(shared: true)`"
+                             : "`@test(skip: \"why\")`")).c_str(), &at);
+            continue;
+        }
+        if (!seen.insert(n).second) { unsupported((an + " is given `" + n + ":` twice").c_str(), a.get()); continue; }
+        ASTNode* e = a->expression.get();
+        auto name = [&](const char* what) -> IdentifierNode* {
+            auto* id = dynamic_cast<IdentifierNode*>(e);
+            if (id && id->value && !id->genericArgs) return id;
+            unsupported(("`" + n + ":` takes the name of " + what).c_str(), a.get());
+            return nullptr;
+        };
+        auto text = [&](std::string& s, const char* what) {
+            auto* str = dynamic_cast<StringNode*>(e);
+            if (str && str->value && !str->value->empty()) s = *str->value;
+            else unsupported(("`" + n + ":` takes a string, " + what).c_str(), a.get());
+        };
+        auto flag = [&](bool& b) {
+            if (auto* v = dynamic_cast<BooleanNode*>(e)) b = v->value;
+            else unsupported(("`" + n + ":` is `true` or `false`").c_str(), a.get());
+        };
+        if (fixture && n == "shared") flag(out.shared);
+        else if (!fixture && n == "fixture") out.fixture = name("the `@testFixture` function that makes this test's value");
+        else if (!fixture && n == "unless")  out.unless = name("a function that answers why the test cannot run here");
+        else if (!fixture && n == "skip")    text(out.skip, "the reason the test does not run");
+        else if (!fixture && n == "panics")  text(out.panics, "which the message of the panic it ends in must hold");
+        else if (!fixture && n == "alone")   flag(out.alone);
+        else if (!fixture && n == "timeout") {
+            auto* v = dynamic_cast<Int32Node*>(e);
+            if (v && v->value > 0) out.timeout = v->value;
+            else unsupported("`timeout:` is a number of seconds, 1 or more", a.get());
+        }
+        else unsupported((an + " takes no `" + n + ":`. It takes " + (fixture ? "`shared:`"
+                            : "`fixture:`, `skip:`, `unless:`, `panics:`, `alone:` and `timeout:`")).c_str(), a.get());
+    }
+}
+
+// ...of a function judgeTestAttr has judged, so what is wrong with it is said already.
+CEmitter::TestAttr CEmitter::testAttrOf(const FunctionDeclarationNode& fn)
+{
+    TestAttr t;
+    ++_indexWalk;
+    if (fn.attributes) for (auto& a : *fn.attributes)
+        if (a && a->name && (*a->name == "test" || *a->name == "testFixture")) readTestAttr(*a, t);
+    --_indexWalk;
+    return t;
+}
+
+// What a `@test` or `@testFixture` function may be, as far as its own text says it: judged where a gate is, in the one
+// pass every verb runs, so a build refuses what a check does before it leaves the function out. What needs a resolved
+// type is checkTests'.
+void CEmitter::judgeTestAttr(FunctionDeclarationNode* fn, const CompilationUnit& unit)
+{
+    const std::string fname = fn->name && fn->name->value ? *fn->name->value : std::string("?");
+    const AttributeNode* at = nullptr;
+    for (auto& a : *fn->attributes) {
+        if (!a || !a->name || (*a->name != "test" && *a->name != "testFixture")) continue;
+        if (at) {
+            unsupported(*at->name == *a->name ? ("`" + fname + "` is marked `@" + *a->name + "` twice").c_str()
+                        : ("`" + fname + "` is a `@test` or a `@testFixture`, not both").c_str(), a.get());
+            return;
+        }
+        at = a.get();
+    }
+    TestAttr t;
+    const auto attempts = _diagAttempts;
+    readTestAttr(*at, t);
+    if (_diagAttempts != attempts) return;   // the attribute first: what it was to say decides the rest
+    const bool fixture = *at->name == "testFixture";
+    const std::string who = "`@" + *at->name + " fn " + fname + "`";
+    const bool params = fn->parameters && !fn->parameters->empty();
+    if (fname == "main")
+        unsupported((who + ": `main` is the program's entry point, and `kama test` has its own").c_str(), fn);
+    else if (fn->typeParams && !fn->typeParams->empty())
+        unsupported((who + " is generic, and `kama test` has no types to give it — write a test for each type, and share "
+                     "the body in a generic function they call").c_str(), fn);
+    else if (fn->isComptime)
+        unsupported((who + " is a `comptime fn`, which has no code to run — `comptime assert` is the check that runs in the "
+                     "compiler").c_str(), fn);
+    else if (isExposed(fn))
+        unsupported((who + " is `expose`d, and a build has no test functions to give a host").c_str(), fn);
+    else if (fn->isUnsafe)
+        unsupported((who + " may not be `unsafe` — put the raw work in an `unsafe fn` it calls, so the mark says which "
+                     "part that is").c_str(), fn);
+    else if (fixture && params)
+        unsupported((who + " takes no parameters: `kama test` calls it, and has nothing to pass").c_str(), fn);
+    else if (fixture && fn->isRef)
+        unsupported((who + " returns a place, and its value belongs to the test: return the value itself").c_str(), fn);
+    else if (!fixture && fn->isRef)
+        unsupported((who + " returns a place: a test returns `void`, or a `Result<Unit, E>` whose `Err` fails it").c_str(), fn);
+    else if (!fixture && !t.fixture && params)
+        unsupported((who + " takes a parameter and names no fixture: `@test(fixture: f)` names the `@testFixture` function "
+                     "that makes it").c_str(), fn);
+    else if (t.fixture && (!params || fn->parameters->size() != 1))
+        unsupported((who + " names a fixture, so it takes one parameter, the fixture's value").c_str(), fn);
+    if (unit.exportList)
+        for (size_t i = 0; i < unit.exportList->size(); ++i)
+            if ((*unit.exportList)[i] && *(*unit.exportList)[i] == fname)
+                unsupported((who + " is exported, and nothing can use it: only `kama test` calls it").c_str(),
+                            i < unit.exportListPos.size() ? unit.exportListPos[i].line : fn->line);
+}
+
+// A test function is in no build but `kama test`'s, so a call to one would compile there and nowhere else.
+void CEmitter::rejectTestFnUse(const std::string& key, const std::string& name, const IdentifierNode* site)
+{
+    auto f = _funcs.find(key);
+    if (f == _funcs.end() || !f->second.node || !f->second.node->attributes) return;
+    const bool test = hasAttr(f->second.node->attributes, "test");
+    if (test || hasAttr(f->second.node->attributes, "testFixture"))
+        unsupported(("`" + name + "` is a `" + (test ? "@test" : "@testFixture") + "`, which only `kama test` calls: a build "
+                     "leaves it out. Put what both need in a function of its own").c_str(), site);
+}
+
+// The two sides of a `Result` type, as C, or false for any other type.
+bool CEmitter::resultSides(const std::string& cls, std::string& ok, std::string& err)
+{
+    auto gi = _genericTypeInsts.find(cls);
+    if (gi == _genericTypeInsts.end() || preludeLeaf(gi->second.templateKey) != "Result" || gi->second.typeArgs.size() != 2)
+        return false;
+    ok = cType(gi->second.typeArgs[0]);
+    err = cType(gi->second.typeArgs[1]);
+    return true;
+}
+
+// ...and what a test's text cannot say: that it returns what a test may, that the names in its `@test` are functions of
+// the right shape, and that its parameter is the fixture's value (KR-747).
+void CEmitter::checkTests(const std::vector<SharedCompilationUnit>& units)
+{
+    const std::string unitC = resolveUserNameImpl("Unit", nullptr);
+    for (auto& u : units) {
+        if (!u || !u->codeDeclarationList || u == _preludeUnit) continue;
+        for (auto& decl : *u->codeDeclarationList) {
+            auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get());
+            if (!fn || !fn->attributes || !fn->block || fn->isComptime) continue;
+            const bool fixture = hasAttr(fn->attributes, "testFixture");
+            if (!fixture && !hasAttr(fn->attributes, "test")) continue;
+            _nsCtx = _unitCtx[u.get()];
+            ScopedStr _cu(_collectingUnitPath, _nsCtx.unitPath);
+            RefUnitScope refScope(this, u.get());
+            const std::string fname = fn->name && fn->name->value ? *fn->name->value : std::string("?");
+            const std::string who = "`@" + std::string(fixture ? "testFixture" : "test") + " fn " + fname + "`";
+            const std::string ret = cType(fn->returnType);
+            std::string ok, err;
+            const bool result = resultSides(ret, ok, err);
+            if (fixture) {
+                if (ret == "void" || (result && ok == unitC))
+                    unsupported((who + " makes no value, and the value it returns is what a test is handed: return one whose "
+                                 "destructor undoes the set-up, so it is undone when the test ends").c_str(), fn);
+                continue;
+            }
+            if (ret != "void" && !(result && ok == unitC) && !fn->isRef)
+                unsupported((who + " returns `" + demangleForDisplay(primKeyOfCType(ret)) + "`: a test returns `void`, or a `Result<Unit, E>` "
+                             "whose `Err` fails it").c_str(), fn);
+            const TestAttr t = testAttrOf(*fn);
+            // A name in the attribute is a reference like any other: resolved, held to the file rung, and in the index.
+            auto named = [&](IdentifierNode* id, const char* word) -> const FuncSig* {
+                const std::string key = resolveFuncImpl(*id->value, id->qualifier);
+                auto f = _funcs.find(key);
+                if (f == _funcs.end() || !f->second.node) {
+                    unsupported(("`" + std::string(word) + ": " + *id->value + "` names no function in scope").c_str(), id);
+                    return nullptr;
+                }
+                recordRef(key, id);
+                return checkReach(key, *id->value, "a test", id->line, _nsCtx.unitPath, false) ? &f->second : nullptr;
+            };
+            if (t.unless)
+                if (const FuncSig* f = named(t.unless, "unless")) {
+                    auto gi = _genericTypeInsts.find(f->retCType);
+                    const bool reason = gi != _genericTypeInsts.end() && preludeLeaf(gi->second.templateKey) == "Optional"
+                                     && gi->second.typeArgs.size() == 1 && cType(gi->second.typeArgs[0]) == "kama_string";
+                    if (!reason || !f->params.empty() || isExtern(f->node))
+                        unsupported(("`unless: " + *t.unless->value + "` is asked whether the test can run here, so it is a "
+                                     "`fn Optional<string> " + *t.unless->value + "()`: `None`, or the reason it cannot").c_str(), t.unless);
+                }
+            if (!t.fixture || !fn->parameters || fn->parameters->size() != 1) continue;
+            const FuncSig* f = named(t.fixture, "fixture");
+            if (!f) continue;
+            if (!hasAttr(f->node->attributes, "testFixture")) {
+                unsupported(("`fixture: " + *t.fixture->value + "` names a function that is not a `@testFixture`").c_str(), t.fixture);
+                continue;
+            }
+            const TestAttr ft = testAttrOf(*f->node);
+            std::string value = f->retCType, ferr;
+            SharedIdentifier valueType = f->node->returnType;
+            if (resultSides(f->retCType, ok, ferr)) { value = ok; valueType = _genericTypeInsts[f->retCType].typeArgs[0]; }
+            FunctionParameterNode* p = (*fn->parameters)[0].get();
+            const std::string pt = cType(p->type);
+            const bool byRef = paramByRef(p);
+            // A `ref` borrows what an `Owned`/`Shared` points at, as any call's argument does: no `ref` names the pointer.
+            const std::string shown = kamaTypeText(valueType);
+            SharedIdentifier lent = valueType;
+            if (!heapOwnerTarget(value).empty()) lent = _genericTypeInsts[value].typeArgs[0];
+            const std::string lentText = kamaTypeText(lent);
+            if (paramIsOut(p) || pt != (byRef ? cType(lent) : value) || (ft.shared && !byRef))
+                unsupported((who + " is handed " + (ft.shared ? "the value `" + *t.fixture->value + "` made, which other tests "
+                             "share, so its parameter is " : "what `" + *t.fixture->value + "` makes, so its parameter is `" + shown + "`, ")
+                             + "`ref " + lentText + "` or `const ref " + lentText + "`").c_str(), p);
+        }
+    }
+}
+
 // Drop every top-level decl whose `@compileFor` gate is inactive (as if never written), and strip
 // the `@compileFor` attribute from each KEPT decl so no downstream pass (declAttrPrefix, the collect
 // passes, emit) ever encounters it. This single seam runs before all collection, so nothing else
@@ -68948,6 +69190,10 @@ void CEmitter::pruneInactiveDecls(SharedCompilationUnit unit)
     // set (kama.driver.cpp, parseFile).
     _prunedNames.insert(unit->prunedNames.begin(), unit->prunedNames.end());
     _prunedHostedNames.insert(unit->prunedHostedNames.begin(), unit->prunedHostedNames.end());
+    // ...but the test functions it dropped come back, to be judged for THIS program: whether a program's tests are
+    // analyzed is not a fact of the flag set alone (`_keepTests`).
+    unit->codeDeclarationList->insert(unit->codeDeclarationList->end(), unit->heldTests.begin(), unit->heldTests.end());
+    unit->heldTests.clear();
 
     // The `attributes` member lives on each concrete top-level decl kind; return a pointer so the
     // gate can be read and `@compileFor` stripped in place from a kept decl.
@@ -69015,6 +69261,24 @@ void CEmitter::pruneInactiveDecls(SharedCompilationUnit unit)
             filtered->push_back(at);
         }
         *ap = filtered;   // null when `@compileFor` was the only attribute (declAttrPrefix tolerates null)
+        if (hasAttr(filtered, "test") || hasAttr(filtered, "testFixture")) {
+            auto* f = dynamic_cast<FunctionDeclarationNode*>(decl.get());
+            if (!f) {
+                unsupported("`@test` and `@testFixture` mark a function, which `kama test` calls", decl);
+                filtered = std::make_shared<AttributeList>(*filtered);   // said once: the kind's own rules need not repeat it
+                filtered->erase(std::remove_if(filtered->begin(), filtered->end(), [](const SharedAttribute& a) {
+                    return a && a->name && (*a->name == "test" || *a->name == "testFixture"); }), filtered->end());
+                *ap = filtered;
+            } else if (f->block) {
+                judgeTestAttr(f, *unit);
+                if (!_keepTests || (_underTest && !_underTest(_collectingUnitPath))) {
+                    const std::string n = nameOf(f);
+                    if (!n.empty()) { _prunedNames.insert(n); unit->prunedNames.insert(n); }
+                    unit->heldTests.push_back(decl);
+                    continue;
+                }
+            }
+        }
         // A BODYLESS declaration — `extern "<h>";`, `extern fn`, `fnptr` — accepts `@compileFor` and
         // nothing else, and this is the only pass that sees one: `declAttrPrefix` runs from the two
         // function EMITTERS, and none of these three reaches either (an extern emits no prototype at
@@ -69140,6 +69404,14 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
     // attribute from kept ones) BEFORE any name pre-registration or collection — so a dropped decl's
     // symbol never exists and no downstream pass needs to know the feature exists. Prelude/built-in
     // units carry no `@compileFor`, so pruning them is a harmless no-op.
+    // A program's tests are part of `kama test`'s build, which has the flag. A check or a query has them too, unless a
+    // declaration is gated on it: a test may use such a helper, which this configuration has not got, so its tests are
+    // analyzed where the flag is on (coverGates).
+    _keepTests = _activeFlags.count(kTestFlag) != 0;
+    if (!_keepTests && !_dropTests) {
+        _keepTests = true;
+        for (auto& u : userUnits) if (u) for (auto& g : u->declGates) if (g && gateNames(*g, kTestFlag)) _keepTests = false;
+    }
     for (auto& u : units) pruneInactiveDecls(u);
 
     // Decl -> owning unit, needed DURING emission (M6 B3): a generic instance's body is emitted from the
@@ -69631,6 +69903,8 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
     checkViewContractCtors();
     checkViewableContracts();
     checkViewRefParams();
+
+    checkTests(units);
 
     // Validate export manifests: a name in `export { … };` must be a real top-level declaration in
     // that same file (catches typos + enforces per-file surfaces for directory-modules).

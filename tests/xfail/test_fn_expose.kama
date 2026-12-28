@@ -1,0 +1,3 @@
+// A build leaves its tests out, so a host has no such symbol to call.
+@test expose fn void t() { }
+fn uint8 main() { return 0; }

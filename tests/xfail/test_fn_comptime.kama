@@ -1,0 +1,3 @@
+// A `comptime fn` has no code to run: `comptime assert` is the check the compiler makes.
+@test comptime fn int32 t() { return 1; }
+fn uint8 main() { return 0; }

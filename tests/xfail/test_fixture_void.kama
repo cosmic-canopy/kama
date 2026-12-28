@@ -1,0 +1,4 @@
+// A fixture is the value it returns: set-up that leaves something to undo returns a guard whose destructor undoes it,
+// so no second function for the end of a test is needed.
+@testFixture fn void f() { }
+fn uint8 main() { return 0; }

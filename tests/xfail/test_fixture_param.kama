@@ -1,0 +1,3 @@
+// `kama test` calls a fixture, and has nothing to pass it.
+@testFixture fn int32 f(int32 n) { return n; }
+fn uint8 main() { return 0; }

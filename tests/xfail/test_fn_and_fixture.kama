@@ -1,0 +1,3 @@
+// One function is a test or makes what a test is handed.
+@test @testFixture fn int32 t() { return 1; }
+fn uint8 main() { return 0; }

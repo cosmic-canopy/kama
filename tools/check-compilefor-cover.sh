@@ -80,7 +80,7 @@ cat > "$ax/kama.json" <<'JSON'
 JSON
 # `PTR32` varies the target as a triple component does (KR-385): on any host kama runs on, WASM is the 32-bit one.
 for axis in 'ARCH_WASM32:--target WASM' 'PTR32:--target WASM' '!DEBUG:--release' 'TELEMETRY:--define TELEMETRY' \
-            'PS5:--select CONSOLE=PS5' 'NOHEAP:--no-heap' 'SHARED:--select OUTPUT=SHARED'; do
+            'PS5:--select CONSOLE=PS5' 'NOHEAP:--no-heap' 'SHARED:--select OUTPUT=SHARED' 'KAMA_TEST:kama test'; do
     gate=${axis%%:*}; want=${axis#*:}
     cat > "$ax/src/app.kama" <<KAMA
 @compileFor($gate)

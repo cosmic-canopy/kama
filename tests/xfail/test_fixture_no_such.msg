@@ -1,0 +1,1 @@
+`fixture: nosuch` names no function in scope

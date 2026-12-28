@@ -1,0 +1,1 @@
+`@test` needs a body to apply to, and an `extern fn` has none

@@ -1,0 +1,3 @@
+// `fixture:` names a function, resolved as any name is.
+@test(fixture: nosuch) fn void t(ref int32 n) { }
+fn uint8 main() { return 0; }

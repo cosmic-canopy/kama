@@ -1,0 +1,3 @@
+// A test's parameter is its fixture's value, so one that names no fixture has nothing to be handed.
+@test fn void t(int32 n) { }
+fn uint8 main() { return 0; }

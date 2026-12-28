@@ -1,0 +1,1 @@
+`@test fn t` is exported, and nothing can use it

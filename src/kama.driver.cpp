@@ -1845,6 +1845,7 @@ enum class FileGate { Active, Inactive, Malformed };
 static FileGate fileGateOf(const SharedCompilationUnit& unit, const std::string& path);
 static std::string renderFileGate(const SharedAttributeList& gate);
 static std::string activeTargetLabel();
+static bool testing();   // KAMA_TEST is on (KR-747)
 
 // `strictImports` decides what an import satisfied by the dependency view but undeclared by the importing
 // file's OWN package does: fail the build (every command that produces something) or merely report it.
@@ -1879,7 +1880,7 @@ bool loadProgramUnits(const std::vector<std::string>& cliInputs, const char* arg
     std::string depsView = projectDepsView(cliInputs);   // resolved package roots (`kama pkg install`), or ""
     // dev-dependencies are a SEPARATE view, only on the import path under `--dev` — so production code can
     // never import a dev-dep (the phantom-dep guarantee makes this a hard resolve error), at any opt level.
-    std::string devDepsView = includeDevDeps ? projectDepsView(cliInputs, ".kama/dev-deps") : "";
+    std::string devDepsView = includeDevDeps || testing() ? projectDepsView(cliInputs, ".kama/dev-deps") : "";
     std::string buildManifestDir = projectManifestDir(cliInputs);
     std::set<std::string> operands;   // whose imports load whole, under wholeOperandImports
     if (wholeOperandImports) for (const auto& f : cliInputs) operands.insert(absolutePath(f));
@@ -2373,7 +2374,7 @@ struct CachedUnit { SharedCompilationUnit unit; std::string abs; time_t mtime; o
 const size_t kParseCacheMax = 2000;   // a runaway backstop, far above any real workspace — see below
 bool g_parseCache = false;
 std::map<std::string, CachedUnit> g_parseCacheMap;   // "<configuration>\n<spelling>" -> unit
-static std::string configKeyOfParse();                 // beside the build-flag globals it reads
+static std::string configKeyOfParse(const std::string& inputFile);   // beside the build-flag globals it reads
 
 // Parse one kama file into a CompilationUnit. Returns nullptr on failure.
 SharedCompilationUnit parseFile(const std::string& inputFile)
@@ -2393,7 +2394,7 @@ SharedCompilationUnit parseFile(const std::string& inputFile)
     if (g_parseCache && stat(osp(inputFile).c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
         cacheable = (st.st_mtime + 1 < time(nullptr));
         if (cacheable) {
-            auto it = g_parseCacheMap.find(configKeyOfParse() + "\n" + inputFile);
+            auto it = g_parseCacheMap.find(configKeyOfParse(inputFile) + "\n" + inputFile);
             if (it != g_parseCacheMap.end() && it->second.mtime == st.st_mtime
                                             && it->second.size  == st.st_size) {
                 ++timing().cachedUnits;
@@ -2456,7 +2457,7 @@ SharedCompilationUnit parseFile(const std::string& inputFile)
         // Wholesale clear rather than an LRU: this can only trip on a tree far larger than the
         // workspace indexer will index at all, and recovery costs one cold analysis.
         if (g_parseCacheMap.size() >= kParseCacheMax) g_parseCacheMap.clear();
-        g_parseCacheMap[configKeyOfParse() + "\n" + inputFile] = CachedUnit{ extra.compilationUnit, absolutePath(inputFile),
+        g_parseCacheMap[configKeyOfParse(inputFile) + "\n" + inputFile] = CachedUnit{ extra.compilationUnit, absolutePath(inputFile),
                                                  st.st_mtime, st.st_size };
     }
     return extra.compilationUnit;
@@ -2595,6 +2596,10 @@ const std::vector<SharedCompilationUnit>& preludeModuleUnits()
 // subset). Threaded to each CEmitter via `setNoHeap`. File-scope like the other build config, set in main.
 static bool g_noHeap = false;
 
+// A command that makes a program has none of its `@test` functions in it: `kama test` alone has (KR-747). Every other
+// command reads them, so an error in one shows in a check and a name in one answers a query.
+static bool g_dropTests = false;
+
 // `--strict-numeric` (M5a): TALLY every numeric hand-off whose source and destination types differ,
 // as a TSV on stdout. Rejects nothing. Hidden — deliberately absent from `usage()` and the docs,
 // because it exists to SIZE the strict-conversion rule and is deleted when that rule lands.
@@ -2645,6 +2650,7 @@ static std::string derivedFactSetter(const std::string& name)
 {
     if (name == "DEBUG" || name == "RELEASE") return "`--debug`/`--release` (or `--select BUILD_TYPE=…`)";
     if (name == "NOHEAP")                     return "`--no-heap` or the `no-heap` key";
+    if (name == kTestFlag)                    return "`kama test`";
     if (kamaIsCcFamilyFlag(name))             return "the C compiler (`--cc`, `--cxx`, or a target's `cc` and `cxx`)";
     return "the target (`--target`)";
 }
@@ -2749,10 +2755,16 @@ static const FlagUniverse& universeOfPackageDir(const std::string& dir)
     auto it = g_packageUniverse.find(dir);
     return it == g_packageUniverse.end() ? g_programUniverse : it->second;
 }
+// Whether a file is the project's under `kama test`, or something it is built from (KR-747): `KAMA_TEST` is on for the
+// first alone, and the `@test` functions of the second are its own project's to run. With no manifest, every loose file is.
+static bool isUnderTest(const std::string& unitPath);
+static FlagUniverse g_otherUniverse;   // the program's names, for a file that is neither its own nor a dependency's (std)
 static const FlagUniverse& flagUniverseOf(const std::string& unitPath)
 {
-    if (unitPath.empty() || unitPath[0] == '<' || g_packageUniverse.empty()) return g_programUniverse;
-    return universeOfPackageDir(owningPackageDir(dirName(unitPath)));
+    const bool testing = g_activeFlags.count(kTestFlag) != 0;
+    if (unitPath.empty() || unitPath[0] == '<' || (g_packageUniverse.empty() && !testing)) return g_programUniverse;
+    const FlagUniverse& u = universeOfPackageDir(owningPackageDir(dirName(unitPath)));
+    return testing && &u == &g_programUniverse && !isUnderTest(unitPath) ? g_otherUniverse : u;
 }
 
 // Every `OS_`/`ARCH_`/`ABI_` flag some target kama KNOWS can produce: the host-independent catalog
@@ -2765,10 +2777,13 @@ static std::set<std::string> g_knownTripleFlags;
 // The part of the configuration that decides what CEmitter::pruneInactiveDecls keeps — the parse cache's
 // key prefix (see parseFile). The active set alone: the declared universe and strictness change which
 // DIAGNOSTICS a gate draws, never which declarations survive.
-static std::string configKeyOfParse()
+// ...and, when `KAMA_TEST` is among them, whether the file is under test: one server holds a package both as the project
+// a window edits and as another's dependency, and the flag is on in the first alone.
+static std::string configKeyOfParse(const std::string& inputFile)
 {
     std::string k;
     for (const auto& f : g_activeFlags) { k += f; k += ' '; }
+    if (g_activeFlags.count(kTestFlag) && !isUnderTest(inputFile)) k += "- ";
     return k;
 }
 
@@ -3570,6 +3585,7 @@ static void configureEmitter(CEmitter& e)
     // code changes no byte. A debug build always keeps them.
     e.setLocations(!(g_release && g_target.locations == 0));
     e.setPruneUnreached(g_pruneUnreached);   // a build leaves what its program never reaches uncompiled (KR-130)
+    e.setTests(g_dropTests, isUnderTest);      // `@test` functions, and whose they are (KR-747)
     e.setSlotsInFirstUnit(g_slotsInFirstUnit); // SHARED/OBJECT: define the runtime slots in a module with no `main`
     // `@compileFor` conditional compilation — what is active, what the project declared, and what any
     // known target could produce (the last is what makes a misspelled triple component an error, KR-69).
@@ -7202,7 +7218,8 @@ static void reportUnresolvedModule(const std::vector<std::string>& segs, const s
             fprintf(stderr, "kama: note: %s declares `%s`, but it is not installed — run `kama pkg install %s`\n",
                     importerManifest.c_str(), segs[0].c_str(), manifest.c_str());
         else if (dev)
-            fprintf(stderr, "kama: note: `%s` is a dev-dependency in %s, which only a `--dev` build resolves\n",
+            fprintf(stderr, "kama: note: `%s` is a dev-dependency in %s, which only `kama test` and a `--dev` build "
+                            "resolve. A file only the tests use says `file @compileFor(KAMA_TEST);`\n",
                     segs[0].c_str(), manifest.c_str());
         else
             fprintf(stderr, "kama: note: %s declares no dependency named `%s` — add it under "
@@ -7861,6 +7878,7 @@ struct BuildConfigRequest {
     bool                     release = false;          // --release/--debug value
     bool                     releaseExplicit = false;  // was either passed? (sugar must lose to --select)
     bool                     dev = false;              // --dev: also walk `.kama/dev-deps` for build settings
+    bool                     test = false;             // `kama test`'s build (KR-747): KAMA_TEST on, and `dev` with it
     // Whether a DEPENDENCY's malformed manifest is fatal. True for every command that produces an
     // artifact; false for `kama query` and `kama lsp`, the same split `strictImports` draws — refusing
     // to answer an editor over a broken manifest in some package is punishing the wrong thing.
@@ -7884,6 +7902,15 @@ struct BuildConfigResult {
 // deviation from it wherever one is needed — the covering check's, and `kama lsp`'s for an open file this
 // configuration gates out — without every caller threading its own copy of what `main` parsed.
 static BuildConfigRequest g_buildConfigRequest;
+
+static bool isUnderTest(const std::string& unitPath)
+{
+    if (unitPath.empty() || unitPath[0] == '<') return false;
+    const std::string& manifest = g_buildConfigRequest.manifest;
+    if (manifest.empty()) return !moduleIdForFile(unitPath).inProject;
+    return owningPackageDir(dirName(unitPath)) == absolutePath(dirName(manifest));
+}
+static bool testing() { return g_activeFlags.count(kTestFlag) != 0; }
 
 // One package's `implies` lists, judged against the names that package declares under `flags`, and joined to
 // g_flagImplies. An implied name is another of the package's own flags: a `select` value is chosen by one `--select`,
@@ -7999,6 +8026,7 @@ static bool joinDependencyFlags(const BuildConfigRequest& req, std::set<std::str
             dirOf[n] = absolutePath(dirName(depManifest));
             FlagUniverse& own = g_packageUniverse[dirOf[n]];
             own.manifest = "the kama.json of `" + n + "`";
+            own.underTest = false;
             own.declared = flags;
             for (const auto& g : groups) for (const auto& v : g.second.values) own.declared.insert(v);
             for (const auto& t : targets) own.declared.insert(t.first);
@@ -8220,8 +8248,10 @@ static bool checkPackagerInputs(std::map<std::string, TargetSpec>& targets, cons
     return true;
 }
 
-static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult& out, std::string& err)
+static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResult& out, std::string& err)
 {
+    BuildConfigRequest req = asked;
+    req.dev = req.dev || req.test;   // a project's tests may use what only its tests need
     // RESET first. Four of these accumulate (`insert` / `operator[]`), which never mattered while `main`
     // was the only caller and called once. The LSP re-resolves on every manifest save, and without this
     // the second resolve would be the UNION of both configurations — flags that should have gone away
@@ -8230,6 +8260,8 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
     g_declaredFlags.clear();
     g_flagImplies.clear();
     g_programUniverse = FlagUniverse();
+    g_otherUniverse = FlagUniverse();
+    g_otherUniverse.underTest = false;
     g_packageUniverse.clear();
     g_selectGroups.clear();
     g_manifestTargets.clear();
@@ -8459,6 +8491,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
         if (!joinImplies(implies, declared, g_selectGroups, manifest, err)) return false;
         if (!joinImplies(localImplies, declared, g_selectGroups, localManifest, err)) return false;
         g_programUniverse.declared = g_declaredFlags;   // the program's own names, before any dependency's join
+        g_otherUniverse.declared = g_declaredFlags;
         if (!joinDependencyFlags(req, defaults, depDirs, err)) return false;
         if (!impliesAcyclic(err)) return false;
         g_strictFlags   = true;
@@ -8552,6 +8585,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
     // `sort`), which is the only way today to make "this needs the heap" a compile error rather than a
     // silent malloc: the `rejectIfNoHeap` gate covers `new`/interpolation/`spawn`, not container growth.
     if (g_noHeap) g_activeFlags.insert("NOHEAP");
+    if (req.test) g_activeFlags.insert(kTestFlag);
 
     // Single-select groups. `--release`/`--debug` are sugar for `--select BUILD_TYPE=…`, and lose to an
     // explicit `--select` on the same group so there is exactly one answer to "who won".
@@ -9236,14 +9270,16 @@ struct CoverConfig {
     std::string target;                              // "" = the default's
     std::map<std::string, std::string> selects;      // group -> value, only where it differs
     bool noHeap = false;                             // turn `--no-heap` on
+    bool test = false;                               // the other of `kama build` and `kama test` (KR-747)
     std::vector<std::string> defines, undefines;
     int deviations() const {
-        return (target.empty() ? 0 : 1) + (int)selects.size() + (noHeap ? 1 : 0)
+        return (target.empty() ? 0 : 1) + (int)selects.size() + (noHeap ? 1 : 0) + (test ? 1 : 0)
              + (int)defines.size() + (int)undefines.size();
     }
     std::string label() const {
         std::string s;
         auto add = [&](const std::string& a) { s += (s.empty() ? "" : " ") + a; };
+        if (test) add(g_buildConfigRequest.test ? "kama build" : "kama test");
         if (!target.empty()) add("--target " + target);
         for (const auto& kv : selects) {
             if (kv.first == "BUILD_TYPE" && kv.second == "RELEASE") add("--release");
@@ -9267,6 +9303,7 @@ static bool installCoverConfig(const BuildConfigRequest& base, bool baseNoHeap, 
     req.defines.insert(req.defines.end(), c.defines.begin(), c.defines.end());
     req.undefines.insert(req.undefines.end(), c.undefines.begin(), c.undefines.end());
     g_noHeap = baseNoHeap || c.noHeap;
+    if (c.test) req.test = !base.test;
     BuildConfigResult res;
     std::string err;
     if (!resolveBuildConfig(req, res, err)) return false;
@@ -9308,7 +9345,7 @@ static std::vector<CoverConfig> coverGates(const std::vector<std::vector<GateLit
 
         // Only the axes this gate's literals name vary; everything else stays the default's. That keeps
         // the search a handful of resolves, and the chosen configuration no wider than it needs to be.
-        bool varyTarget = false, varyNoHeap = false;
+        bool varyTarget = false, varyNoHeap = false, varyTest = false;
         std::map<std::string, std::vector<std::string>> varyGroups;
         CoverConfig bag;                                  // the `flags` literals, set the way the gate wants
         for (const auto& l : lits) {
@@ -9316,6 +9353,7 @@ static std::vector<CoverConfig> coverGates(const std::vector<std::vector<GateLit
             bool placed = false;
             if (kamaIsTargetFact(n) || declaredTargets.count(n)) { varyTarget = true; placed = true; }
             if (n == "NOHEAP") { varyNoHeap = true; placed = true; }
+            if (n == kTestFlag) { varyTest = true; placed = true; }
             for (const auto& g : groups) {
                 std::set<std::string> space;
                 for (const auto& v : g.second.values) collectInherited(g.second, v, space);
@@ -9382,10 +9420,11 @@ static std::vector<CoverConfig> coverGates(const std::vector<std::vector<GateLit
                 return;
             }
             for (const auto& t : targets)
-                for (int nh = 0; nh < (varyNoHeap && !baseNoHeap ? 2 : 1); ++nh) {
+                for (int nt = 0; nt < (varyNoHeap && !baseNoHeap ? 2 : 1) * (varyTest ? 2 : 1); ++nt) {
                     CoverConfig d = c;
                     d.target = t;
-                    d.noHeap = nh != 0;
+                    d.test   = varyTest && nt % 2 != 0;
+                    d.noHeap = nt / (varyTest ? 2 : 1) != 0;
                     if (found && d.deviations() > bestDev) continue;
                     if (!installCoverConfig(base, baseNoHeap, d)) continue;
                     if (!gateActiveIn(lits, g_activeFlags)) continue;
@@ -14033,6 +14072,7 @@ bool lspResolveBuildConfig(const std::string& hintPath, const std::string& works
 
     BuildConfigRequest req;
     req.manifest = manifest;   // no --target/--select/--define: the editor's configuration comes from files
+    req.test = true;           // an editor edits a project's tests as much as its code (KR-747)
 
     BuildConfigResult res;
     if (!resolveBuildConfig(req, res, err)) {
@@ -14040,6 +14080,7 @@ bool lspResolveBuildConfig(const std::string& hintPath, const std::string& works
         // that is neither what the manifest asked for nor a sane default. Fall back to permissive host
         // defaults (which cannot fail — no manifest is read) and report the error to the client.
         BuildConfigRequest bare;
+        bare.test = true;
         std::string ignored;
         BuildConfigResult bres;
         resolveBuildConfig(bare, bres, ignored);
@@ -17905,6 +17946,8 @@ static int kamaMain(int argc, char** argv)
     bcReq.release         = release;
     bcReq.releaseExplicit = releaseExplicit;
     bcReq.dev             = devBuild;
+    bcReq.test            = subcommand == "query";   // as the editor: a question may be about a test (KR-747)
+    g_dropTests           = subcommand == "build" || runMode || subcommand == "transpile";
     // A dependency's malformed manifest is fatal for anything that produces an artifact, and merely
     // skipped for `kama query` — the same split `strictImports` draws, for the same reason: refusing to
     // answer a question about a file the user is looking at, over a manifest in some package, punishes
@@ -18750,6 +18793,7 @@ static int kamaMain(int argc, char** argv)
                 // Every gate the program's own files contain, as parsed — a file's gate and each gated
                 // declaration's (CompilationUnit::declGates survives pruning; see there).
                 std::vector<std::vector<GateLit>> gates;
+                bool anyTests = false;
                 for (const auto& r : roots) {
                     SharedCompilationUnit u = parseFile(r);
                     if (!u) continue;
@@ -18759,7 +18803,12 @@ static int kamaMain(int argc, char** argv)
                     };
                     add(u->fileGate);
                     for (const auto& g : u->declGates) add(g);
+                    anyTests = anyTests || u->declaresTests;
                 }
+                // A program with a declaration gated on the flag has its tests analyzed with the flag on, and not above.
+                for (size_t i = 0, n = gates.size(); anyTests && i < n; ++i)
+                    for (const GateLit& l : gates[i])
+                        if (l.name == kTestFlag) { gates.push_back({ GateLit{ kTestFlag, false } }); anyTests = false; break; }
                 cover = coverGates(gates, bcReq, baseNoHeap);
                 installCoverConfig(bcReq, baseNoHeap, CoverConfig());
                 g_slotsInFirstUnit = baseSlotsInFirstUnit;

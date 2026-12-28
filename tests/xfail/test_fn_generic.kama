@@ -1,0 +1,3 @@
+// Nothing calls a test with type arguments, so a generic one has no body to run.
+@test fn void t<T>() { }
+fn uint8 main() { return 0; }

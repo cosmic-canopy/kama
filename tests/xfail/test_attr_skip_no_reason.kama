@@ -1,0 +1,3 @@
+// A skipped test says why: `skip: true` is a hole in a report that nobody can judge later.
+@test(skip: true) fn void t() { }
+fn uint8 main() { return 0; }

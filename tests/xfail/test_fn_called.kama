@@ -1,0 +1,4 @@
+// A build has no test functions, so a call to one would compile under `kama test` and nowhere else.
+@test fn void t() { }
+fn void helper() { t(); }
+fn uint8 main() { return 0; }

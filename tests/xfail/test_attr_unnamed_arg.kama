@@ -1,0 +1,3 @@
+// `@test`'s arguments are named: a bare string does not say whether it is a reason or a message.
+@test("slow") fn void t() { }
+fn uint8 main() { return 0; }

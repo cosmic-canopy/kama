@@ -1,0 +1,4 @@
+// An export is an offer, and nothing can take this one up.
+export { t };
+@test fn void t() { }
+fn uint8 main() { return 0; }

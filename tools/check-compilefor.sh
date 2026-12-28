@@ -143,7 +143,7 @@ done
 # `--define OS_LINUX` switched Linux's code on in a Windows build until 0.9.1083. Loose and manifest builds alike, both
 # directions; a select value, an `inherits` and a target named for one are the xfails beside it.
 for spelling in "--define OS_LINUX" "--undefine HOSTED" "--define RELEASE" "--define NOHEAP" "--define PTR32" \
-                "--undefine LITTLE_ENDIAN"; do
+                "--undefine LITTLE_ENDIAN" "--define KAMA_TEST"; do
     for operand in "$ROOT/tests/arith.kama" "$proj/kama.json"; do
         # shellcheck disable=SC2086  # $spelling is two words on purpose
         if "$KAMA" check $spelling "$operand" >/dev/null 2>"$tmp/derived.err"; then

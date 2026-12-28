@@ -932,7 +932,10 @@ bool kamaIsCcFamilyFlag(const std::string& name);
 struct FlagUniverse {
     std::set<std::string> declared;
     std::string           manifest = "kama.json";
+    bool                  underTest = true;   // the program's own: `KAMA_TEST` is off in a dependency (KR-747)
 };
+// On in `kama test`'s build, for the project under test: what gates a file or a helper that only its tests use (KR-747).
+constexpr const char* kTestFlag = "KAMA_TEST";
 bool kamaCompileForActive(const SharedAttributeList& attrs,
                           const std::set<std::string>& active,
                           const FlagUniverse& universe,
@@ -1045,6 +1048,11 @@ public:
                        const std::set<std::string>& knownTriple,
                        bool strict)
     { _activeFlags = active; _flagUniverseOf = universeOf; _knownTripleFlags = knownTriple; _strictFlags = strict; }
+
+    // `@test` functions (KR-747). `drop` for a build, which has none; `underTest` says whether a unit is the program's
+    // own, since a dependency's tests are its own project's to run.
+    void setTests(bool drop, std::function<bool(const std::string& unitPath)> underTest)
+    { _dropTests = drop; _underTest = underTest; }
 
     // Why a gate can NEVER be active under any configuration, or "" when some configuration could activate
     // it. A callback because the answer needs the manifest's single-select groups, which are the driver's
@@ -2728,6 +2736,9 @@ private:
     std::set<std::string>                     _prunedHostedNames;        // ...of them, gated `@compileFor(HOSTED)` alone: on bare metal, "needs an OS" (KR-341)
                                                                          // export manifest / import naming one says "not in this
                                                                          // configuration" instead of "no such declaration".
+    bool                                      _dropTests = false;        // setTests
+    bool                                      _keepTests = true;         // ...and what this program's collection decided
+    std::function<bool(const std::string&)>   _underTest;
     bool                                      _strictFlags   = false;    // a manifest was loaded -> validate `@compileFor`/`--define` names
     std::string                               _logDefault;               // baked `KAMA_LOG` project default (M5), seeded in main
     std::string                               _compilerVersion;          // the build mark's version (setCompilerVersion)
@@ -6456,6 +6467,21 @@ private:
     // "function or static" — a member has no FunctionDeclarationNode either, so it would have been read
     // as a static and rejected with the wrong noun. The site is named explicitly instead.
     enum class AttrSite { Function, ModuleStatic, Member };
+
+    // What a `@test` or `@testFixture` says about itself (KR-747): null, empty, false or 0 where it says nothing.
+    struct TestAttr {
+        IdentifierNode* fixture = nullptr;
+        IdentifierNode* unless = nullptr;
+        std::string     skip, panics;
+        bool            alone = false, shared = false;
+        int             timeout = 0;   // seconds
+    };
+    void readTestAttr(const AttributeNode& at, TestAttr& out);
+    TestAttr testAttrOf(const FunctionDeclarationNode& fn);
+    void judgeTestAttr(FunctionDeclarationNode* fn, const CompilationUnit& unit);
+    void checkTests(const std::vector<SharedCompilationUnit>& units);
+    void rejectTestFnUse(const std::string& key, const std::string& name, const IdentifierNode* site);
+    bool resultSides(const std::string& cls, std::string& ok, std::string& err);
 
     // MCU step 4: lower `@interrupt` / `@section(".x")` to a C `__attribute__((...))` prefix.
     // `fn` is null at every site but Function (it carries `@interrupt`'s return/param/expose probes).

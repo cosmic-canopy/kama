@@ -1,0 +1,3 @@
+// As `main` may not be: the mark would put the whole test in the trusted region and say nothing.
+@test unsafe fn void t() { }
+fn uint8 main() { return 0; }

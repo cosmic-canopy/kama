@@ -1,0 +1,1 @@
+`timeout:` is a number of seconds, 1 or more

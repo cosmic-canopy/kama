@@ -1,0 +1,4 @@
+// A shared value outlives the test that is handed it, so no test may take it.
+@testFixture(shared: true) fn int32 f() { return 1; }
+@test(fixture: f) fn void t(int32 n) { }
+fn uint8 main() { return 0; }

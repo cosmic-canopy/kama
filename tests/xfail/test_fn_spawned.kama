@@ -1,0 +1,5 @@
+// ...nor may one be the entry of an isolate.
+import { std::concurrent::Isolate };
+@test fn void t() { }
+fn void helper() { scope { spawn t(); } }
+fn uint8 main() { return 0; }

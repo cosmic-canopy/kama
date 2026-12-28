@@ -1,0 +1,1 @@
+so it is a `fn Optional<string> offline()`

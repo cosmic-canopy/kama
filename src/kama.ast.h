@@ -113,6 +113,8 @@ public:
     // decl's attribute list with one that has no `@compileFor`. Holding the original list is what survives
     // both: the pass never mutates a list object, it only reassigns the pointer.
     std::vector<SharedAttributeList> declGates;
+    bool declaresTests = false;                 // a `@test` function, as parsed (KR-747)
+    std::vector<SharedStatement> heldTests;     // ...and the ones pruneInactiveDecls left out, for the next emitter to judge
     // ---- closure-pruning facts, harvested at PARSE time (kama.y `compilation_unit`) ----------------
     // A directory-module import loads only the files needed to satisfy its `{…}` symbol list, plus their
     // transitive intra-directory closure (closureOfModule, kama.driver.cpp). These three fields are what
@@ -1442,7 +1444,10 @@ inline void harvestUnitFacts(const SharedCompilationUnit& unit)
     for (auto& decl : *unit->codeDeclarationList) {
         ASTNode* d = decl.get();
         // The same six gatable kinds CEmitter::pruneInactiveDecls's `attrsOf` reads.
-        if      (auto* f = dynamic_cast<FunctionDeclarationNode*>(d))   gate(f->attributes);
+        if      (auto* f = dynamic_cast<FunctionDeclarationNode*>(d)) {
+            gate(f->attributes);
+            if (f->attributes) for (auto& at : *f->attributes) if (at && at->name && *at->name == "test") unit->declaresTests = true;
+        }
         else if (auto* c = dynamic_cast<ClassDeclarationNode*>(d))      gate(c->attributes);
         else if (auto* e = dynamic_cast<EnumDeclarationNode*>(d))       gate(e->attributes);
         else if (auto* m = dynamic_cast<ModuleVariableDeclaration*>(d)) gate(m->attributes);
