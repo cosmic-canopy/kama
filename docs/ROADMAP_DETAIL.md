@@ -15049,27 +15049,80 @@ that uses it.** The maintainer first read `@testGroup` and `@test` as two spelli
   (`publish.exclude`), and this repo uses it for a whole test program.
 - The earlier objection to a shared prefix does not carry over. "Group" is a word about tests, so `@testGroup` read as
   a kind of `@test`; a fixture is a thing tests use.
-What each peer means by the word, since a reader brings one of these with them (read 2026-12-28):
+What each peer means by the word, and how often its value is made, since a reader brings one of these with them
+(each page read 2026-12-28):
 
-| | what carries the name | how often it is made |
-|---|---|---|
-| pytest `@pytest.fixture` | a function; "test functions request fixtures they require by declaring them as arguments" | "the default is to invoke once per test *function*"; a `scope` of `class`, `module`, `package` or `session` shares it |
-| rstest `#[fixture]` | a function, used "as a test's argument" | the page does not state the default; `#[once]` is "called just once for every tests", and that value "will **never be dropped**" |
-| NUnit `[TestFixture]` | a class "that contains tests and, optionally, setup or teardown methods" | the class, not a value |
-| GoogleTest "test fixture" | a class derived from `testing::Test` | "a *fresh* test fixture" for each test; it "does **not** reuse the same test fixture for multiple tests" |
-| kama `@testFixture` | a function; a test names it and is lent its value | once each time its tests' process starts, shared by every test that names it |
+| | what carries the name | made for each test by default? | how a program shares one |
+|---|---|---|---|
+| pytest `@pytest.fixture` | a function; "test functions request fixtures they require by declaring them as arguments" | yes: "the default is to invoke once per test *function*" | a `scope` of `class`, `module`, `package` or `session` |
+| rstest `#[fixture]` | a function, used "as a test's argument" | the page does not say | `#[once]`: "called just once for every tests"; that value "will **never be dropped**" |
+| GoogleTest "test fixture" | a class derived from `testing::Test` | yes: "a new test fixture object for each test in order to make tests independent and easier to debug" | `static` members and `SetUpTestSuite()`, for "resources that are expensive to set up, making the one-copy-per-test model prohibitively expensive" |
+| Catch2 `TEST_CASE_METHOD` | a class | yes: "created for every partial run of the test case" | `TEST_CASE_PERSISTENT_FIXTURE` (3.7.0), to cut "expensive and redundant setup and tear-down" |
+| JUnit | the test class | yes: "a new instance of each test class before executing each *test method*", "to allow individual test methods to be executed in isolation and to avoid unexpected side effects due to mutable test instance state" | `@BeforeAll`: "only executed once per execution of a given test class" |
+| xUnit.net | the test class; a "class fixture" is the shared one | yes: "a new instance of the test class for every test that is run" | a class fixture, "to create a single test context and share it among all the tests in the class"; a collection fixture across classes |
+| NUnit `[TestFixture]` | a class "that contains tests and, optionally, setup or teardown methods" | **no**: `LifeCycle.SingleInstance`, "one instance is created and **shared** by every test in the fixture", is the default; `[SetUp]` still runs "immediately before each" test | the default; `[OneTimeSetUp]` "runs **once**"; `InstancePerTestCase` asks for a new one |
+| Swift Testing | a suite type | yes: each test "is called on a distinct instance of the type" | not on the page read |
+| Go `testing` | nothing: a test calls ordinary functions | — | set-up code around `t.Run` subtests; `TestMain`, "a low-level primitive" that "should not be necessary for casual testing needs" |
 
-kama's is pytest's shape under NUnit's two words. **It differs from pytest's default and from GoogleTest on the point a
-reader will assume:** theirs is made again for each test, and sharing is what a program asks for (`scope=`, `#[once]`).
-kama's is shared, since a value made for one test is a call at the top of that test and needs no attribute. SPEC has
-to say so in its first sentence on the attribute. For the plan session: rstest never drops its shared value, which is
-one answer to "what ends a fixture's value". Sources:
-<https://docs.pytest.org/en/stable/how-to/fixtures.html>, <https://docs.rs/rstest/latest/rstest/attr.fixture.html>,
+Six of the nine make the value again for each test (pytest, GoogleTest, Catch2, JUnit, xUnit.net, Swift Testing), and
+the two that say why give the same reason: tests that cannot disturb one another. NUnit alone shares by default. Seven
+have a written way to share (all but Swift Testing's page and Go), and where a reason is given it is the cost of the
+set-up. GoogleTest states the price beside it: "the test order is undefined, so your code can't depend on a test
+preceding or following another", and tests "must either not modify the state of any shared resource" or "restore the
+state to its original value".
+
+**Asked by the maintainer 2026-12-28, after reading that table's first form: "I suppose we probably want to make the
+fixture fresh each time? what about a way to make shared ones?" Recommended: yes to both.** Not yet ruled: confirm it
+at the top of the plan session, with the spelling of the word that shares.
+
+```kama fragment
+@testFixture
+fn Result<Device, GpuError> device() { … }          // made for each test that names it, in that test's own process
+
+@testFixture(shared: true)
+fn Result<Device, GpuError> device() { … }          // made once each time its tests' process starts
+
+@test(fixture: device)
+fn void aTriangleDraws(ref Device d) { … }          // lent the value either way
+```
+
+- **It is decision 1's rule again, and GOALS 5 (explicit over implicit).** A test has a process of its own unless the
+  source asks to share one; a fixture's value is the test's own unless the fixture says `shared`. As first ruled,
+  naming a fixture moved a test out of its own process and into a group's with no word saying so.
+- **Only `shared` brings the group's rules** (decision 10): one process, one test after another, the process ended by
+  a failure and started again at the next test. A fixture without it adds nothing to the runner: it runs in the
+  test's process before the test, and its value is dropped after.
+- **What the plain form gives over a call at the top of the test,** which is how this brief first answered the
+  question: a set-up that answers `Err` is reported as the set-up failing and not as the test failing; a test need
+  not return a `Result` to use one; `kama test --list` can say which tests use which fixture; and a suite that
+  measures its set-up as too slow adds one word to the fixture and edits no test.
+- *The sacrifice:* the attribute has two behaviours, told apart by one written word; and a value for one test can
+  now be made two ways, by the attribute or by a call, which GOALS 4 (one way to do a thing) counts against it.
+- *The fork, the word that shares:* `shared: true` reads as `@test(alone: true)` does (recommended); `once: true` is
+  rstest's word and says when, not what follows from it. There is no wider choice to leave room for: a value cannot
+  outlive its process, and a server outside the program stays a script's (decision 10).
+- *Not known:* how many of the six suites would write `shared`, since what each of their values costs to make is
+  unmeasured. And the group with no value (decision 10's `void` set-up, a process shared for the start-up cost
+  alone) now reads as `@testFixture(shared: true) fn void …`, which is the weakest spelling here; the plan session
+  weighs whether that case wants its own word on `@test`.
+
+Sources: <https://docs.pytest.org/en/stable/how-to/fixtures.html>,
+<https://docs.rs/rstest/latest/rstest/attr.fixture.html>,
 <https://docs.nunit.org/articles/nunit/writing-tests/attributes/testfixture.html>,
-<https://google.github.io/googletest/primer.html>.
+<https://docs.nunit.org/articles/nunit/writing-tests/attributes/setup.html>,
+<https://docs.nunit.org/articles/nunit/writing-tests/attributes/onetimesetup.html>,
+<https://docs.nunit.org/articles/nunit/writing-tests/attributes/fixturelifecycle.html>,
+<https://google.github.io/googletest/primer.html>, <https://google.github.io/googletest/advanced.html>,
+<https://raw.githubusercontent.com/catchorg/Catch2/devel/docs/test-fixtures.md>,
+<https://docs.junit.org/current/writing-tests/test-instance-lifecycle.html>,
+<https://docs.junit.org/current/api/org.junit.jupiter.api/org/junit/jupiter/api/BeforeAll.html>,
+<https://xunit.net/docs/shared-context>,
+<https://raw.githubusercontent.com/swiftlang/swift-testing/main/Sources/Testing/Testing.docc/OrganizingTests.md>,
+<https://pkg.go.dev/testing> (the page came back cut short; the *Subtests* and *Main* sections were read whole).
 **The next session opens in plan mode** (maintainer, 2026-12-28), to dig into what the brief has not weighed before
-any code: how a `@testFixture` that returns `void` reads (it shares a process and no value); what ends a fixture's
-value, and a set-up that answers `Err`; test-only imports in a file
+any code: **first, the maintainer's yes or no on a fixture made for each test with `shared: true` to share**; how a
+shared process with no value is written; what each of the six suites' shared values costs to make, measured; what
+ends a shared fixture's value (rstest never drops its own), and a set-up that answers `Err`; test-only imports in a file
 `kama build` also reads (3); which operands `assert` can print (5); the shape of `unless:` beside a group (12); how
 `refused/` states its expected error (13); the environment variable's name, and a workspace with several executables
 (14); how the runner and a built test program talk; a process start on Windows, unmeasured; what `kama query`, the
@@ -15207,7 +15260,8 @@ where those values are made:
 | one costly value made once and used by many checks: a GPU device (2), a UI context (2), a font library, a loaded level and its physics world | 6 |
 
 *Recommended: a group is named by the function that makes its value, and its tests are lent that value.* (Spelled
-`@testGroup` and `@test(group: device)` when this was ruled; the names below are the ones ruled after it.)
+`@testGroup` and `@test(group: device)` when this was ruled; the names below are the ones ruled after it. Under the
+recommendation above, what follows describes a fixture that says `shared: true`.)
 
 ```kama fragment
 @testFixture
