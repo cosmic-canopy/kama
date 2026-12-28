@@ -5992,9 +5992,10 @@ process where origin recovers. (`View.splitAt` ended it as well, before the repl
 matrix (2,357 cells), the generator at 322 minimal, as before the replay, and no fixture's verdict or package moved but by origin's own
 commits. The bodies that run with recovery off are origin's, over the 828 `std` fixtures that a region can call. The rest of the gate ran on
 that head too, on 2026-12-27: the sanitizers 4,703, wasm 4,545, and 139 of the 140 guards. The other, `check-scan-parity`, fails on
-origin's own head as well, since `ea6cddd9c`: it read only `dynamic_cast` out of the emitter, whose node tests are `nodeCast` now. It is
-fixed in a commit of its own on top, and passes on both trees.
-The next session starts from it.
+origin's own head as well, since `ea6cddd9c`: it read only `dynamic_cast` out of the emitter, whose node tests are `nodeCast` now. It
+is fixed on origin (`83c43e4e6`) and passes on both trees. Last, the same night, onto origin's `ce8957679`, which is that fix and this arc's word in
+KR-767's brief: no hunk by hand, and the compiler, std, the tests and the tools are byte for byte the ones the gate ran on, so only
+the matrix and the doc guards ran again. The next session starts from it.
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -6004,6 +6005,11 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    Then origin's new and changed fixtures before anything else (`git diff --name-only --diff-filter=AM <old base>
    origin/dev -- tests`, through `./dev fixture`): a clean textual replay failed 20 of 22 of them in session 25 and 30
    of 152 in session 26. Then the whole native suite: origin's std broke an old fixture there, which those did not show.
+   **KR-767 was starting on the Windows box when this was written, KR-286 first.** If its decision 1 has landed, an instance's
+   body is written only when the C names it, and a clean replay opens holes that no fixture of origin's shows: add the two rules of
+   *What KR-532's arc needs of decision 1* before running anything, and let the matrix (six cells) and the refusal programs (two)
+   say they work. `throwaway-reached.patch` in `.scratch/kr532/tools` has both rules as they were measured. If it has not landed,
+   step 5's prototype does not wait for it: what it settles is what is accepted and refused, and its time is judged with that patch.
 2. `./dev build`, and `kama --version` names the new head. A gate worktree gets `tree-sitter-kama/node_modules` copied
    from the main tree (a copy, not a link: the ignore rule matches a directory), or `check-treesitter` passes unrun.
 3. `sh tools/check-const-matrix.sh` (90 s) and `KAMA_CONST_CHAINS_JOBS=12 sh tools/check-const-chains.sh` (3 min 15 s;
