@@ -6,7 +6,7 @@ type value Two {
     public fn void setA(int32 v) { this.a = v; }
     public fn void setB(int32 v) { this.b = v; }
 }
-unsafe fn int32 fill(UnsafeConstPtr<Two> c, int32 d) {
+unsafe fn int32 fill(UnsafePtr<const Two> c, int32 d) {
     UnsafePtr<Two> q = cast<UnsafePtr<Two>>(c);
     UnsafePtr<int32> r = addr(of: q[0].b);
     q[0].a = 1; int32 x = 10 / d; r[0] = 1; return x;

@@ -2,7 +2,7 @@
 // fault after it in a type's own body is recovered (two are trap/onpanic_cell_cast_local). However the pointer gets there:
 // a local, a copy of it, a local given it later, a second cast of a place through it, a `match` arm, a helper that writes
 // once, a mutable method or a `ref` argument. One write on each of two exits that exclude each other is one on either
-// path. A helper that only reads through an `UnsafeConstPtr` writes nothing, however often it is called.
+// path. A helper that only reads through an `UnsafePtr<const T>` writes nothing, however often it is called.
 type value Two {
     public int32 a; public int32 b;
     public ctor make() { this.a = 0; this.b = 0; }
@@ -11,7 +11,7 @@ type value Two {
 type enum Way { Local, Copied, Later, Again, Matched, Helper, Punned, Method, Ref, Exits, Looked }
 unsafe fn void put(UnsafePtr<Two> q) { q[0].a = 1; }
 unsafe fn void pun(UnsafePtr<Two> q) { UnsafePtr<uint32> r = cast<UnsafePtr<uint32>>(addr(of: q[0].a)); r[0] = 1; }
-unsafe fn int32 look(UnsafeConstPtr<Two> c) { return c[0].a + c[0].b; }
+unsafe fn int32 look(UnsafePtr<const Two> c) { return c[0].a + c[0].b; }
 fn void bump(ref int32 x) { x = x + 1; }
 type resource Cell {
     Two p;
@@ -25,7 +25,7 @@ type resource Cell {
         r[0] = 1; return 10 / d;
     }
     public unsafe const fn int32 viaMatch(Way w, int32 d) {
-        UnsafeConstPtr<Two> c = addr(of: this.p);
+        UnsafePtr<const Two> c = addr(of: this.p);
         UnsafePtr<Two> q = match (w) { case Matched: cast<UnsafePtr<Two>>(c); case _: cast<UnsafePtr<Two>>(c); };
         q[0].a = 1; return 10 / d;
     }

@@ -5,7 +5,7 @@ type value Reconst { public int32 a; public int32 b; public ctor make() { this.a
 type resource Cell {
     UnsafePtr<Reconst> p;
     public unsafe ctor over(UnsafePtr<Reconst> at) { this.p = at; }
-    public unsafe const fn int32 set(int32 d) { UnsafePtr<Reconst> q = this.p; q[0].a = 1; int32 x = 10 / d; q[0].b = 1; return x; }
+    public unsafe const fn int32 set(int32 d) { UnsafePtr<Reconst> q = cast<UnsafePtr<Reconst>>(this.p); q[0].a = 1; int32 x = 10 / d; q[0].b = 1; return x; }
 }
 @onPanic(recover: -1)
 fn int32 region(const ref Cell c, int32 d) { return c.set(d: d); }

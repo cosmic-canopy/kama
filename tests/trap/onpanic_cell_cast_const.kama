@@ -9,7 +9,7 @@ type value Two {
 type resource Cell {
     Two p;
     public ctor make() { this.p = Two.make(); }
-    public unsafe const fn int32 set(int32 d) { UnsafeConstPtr<Two> c = addr(of: this.p); UnsafePtr<Two> q = cast<UnsafePtr<Two>>(c); q[0].a = 1; int32 x = 10 / d; q[0].b = 1; return x; }
+    public unsafe const fn int32 set(int32 d) { UnsafePtr<const Two> c = addr(of: this.p); UnsafePtr<Two> q = cast<UnsafePtr<Two>>(c); q[0].a = 1; int32 x = 10 / d; q[0].b = 1; return x; }
     public const fn int32 torn() { return this.p.a - this.p.b; }
 }
 @onPanic(recover: -1)
