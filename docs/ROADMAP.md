@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-782**
+**Next id: KR-783**
 
 **Three machines work this list** (the Mac, a Linux box and a Windows box). A row one of them is building starts with *Claimed: <machine>, <date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is released.
 
@@ -234,6 +234,7 @@ Sized and unblocked, but not next; unordered within an arc.
 | KR-750 | **A release build optimises functions the program never calls** — `bench/src/kama/math.kama` hands clang 144 external functions and links 7, and dropping the unused ones before the optimiser takes its clang and link from 610 ms to 105. The other nine workloads do not change. The analysis half of the same growth is KR-501 | — | [§9](ROADMAP_DETAIL.md#s9-unused-functions) |
 | KR-767 | *Claimed: Windows box, 2026-12-27. All 8 decisions ruled; 1, 3 and 4 shipped in `0.9.1377`, next 2, then 6, then 5. KR-501 and KR-750 close with it, so they are this box's too. KR-532's arc can build on it now: the names are in the brief.* **A program pays for tables nothing uses and for std's own bodies** — a generic instance's body is written once something reaches it, which took `kama check` of 100 value types, each in a `DynamicArray` of its own, to 42% of its time. A conformance's table still counts as reached whether or not anything converts to that contract (a seventh of what is left there, and most of what `math` hands clang), std's generics are checked as written again in every program, and an imported file's ordinary functions are written whole (half of `math`'s check) | L | [§9](ROADMAP_DETAIL.md#s9-instance-cost) |
 | KR-768 | **A build does again what nothing changed** — an unchanged project is analysed, emitted and linked again (3.3 s of the 5.5 s its first build took, at 100 instances); `kama run --target WASM` links the page anew each time and cannot open one already built; and a package's C is compiled once per program per project, never shared | brief | [§9](ROADMAP_DETAIL.md#s9-unchanged-build) |
+| KR-782 | **A web build compiles its C one file after another and keeps none of it** — a debug `--target WASM` build hands emcc every file in one command, so 41 small files cost 3.0 s of a 3.9 s rebuild with nothing changed, where the native one takes 0.5; a program of 197 C files was reported at 250 s. Compiled by emcc's own clang, one each and six at a time, the same 41 take 0.9 s and are the same bytes | M | [§9](ROADMAP_DETAIL.md#s9-web-objects) |
 | KR-751 | **The `fnptr` benchmark makes no indirect call** — its page says the call stays indirect, and clang resolves it: the C, Rust and kama loops hold no indirect branch, and Go's and Blood's are inlined too. Choose the function from data the compiler cannot see, in every language, and check the binary for the branch | S | [§9](ROADMAP_DETAIL.md#s9-fnptr-indirect) |
 
 ## LATER — tooling & ecosystem

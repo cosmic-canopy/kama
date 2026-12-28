@@ -14035,6 +14035,38 @@ workspace, so once per project.
 **A brief is owed,** after KR-767's: what a build must compare to do nothing at all, where a shared object cache lives and
 what clears it, and what `run` of a built page would serve.
 
+<a id="s9-web-objects"></a>
+
+### A web build compiles its C one file after another and keeps none of it (KR-782)
+
+Reported 2026-12-28 and measured the same day on the Windows box, `0.9.1377`, emcc 7.0.4: a project of 40 one-function files and
+a `main`, 41 C files, debug.
+
+| build | first | again, nothing changed |
+|---|---|---|
+| native | 2.8 s | 0.5 s |
+| `--target WASM` | 7.1 s | 3.9 s |
+
+A native debug build compiles each file on its own over the `-j` pool and keeps the objects in `.kama-cache/`. A wasm one is held
+to one job in `kama.driver.cpp` (`ccInputs.size() < 2 || wasm || isZig(compiler)`), the reason given being the Python that each
+`emcc` starts, and only the per-file path keeps objects. The reason holds for `emcc` and not for the compiler under it. The 41 files
+alone, twice each, six at a time:
+
+| how | time |
+|---|---|
+| one `emcc -c` for all, as now | 3.0 s |
+| `emcc -c`, one each | 2.9 s |
+| emcc's clang with the flags `emcc --cflags` prints, one each | 0.9 s |
+
+All 41 objects of the last are the same bytes as the second's. Reported beside it, and not measured here: a program of 197 C files
+on 16 cores takes 250 s in one command, and 26 s as one `emcc` each, ten at a time.
+
+**Recommended (not built):** a wasm debug build takes the native path: ask `emcc --cflags` once, with the build's own compile
+flags, compile each file with the clang it stands on, keep the objects, and leave the link to `emcc`. **To settle first:**
+where that clang is found (`emcc` can print its configuration), and what `--cflags` answers for `-pthread` and
+`--use-port=emdawnwebgpu`, whose headers a port must have fetched. An object's key names the compiler's version already. A build that
+does nothing at all when nothing changed is KR-768. **Size:** M.
+
 <a id="s9-fnptr-indirect"></a>
 
 ### The `fnptr` benchmark makes no indirect call (KR-751)
