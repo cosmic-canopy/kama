@@ -1,0 +1,49 @@
+// What a `spawn`ed child is lent from an object a `Shared` may hold is kept only from what could race it or free it (KR-753):
+// another field, another object, a read beside a child that only reads, and everything once the `scope` has joined, build
+// and run as they did through 0.9.1370.
+import { std::collections::DynamicArray, std::memory::Shared, std::memory::replace, std::concurrent::Isolate };
+type resource Box {
+    DynamicArray<int32> items; int32 n; int32 other;
+    public ctor make() { this.items = DynamicArray.empty(); for (int32 i = 0; i < 4; i++) { this.items.add(item: i); } this.n = 1; this.other = 0; }
+    public const fn int32 count() { return this.n; }
+    public const fn int32 at(isize i) { return this.items[i]; }
+    public fn void bump() { this.other = this.other + 1; }
+    public fn void grow() { this.items.add(item: 4); }
+    public fn int32 reads(Shared<Box> o) {          // both only read
+        int32 r = 0;
+        scope { spawn sum(xs: ref this.items); r = o.at(i: 2) + o.count(); }
+        return r;                                    // 3
+    }
+    public fn int32 writes(Shared<Box> o) {         // the child writes `n`; the scope another field, and `items`
+        scope { spawn hundred(n: ref this.n); o.bump(); o.grow(); }
+        o.grow();
+        return this.n - 100 + this.other;            // 2
+    }
+    public fn int32 jobs(Shared<Box> o) {
+        scope { spawn job hundred(n: ref this.n); o.bump(); }
+        return o.count() - 200;                      // 1
+    }
+    public fn int32 workers(Shared<Box> o) {
+        scope { parallel_spawn (ref int32 e in this.items) { e = e + 1; } o.bump(); }
+        return o.at(i: 0);                           // 1
+    }
+    public fn int32 taken(Shared<Box> o) {           // out of the object for the `scope`: nothing another handle can reach
+        DynamicArray<int32> none = DynamicArray.empty();
+        DynamicArray<int32> mine = replace(place: ref this.items, with: give none);
+        scope { spawn push(xs: ref mine); o.grow(); }
+        this.items = give mine;
+        return this.items[this.items.length() - 1];  // 7
+    }
+}
+fn void sum(const ref DynamicArray<int32> xs) { int32 t = 0; foreach (int32 x in xs) { t = t + x; } }
+fn void hundred(ref int32 n) { for (int32 i = 0; i < 100; i++) { n = n + 1; } }
+fn void push(ref DynamicArray<int32> xs) { xs.add(item: 7); }
+fn void passed(ref int32 n, Shared<Box> o) { scope { spawn hundred(n: ref n); o.count(); } }
+
+fn uint8 main() {
+    Shared<Box> a = new Box.make(); Shared<Box> b = new Box.make();
+    int32 r = a.reads(o: copy a) + a.writes(o: copy a) + a.jobs(o: copy a) + a.workers(o: copy a) + a.taken(o: copy a);   // 14
+    int32 local = 0;
+    passed(n: ref local, o: copy b);                 // a local's: no handle reaches it
+    return cast<uint8>(r + local / 50 + b.count());  // 17
+}

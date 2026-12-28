@@ -1,0 +1,17 @@
+// A view a call made may be in an object a handle among its arguments holds, and a local keeping it holds nothing: the
+// write that freed the buffer built and ran, and `q[2]` read freed memory through 0.9.1370 (KR-714, the user's ruling of
+// 2026-12-27). The window the message names holds that object for its block.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); } }
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 1; }
+}
+fn View<int32> firstItems(View<Shared<Box>> v) { return v[0].items().viewMut(); }
+fn uint8 main() {
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = DynamicArray.empty(); row.add(item: copy h);
+    int32 r = 0;
+    borrow row.viewMut() as v { View<int32> q = firstItems(v: v); h.reset(); r = q[2]; }   // ERROR
+    return cast<uint8>(r);
+}

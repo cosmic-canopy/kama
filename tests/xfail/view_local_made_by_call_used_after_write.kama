@@ -68,7 +68,7 @@ fn int32 sharedElement() {
     Shared<Box> h = new Box.make();
     DynamicArray<Shared<Box>> row = DynamicArray.empty(); row.add(item: copy h); row.add(item: copy h);
     int32 r = 0;
-    borrow row.viewMut() as v { View<int32> q = firstItems(v: v); int32 k = v[1].reset(); r = q[2] + k; }   // ERROR: `v[1]` may hold `v[0]`'s `Box`
+    borrow row.viewMut() as v { View<int32> q = firstItems(v: v); int32 k = v[1].reset(); r = q[2] + k; }   // ERROR: `v[1]` may hold `v[0]`'s `Box`, and `q` is past a `Shared`
     return r;
 }
 fn int32 inLoop() {

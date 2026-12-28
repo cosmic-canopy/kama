@@ -1,0 +1,104 @@
+// What a call is handed through a name that says nothing of the object it is in: `this` held by value in another object, a
+// contract local, a view local, a `type view`'s own window; through a free function or a `static` handed the handle; and what
+// is written by a callee no name leads to, by a class below the one a handle is over, by an `operator[]`, or whole by
+// `std::memory`'s `replace` and `swap`. Each of `refused` panics at the write that would free what is read, and its region
+// recovers with 1. Through 0.9.1370 each read freed memory (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::ConstView, std::collections::View, std::memory::Shared, std::memory::replace, std::memory::swap };
+fn DynamicArray<int32> hundred() { DynamicArray<int32> r = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { r.add(item: i); } return give r; }
+fn void grow(ref DynamicArray<int32> xs) { for (int32 i = 0; i < 1000; i++) { xs.add(item: i); } }
+fn int32 growWith(ref DynamicArray<int32> xs, const ref int32 c) { grow(xs: ref xs); return 100 + c; }
+fn int32 growRow(View<DynamicArray<int32>> rows, const ref int32 c) { grow(xs: ref rows[0]); return 100 + c; }
+fn int32 growMaybe(Optional<View<DynamicArray<int32>>> rows, const ref int32 c) { match (rows) { case Some(value: v): { grow(xs: ref v[0]); } case None: {} }; return 100 + c; }
+type contract Grower for resource { fn int32 growC(const ref int32 c); }
+type resource Inner implements Grower {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = hundred(); }
+    public fn ref DynamicArray<int32> all() { return this.xs; }
+    public const fn const ref DynamicArray<int32> allC() { return this.xs; }
+    public fn ref int32 slot(isize i) { return this.xs[i]; }
+    public const fn const ref int32 at(isize i) { return this.xs[i]; }
+    public fn int32 growC(const ref int32 c) { return growWith(xs: ref this.xs, c: c); }
+    public fn int32 count(const ref int32 n) { grow(xs: ref this.xs); return n; }
+    public fn int32 named(Shared<Box> o) { return growWith(xs: ref this.xs, c: o.at(i: 50)); }
+    public fn int32 bare(Shared<Box> o) { return growWith(xs: ref xs, c: o.at(i: 50)); }
+    public fn int32 other(Shared<Box> o) { return growWith(xs: ref this.xs, c: o.rowAt(i: 50)); }
+}
+type view Rows {
+    View<DynamicArray<int32>> v;
+    public ctor over(View<DynamicArray<int32>> v) { this.v = v; }
+    public fn int32 go(Shared<Box> o) { return growRow(rows: this.v, c: o.rowAt(i: 50)); }
+}
+type virtual(maxDepth: 1) resource Base {
+    int32 n;
+    public ctor make() { this.n = 1; }
+    public const fn const ref int32 at(isize i) { return this.found(i: i); }
+    protected virtual const fn const ref int32 found(isize i) { return this.n; }
+    public fn ref DynamicArray<int32> items() { return this.held(); }
+    protected virtual fn ref DynamicArray<int32> held() { panic(msg: "none"); }
+}
+type final resource Der extends Base {
+    DynamicArray<int32> xs;
+    public ctor make() { this.base = Base.make(); this.xs = hundred(); }
+    protected override fn ref DynamicArray<int32> held() { return this.xs; }
+    protected override const fn const ref int32 found(isize i) { return this.xs[i]; }
+}
+type resource Box {
+    Inner i; DynamicArray<DynamicArray<int32>> rows; int32 n;
+    public ctor make() { this.n = 1; this.i = Inner.make(); this.rows = DynamicArray.empty(); this.rows.add(item: hundred()); }
+    public const fn const ref int32 size() { return this.n; }
+    public fn ref Inner inner() { return this.i; }
+    public fn ref DynamicArray<int32> items() { return this.i.all(); }
+    public const fn const ref DynamicArray<int32> itemsC() { return this.i.allC(); }
+    public const fn const ref int32 at(isize i) { return this.i.at(i: i); }
+    public const fn const ref int32 rowAt(isize i) { return this.rows[0][i]; }
+    public const fn ConstView<int32> all() { return this.i.allC().view(); }
+    public fn ref DynamicArray<DynamicArray<int32>> rowsR() { return this.rows; }
+    public fn View<DynamicArray<int32>> rowsM() { return this.rows.viewMut(); }
+    public ref int32 operator[](ConstView<int32> k) { grow(xs: ref this.i.all()); return this.i.slot(i: cast<isize>(k[50])); }
+}
+type value Free { public ctor make() {} public static fn const ref DynamicArray<int32> itemsOf(const ref Box b) { return b.itemsC(); } }
+fn const ref DynamicArray<int32> itemsOf(const ref Box b) { return b.itemsC(); }
+fn int32 fresh(ref Box b, const ref int32 c) { { Box old = replace(place: ref b, with: Box.make()); } return 100 + c; }
+fn int32 swapped(ref Box b, const ref int32 c) { { Box n = Box.make(); swap(a: ref b, b: ref n); } return 100 + c; }
+fn int32 index(ref Box b, Shared<Box> o) { return 100 + b[o.all()]; }
+fnptr int32 Use(ConstView<int32> v, Shared<Box> o);
+fn int32 use(ConstView<int32> v, Shared<Box> o) { grow(xs: ref o.items()); return 100 + v[50]; }
+fn Use pick() { return use; }
+
+@onPanic(recover: 1) fn int32 refused(int32 which) {
+    Shared<Box> h = new Box.make(); Shared<Box> o = copy h; int32 r = 0;
+    if (which == 0) { borrow h.inner() as i { r = i.named(o: copy o); } }
+    else if (which == 1) { borrow h.inner() as i { r = i.bare(o: copy o); } }
+    else if (which == 2) { borrow h.inner() as i { Grower k = i; r = k.growC(c: o.at(i: 50)); } }
+    else if (which == 3) { borrow h.rowsR().viewMut() as v { View<DynamicArray<int32>> w = v; r = growRow(rows: w, c: o.rowAt(i: 50)); } }
+    else if (which == 4) { r = Rows.over(v: h.rowsM()).go(o: copy o); }
+    else if (which == 5) { Shared<Der> d = new Der.make(); Shared<Base> b = copy d; borrow d.items() as xs { r = growWith(xs: ref xs, c: b.at(i: 50)); } }
+    else if (which == 6) { r = fresh(b: ref h, c: o.at(i: 50)); }
+    else if (which == 7) { r = swapped(b: ref h, c: o.at(i: 50)); }
+    else if (which == 8) { r = growWith(xs: ref h.items(), c: itemsOf(b: o)[50]); }
+    else if (which == 9) { borrow itemsOf(b: o).view() as v { grow(xs: ref h.items()); r = 100 + v[50]; } }
+    else if (which == 10) { borrow Free::itemsOf(b: o) as xs { foreach (const ref int32 x in xs) { if (x < 3) { grow(xs: ref h.items()); } r = r + 100 + x; } } }
+    else if (which == 11) { Use f = use; r = f(v: h.all(), o: copy h); }
+    else if (which == 12) { DynamicArray<Use> fs = DynamicArray.empty(); fs.add(item: use); r = fs[0](v: h.all(), o: copy h); }
+    else if (which == 13) { r = pick()(v: h.all(), o: copy h); }
+    else if (which == 14) { r = index(b: ref h, o: copy o); }
+    else { borrow h.rowsR().viewMut() as v { r = growMaybe(rows: Optional::Some(value: v), c: o.rowAt(i: 50)); } }
+    return r;
+}
+// The same operands in two objects, or in two parts of one that the call can tell apart.
+fn int32 sound() {
+    Shared<Box> h = new Box.make(); Shared<Box> o = copy h; Shared<Box> p = new Box.make(); int32 r = 0;
+    borrow h.inner() as i { r = i.named(o: copy p) - 150 + i.other(o: copy p) - 150 + i.count(n: o.size()) - 1; Grower k = i; r = r + k.growC(c: p.at(i: 50)) - 150; }
+    borrow h.rowsR().viewMut() as v { View<DynamicArray<int32>> w = v; r = r + growRow(rows: w, c: p.at(i: 50)) - 150; }
+    r = r + fresh(b: ref h, c: p.at(i: 50)) - 150 + swapped(b: ref h, c: p.at(i: 50)) - 150;
+    borrow itemsOf(b: h).view() as v { grow(xs: ref p.items()); r = r + v[1]; }
+    borrow Free::itemsOf(b: h) as xs { r = r + xs[1] + h.at(i: 1); }
+    Use f = use; r = r + f(v: h.all(), o: copy p) - 150 + index(b: ref h, o: copy p) - 150;
+    swap(a: ref h, b: ref p); { Shared<Box> q = copy h; swap(a: ref h, b: ref q); }
+    return r + h.at(i: 5);
+}
+fn uint8 main() {
+    int32 r = 0;
+    for (int32 i = 0; i < 16; i++) { r = r + refused(which: i); }
+    return cast<uint8>(r + sound());   // 16 + 8
+}

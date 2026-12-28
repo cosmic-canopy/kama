@@ -1,0 +1,33 @@
+// Two views that close their windows, opened by one `borrow` (KR-714): the second binding's mint frees what the first
+// views, inside the first's window, so it panics there. Through 0.9.1370 the first view read, and its close wrote, freed
+// memory.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx {
+    View<int32> v;
+    ctor over(View<int32> v) { this.v = v; }
+    public fn View<int32> cells() { return this.v; }
+    ~Tx() { this.v[0] = this.v[0] + 5; }
+}
+type resource Conn implements Transacts {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); } }
+    public fn Tx begin() { return Tx.over(v: this.xs.viewMut()); }
+    public fn void reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); }
+}
+type resource Hold {
+    Conn c;
+    public ctor make() { this.c = Conn.make(); }
+    public fn ref Conn conn() { return this.c; }
+    public fn void reset() { this.c.reset(); }
+}
+type resource Pool implements Transacts {
+    Shared<Hold> c; Conn mine;
+    public ctor make(Shared<Hold> c) { this.c = give c; this.mine = Conn.make(); }
+    public fn Tx begin() { this.c.reset(); return this.mine.begin(); }
+}
+fn uint8 main() {
+    Shared<Hold> h = new Hold.make(); Pool z = Pool.make(c: copy h); int32 r = 0;
+    borrow h.conn().begin() as a, z.begin() as b { r = a.cells()[2]; }
+    return cast<uint8>(r);
+}

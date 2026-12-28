@@ -1,0 +1,20 @@
+// On an isolate that runs fibers, what a `spawn` lends from an object a `Shared` may hold may not stay lent across the
+// `scope`'s join, where other fibers run (KR-753): they could free it under the child. Through 0.9.1370 it built and did.
+import { std::collections::DynamicArray, std::memory::Shared, std::concurrent::Isolate, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+type resource Box {
+    DynamicArray<int32> items; int32 n;
+    public ctor make() { this.items = DynamicArray.empty(); for (int32 i = 0; i < 4; i++) { this.items.add(item: i); } this.n = 1; }
+    public const fn int32 count() { return this.n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public fn void grow() { for (int32 i = 0; i < 100; i++) { this.items.add(item: i); } }
+    public fn void lend() { scope { spawn sum(xs: ref this.items); } }   // ERROR
+}
+fn void slowly() { sleep(d: Duration.fromMillis(ms: 20)); }
+fn void sum(const ref DynamicArray<int32> xs) { int32 t = 0; borrow xs.view() as w { slowly(); t = w[2]; } }
+fn void grow(Shared<Box> b) { b.grow(); }
+fn void lendIt(Shared<Box> b) { b.lend(); }
+fn uint8 main() {
+    Shared<Box> a = new Box.make();
+    scope { spawn fiber lendIt(b: copy a); spawn fiber grow(b: copy a); }
+    return 0;
+}

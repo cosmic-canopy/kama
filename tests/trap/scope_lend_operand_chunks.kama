@@ -1,0 +1,15 @@
+// A `parallel_for` over what a number it captures is in: a chunk writes the element another reads (KR-753). `go` was handed
+// `q` by a second handle to its own object, so nothing it names says so. Through 0.9.1370 the chunks ran (TSan data race).
+import { std::collections::View, std::memory::Shared };
+type resource Box {
+    InlineArray<int32>#(4) a;
+    public ctor make() { this.a = [1, 2, 3, 4]; }
+    public const fn int32 first() { return this.a[0]; }
+    public fn void pass(Shared<Box> o) { o.go(q: this.a[1]); }
+    public fn void go(const ref int32 q) { parallel_for (ref int32 x in this.a, chunks: 2) { x = x + q; } }
+}
+fn uint8 main() {
+    Shared<Box> h = new Box.make();
+    h.pass(o: copy h);
+    return cast<uint8>(h.first() % 200);
+}

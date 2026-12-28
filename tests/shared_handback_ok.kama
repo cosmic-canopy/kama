@@ -1,0 +1,103 @@
+// What a call hands back from an object past a `Shared` is held only while it is used, and only against a write that object
+// may see (KR-634, KR-714): a write to another object inside the window, to this one after it, and a result read at once
+// all build and run as they did through 0.9.1370.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::memory::Shared, std::memory::Owned };
+type contract Getter for resource { const fn int32 get(); }
+type resource Cell implements Getter {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+    public fn void set(int32 v) { this.v = v; }
+}
+type resource Box {
+    DynamicArray<int32> xs; int32 hits;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); } this.hits = 0; }
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public const fn const ref DynamicArray<int32> itemsC() { return this.xs; }
+    public fn ref int32 at(isize i) { return this.xs[i]; }
+    public const fn int32 count() { return cast<int32>(this.xs.length()); }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 1; }
+}
+type resource W implements ViewableMut<View<int32>> {
+    Shared<Box> h;
+    public ctor make(Shared<Box> h) { this.h = give h; }
+    public fn View<int32> viewMut() { return this.h.items().viewMut(); }
+    public fn ref DynamicArray<int32> items() { return this.h.items(); }
+    public fn ref int32 at(isize i) { return this.h.at(i: i); }
+    public const fn Optional<ConstView<int32>> find(int32 k) {
+        if (k < 0) { return Optional::None; }
+        return Optional::Some(value: this.h.itemsC().view());
+    }
+}
+type resource Rows implements Deref<Cell>, DerefMut<Cell> {
+    DynamicArray<Cell> cells;
+    public ctor make() { this.cells = DynamicArray.empty(); this.cells.add(item: Cell.make(v: 3)); }
+    public const fn const ref Cell deref() { return this.cells[0]; }
+    public fn ref Cell derefMut() { return this.cells[0]; }
+    public fn void reset() { this.cells = DynamicArray.empty(); this.cells.add(item: Cell.make(v: 1)); }
+}
+// A chain of `Owned`s of any length hands back a place with one object to hold, the first (as `SortedMap.getRef` does).
+type resource Node {
+    DynamicArray<int32> xs; Optional<Owned<Node>> next;
+    public ctor make(int32 v) { this.xs = DynamicArray.empty(); this.xs.add(item: v); this.next = Optional::None; }
+    public ctor link(int32 v, Owned<Node> n) { this.xs = DynamicArray.empty(); this.xs.add(item: v); this.next = Optional::Some(value: give n); }
+    public fn ref DynamicArray<int32> last(int32 k) {
+        if (k == 0) { return this.xs; }
+        match (this.next) { case Some(value: n): { return n.last(k: k - 1); } case None: { return this.xs; } };
+    }
+}
+// ...and one of `Shared`s is read at once, with nothing to hold.
+type resource Ring {
+    DynamicArray<int32> xs; Optional<Shared<Ring>> next;
+    public ctor make(int32 v) { this.xs = DynamicArray.empty(); this.xs.add(item: v); this.next = Optional::None; }
+    public ctor link(int32 v, Shared<Ring> n) { this.xs = DynamicArray.empty(); this.xs.add(item: v); this.next = Optional::Some(value: give n); }
+    public fn ref DynamicArray<int32> last(int32 k) {
+        if (k == 0) { return this.xs; }
+        match (this.next) { case Some(value: n): { return n.last(k: k - 1); } case None: { return this.xs; } };
+    }
+}
+// A tree of handles to a contract, read in one step after another: each object is held through the handle that led to it.
+type contract Obj for resource { const fn const ref Part part(); }
+type resource Part {
+    DynamicArray<Shared<Obj>> kids; int32 v;
+    public ctor make(int32 v) { this.v = v; this.kids = DynamicArray.empty(); }
+    public fn void add(Shared<Obj> o) { this.kids.add(item: give o); }
+    public const fn const ref Shared<Obj> child(isize i) { return this.kids[i]; }
+    public const fn const ref int32 value() { return this.v; }
+}
+type resource Leaf implements Obj {
+    Part p;
+    public ctor make(Part p) { this.p = give p; }
+    public const fn const ref Part part() { return this.p; }
+}
+fn Shared<Obj> tree() {
+    Part a = Part.make(v: 3); Part b = Part.make(v: 2); Part c = Part.make(v: 1);
+    Shared<Obj> la = new Leaf.make(p: give a); b.add(o: give la);
+    Shared<Obj> lb = new Leaf.make(p: give b); c.add(o: give lb);
+    return new Leaf.make(p: give c);
+}
+fn int32 third(View<int32> p, int32 k) { return p[2] + k; }
+fn int32 plus(const ref int32 p, int32 k) { return p + k; }
+fn int32 after(ref Cell x, Shared<Rows> o) { o.reset(); return x.get(); }
+
+fn uint8 main() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h); Shared<Box> o = new Box.make(); int32 r = 0;
+    borrow w.viewMut() as q { o.reset(); r = q[2] + h.count(); q[1] = 7; }              // 10: another object; a read of this one
+    r = r + third(p: w.viewMut(), k: 5);                                              // 17
+    w.at(i: 2) += 5;
+    r = r + w.at(i: 2);                                                               // 24
+    match (w.find(k: 1)) { case Some(value: v): { r = r + v[1]; } case None: { h.reset(); } };   // 31
+    borrow w.items().viewMut() as v { foreach (int32 x in v) { if (x == 7) { r++; } } }                 // 34
+    r = r + w.viewMut()[3] + h.reset();                                               // 38: read before the write
+    r = r + w.at(i: 0);                                                               // 47: the window has closed
+    Shared<Rows> a = new Rows.make(); Shared<Rows> b = new Rows.make();
+    r = r + after(x: ref a, o: copy b);                                               // 50: the callee writes another object
+    Owned<Node> n1 = new Node.make(v: 1); Node n2 = Node.link(v: 2, n: give n1);
+    borrow n2.last(k: 1).viewMut() as q { q[0] = q[0] + 2; r = r + q[0]; }              // 53
+    Shared<Ring> c1 = new Ring.make(v: 4); Ring c2 = Ring.link(v: 2, n: copy c1);
+    r = r + c2.last(k: 1)[0];                                                         // 57
+    Shared<Obj> top = tree();
+    const Shared<Obj> deep = copy top.part().child(i: 0).part().child(i: 0);
+    r = r + deep.part().value() + plus(p: top.part().child(i: 0).part().value(), k: 1);   // 63
+    return cast<uint8>(r);
+}

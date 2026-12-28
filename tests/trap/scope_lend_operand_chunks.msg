@@ -1,0 +1,1 @@
+a `Shared` value is lent to a child of a `scope` while a call holds a place in it (made at scope_lend_operand_chunks.kama:8)

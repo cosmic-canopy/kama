@@ -1,1 +1,1 @@
-a `Shared` value is mutated while a borrow into it is live (made at shared_parallel_spawn_window.kama:10)
+a `Shared` value is accessed while a child of a `scope` that may write it runs (lent at shared_parallel_spawn_window.kama:10)

@@ -1,0 +1,1 @@
+what is in an object a `Shared` may hold may not be lent to another thread: the fiber that lends it waits for the child, and another fiber would run meanwhile, beside it. This call passes `this.p` to `Worker.work`, and `spawn many(…)` (line 6) lends it

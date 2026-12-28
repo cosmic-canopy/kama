@@ -1,0 +1,1 @@
+`spawn fiber read(…)` lends `this.xs`, in an object a `Shared` may hold, to a fiber that waits (`read` -> `nap` -> `std::time::sleep`

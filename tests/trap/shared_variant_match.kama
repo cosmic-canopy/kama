@@ -1,0 +1,14 @@
+// A `match` on a variant built from a view reached through a `Shared` holds that view for its arm (KR-691): `grow`, through a
+// second handle, frees what `v` views. Through 0.9.1370 the arm read the freed buffer (ASan).
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Rows { DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { this.items.add(item: i); } }
+    public fn View<int32> all() { return this.items.viewMut(); }
+    public fn int32 grow() { for (int32 i = 0; i < 5000; i++) { this.items.add(item: i); } return 1; }
+}
+type enum Part { None, One(View<int32> v, int32 k); }
+fn uint8 main() {
+    Shared<Rows> a = new Rows.make(); Shared<Rows> b = copy a; int32 r = 0;
+    match (Part::One(v: a.all(), k: 1)) { case One(v: v, k: k): { b.grow(); r = v[40] + k; } case None: { } };
+    return cast<uint8>(100 + r);
+}

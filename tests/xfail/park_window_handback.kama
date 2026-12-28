@@ -1,0 +1,23 @@
+// A window over a view in an object past a `Shared` its host never named holds that object, so on an isolate that runs
+// fibers it may not reach a wait (KR-714). Through 0.9.1370 it built, and a fiber that ran meanwhile freed the buffer.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); } }
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 1; }
+}
+type resource W implements ViewableMut<View<int32>> {
+    Shared<Box> h;
+    public ctor make(Shared<Box> h) { this.h = give h; }
+    public fn View<int32> viewMut() { return this.h.items().viewMut(); }
+}
+fn void free(Shared<Box> o) { o.reset(); }
+fn uint8 main() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h); int32 r = 0;
+    scope {
+        spawn fiber free(o: copy h);
+        borrow w.viewMut() as q { sleep(d: Duration.fromMillis(ms: 5)); r = q[2]; }   // ERROR
+    }
+    return cast<uint8>(r);
+}

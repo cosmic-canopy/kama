@@ -1,0 +1,102 @@
+// A place or a view a call hands back, used by another call, a compound assignment or an index: held in every object it is
+// in until the use begins, and while the callee runs, one behind a `Shared` the caller never names included (KR-634,
+// KR-714). Every function below frees the buffer through another handle meanwhile and panics there; its region recovers
+// with 1. Through 0.9.1370 each read or wrote freed memory (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::memory::Shared };
+
+type contract Getter for resource { const fn int32 get(); }
+type resource Cell implements Getter {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+    public fn int32 getThen(int32 k) { return this.v + k; }
+    public fn int32 getAfter(Shared<Box> o) { o.reset(); return this.v; }
+    ~Cell() { this.v = 0; }
+}
+type resource Box {
+    DynamicArray<int32> xs; DynamicArray<Cell> cells;
+    public ctor make() {
+        this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); }
+        this.cells = DynamicArray.empty(); this.cells.add(item: Cell.make(v: 3));
+    }
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public const fn const ref DynamicArray<int32> itemsC() { return this.xs; }
+    public fn ref int32 at(isize i) { return this.xs[i]; }
+    public fn ref Cell cell() { return this.cells[0]; }
+    public fn int32 reset() {
+        this.xs = DynamicArray.empty(); this.xs.add(item: 9);
+        this.cells = DynamicArray.empty(); this.cells.add(item: Cell.make(v: 1));
+        return 1;
+    }
+}
+type resource W implements ViewableMut<View<int32>> {
+    Shared<Box> h;
+    public ctor make(Shared<Box> h) { this.h = give h; }
+    public fn View<int32> viewMut() { return this.h.items().viewMut(); }
+    public fn ref DynamicArray<int32> items() { return this.h.items(); }
+    public fn ref int32 at(isize i) { return this.h.at(i: i); }
+    public fn ref Cell cell() { return this.h.cell(); }
+    public const fn Optional<ConstView<int32>> find() { return Optional::Some(value: this.h.itemsC().view()); }
+    public fn ref int32 third() { borrow this.h.items() as q { return q[2]; } }                       // a window's place
+    public fn ref int32 two() { borrow this.h.items() as xs { foreach (ref int32 x in xs) { if (x == 2) { return x; } } } return this.h.at(i: 0); }
+    public fn int32 own(Shared<Box> o) { return after(p: ref this.h.at(i: 2), o: give o); }
+    public ref int32 operator[](isize i) { return this.h.at(i: i); }
+}
+// `ref Rows` where a `ref Cell` is wanted: the callee is handed a place in the buffer `cells` owns.
+type resource Rows implements Deref<Cell>, DerefMut<Cell> {
+    DynamicArray<Cell> cells;
+    public ctor make() { this.cells = DynamicArray.empty(); this.cells.add(item: Cell.make(v: 3)); }
+    public const fn const ref Cell deref() { return this.cells[0]; }
+    public fn ref Cell derefMut() { return this.cells[0]; }
+    public fn int32 reset() { this.cells = DynamicArray.empty(); return 1; }
+}
+type enum P1 { Both(View<int32> v, int32 k), No }
+type value H { public static fn View<int32> all(ref W w) { return w.viewMut(); } }
+fnptr View<int32> Maker(ref W w);
+
+fn int32 then(ref int32 p, int32 k) { return 100 + p + k; }
+fn int32 after(ref int32 p, Shared<Box> o) { o.reset(); return 100 + p; }
+fn int32 afterC(const ref int32 p, Shared<Box> o) { o.reset(); return 100 + p; }
+fn int32 thenV(View<int32> p, int32 k) { return 100 + p[2] + k; }
+fn int32 afterV(View<int32> p, Shared<Box> o) { o.reset(); return 100 + p[2]; }
+fn int32 afterG(Getter g, Shared<Box> o) { o.reset(); return 100 + g.get(); }
+fn int32 afterO(Optional<ConstView<int32>> p, Shared<Box> o) { o.reset(); return match (p) { case Some(value: v): 100 + v[2]; case None: 100; }; }
+fn int32 ofP1(P1 p) { return match (p) { case Both(v: v, k: k): 100 + v[2] + k; case No: 100; }; }
+fn int32 afterCell(ref Cell x, Shared<Rows> o) { o.reset(); return 100 + x.get(); }
+fn int32 afterGetter(Getter x, Shared<Rows> o) { o.reset(); return 100 + x.get(); }
+fn int32 mid(ref Rows y, Shared<Rows> o) { return afterCell(x: ref y, o: give o); }
+fn View<int32> through(ref W w) { return w.viewMut(); }
+
+@onPanic(recover: 1) fn int32 refThen() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return then(p: ref w.at(i: 2), k: h.reset()); }
+@onPanic(recover: 1) fn int32 refAfter() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return after(p: ref w.at(i: 2), o: copy h); }
+@onPanic(recover: 1) fn int32 constRefAfter() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return afterC(p: w.at(i: 2), o: copy h); }
+@onPanic(recover: 1) fn int32 viewThen() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return thenV(p: w.viewMut(), k: h.reset()); }
+@onPanic(recover: 1) fn int32 viewAfter() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return afterV(p: w.viewMut(), o: copy h); }
+@onPanic(recover: 1) fn int32 contractAfter() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return afterG(g: w.cell(), o: copy h); }
+@onPanic(recover: 1) fn int32 optionalAfter() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return afterO(p: w.find(), o: copy h); }
+@onPanic(recover: 1) fn int32 caseThen() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return ofP1(p: P1::Both(v: w.viewMut(), k: h.reset())); }
+@onPanic(recover: 1) fn int32 namedCaseThen() { Shared<Box> h = new Box.make(); Shared<Box> o = copy h; return ofP1(p: P1::Both(v: h.items().viewMut(), k: o.reset())); }
+@onPanic(recover: 1) fn int32 receiverThen() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return 100 + w.cell().getThen(k: h.reset()); }
+@onPanic(recover: 1) fn int32 receiverAfter() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return 100 + w.cell().getAfter(o: copy h); }
+@onPanic(recover: 1) fn int32 indexThen() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return 100 + w.viewMut()[cast<isize>(h.reset())]; }
+@onPanic(recover: 1) fn int32 operatorThen() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return then(p: ref w[2], k: h.reset()); }
+@onPanic(recover: 1) fn int32 compound() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); w.at(i: 2) += h.reset(); return 0; }
+@onPanic(recover: 1) fn int32 compoundView() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); w.viewMut()[2] += h.reset(); return 0; }
+@onPanic(recover: 1) fn int32 choice(bool c) { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return thenV(p: c ? w.viewMut() : w.viewMut(), k: h.reset()); }
+@onPanic(recover: 1) fn int32 forwarded() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return thenV(p: through(w: ref w), k: h.reset()); }
+@onPanic(recover: 1) fn int32 staticFn() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return thenV(p: H::all(w: ref w), k: h.reset()); }
+@onPanic(recover: 1) fn int32 pointer() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); Maker g = through; return thenV(p: g(w: ref w), k: h.reset()); }
+@onPanic(recover: 1) fn int32 outOfWindow() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return after(p: ref w.third(), o: copy h); }
+@onPanic(recover: 1) fn int32 outOfLoop() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return after(p: ref w.two(), o: copy h); }
+@onPanic(recover: 1) fn int32 ownField() { Shared<Box> h = new Box.make(); Shared<W> w = new W.make(h: copy h); return w.own(o: copy h); }
+@onPanic(recover: 1) fn int32 dereferenced() { Shared<Rows> h = new Rows.make(); return afterCell(x: ref h, o: copy h); }
+@onPanic(recover: 1) fn int32 derefContract() { Shared<Rows> h = new Rows.make(); return afterGetter(x: h, o: copy h); }
+@onPanic(recover: 1) fn int32 derefParam() { Shared<Rows> h = new Rows.make(); return mid(y: ref h, o: copy h); }
+
+fn uint8 main() {
+    int32 n = refThen() + refAfter() + constRefAfter() + viewThen() + viewAfter() + contractAfter() + optionalAfter() + caseThen();
+    n = n + namedCaseThen() + receiverThen() + receiverAfter() + indexThen() + operatorThen() + compound() + compoundView();
+    n = n + choice(c: true) + forwarded() + staticFn() + pointer() + outOfWindow() + outOfLoop() + ownField();
+    n = n + dereferenced() + derefContract() + derefParam();
+    return cast<uint8>(n);
+}

@@ -1,0 +1,26 @@
+// A mint that frees the object it is called on, through a handle it holds (KR-634): the receiver is an element a call
+// hands back, held while the mint runs. Through 0.9.1370 the mint went on to read its own freed object.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Outer {
+    DynamicArray<Inner> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Inner.make()); }
+    public fn ref DynamicArray<Inner> all() { return this.rows; }
+    public fn void empty() { this.rows = DynamicArray.empty(); }
+}
+type resource Inner implements ViewableMut<View<int32>> {
+    DynamicArray<int32> xs; Optional<Shared<Outer>> up;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 1); this.up = Optional::None; }
+    public fn void tie(Shared<Outer> o) { this.up = Optional::Some(value: give o); }
+    public fn View<int32> viewMut() {
+        Optional<Shared<Outer>> u = Optional::None;
+        match (this.up) { case Some(value: o): { u = Optional::Some(value: copy o); } case None: { } };
+        match (u) { case Some(value: o): { o.empty(); } case None: { } };
+        return this.xs.viewMut();
+    }
+}
+fn uint8 main() {
+    Shared<Outer> h = new Outer.make(); int32 r = 0;
+    h.all()[0].tie(o: copy h);
+    borrow h.all()[0].viewMut() as q { r = q[0]; }
+    return cast<uint8>(r);
+}

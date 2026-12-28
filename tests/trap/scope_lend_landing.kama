@@ -1,0 +1,24 @@
+// An isolate's landing runs the destructors of the frames a panic leaves before it has joined their children, so one that
+// writes what a child was lent, through another handle, panics there, and a panic in a destructor ends the process
+// (KR-753). Through 0.9.1370 it wrote beside the workers, and grew the buffer their elements were in (ASan
+// heap-use-after-free).
+import { std::collections::DynamicArray, std::memory::Shared, std::concurrent::Isolate, std::time::sleep, std::time::Duration };
+type resource Box {
+    DynamicArray<int32> items; int32 n;
+    public ctor make() { this.items = DynamicArray.empty(); for (int32 i = 0; i < 4; i++) { this.items.add(item: i); } this.n = 1; }
+    public const fn int32 count() { return this.n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public fn void grow() { for (int32 i = 0; i < 100; i++) { this.items.add(item: i); } }
+    public fn void run(Shared<Box> o, int32 z) {
+        scope { parallel_spawn (ref int32 e in this.items) { slowly(); e = e + 1; } fail(o: give o, z: z); }
+    }
+}
+type resource Guard { Shared<Box> b; public ctor make(Shared<Box> b) { this.b = give b; } ~Guard() { this.b.grow(); } }
+fn void slowly() { sleep(d: Duration.fromMillis(ms: 20)); }
+fn void fail(Shared<Box> o, int32 z) { Guard g = Guard.make(b: give o); int32 x = 10 / z; }
+@onPanic
+fn void work(int32 z) { Shared<Box> b = new Box.make(); b.run(o: copy b, z: z); }
+fn uint8 main() {
+    Isolate i = spawn work(z: 0);
+    return match (give i.joinResult()) { case Ok(value: v): 1; case Err(error: e): 2; };
+}

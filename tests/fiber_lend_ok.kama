@@ -1,0 +1,46 @@
+// A `spawn fiber` may lend from an object a `Shared` may hold where nothing can free what it lends (KR-753, the user's ruling
+// of 2026-12-27): a field that owns nothing, whatever the fiber waits for, the object itself, and any place in it to a
+// fiber that never waits, which runs whole before another handle is used. One that waits takes the value out first, as the
+// refusal says (tests/xfail/fiber_lend_waits.kama).
+import { std::collections::DynamicArray, std::memory::Shared, std::memory::replace, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+type value Pos { public int32 x; public int32 y; public ctor of(int32 x, int32 y) { this.x = x; this.y = y; } }
+type resource Box {
+    DynamicArray<int32> items; int32 n; Pos p;
+    public ctor make() { this.items = DynamicArray.empty(); for (int32 i = 0; i < 4; i++) { this.items.add(item: i); } this.n = 1; this.p = Pos.of(x: 1, y: 2); }
+    public const fn int32 count() { return this.n; }
+    public fn void grow() { for (int32 i = 0; i < 100; i++) { this.items.add(item: i); } }
+    public fn int32 plain(Shared<Box> o) {
+        scope { spawn fiber bump(n: ref this.n); spawn fiber move(p: ref this.p); nap(ms: 1i64); o.grow(); }
+        return this.n + this.p.x;                    // 2 + 7
+    }
+    public fn int32 whole(Shared<Box> o) {
+        int32 r = 0;
+        scope { spawn fiber seen(b: ref this, r: ref r); nap(ms: 1i64); o.grow(); }
+        return r;                                    // 2
+    }
+    public fn int32 unwaiting(Shared<Box> o) {
+        int32 r = 0;
+        scope { spawn fiber first(xs: ref this.items, r: ref r); }
+        o.grow();
+        return r;                                    // 2
+    }
+    public fn int32 taken(Shared<Box> o) {
+        int32 r = 0;
+        DynamicArray<int32> none = DynamicArray.empty();
+        DynamicArray<int32> mine = replace(place: ref this.items, with: give none);
+        scope { spawn fiber late(xs: ref mine, r: ref r); nap(ms: 1i64); o.grow(); }
+        this.items = give mine;
+        return r;                                    // 2
+    }
+}
+fn void nap(int64 ms) { sleep(d: Duration.fromMillis(ms: ms)); }
+fn void bump(ref int32 n) { nap(ms: 3i64); n = n + 1; }
+fn void move(ref Pos p) { nap(ms: 3i64); p.x = 7; }
+fn void seen(const ref Box b, ref int32 r) { nap(ms: 3i64); r = b.count(); }
+fn void first(const ref DynamicArray<int32> xs, ref int32 r) { r = xs[2]; }
+fn void late(const ref DynamicArray<int32> xs, ref int32 r) { nap(ms: 3i64); r = xs[2]; }
+
+fn uint8 main() {
+    Shared<Box> a = new Box.make();
+    return cast<uint8>(a.plain(o: copy a) + a.whole(o: copy a) + a.unwaiting(o: copy a) + a.taken(o: copy a));   // 15
+}

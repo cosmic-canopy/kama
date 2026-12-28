@@ -499,9 +499,10 @@ borrow this.rig.joints[k] as j { … }       // a field path, and elements insid
 borrow m.getRefMut(key: name) as v { … }   // a call returning `ref`/`const ref`, with any arguments
 borrow d.view() as v { … }                 // a view mint: `Viewable<ConstView<T>>` grants `view()`
 borrow m.values() as vals { … }            // `ValuesIterable<I>` grants `values()` — `Map` has no `view()`
+borrow firstRows(v: v, count: 4) as r { … } // a call returning a view, with any arguments
 ```
 
-A host is a **place** or a **mint**, and nothing else:
+A host is a **place**, a **mint** or a **call that returns a view**, and nothing else:
 
 - **A place** — an element (`xs[i]`, `grid[r][c]`), a field path (`o.inner.x`), or a call that returns `ref` or <!-- test: borrow_place -->
   `const ref` (`m.getRefMut(key: k)`, a free `fn ref`), with any arguments. The alias **is** that place: a write
@@ -513,6 +514,12 @@ A host is a **place** or a **mint**, and nothing else:
   makes. Its receiver is reached once, as the window opens. The grant names its own member, so nothing is hardcoded: <!-- test: borrow_mint_receiver_once -->
   a container alone would not say which view to open (`DynamicArray` grants three), and a mint takes no arguments — <!-- xfail: borrow_mint_takes_args -->
   narrow by deriving off the alias with `.slice(…)` inside the window, which is free.
+- **A call that returns a view** — a free, `static` or generic function, a call through a `fnptr`, a view's own <!-- test: shared_handback_view_call -->
+  method, or a method with arguments on a type that grants no mint. The window freezes what the call was handed: its <!-- xfail: borrow_view_call_frozen, borrow_view_call_twice -->
+  receiver, and every `ref` and view argument, since the view may be in any of them (rule 3 below). A bound function
+  is one of them, since it holds the object its method runs on. An argument's <!-- xfail: borrow_view_call_bindable -->
+  temporary lives for the window. A type that grants mints opens its window through one of them, so a call with
+  arguments there is refused as above. <!-- xfail: borrow_mint_takes_args -->
 
 - **A place reached through a view that closes its window** — `borrow hits.lock().value() as m` — is one window: the <!-- test: borrow_closing_chain -->
   window makes the view once, holds it, and closes it when the window closes (*A view that closes its window*,
@@ -561,6 +568,10 @@ Four rules, and together they are what lets the paragraph above say "cannot dang
    `ref`: its own return rule let the result root at any of them, so `h(w: w, d: arr)` returning `d.view()` <!-- xfail: view_ref_arg_launders -->
    is a view of `arr`, which this frame can still grow. A view minted from a container you can still name is
    *not* bounded, because the next line may grow it, and is an error with the window as its remedy. <!-- xfail: view_local_unbounded -->
+   Neither is a view a call made of an object past a `Shared` its arguments reach (`firstItems(v: v)`, returning
+   `v[0].items().viewMut()` of a view of `Shared`s): nothing holds that object for a local, so another handle could free
+   the buffer under it. Keeping one in a local is refused, naming the window that does hold it, <!-- xfail: view_local_past_shared, view_store_past_shared -->
+   `borrow firstItems(v: v) as q { … }`.
 4. **A store may not outlive what it stores.** A view binding's **depth** is the innermost window open where <!-- xfail: view_store_unbounded, view_param_store, view_store_shorter_window -->
    it was declared — the caller's, outside every window — and `x = e` needs `e`'s window to enclose `x`'s. Only a <!-- test: view_store_depth -->
    binding at the caller's depth is returnable. The rule reads no statement order, so a loop that reads `x`
@@ -2118,7 +2129,8 @@ What the model counts:
   `Shared<T>`, a class boxed into a `Shared<Contract>`, and their bases and subclasses. The object may be reached
   through `this`, a `ref`, or a handle. A field's own internals, such as `items`' buffer, are covered by the access on
   the field. <!-- test: shared_exclusivity_precise -->
-- **Instant accesses.** A field write is an instant access.
+- **Instant accesses.** A field write is an instant access. So is a whole object handed to `std::memory`'s `replace` or
+  `swap`, which stores there. <!-- test: shared_operands_bound -->
 - **Accesses that last a call.** A call handed a field's interior is an access for the call's length: a non-`const`
   call on a field, a `ref` or `const ref` argument, and a view minted for the call. Arguments are evaluated before it
   begins, so `this.items.add(item: this.items.length())` is legal. <!-- test: shared_ref_into_heap, shared_field_box_replaced, shared_view_argument -->
@@ -2128,8 +2140,34 @@ What the model counts:
   `gr(p: ref passFreeR(p: ref a.at(i: 0)), b: b)` trap where the callee grows `a`'s value through `b`, and so do <!-- test: call_access_forwarder_ok -->
   `gv(v: m.pass(v: a.view()).slice(from: 0, count: 1), b: b)` and `Win.over(v: a.view()).growThen(b: b)`, where <!-- test: call_access_forwarder_receiver -->
   the view a forwarder hands back is a call's receiver. <!-- test: call_access_forwarder_view_receiver -->
+  What is reached through one is in the same objects: `itemsOf(b: o)[50]`, and `itemsOf(b: o).view()`. <!-- test: shared_operands_bound -->
+  Two operands may be in one object through two handles, `grow(xs: ref h.items(), v: o.all())`. If the call may write <!-- test: shared_operands_meet -->
+  one of them, it holds them all while it runs, so it traps where it would pull the other's storage out. A receiver is
+  an operand here: `h.grow(c: o.at(i: 50))` is another such call. Their types need not be one: a handle to a contract, a <!-- test: shared_operands_within -->
+  handle kept in another object, an object that holds the other in a field, a view of what a place is in, and a window's
+  own name (`borrow h.items() as xs { grow(xs: ref xs, v: o.all()); }`) all may lead to it. So may any name that does not
+  say which object it is in: a `ref` parameter, a contract value, a view, and `this` where one object holds another by <!-- test: shared_operands_bound -->
+  value. An index is an operand beside what an `operator[]` indexes. A place a method hands back is
+  held as itself where it is a field of the object, so `append(to: ref h.items(), from: o.others())` runs. One in a buffer
+  is held as the whole object, whose fields the call cannot tell apart: `h.grow(c: o.other(i: 0))` traps too. A write that
+  frees nothing holds nothing, so `addTo(n: ref h.num(), v: o.all())` runs: a number, and a view of numbers. A callee that <!-- test: shared_operands_within -->
+  lends one to a child on another thread is the exception, since the two would race: there two operands that are the same
+  bytes trap at the call. <!-- test: scope_lend_operand -->
 - **Accesses that last a window.** A window (`borrow`, `foreach`, a borrowing `match`) is an access for its extent.
-  Through a handle, it is to the whole value, because a place a method returns is opaque at the call. <!-- test: shared_borrow_mutation, shared_borrow_field_write, shared_borrow_match, shared_method_window, shared_this_alias -->
+  Through a handle, it is to the whole value, because a place a method returns is opaque at the call, or to the place <!-- test: shared_borrow_mutation, shared_borrow_field_write, shared_borrow_match, shared_method_window, shared_this_alias -->
+  itself where that turns out to be a field of the value. <!-- test: shared_operands_within -->
+  The bindings of one `borrow` open in order, each inside the ones before it, so a second one's mint may not free what the
+  first views. <!-- test: shared_handback_close, shared_handback_window -->
+- **What a call hands back.** A place or a view may be in an object past the one its caller names: `w.viewMut()`,
+  returning `this.h.items().viewMut()`, is in the object `this.h` holds, and another handle to that one may grow it. The
+  call records each such object as it returns, and the window, the loop, the call or the hold that uses the result is an
+  access to every one of them, so `borrow w.viewMut() as q { h.reset(); … }` traps at `reset`'s write. It holds through <!-- test: shared_handback_window -->
+  a contract, a generic, a function that forwards another's result, an `operator[]`, and a `fnptr` wherever it is kept <!-- test: shared_handback_call, shared_handback_callee -->
+  or whatever it is bound to, and through a handle a call returned (`top.node().child(i: 0).node().num()`), wherever <!-- test: shared_handback_fresh_handle -->
+  the result goes: an argument, a receiver, an index, a compound assignment, an enum case's payload. A result read at <!-- test: shared_variant_hold, shared_variant_match -->
+  once is no lasting access, and neither is another object's business. A chain of `Shared`s that <!-- test: shared_handback_ok -->
+  calls itself (`return n.last(k: k - 1)`) is in as many objects as it is long, which only the run knows, so a use that
+  would hold them is refused: walk the chain in a loop, one handle at a time. A chain of `Owned`s is in one. <!-- xfail: handback_shared_chain --> <!-- test: shared_handback_ok -->
 - **Accesses that last until a call or an assignment begins.** A place reached before something else runs (*Functions*)
   is held while it runs: a compound assignment's place over its right side, a user operator's included, and over the
   arguments after it a place a `ref`, `const ref` or contract argument hands the callee, what a view argument reads (a
@@ -2180,8 +2218,9 @@ What the model counts:
   A call through a `fnptr` there is refused too, as one that could switch fibers. <!-- xfail: shared_hold_park_fnptr -->
   A box check is no lasting access, and a wait while one is open is legal: `o.sh.n += nap()` builds, a fiber that <!-- test: shared_box_check_park -->
   writes the object in place meanwhile moves nothing the place is in, and one that replaces `o.sh` is met by the check. <!-- test: shared_box_check_park_swap -->
-  A held place whose object is reached through code (`x.getH().atV(i: 0)`, `this.m.getR().at(i: 0)`) is refused, <!-- xfail: shared_hold_impure_arg, shared_hold_impure_link -->
-  as a call's access through one is, an arm of a `?:` included: name the object first. <!-- xfail: shared_hold_ternary_impure -->
+  A held place whose first object is reached through code (`x.getH().atV(i: 0)`) is refused, as a call's access <!-- xfail: shared_hold_impure_arg -->
+  through one is, an arm of a `?:` included: name the object first. One further on (`this.m.getR().at(i: 0)`) is held, <!-- xfail: shared_hold_ternary_impure -->
+  by what the call hands back. <!-- test: shared_hold_impure_link -->
   An operand that runs only sometimes and a long `else if` ladder hold only on the path that reaches them. <!-- test: shared_hold_jumps -->
   The hold cannot tell a write in place from a move, so with one handle such a place is judged by what may be written
   at all: `this.items[0] += set(x: ref this.items[1])` builds in a type no `Shared` holds and is refused in one that <!-- xfail: shared_hold_strict_sibling -->
@@ -2195,6 +2234,14 @@ What the model counts:
 - **Mutations versus reads.** A window holds its storage against mutation only, so reading inside one stays legal, as
   it is statically. Opening a writable window is checked as a mutation, so two writable windows through two handles
   trap, and so does a `parallel_for (ref …)` or a `parallel_spawn` beside one. <!-- test: shared_two_windows, shared_parfor_window, shared_parallel_spawn_window -->
+  A child on another thread that may write what it was lent is held against reads too, since it runs beside them (*What a
+  child may borrow*). A window around the `scope` that may write what such a child is lent, even to read, traps at the <!-- test: scope_lend_scalar -->
+  `spawn`: a write through a window checks nothing, so nothing later would meet the two. <!-- test: scope_lend_under_window -->
+  So does one a caller holds, where it handed on the window's name to be written: `borrow h.num() as q { o.beside(q: ref <!-- test: scope_lend_bound -->
+  q); }`, whose `beside` lends its own `n` to a child. And a number handed on to be written, `set(n: ref o.n)`, is <!-- test: scope_lend_bound -->
+  checked as a write of it, beside such a child.
+  A field that owns nothing, a number or a struct of them, is freed by no change, so a call handed one holds it against
+  such a lend alone: `o.go(q: this.n)`, whose `go` lends its own `n` to a thread while it reads `q`, traps at the `spawn`. <!-- test: scope_lend_operand, scope_lend_operand_chunks -->
 - **Calls.** A call on a value through a handle is no access of its own; its field accesses are. So
   `b.setTitle(t: …)` during `foreach (o in this.observers)` runs. A contract handle's value is checked the same way.
   <!-- test: shared_contract_reentry -->
@@ -2205,22 +2252,31 @@ What the model counts:
   - A mutating method of a payload class asks once, on entry, whether its object is clean, and then checks none of
     its own writes. A callee's accesses close before it returns, so the answer holds.
   - A call on a field holds the field only when the callee can reach the value by a path it was not handed: a
-    mutable handle, an indirect call, or a foreign function. The compiler reads that off the program's call graph,
-    as Swift's optimizer does.
+    mutable handle, an indirect call, a foreign function, or another operand that may be in the same object (one that a
+    call hands back, or that a handle to a related type leads to) where the call may write either. The compiler reads that
+    off the program's call graph, as Swift's optimizer does.
+  - A function whose result some caller holds past a `Shared` stores each such object as it returns, and that caller
+    reads them back. A program with no such function pays nothing for it.
+  - A read of a plain field is checked only in the functions a `scope` reaches while a child of it may write what it was
+    lent, and one handed on to be written only in those it reaches while any child runs. A call holds a plain field, or a
+    place in an object nothing names, only where it may lend one to a child on another thread.
   - A frame's own local is never a payload, so it is never checked.
   - `Shared<immutable T>` has nothing to check.
   - A program with no `Shared` is unchanged.
-- **`@onPanic`.** A region's recovery restores the record as the region found it, so a region may hold a borrow.
+- **`@onPanic`.** A region's recovery ends the accesses begun since the region was entered, so a region may hold a borrow.
   <!-- test: shared_borrow_extent, onpanic_shared_borrow -->
+  What a child on another thread was lent ends once the landing has joined that child: a destructor that runs before then
+  and writes it traps, which ends the process, as a panic in any destructor does. <!-- test: onpanic_lend_landing, scope_lend_landing -->
 - **Fibers.** On an isolate that runs fibers — any code its entry, `main` included, reaches once it reaches a
-  `spawn fiber` — a lasting access may not reach a **park**, a call that lets another fiber run: a `join`, a `Fiber`'s <!-- xfail: park_window_join, park_window_root, park_window_scope_close, park_window_fiber_drop -->
+  `spawn fiber`, through a `fnptr` included — a lasting access may not reach a **park**, a call that lets another fiber run: a `join`, a `Fiber`'s <!-- xfail: park_window_join, park_window_root, park_window_scope_close, park_window_fiber_drop -->
   drop, a `scope`'s close, a `parallel_for`'s closing brace, a socket call that would block <!-- xfail: park_window_parfor -->
   — a read, a write, an accept, a connect (*Sockets on a <!-- xfail: park_window_socket_read -->
   fiber*) — any `File` read or write, a standard stream's, `Process.wait()` and `Command.run()` (*Pipes and children <!-- xfail: park_window_file_read -->
   on a fiber*; whether a `File` holds a pipe is a run-time fact, so every one counts) — a channel's wait — a receive with nothing queued, a send into a full channel (*Channels*) — or a <!-- xfail: park_window_channel_recv -->
   `sleep`. Fibers share the thread's record, which ends accesses in the order they began; a fiber that <!-- xfail: park_window_sleep -->
   parked inside one would let another change what it holds. It is a compile error naming the chain, for a window and <!-- xfail: park_call_access -->
-  a call that holds a field alike, and so is a call through a `fnptr` inside one, whose target could park. A call that <!-- xfail: park_window_fnptr -->
+  a call that holds a field alike, one over what a call hands back included, <!-- xfail: park_window_handback -->
+  and so is a call through a `fnptr` inside one, whose target could park. A call that <!-- xfail: park_window_fnptr -->
   only blocks the thread, such as `println`, is no park: no other fiber runs. A spawn is none either,
   so a window may spawn into a `scope` opened outside it, and an isolate that runs no fibers is not held to the rule. <!-- test: park_rule_allowed -->
   Take what is needed out of the window and wait after it; a broadcast takes the handles out of the list first, and a
@@ -9943,6 +9999,27 @@ may still write — a `Shared` count — is answered by the `Sendable` gate, whi
 Rust needs a second trait for this (`Sync`), because its safe code can mutate through `&` with a cell that does not
 synchronize (`Cell<T>`); kama has none, and a program's own write through `const` is an `unsafe const fn`'s, which
 synchronizes it.
+
+**What a child borrows from an object a `Shared` may hold is held against its other handles.** The place rules above see
+one name; another handle reaches the same field by a path no rule can see, so the lend is an access of the object too
+(*Two handles to one value cannot pull its storage out from under each other*), of the whole field as a window's is:
+
+- **On another thread** (`spawn`, `spawn job`, `parallel_spawn`'s elements and captures), from the `spawn` until the
+  `scope` has joined the child. A write through another handle meanwhile traps, naming the `spawn`, and where the child <!-- test: scope_lend_read, scope_lend_job, scope_lend_capture, scope_lend_param -->
+  may write what it was lent, so does a read, a plain field's included: the two would race. Another field, another <!-- test: scope_lend_scalar -->
+  object, and a read beside a child that only reads run on. <!-- test: scope_lend_ok -->
+  On an isolate that runs fibers the parent fiber waits at the join and another runs meanwhile, beside the child, so such <!-- xfail: park_window_scope_lend -->
+  a lend is a compile error there, a field that owns nothing included, and however many calls, `fnptr`s or contract <!-- xfail: scope_lend_fiber, scope_lend_fiber_contract -->
+  slots pass the place on before one lends it. What the chunks of a `parallel_for` read and write is lent for the loop, <!-- xfail: scope_lend_fiber_capture -->
+  so it is refused by the same rule. A local may be lent there as anywhere. <!-- test: scope_lend_fiber_ok -->
+- **To a fiber**, a field that owns nothing and the object itself may be lent whatever the fiber does: nothing frees <!-- test: fiber_lend_ok -->
+  them while the lender holds the object. A field that owns something, a list or a string, may be lent only to a fiber
+  that never waits, and is held while that fiber runs; lending it to one that may wait is a compile error <!-- test: fiber_lend_reenter --> <!-- xfail: fiber_lend_waits -->
+  naming the chain to the wait. What a box in the object holds (`ref this.inn` to a `ref Inner`) is lent to no fiber, <!-- xfail: fiber_lend_static_fnptr, fiber_lend_comptime_fnptr -->
+  since the box may be replaced before the fiber starts. <!-- xfail: fiber_lend_box -->
+
+Where a lend is refused, take the value out of the object for the `scope`, with `std::memory`'s `replace`, lend the <!-- xfail: fiber_lend_waits -->
+local, and put it back after. <!-- test: scope_lend_ok, fiber_lend_ok, scope_lend_fiber_ok -->
 
 **A view is held by its storage** (KR-3 decision 17). A child of every `spawn` form may take a `View` or a `ConstView`, <!-- test: spawn_view_children -->
 given by a name whose storage the compiler can tell apart: a `borrow` alias, which stands for its window's host; a view

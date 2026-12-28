@@ -1,0 +1,60 @@
+// One call handed one object twice, by two handles, and writing through one of them: it needs no third way to the object to
+// free what the other reads, so what it is handed is held while it runs whatever it calls. Each function below panics at the
+// write; its region recovers with 1. Through 0.9.1370 each read freed memory (ASan heap-use-after-free): the call's holds
+// were dropped where its callee reaches no `Shared`.
+import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
+type resource Box {
+    DynamicArray<int32> xs; DynamicArray<int32> ys;
+    public ctor make() {
+        this.ys = DynamicArray.empty(); this.ys.add(item: 4);
+        this.xs = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { this.xs.add(item: i); }
+    }
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public const fn const ref DynamicArray<int32> others() { return this.ys; }
+    public fn void reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); }
+    public const fn ConstView<int32> all() { return this.xs.view(); }
+    public const fn const ref int32 at(isize i) { return this.xs[i]; }
+    public fn int32 grow(const ref int32 c) { for (int32 i = 0; i < 1000; i++) { this.xs.add(item: i); } return 100 + c; }
+    public fn int32 growV(ConstView<int32> v) { for (int32 i = 0; i < 1000; i++) { this.xs.add(item: i); } return 100 + v[50]; }
+    public fn ref int32 slot(isize i) { return this.xs[i]; }
+    public fn int32 growRef(ref int32 v) { for (int32 i = 0; i < 1000; i++) { this.xs.add(item: i); } return 100 + v; }
+    public const fn int32 sumWhile(ref DynamicArray<int32> x) {
+        borrow this.xs.view() as v { for (int32 i = 0; i < 1000; i++) { x.add(item: i); } return 100 + v[50]; }
+    }
+    public const fn int32 same(const ref Box o) { return this.xs[50] - o.xs[0]; }
+    public fn int32 growOther(Shared<Box> o) { return o.grow(c: this.xs[50]); }
+    public fn int32 growThis(Shared<Box> o) { return this.grow(c: o.xs[50]); }
+    public static fn int32 two(Shared<Box> h, Shared<Box> o) { return growWith(xs: ref h.xs, c: o.xs[50]); }
+    public static fn int32 apart(Shared<Box> h, Shared<Box> o) { return growWith(xs: ref h.xs, c: o.ys[0]); }
+}
+fn int32 growBy(ref DynamicArray<int32> xs, ConstView<int32> v) { for (int32 i = 0; i < 1000; i++) { xs.add(item: i); } return 100 + v[50]; }
+fn ConstView<int32> passOn(ConstView<int32> v) { return v; }
+fn int32 resetBeside(ref Box b, ConstView<int32> v) { b.reset(); return 100 + v[50]; }
+fn int32 addFirst(ref DynamicArray<int32> to, const ref DynamicArray<int32> from) { to.add(item: from[0]); return to[to.length() - 1]; }
+fn int32 growWith(ref DynamicArray<int32> xs, const ref int32 c) { for (int32 i = 0; i < 1000; i++) { xs.add(item: i); } return c; }
+
+@onPanic(recover: 1) fn int32 placeAndView() { Shared<Box> h = new Box.make(); Shared<Box> o = copy h; return growBy(xs: ref h.items(), v: o.all()); }
+@onPanic(recover: 1) fn int32 places() { Shared<Box> h = new Box.make(); Shared<Box> o = copy h; return 100 + growWith(xs: ref h.items(), c: o.at(i: 50)); }
+@onPanic(recover: 1) fn int32 fields() { Shared<Box> h = new Box.make(); return 100 + Box::two(h: copy h, o: copy h); }
+@onPanic(recover: 1) fn int32 receiver() { Shared<Box> h = new Box.make(); Shared<Box> o = copy h; return h.grow(c: o.at(i: 50)); }
+@onPanic(recover: 1) fn int32 receiverView() { Shared<Box> h = new Box.make(); Shared<Box> o = copy h; return h.growV(v: o.all()); }
+@onPanic(recover: 1) fn int32 receiverRef() { Shared<Box> h = new Box.make(); Shared<Box> o = copy h; return h.growRef(v: ref o.slot(i: 50)); }
+@onPanic(recover: 1) fn int32 receiverForwarded() { Shared<Box> h = new Box.make(); Shared<Box> o = copy h; return h.growV(v: passOn(v: o.all())); }
+@onPanic(recover: 1) fn int32 receiverElement() {
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> hs = DynamicArray.empty(); hs.add(item: copy h);
+    return hs[0].grow(c: h.at(i: 50));
+}
+@onPanic(recover: 1) fn int32 constReceiver() { Shared<Box> h = new Box.make(); Shared<Box> o = copy h; return o.sumWhile(x: ref h.items()); }
+@onPanic(recover: 1) fn int32 thisBeside() { Shared<Box> h = new Box.make(); return h.growOther(o: copy h); }
+@onPanic(recover: 1) fn int32 besideThis() { Shared<Box> h = new Box.make(); return h.growThis(o: copy h); }
+@onPanic(recover: 1) fn int32 objectItself() { Shared<Box> h = new Box.make(); Shared<Box> o = copy h; return resetBeside(b: ref h, v: o.all()); }
+// Two fields of the one object, by name or handed back by its methods, two objects, and two reads of one: nothing is freed.
+fn int32 sound() {
+    Shared<Box> h = new Box.make(); Shared<Box> o = copy h; Shared<Box> p = new Box.make();
+    return Box::apart(h: copy h, o: copy h) + addFirst(to: ref h.items(), from: o.others()) + (growBy(xs: ref h.items(), v: p.all()) - 150) + (p.grow(c: o.at(i: 2)) - 102) + (h.same(o: o) - 50);
+}
+fn uint8 main() {
+    int32 n = placeAndView() + places() + fields() + receiver() + receiverView() + receiverElement() + constReceiver();
+    n = n + thisBeside() + besideThis() + objectItself();
+    return cast<uint8>(n + receiverRef() + receiverForwarded() + sound());   // 12 + 8
+}

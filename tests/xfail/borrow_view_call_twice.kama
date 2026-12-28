@@ -1,0 +1,9 @@
+// Two windows over views calls make from one view would name one storage twice (KR-714), as two mints of one container do.
+import { std::collections::DynamicArray, std::collections::View };
+fn View<int32> tail(View<int32> v) { return v.slice(from: 1, count: v.length() - 1); }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 1); a.add(item: 2);
+    int32 r = 0;
+    borrow a.viewMut() as v { borrow tail(v: v) as q { borrow tail(v: v) as p { r = q[0] + p[0]; } } }   // ERROR
+    return cast<uint8>(r);
+}

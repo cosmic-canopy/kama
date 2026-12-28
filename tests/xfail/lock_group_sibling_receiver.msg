@@ -1,1 +1,1 @@
-is reached through a binding of this same `borrow`
+a lock window may not wait or take another lock

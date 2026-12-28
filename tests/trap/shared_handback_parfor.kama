@@ -1,0 +1,19 @@
+// A `parallel_for` over a place a call hands back holds every object the place is in (KR-634): `chunks:` runs once the
+// operand is split, and frees the buffer here. Through 0.9.1370 every chunk wrote freed memory.
+import { std::collections::DynamicArray, std::memory::Shared };
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); } }
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 1; }
+}
+type resource W {
+    Shared<Box> h;
+    public ctor make(Shared<Box> h) { this.h = give h; }
+    public fn ref DynamicArray<int32> items() { return this.h.items(); }
+}
+fn uint8 main() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h);
+    parallel_for (ref int32 e in w.items(), chunks: h.reset() + 1) { e = e + 1; }
+    return 0;
+}

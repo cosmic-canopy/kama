@@ -1,0 +1,15 @@
+// A window's alias over a local is no view the caller owns, whatever an earlier body called its parameters: through
+// 0.9.1370 a method's view parameter `v` stood for the next function's `v` as well, so `return v` built, and `main` read
+// the buffer `bad` had freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::ConstView };
+type view Win {
+    ConstView<int32> inner;
+    public ctor over(ConstView<int32> v) { this.inner = v; }
+}
+fn ConstView<int32> bad() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    for (int32 i = 0; i < 100; i++) { a.add(item: i); }
+    borrow a.view() as v { return v; }
+}
+fn int32 at50(ConstView<int32> q) { return q[50]; }
+fn uint8 main() { return cast<uint8>(at50(q: bad())); }

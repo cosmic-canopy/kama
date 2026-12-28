@@ -1,0 +1,19 @@
+// A contract local stands for what it borrows, so a method called through it lends that (KR-753): `s.work()` hands
+// `this.p`, in an object a `Shared` may hold, to a thread. Through 0.9.1370 another fiber's read of it raced (TSan data race).
+import { std::collections::DynamicArray, std::memory::Shared, std::concurrent::Isolate, std::concurrent::Fiber };
+type contract Worker for value, resource { fn void work(); }
+fn void many(ref int32 n) { for (int32 i = 0; i < 100; i++) { n = n + 1; } }
+type value Pos implements Worker { public int32 x; public ctor of(int32 x) { this.x = x; } public fn void work() { scope { spawn many(n: ref this.x); } } }
+type resource Box {
+    Pos p;
+    public ctor make() { this.p = Pos.of(x: 1); }
+    public const fn int32 at() { return this.p.x; }
+    public fn void lend() { Worker s = this.p; s.work(); }
+}
+fn void run(Shared<Box> b) { b.lend(); }
+fn void look(Shared<Box> b, ref int32 r) { r = b.at(); }
+fn uint8 main() {
+    Shared<Box> a = new Box.make(); int32 r = 0;
+    scope { spawn fiber run(b: copy a); spawn fiber look(b: copy a, r: ref r); }
+    return 0;
+}

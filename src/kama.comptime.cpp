@@ -614,6 +614,7 @@ bool CEmitter::ctEvalExpr(SharedExpression e, CTEnv& env, CTValue& out)
                 FnPtrTarget t;
                 if (resolveFnPtrTarget(e, t) && (t.kind == FnPtrTarget::Function || t.kind == FnPtrTarget::Method)) {
                     out = CTValue{}; out.isFnRef = true; out.fnC = t.cName;   // its place judged the bind (below)
+                    noteNoParksBind(_variantTargetType, t.cName, t.display, e->line);   // ...and a call through it may run it
                     return true;
                 }
             }

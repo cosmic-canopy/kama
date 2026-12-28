@@ -1,0 +1,20 @@
+// On an isolate that runs fibers a number in an object a `Shared` may hold is lent to no other thread, however many calls
+// pass it on: the fiber that lends it waits for the child, and another one would read it meanwhile (KR-753). Through
+// 0.9.1370 the two raced (TSan data race).
+import { std::collections::DynamicArray, std::memory::Shared, std::concurrent::Isolate, std::concurrent::Fiber };
+type resource Box {
+    int32 n;
+    public ctor make() { this.n = 1; }
+    public const fn int32 count() { return this.n; }
+    public fn void lend() { outer(n: ref this.n); }
+}
+fn void many(ref int32 n) { for (int32 i = 0; i < 100; i++) { n = n + 1; } }
+fn void count(ref int32 n) { scope { spawn many(n: ref n); } }
+fn void outer(ref int32 n) { count(n: ref n); }
+fn void run(Shared<Box> b) { b.lend(); }
+fn void look(Shared<Box> b, ref int32 r) { r = b.count(); }
+fn uint8 main() {
+    Shared<Box> a = new Box.make(); int32 r = 0;
+    scope { spawn fiber run(b: copy a); spawn fiber look(b: copy a, r: ref r); }
+    return 0;
+}

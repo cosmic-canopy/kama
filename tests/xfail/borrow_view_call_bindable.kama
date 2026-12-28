@@ -1,0 +1,16 @@
+// A window over the view a bound function returns freezes the bound function (KR-714): it holds the object the view is in,
+// so giving it away inside the window would free that object under `q`. Through 0.9.1370 this did not compile either:
+// `borrow` took no view a call returns.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Owned };
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); } }
+    public fn View<int32> all() { return this.xs.viewMut(); }
+}
+fnptr View<int32> Get();
+fn uint8 main() {
+    Owned<Box> h = new Box.make(); BindableFunctionPtr<Get> g = BindableFunctionPtr.bind(obj: h, method: Box::all);
+    int32 r = 0;
+    borrow g() as q { { BindableFunctionPtr<Get> k = give g; } r = q[2]; }   // ERROR
+    return cast<uint8>(r);
+}

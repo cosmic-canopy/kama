@@ -1,0 +1,20 @@
+// A window that may write a place, and a `scope` inside it that lends the same place, through another handle, to a child
+// that reads it (KR-753): the body would write beside the child's read. The lend panics where the child starts. Through
+// 0.9.1370 the two raced (TSan data race).
+import { std::collections::View, std::memory::Shared, std::concurrent::Isolate };
+type resource Box {
+    InlineArray<int32>#(4) a;
+    public ctor make() { this.a = [1, 2, 3, 4]; }
+    public fn void fill(Shared<Box> o) {
+        borrow o.a.viewMut() as v {
+            int32 r = 0;
+            scope { spawn sum(a: ref this.a, r: ref r); v[0] = 7; }
+        }
+    }
+}
+fn void sum(const ref InlineArray<int32>#(4) a, ref int32 r) { r = a[0] + a[1]; }
+fn uint8 main() {
+    Shared<Box> h = new Box.make();
+    h.fill(o: copy h);
+    return 0;
+}

@@ -1,0 +1,1 @@
+what is in an object a `Shared` may hold may not be lent to another thread: the fiber that lends it waits for the child, and another fiber would run meanwhile, beside it. This call passes `this.n` to `addAll`, and `parallel_for` (line 11) lends it

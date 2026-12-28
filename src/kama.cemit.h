@@ -2298,7 +2298,9 @@ private:
     // acquire) and the lasting accesses to `Shared` storage opened in it (the park rule, KR-3 step 4). A call that
     // holds an access is a region of its own, around the call alone.
     struct RegionAccess { std::string shown; std::string callee; int line = 0; std::string file; bool held = false;   // callee: a call's
-                          bool split = false; };   // what a `parallel_…` splits, which its own close joins
+                          bool split = false;   // what a `parallel_…` splits, which its own close joins
+                          std::string lend;     // the `spawn` that lends it, as the sentence names it (KR-753)
+                          int hand = 0; };      // what a call handed back: no access at all when it hands nothing (resolveHands)
     // `lock` and `other`, as written (KR-569): the first window of its `borrow` that holds a lock, and the first that does
     // not — a plain view, a place, a view that closes its window but holds no lock (a transaction).
     struct LockRegion { int line = 0; std::string file; std::vector<std::string> mints; std::string lock, other;
@@ -2361,6 +2363,7 @@ private:
     void reopenSpans(std::vector<int>& open, const char* tag, const std::vector<int>& ids, int depth);
     void checkStaticLends();
     std::vector<std::string> isolateRoots() const;   // `main`, the thread entries, the exported and foreign entries
+    std::set<std::string> fiberedCode();
     // KR-3 decisions 5 and 7, the job walk: a `parallel_for` chunk, a `spawn job`'s entry, and every function bound to a
     // `@noparks` signature, may wait on no other task, call through no `fnptr` that is not `@noparks`, and read or write no module `static`.
     // KR-3 decision 4: the job pool starts before `main` when the program's `@noheap` code reaches a hand-out
@@ -3096,6 +3099,9 @@ private:
                    // KR-211: the borrows into `Shared` values this scope holds — each a `kama_ctrl_borrow_leave(…)`,
                    // run by emitScopeCleanup on every exit, after the locals.
                    std::vector<std::string> borrowLeaves;
+                   // KR-753: ...and what its children on other threads were lent, held until they are joined: before the
+                   // locals, whose drops may read it.
+                   std::vector<std::string> joinLeaves;
                    // `reads`: the child takes it `const ref`, so it may share the place with other readers (KR-288).
                    struct BorrowedPlace { std::vector<std::string> place; bool reads; };
                    std::vector<BorrowedPlace> borrowedPlaces;
@@ -4842,6 +4848,8 @@ private:
     bool               _sharedFnBody = false;
     std::string        _sharedThisC;
     std::string        _derefFrom;
+    std::vector<int>   _derefCaps;               // what the steps to this dispatch hand back (derefCap)
+    bool               _derefInside = false;     // ...and whether they lead inside what the receiver names or holds
     bool               _derefReadOnly = false;   // the step that led to this dispatch was `deref()`: later steps are too (KR-664)
     bool               _sharedCallOk = false;
     std::map<std::string, std::string> _sharedFnNames;
@@ -4905,7 +4913,8 @@ private:
                              std::vector<std::string>* chain = nullptr);   // the type on `cls`'s deref chain whose member is named (KR-664)
     std::vector<MethodInfo*> derefAccessors(const std::vector<std::string>& chain, SharedExpression recv, bool* readOnly);
     std::vector<std::string> derefCoercion(const std::string& cls, const std::function<bool(const std::string&)>& fits);   // KR-664
-    std::string derefCoercionC(const std::vector<std::string>& chain, std::string p, bool wantMut, std::string* readOnlyAt = nullptr);
+    std::string derefCoercionC(const std::vector<std::string>& chain, std::string p, bool wantMut, SharedExpression from,
+                               std::string* readOnlyAt = nullptr);
     std::string receiverClass(SharedExpression e);      // exprClass, widened for a place reached THROUGH a raw element — see the definition
     std::string callReceiverClass(SharedExpression e);  // the class a method call's receiver names: emitMethodCall's rule, and callReturnTypeRaw's
     std::string conformanceReturnType(const std::string& implTy, const std::string& contract, const std::string& member);  // a contract-first member's declared return
@@ -5230,7 +5239,12 @@ private:
     // class"): `obj` is that object, `lo`/`len` the part touched — one field, or the whole object when the place is
     // reached through one of its methods. All four are C. `shown` is the object as written, for a refusal.
     // `guard`: a C condition the access is taken under, else always (an arm's payload, held through its subject: KR-643).
-    struct AccessTarget { std::string obj, objLen, lo, len, shown, objCls, partCls, guard; bool whole = false; };
+    // `handle`: the object was reached through a handle (or a contract value), so only the code whose path it is on can
+    // name it. `hand`: what a call handed back (KR-634, KR-714), a capture's id; its C holds `KAMA_HBI` where the object's
+    // index goes, for the last pass over the C to repeat it for each one (handFrag).
+    // `path`: the place it is on the path of; one place's objects are checked together, then held.
+    struct AccessTarget { std::string obj, objLen, lo, len, shown, objCls, partCls, guard; bool whole = false;
+                          bool handle = false; int hand = 0; int path = 0; };
     bool isSharedClass(const std::string& cls);
     bool isSharedContract(const std::string& iface);
     std::map<std::string, bool> _sharedContracts;
@@ -5246,24 +5260,189 @@ private:
                             AccessTarget& t);
     std::string accessCheckC(const AccessTarget& t, bool modify, int line);
     bool enterAccess(SharedExpression place, bool modify, const std::string& handedC, const std::string& handedLenC,
-                     int depth, int line, const std::string& handedCls = "");
+                     int depth, int line, const std::string& handedCls = "", const std::vector<int>& caps = {});
     void beginAccess(const AccessTarget& t, bool modify, const std::string& handedC, const std::string& handedLenC,
-                     int depth, int line, const std::string& handedCls = "");
+                     int depth, int line, const std::string& handedCls = "", bool checked = false, bool writes = false);
+    void checkBesideWindows(const AccessTarget& t, int depth, int line);
+    std::vector<std::string> besideWindows(const std::string& span, int line, const std::set<std::string>& own, bool writes);
+    void checkViewLend(const std::string& view, int depth, int line);
+    void beginAccesses(const std::vector<AccessTarget>& in, bool modify, const std::string& handedC,
+                       const std::string& handedLenC, int depth, int line, const std::string& handedCls = "");
+    void placeTargets(SharedExpression place, std::vector<AccessTarget>& ts, int line);
+
+    // ---- What a child on another thread is lent (KR-753) ----
+    // Held from the `spawn` to the join, as a window is, and where the child may write it, against reads too: a read beside
+    // a mutation on one thread passes, one beside a child's races. So the field reads the scope may run in the meantime are
+    // checked, in the functions it reaches and nowhere else (resolveReads).
+    struct ThreadLend { SharedExpression place; std::string view; bool reads; std::string shown; };   // a place, or a view by name
+    std::vector<ThreadLend> _threadLends;      // the `spawn` being emitted's
+    bool pruneThreadLends();
+    void openThreadLends(const std::string& who, int depth, int line);
+    void openLendsAfter(IsolateNode* iso, const SpawnArgs& args, std::string& arg, std::string& stk, int depth);
+    void lendRecords(const ThreadLend& l, int depth, int line);
+    void leavesToJoin(size_t from);
+    std::string lendsBegun(int depth);         // "" where no landing leaves the body
+    void lendsHeld(const std::string& was, int depth);
+    bool lentFrameStorage(SharedExpression place);
+    // A fiber child runs on this thread, so what it is lent is held only while it runs, which a wait would break: one that
+    // waits is refused, and one that does not holds it from start to end (checkParkWindows, over the finished graph).
+    struct FiberLend { std::string entry, who, shown, file; int line = 0; };
+    std::vector<FiberLend> _fiberLends;
+    std::map<std::string, int> _fiberHoldIx;   // an entry -> its trampoline's hold
+    std::set<int> _fiberHolds;                 // ...those a site needs
+    void noteFiberLend(IsolateNode* iso, SharedExpression place, const ParamSig& p, const std::string& fname);
+    // On an isolate that runs fibers a place in an object a `Shared` may hold is lent to no other thread, since the parent
+    // fiber's wait for the child lets another run beside it. A call holds such a place only where it can be freed, so one
+    // that owns nothing is followed instead: from each call that passes one to each parameter a body lends. A parameter by
+    // its position, `this` as kThisParam.
+    enum { kThisParam = -1, kInShared = -2 };
+    struct ParamLend { std::string who, file; int line = 0; };
+    struct ArgPlace { std::string body, callee; int param = 0, root = 0; std::string shown, call, file; int line = 0; };
+    std::map<std::pair<std::string, int>, ParamLend> _paramLends;   // (body, parameter) -> what lends it
+    std::vector<ArgPlace> _argPlaces;          // `root`: the caller's parameter the place is in, or kInShared
+    std::vector<std::string> _paramOrder;      // the body's parameters that borrow, "" for one that does not
+    std::string _calleeKey;                    // what the call about to be emitted runs, where its C names no function
+    std::vector<AccessTarget>* _plainTargets = nullptr;   // heldTargets notes here what owns nothing, which it does not hold
+    std::set<int> paramsUnder(SharedExpression place);
+    void noteParamLend(SharedExpression place, const std::string& who, int line);
+    void noteArgPlace(const std::string& callee, int param, SharedExpression e, const std::string& call, bool inShared, int line);
+    void checkFiberedLends(const std::set<std::string>& fibered);
+    std::set<int> _lendRegions;                // the scopes that lend a place to write
+    std::set<int> _besideRegions;              // ...and those that lend one at all while their body goes on
+    std::set<int> _childRegions;               // ...a `parallel_for`'s included, which waits for its chunks
+    bool _lending = false;                     // the access being begun is a lend's (accessMode)
+    bool _besideWindows = false;               // ...to a child that reads while this body goes on (checkBesideWindows)
+    std::string accessMode(bool modify);
+    std::map<int, std::pair<std::string, std::string>> _plainHolds;   // a call's hold on numbers: its body, what it calls
+    std::set<int> _plainLive;                  // ...those whose callee may lend a place to a child (resolveReads)
+    std::set<std::string> _mayLend;            // ...the bodies that may, by handBodyKey
+    bool _readAll = false;                     // ...reach a call no graph can see
+    std::set<std::string> _readLive;           // the functions they reach
+    bool _writeAll = false;                    // the same of `_besideRegions`, for a number handed on to be written
+    std::set<std::string> _writeLive;
+    int _readMarks = -1;
+    std::vector<std::string> _readLocs;        // a marked read's `"file", line`
+    std::map<std::string, int> _readLocOf;
+    bool _fieldInner = false;                  // the field about to be emitted is part of one whose read is checked whole
+    bool marksReads();
+    bool readsField(MemberAccessNode* ma);
+    std::string emitFieldPlace(MemberAccessNode* ma, bool covered);
+    std::string readMark(const std::string& place, int line);
+    void resolveReads();
+    std::string expandReads(const std::string& text);
+
+    // ---- What a call hands back through a `Shared` (KR-634, KR-714) ----
+    // The objects are a run-time fact, recorded as the callee returns (`kama_handed`) and taken at the call. Whether a
+    // callee hands any back, and how many, is known once every body is emitted (resolveHands), so the emitter marks each
+    // place that may need it and the last pass over the C (expandHands) writes it or leaves nothing.
+    // A use: what stores the result (`name`), or, for a call that only reads it, the callee, which needs nothing held
+    // when it reaches no object another way (resolveHands).
+    struct HandUse { int line = 0; std::string file, shown, name, reader; };
+    // One call, `operator[]` or `Deref` step that may hand back: what it may run, what holds or stores what it hands
+    // back, the checks a write through it makes, and how many objects it hands back (kHandMany: no bound).
+    struct HandCap { std::set<PlaceCall> calls; std::vector<HandUse> uses, stores; std::vector<std::string> checks;
+                     std::string shown; int line = 0; std::string file; int k = 0; bool live = false;
+                     std::string self, at; };   // a handle's step: the object is what it returns (or `at` of it), this long
+    static constexpr int kHandMany = 64;
+    std::map<int, HandCap> _handCaps;
+    std::map<std::tuple<std::string, const void*, std::string>, int> _handCapOf;   // body, node, step -> its capture, 0 for none
+    // An object's part the callee names, or a capture's. `node`: the access that holds it; `own`: a part no handle leads
+    // to, which only a child lent the name asks about (lendRecords).
+    // `obj`: the object that part is in, as an access names it (`object, size, class`).
+    struct HandEntry { std::string at, len, guard; int cap; std::string node; bool own; std::string obj; };
+    struct HandRet { std::string body, type; std::vector<HandEntry> entries; };   // `type`: what it returns (handType)
+    std::map<int, HandRet> _handRets;
+    std::map<std::string, int> _handCount;    // body -> the most objects one of its returns hands back
+    std::map<std::string, int> _handWidth;    // body -> how many entries a caller of it reads, 0 when none does
+    std::map<int, std::set<int>> _handArms;   // a `?:` or value `match` -> its arms' captures, cleared before it chooses
+    std::vector<int> _handArmOpen;
+    // A name bound to a place or a view in such an object (a window's alias, a `ref` loop's element, a payload): what its
+    // window holds, for a `return` of it, and the scope past which it may not be stored.
+    struct HandAlias { std::vector<HandEntry> entries; int depth = 0; };
+    std::map<std::string, HandAlias> _handAlias;
+    std::vector<HandEntry> _handBegun;        // what the accesses begun since it was last cleared hold through a handle
+    std::map<std::string, bool> _reachesShared;
+    std::map<std::pair<std::string, std::string>, bool> _leadsTo;
+    std::set<std::string> _handDenied;        // callees a call was told hand nothing back, held to it in resolveHands
+    std::map<std::string, std::set<std::string>> _handSigTargets;   // a `fnptr` signature -> what binds a `Shared` to it (bindHands)
+    std::map<std::string, std::string> _thunkOf;                    // a slot's thunk -> the method it calls
+    int _anyShared = -1;
+    int _handCounter = 0;                     // captures, returns and choices: apart from _tempCounter, so C with none keeps its names
+    int _handMost = 0;
+    int _pathCounter = 0;
+    bool _holdAll = false;                    // heldTargets keeps every object: a window's, a write's
+    bool _holdWhole = false;                  // ...and a place that is an object itself
+    bool anySharedHandle();
+    bool reachesShared(const std::string& cls);
+    static std::string pointeeOf(std::string c);
+    void partsOf(const std::string& cls, std::vector<std::string>& out);
+    std::map<std::string, std::vector<std::string>> _derivedOf;   // a class -> those that extend it, of `_derivedOfN` classes
+    size_t _derivedOfN = 0;
+    bool leadsTo(const std::string& outer, const std::string& inner);
+    bool mayBeOne(const std::string& a, const std::string& b);
+    bool plainData(const std::string& cls);
+    int handCap(const void* node, const std::string& step, const std::set<PlaceCall>& calls,
+                const std::vector<std::string>& inputs, const std::string& shown, int line);
+    int callCap(InvocationNode* inv);
+    int indexCap(ElementAccessNode* ea);
+    int derefCap(SharedExpression recv, const std::string& cls, bool through);
+    int contractCap(SharedExpression recv);
+    std::string handType(bool place, const std::string& cls);
+    std::map<std::string, std::pair<std::string, std::string>> _bindHands;   // bindHands' wrappers: declaration, definition
+    std::string bindHands(const std::string& sigCName, const std::string& method, const std::string& owner, const std::string& T);
+    bool libraryHandle(const std::string& cls);
+    void noteCoercion(SharedExpression arg, const ParamSig& p);
+    // An argument or a receiver its use reaches the inside of through `Deref` steps nobody wrote, and what those hand back:
+    // the place used is not the one written but one somewhere in it.
+    std::map<const ASTNode*, std::vector<int>> _coerced;
+    void callCallees(InvocationNode* ci, const std::vector<std::string>& past, std::set<PlaceCall>& out);
+    bool handedTargets(SharedExpression place, std::vector<AccessTarget>& ts, int path);
+    AccessTarget handTarget(int cap, const std::string& shown);
+    static std::string handFrag(int cap, const std::string& c);
+    std::string handWrap(int cap, const std::string& call);
+    int openHandArms();
+    std::string closeHandArms(int choice, const std::string& cond);
+    void noteHandUse(const AccessTarget& t, int line, const std::string& reader = "");
+    void refuseHandedStore(SharedExpression value, const std::string& name, int target, int line);
+    void placeNames(SharedExpression e, std::set<std::string>& out);
+    bool standsForPlace(const std::string& n);
+    std::string virtualSizeC(const std::string& cls, const std::string& p);
+    std::string contractSizeC(const std::string& iface, const std::string& v);
+    void viewElements(const std::string& cls, std::set<std::string>& out);
+    void viewSpans(const std::string& cls, const std::string& c,
+                   const std::function<void(const std::string&, const std::string&, const std::string&)>& add);
+    void aliasHands(SharedExpression value, std::vector<HandEntry>& out);
+    void nameHands(const std::string& alias, SharedExpression host, int depth);
+    std::string handReturn(SharedExpression value, int depth, int line);
+    void resolveHands();
+    std::set<std::string> handBodies(const std::string& callee);
+    std::string expandHands(const std::string& text);
+    std::string holdDrop(const std::string& h);
+    std::string holdEnd(const std::string& h);
+    std::string mintCall(InvocationNode* inv, SharedExpression recv, MethodInfo* mi, const std::string& recvC, int line);
+    bool runsPastMint(SharedExpression host, const InvocationNode* mint);
+    std::string dropHolds(const std::vector<std::string>& hs);   // holdPlace's, each let go or its box checked, last first
+    std::map<std::string, int> _holdHand;     // a hold on what a call handed back -> its capture
     static std::string classLit(const std::string& cls) { return cls.empty() ? "0" : "\"" + cls + "\""; }
     // The access a method call's receiver makes, armed by emitDispatch for the emitReorderedCall it is about to make,
     // which takes it first thing (so no call among the arguments can).
     struct PendingAccess { AccessTarget t; bool modify = false; bool armed = false; std::string recvCls; bool handsNothing = false;
                            SharedExpression recv;   // the receiver, for a hold while the arguments run (KR-608)
-                           std::vector<AccessTarget> views; };   // what a forwarded view receiver reads, held as a view argument
+                           std::vector<AccessTarget> more;    // the other objects the receiver's place is in, held as `t` is
+                           std::vector<AccessTarget> views;   // what a forwarded view receiver reads, held as a view argument
+                           std::vector<AccessTarget> whole;   // the receiver is an object itself, which the call does not hold
+                           std::vector<AccessTarget> plain; };   // ...and those it is in and owns nothing: a number, a struct of them
     PendingAccess _recvAccess;
     // Set while a place a rule has already reached is emitted again for its address (accessTargetOf, holdPlace): an
     // operator on its path is lowered as its call and arms no access of its own (emitOperatorCall). Through the KR-655 work
     // each `kids[0]` in a held path re-armed a writable access inside the hold it was computing, and trapped against it.
     bool _placeAddressOnly = false;
-    void armReceiverAccess(SharedExpression recvExpr, const MethodInfo* mi);
+    bool wholeTarget(SharedExpression e, AccessTarget& w);
+    void armReceiverAccess(SharedExpression recvExpr, const MethodInfo* mi, const std::vector<int>* derefCaps = nullptr);
     const ASTNode* _writeChecked = nullptr;    // the write whose access is checked already, in this emission of it
     const ASTNode* _storeDiscarded = nullptr;  // a store whose value nothing reads: a `for` clause's (KR-682)
     std::string writeAccessC(SharedExpression target, int line);
+    std::string firstWriteAccessC(SharedExpression target, int line);
     // A mutating method of a payload class asks once, at entry, whether its object is clean (`kama_tclean`, KR-211):
     // a callee's accesses close before it returns, so the answer holds for its writes through `this` outside its own
     // windows, which then branch on that local to a cold check (`_thisClean`).
@@ -5333,6 +5512,8 @@ private:
     bool forwardsHandedPlace(SharedExpression e);
     std::multiset<std::string> _armNames;   // payload bindings of the `match` arms heldTargets is walking, out of scope there
     bool armNameReached(SharedExpression e, int sayAt);   // a place rooted at one of them that nothing redirects: refused
+    bool viewCallHost(InvocationNode* inv);
+    bool armBindsView(MatchNode* m, const MatchArmNode& a, size_t i);
     bool armBindingTargets(MatchNode* m, const MatchArmNode& a, SharedExpression av, std::vector<AccessTarget>& ts, bool view,
                            int sayAt);
     // ...and whether one is held at all: what it reaches through a `Shared` (accessTargetOf), never a constructor's or a
@@ -5819,8 +6000,10 @@ private:
     struct HeldPause {   // a body emitted mid-expression (a worker, an instance) holds nothing of its caller's
         std::vector<HeldPlace>& v; std::vector<HeldPlace> saved;
         std::vector<LeaveFrame>& f; std::vector<LeaveFrame> savedF;
-        explicit HeldPause(CEmitter& m) : v(m._heldInFlight), f(m._leaveFrames) { saved.swap(v); savedF.swap(f); }
-        ~HeldPause() { saved.swap(v); savedF.swap(f); }
+        CEmitter& e; std::map<std::string, HandAlias> alias; std::vector<HandEntry> begun; std::vector<int> arms;
+        explicit HeldPause(CEmitter& m) : v(m._heldInFlight), f(m._leaveFrames), e(m) { swapAll(); }
+        ~HeldPause() { swapAll(); }
+        void swapAll() { saved.swap(v); savedF.swap(f); alias.swap(e._handAlias); begun.swap(e._handBegun); arms.swap(e._handArmOpen); }
     };
     bool elemSteps(SharedExpression e, std::vector<ElementAccessNode*>& out);
     enum class BorrowPair { Apart, Overlap, Check };
@@ -5880,7 +6063,7 @@ private:
     // `places`, then every place each stands at through its bindings, each once; `info` gets one entry per place added.
     void holdAliasSubjects(std::vector<std::vector<std::string>>& places, std::vector<AliasSubject>* info = nullptr,
                            bool hold = false);
-    void viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);   // every place a VIEW may borrow
+    void viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out, bool named = false);   // every place a VIEW may borrow
     std::set<std::string> byRefArgNames(InvocationNode* inv);   // a call's `ref`/`const ref`/`out` arguments, by name
     bool callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, bool* writesReceiver);   // the callee's, resolved
     bool argWrites(const ArgumentNode* a, const std::vector<ParamSig>* ps);   // a `ref`/`out`/contract argument written

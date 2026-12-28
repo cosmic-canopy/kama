@@ -1,0 +1,98 @@
+// A call handed a number in an object, whose callee lends that number to a child on another thread through a second handle:
+// the callee would use what it was handed beside the child's write (KR-753). A number moves nothing, so a call holds one
+// against a lend and nothing else. Each of `refused` panics where the child would start, before it does, or at the call, and
+// its isolate ends with the panic. Through 0.9.1370 each ran with the race in it (TSan data race).
+import { std::collections::DynamicArray, std::collections::ConstView, std::collections::View, std::memory::Shared, std::concurrent::Isolate };
+type contract Num for value { const fn int32 get(); }
+type contract Src for resource { const fn const ref int32 at(); }
+type value Ctr implements Num {
+    public int32 n;
+    public ctor make() { this.n = 1; }
+    public const fn int32 get() { return this.n; }
+    public fn int32 passed(Shared<Box> o) { return o.lendCtr(q: this.n); }
+    public fn int32 lendsItself() { scope { spawn bump(n: ref this.n); } return this.n; }
+}
+type resource Box implements Src {
+    int32 n; int32 m; Ctr c; InlineArray<int32>#(4) a;
+    public ctor make() { this.n = 1; this.m = 1; this.c = Ctr.make(); this.a = [1, 2, 3, 4]; }
+    public const fn const ref int32 at() { return this.n; }
+    public const fn ConstView<int32> all() { return this.a.view(); }
+    public fn ref int32 num() { return this.n; }
+    public fn View<int32> allMut() { return this.a.viewMut(); }
+    public const fn int32 get() { return this.n; }
+    // `q` beside a child that writes, or reads, this object's own
+    public fn int32 lend(const ref int32 q) { int32 r = 0; scope { spawn bump(n: ref this.n); r = q; } return 100 + r; }
+    public fn int32 lendRead(ref int32 q) { int32 r = 0; scope { spawn read(n: ref this.n, r: ref r); q = q + 1; } return 100; }
+    public fn int32 lendCtr(const ref int32 q) { int32 r = 0; scope { spawn bump(n: ref this.c.n); r = q; } return 100 + r; }
+    public fn int32 lendNum(Num q) { int32 r = 0; scope { spawn bump(n: ref this.c.n); r = q.get(); } return 100 + r; }
+    public fn int32 chunks(const ref int32 q) { parallel_for (ref int32 x in this.a, chunks: 2) { x = x + q; } return 100 + this.a[0]; }
+    public fn int32 lendArray(View<int32> v) { int32 r = 0; scope { spawn readAll(a: ref this.a, r: ref r); v[0] = 7; } return 100 + r; }
+    // what each is handed, from a second handle's object
+    public fn int32 constRef(Shared<Box> o) { return o.lend(q: this.n); }
+    public fn int32 mutRef(Shared<Box> o) { return o.lendRead(q: ref this.n); }
+    public fn int32 receiver(Shared<Box> o) { return this.c.passed(o: give o); }
+    public fn int32 contract(Shared<Box> o) { return o.lendNum(q: this.c); }
+    public fn int32 element(Shared<Box> o) { return o.chunks(q: this.a[1]); }
+    public fn int32 through(Shared<Box> o) { return forward(o: give o, q: this.n); }
+    public fn int32 pointer(Shared<Box> o) { Fwd f = forward; return f(o: give o, q: this.n); }
+    // two operands that are one number, the child lent it through its parameter
+    public fn int32 both(Shared<Box> o) { return two(a: ref this.n, b: o.n); }
+    public fn int32 handedBack(Shared<Box> o) { return two(a: ref this.n, b: o.at()); }
+    public fn int32 asParam(Shared<Box> o) { return o.besideOwn(a: ref this.n); }
+    public fn int32 besideOwn(ref int32 a) { return twoW(a: ref a, b: ref this.n); }
+    public fn int32 inView(Shared<Box> o) { return twoV(a: ref this.a[1], b: o.all()); }
+    // nothing beside the child reads what it writes: a number handed on to be lent, a write of it before any child runs,
+    // another field, and an object of its own
+    public fn int32 handedOn(Shared<Box> o) { return one(a: ref this.n) + o.get(); }
+    public fn int32 writtenBefore(ref int32 q) { this.n = 5; q = q + 1; int32 l = 0; scope { spawn bump(n: ref l); } return this.n + l; }
+    public fn int32 aliased(Shared<Box> o) { return o.writtenBefore(q: ref this.n); }
+    public fn int32 itself() { return this.c.lendsItself(); }
+    public fn int32 apart(Shared<Box> o) { return two(a: ref this.n, b: o.m); }
+    public fn int32 apartParam(Shared<Box> o) { return o.besideOwn(a: ref this.m); }
+}
+type resource Holder { Shared<Box> h; public ctor make(Shared<Box> h) { this.h = give h; } public const fn const ref int32 at() { return this.h.at(); } }
+fn int32 beside(ref int32 a, Holder w) { return two(a: ref a, b: w.at()); }      // `a` may be the number `w` hands back
+fnptr int32 Fwd(Shared<Box> o, const ref int32 q);
+fn int32 forward(Shared<Box> o, const ref int32 q) { return o.lend(q: q); }
+fn int32 two(ref int32 a, const ref int32 b) { int32 r = 0; scope { spawn bump(n: ref a); r = b; } return 100 + r; }
+fn int32 twoW(ref int32 a, ref int32 b) { scope { spawn bump(n: ref a); spawn bump(n: ref b); } return 100 + a + b; }
+fn int32 twoV(ref int32 a, ConstView<int32> b) { int32 r = 0; scope { spawn bump(n: ref a); r = b[1]; } return 100 + r; }
+fn int32 one(ref int32 a) { scope { spawn bump(n: ref a); } a = a + 1; return a; }
+fn void bump(ref int32 n) { for (int32 i = 0; i < 4; i++) { n = n + 1; } }
+fn void read(const ref int32 n, ref int32 r) { r = n; }
+fn void readAll(const ref InlineArray<int32>#(4) a, ref int32 r) { r = a[0]; }
+
+@onPanic
+fn void refused(int32 which) {
+    Shared<Box> h = new Box.make(); int32 r = 0;
+    if (which == 0) { r = h.constRef(o: copy h); }
+    if (which == 1) { r = h.mutRef(o: copy h); }
+    if (which == 2) { r = h.receiver(o: copy h); }
+    if (which == 3) { r = h.contract(o: copy h); }
+    if (which == 4) { r = h.through(o: copy h); }
+    if (which == 5) { r = h.pointer(o: copy h); }
+    if (which == 6) { r = h.both(o: copy h); }
+    if (which == 7) { r = h.handedBack(o: copy h); }
+    if (which == 8) { r = h.inView(o: copy h); }
+    if (which == 9) { r = h.asParam(o: copy h); }
+    if (which == 10) { Shared<Src> g = copy h; r = h.lend(q: g.at()); }
+    if (which == 11) { r = beside(a: ref h.num(), w: Holder.make(h: copy h)); }
+    if (which == 12) { Shared<Box> o = copy h; borrow h.num() as q { r = two(a: ref q, b: o.at()); } }
+    if (which == 13) { Shared<Box> o = copy h; r = o.lendArray(v: h.allMut()); }
+}
+fn uint8 main() {
+    int32 n = 0;
+    for (int32 i = 0; i < 14; i++) {
+        Isolate c = spawn refused(which: i);
+        int32 ended = match (give c.joinResult()) { case Ok(value: v): 100; case Err(error: e): 1; };
+        n = n + ended;                                    // 14
+    }
+    Shared<Box> h = new Box.make(); Shared<Box> o = new Box.make();
+    n = n + h.handedOn(o: copy h);                        // 26: 6 + 6
+    n = n + h.aliased(o: copy h);                         // 36: 6 + 4
+    n = n + h.itself();                                   // 41
+    n = n + h.apart(o: copy h) - 100;                     // 42
+    n = n + h.apartParam(o: copy h) - 100;                // 61: 5 + 14
+    n = n + h.constRef(o: copy o) + h.element(o: copy o) - 200;   // 78: 14, and 1 + 2
+    return cast<uint8>(n);
+}

@@ -1,0 +1,16 @@
+// ...nor what a box in such an object holds, whether or not the fiber waits: the fiber starts after the line that spawns
+// it, and another handle may replace the box first (KR-753).
+import { std::memory::Shared, std::memory::Owned, std::concurrent::Fiber };
+type resource Inner { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 get() { return this.v; } }
+type resource Box {
+    Owned<Inner> inn;
+    public ctor make() { Owned<Inner> i = new Inner.make(v: 3); this.inn = give i; }
+    public fn void swapIn() { Owned<Inner> i = new Inner.make(v: 4); this.inn = give i; }
+    public fn int32 lend(Shared<Box> other) {
+        int32 r = 0;
+        scope { spawn fiber read(i: ref this.inn, r: ref r); other.swapIn(); }   // ERROR
+        return r;
+    }
+}
+fn void read(const ref Inner i, ref int32 r) { r = i.get(); }
+fn uint8 main() { Shared<Box> a = new Box.make(); return cast<uint8>(a.lend(other: copy a)); }

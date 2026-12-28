@@ -1,0 +1,16 @@
+// A `spawn fiber` may lend a fiber that waits nothing another handle can free (KR-753, the user's ruling of 2026-12-27):
+// `grow` runs while `read` sleeps, and frees the buffer it reads. Through 0.9.1370 it built and read freed memory.
+import { std::collections::DynamicArray, std::memory::Shared, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+type resource Box {
+    DynamicArray<int32> items; int32 n;
+    public ctor make() { this.items = DynamicArray.empty(); for (int32 i = 0; i < 4; i++) { this.items.add(item: i); } this.n = 1; }
+    public const fn int32 count() { return this.n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public fn void grow() { for (int32 i = 0; i < 100; i++) { this.items.add(item: i); } }
+    public fn void lend(Shared<Box> other) {
+        int32 r = 0;
+        scope { spawn fiber read(xs: ref this.items, r: ref r); sleep(d: Duration.fromMillis(ms: 5)); other.grow(); }   // ERROR
+    }
+}
+fn void read(const ref DynamicArray<int32> xs, ref int32 r) { sleep(d: Duration.fromMillis(ms: 30)); r = xs[2]; }
+fn uint8 main() { Shared<Box> a = new Box.make(); a.lend(other: copy a); return 0; }

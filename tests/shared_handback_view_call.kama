@@ -1,0 +1,109 @@
+// `borrow` opens a window over a view a call returns, a free or `static` function's, a function pointer's, a view's own
+// method's or a method's with arguments, whose arguments the window freezes (KR-714, the user's ruling of 2026-12-27). The
+// view may be in an object a handle among those arguments holds, which the callee records: each `…Freed` below frees it
+// through another handle and panics there, recovered with 1. Through 0.9.1370 `borrow` took no such call, and the view
+// kept in a local read freed memory after the write.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::memory::Shared };
+
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); } }
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public const fn const ref DynamicArray<int32> itemsC() { return this.xs; }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 1; }
+}
+type resource Table {   // grants no mint: a method that returns a view opens a window itself
+    Shared<Box> h;
+    public ctor make(Shared<Box> h) { this.h = give h; }
+    public fn View<int32> part(isize from) { return this.h.items().viewMut().slice(from: from, count: 4); }
+}
+type view Rows {
+    View<Shared<Box>> w;
+    public ctor of(View<Shared<Box>> w) { this.w = w; }
+    public fn View<int32> row(isize i) { return this.w[i].items().viewMut(); }
+    public fn View<int32> first() { return this.w[0].items().viewMut(); }
+}
+type value Util { public static fn View<int32> firstOf(View<Shared<Box>> v) { return v[0].items().viewMut(); } }
+fnptr View<int32> Pick(View<Shared<Box>> v, isize i);
+fn View<int32> pick(View<Shared<Box>> v, isize i) { return v[i].items().viewMut(); }
+fn ConstView<int32> firstRead(ConstView<Shared<Box>> v) { return v[0].itemsC().view(); }
+fn View<int32> boxItems(ref Box b) { return b.items().viewMut(); }
+fn DynamicArray<Shared<Box>> twice(Shared<Box> h) {
+    DynamicArray<Shared<Box>> row = DynamicArray.empty(); row.add(item: copy h); row.add(item: give h);
+    return give row;
+}
+fn View<int32> tail(View<int32> v) { return v.slice(from: 1, count: v.length() - 1); }
+fn ConstView<uint8> bytesOf(const ref string s) { return s.bytes(); }
+
+@onPanic(recover: 1) fn int32 freeFreed() {
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = twice(h: copy h); int32 r = 0;
+    borrow row.viewMut() as v { borrow pick(v: v, i: 1) as q { h.reset(); r = q[2]; } }
+    return 100 + r;
+}
+@onPanic(recover: 1) fn int32 mintArgumentFreed() {
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = twice(h: copy h); int32 r = 0;
+    borrow pick(v: row.viewMut(), i: 0) as q { h.reset(); r = q[2]; }
+    return 100 + r;
+}
+@onPanic(recover: 1) fn int32 constFreed() {
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = twice(h: copy h); int32 r = 0;
+    borrow row.view() as v { borrow firstRead(v: v) as q { h.reset(); r = q[2]; } }
+    return 100 + r;
+}
+@onPanic(recover: 1) fn int32 staticFreed() {
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = twice(h: copy h); int32 r = 0;
+    borrow row.viewMut() as v { borrow Util::firstOf(v: v) as q { h.reset(); r = q[2]; } }
+    return 100 + r;
+}
+@onPanic(recover: 1) fn int32 pointerFreed() {
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = twice(h: copy h); int32 r = 0;
+    Pick p = pick;
+    borrow row.viewMut() as v { borrow p(v: v, i: 0) as q { h.reset(); r = q[2]; } }
+    return 100 + r;
+}
+@onPanic(recover: 1) fn int32 viewMethodFreed() {
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = twice(h: copy h); int32 r = 0;
+    borrow row.viewMut() as v { Rows w = Rows.of(w: v); borrow w.row(i: 1) as q { h.reset(); r = q[2]; } }
+    return 100 + r;
+}
+@onPanic(recover: 1) fn int32 viewMethodBareFreed() {
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = twice(h: copy h); int32 r = 0;
+    borrow row.viewMut() as v { Rows w = Rows.of(w: v); borrow w.first() as q { h.reset(); r = q[2]; } }
+    return 100 + r;
+}
+@onPanic(recover: 1) fn int32 methodFreed() {
+    Shared<Box> h = new Box.make(); Table t = Table.make(h: copy h); int32 r = 0;
+    borrow t.part(from: 1) as q { h.reset(); r = q[2]; }
+    return 100 + r;
+}
+@onPanic(recover: 1) fn int32 elementFreed() {
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = twice(h: copy h); int32 r = 0;
+    borrow boxItems(b: ref row[1]) as q { h.reset(); r = q[2]; }
+    return 100 + r;
+}
+@onPanic(recover: 1) fn int32 derivedFreed() {   // a view made from the window's, by a local
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = twice(h: copy h); int32 r = 0;
+    borrow pick(v: row.viewMut(), i: 0) as q { View<int32> m = q.slice(from: 1, count: 3); h.reset(); r = m[1]; }
+    return 100 + r;
+}
+
+fn uint8 main() {
+    int32 n = freeFreed() + mintArgumentFreed() + constFreed() + staticFreed() + pointerFreed() + viewMethodFreed();
+    n = n + viewMethodBareFreed() + methodFreed() + elementFreed() + derivedFreed();
+    if (n != 10) { return cast<uint8>(100 + n); }
+    // The same calls with nothing freed while the window is open.
+    Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = twice(h: copy h); int32 r = 0;
+    borrow row.viewMut() as v {
+        for (int32 i = 0; i < 3; i++) { borrow pick(v: v, i: 0) as q { q[2] = q[2] + 1; if (i == 1) { break; } } }
+        r = h.items()[2];                                                                       // 4
+        Rows w = Rows.of(w: v);
+        borrow w.row(i: 1) as q { r = r + q[3] + h.itemsC()[1]; }                                // 8
+    }
+    borrow pick(v: twice(h: copy h).viewMut(), i: 0) as q { r = r + q[5]; }                      // 13: a temporary, kept for the window
+    borrow bytesOf(s: "abcd") as b { r = r + cast<int32>(b[0]) - 97; }                          // 13
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 3); a.add(item: 4);
+    borrow tail(v: a.viewMut()) as t { t[0] = 9; }
+    r = r + a[1];                                                                               // 22
+    borrow row.viewMut() as v { borrow pick(v: v, i: 0) as q { r = r + q[2]; } h.reset(); }     // 26
+    return cast<uint8>(r + h.items()[0]);                                                       // 35
+}

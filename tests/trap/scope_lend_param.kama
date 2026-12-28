@@ -1,0 +1,19 @@
+// ...through a parameter too: the callee's `scope` lends its caller's `this.n` on, and a write through a handle among its
+// other arguments races the child that reads it (KR-753). Through 0.9.1370 both ran (TSan data race).
+import { std::collections::DynamicArray, std::memory::Shared, std::concurrent::Isolate, std::time::sleep, std::time::Duration };
+type resource Box {
+    DynamicArray<int32> items; int32 n;
+    public ctor make() { this.items = DynamicArray.empty(); for (int32 i = 0; i < 4; i++) { this.items.add(item: i); } this.n = 1; }
+    public const fn int32 count() { return this.n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public fn void grow() { for (int32 i = 0; i < 100; i++) { this.items.add(item: i); } }
+    public fn void lend(Shared<Box> other) { pass(n: ref this.n, o: give other); }
+}
+fn void slowly() { sleep(d: Duration.fromMillis(ms: 20)); }
+fn void look(const ref int32 n) { int32 t = 0; for (int32 i = 0; i < 100; i++) { t = t + n; } }
+fn void pass(const ref int32 n, Shared<Box> o) { scope { spawn look(n: ref n); o.bump(); } }
+fn uint8 main() {
+    Shared<Box> a = new Box.make();
+    a.lend(other: copy a);
+    return 0;
+}

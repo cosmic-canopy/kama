@@ -1,0 +1,93 @@
+// A view handed back by a callee no declaration names at the call: a function value in a `static`, an element or a call's
+// result, one a `comptime` value or a table in a table names, one bound to a `Shared` (a `shared fn` and an inherited method
+// among them), a `type adapter` method of a scalar, a static of a type parameter, and an enum case a `match` takes apart as
+// it builds it (KR-634, KR-714). Each function resets the box through another handle while the view
+// is read, and panics there; its region recovers with 1. Through 0.9.1370 each read the buffer `reset` had freed (ASan
+// heap-use-after-free), but for the window over such a call, which did not compile.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { this.xs.add(item: i); } }
+    public fn View<int32> all() { return this.xs.viewMut(); }
+    public fn void reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); }
+}
+type resource W {
+    Shared<Box> h; DynamicArray<int32> own;
+    public ctor make(Shared<Box> h) { this.h = give h; this.own = DynamicArray.empty(); this.own.add(item: 5); }
+    public fn View<int32> viewMut() { return this.h.all(); }
+    public fn View<int32> pick(bool mine) { if (mine) { return this.own.viewMut(); } return this.h.all(); }
+}
+fnptr View<int32> Mk(ref W w);
+fnptr View<int32> Get();
+fn View<int32> mk(ref W w) { return w.viewMut(); }
+fn Mk maker() { return mk; }
+static Mk g_mk = mk;
+comptime fn Mk picked() { return mk; }
+comptime Mk MK = picked();
+static InlineArray<InlineArray<Mk>#(1)>#(1) g_table = [[mk]];
+type resource Sync {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { this.xs.add(item: i); } }
+    public shared fn View<int32> all() { return this.xs.viewMut(); }
+    public fn void reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); }
+}
+type virtual(maxDepth: 1) resource Base {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 5); }
+    public fn View<int32> all() { return this.xs.viewMut(); }
+    protected virtual fn int32 kind() { return 1; }
+}
+type final resource Derived extends Base { public ctor make() { this.base = Base.make(); } protected override fn int32 kind() { return 2; } }
+type contract Au for intrinsic { fn View<int32> au(ref W w); }
+type adapter <int32> implements Au { public fn View<int32> au(ref W w) { return w.viewMut(); } }
+type contract Sf for resource { static fn View<int32> of(ref W w); }
+type resource K implements Sf { public ctor make() { } public static fn View<int32> of(ref W w) { return w.viewMut(); } }
+
+fn int32 use(View<int32> p, Shared<Box> o) { o.reset(); return 100 + p[50]; }
+fn int32 bound<T: Au>(ref T t, ref W w, Shared<Box> o) { return use(p: t.au(w: ref w), o: give o); }
+fn int32 dispatched(Au t, ref W w, Shared<Box> o) { return use(p: t.au(w: ref w), o: give o); }
+fn int32 ofType<T: Sf>(ref W w, Shared<Box> o) { return use(p: T::of(w: ref w), o: give o); }
+
+@onPanic(recover: 1) fn int32 inStatic() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return use(p: g_mk(w: ref w), o: copy h); }
+@onPanic(recover: 1) fn int32 inStaticWindow() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h);
+    borrow g_mk(w: ref w) as q { h.reset(); return 100 + q[50]; }
+}
+@onPanic(recover: 1) fn int32 inElement() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); InlineArray<Mk>#(1) a = [mk]; return use(p: a[0](w: ref w), o: copy h); }
+@onPanic(recover: 1) fn int32 fromCall() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return use(p: maker()(w: ref w), o: copy h); }
+@onPanic(recover: 1) fn int32 boundToHandle() {
+    Shared<Box> h = new Box.make(); Shared<Box> h2 = copy h;
+    BindableFunctionPtr<Get> g = BindableFunctionPtr.bind(obj: h2, method: Box::all);
+    return use(p: g(), o: copy h);
+}
+@onPanic(recover: 1) fn int32 inComptime() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); Mk f = MK; return use(p: f(w: ref w), o: copy h); }
+@onPanic(recover: 1) fn int32 inTable() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); Mk f = g_table[0][0]; return use(p: f(w: ref w), o: copy h); }
+fn int32 useSync(View<int32> p, Shared<Sync> o) { o.reset(); return 100 + p[50]; }
+@onPanic(recover: 1) fn int32 sharedFnBound() {
+    Shared<Sync> h = new Sync.make(); BindableFunctionPtr<Get> g = BindableFunctionPtr.bind(obj: h, method: Sync::all);
+    return useSync(p: g(), o: copy h);
+}
+@onPanic(recover: 1) fn int32 scalarBound() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); int32 k = 1; return bound(t: ref k, w: ref w, o: copy h); }
+@onPanic(recover: 1) fn int32 scalarContract() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); int32 k = 1; return dispatched(t: k, w: ref w, o: copy h); }
+@onPanic(recover: 1) fn int32 staticOfParam() { Shared<Box> h = new Box.make(); W w = W.make(h: copy h); return ofType::<K>(w: ref w, o: copy h); }
+@onPanic(recover: 1) fn int32 caseMatched() {
+    Shared<Box> h = new Box.make(); Shared<Box> o = copy h;
+    match (Optional::Some(value: h.all())) { case Some(value: q): { o.reset(); return 100 + q[50]; } case None: { return 100; } };
+}
+// What one call handed back is not the next one's: a view of `w.own`, which `reset` never touches, is read after a view of
+// the box was (5, 0).
+fn int32 first(View<int32> p, bool z, Shared<Box> o) { if (z) { o.reset(); } return p[0]; }
+fn int32 forgotten() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h);
+    return first(p: w.pick(mine: false), z: false, o: copy h) + first(p: w.pick(mine: true), z: true, o: copy h);
+}
+// An inherited method bound through the derived type runs on the base inside it, and records that (5).
+fn int32 inheritedBound() {
+    Shared<Derived> h = new Derived.make(); BindableFunctionPtr<Get> g = BindableFunctionPtr.bind(obj: h, method: Derived::all);
+    return g()[0];
+}
+fn uint8 main() {
+    int32 n = inStatic() + inStaticWindow() + inElement() + fromCall() + boundToHandle() + scalarBound() + scalarContract();
+    n = n + inComptime() + inTable() + sharedFnBound() + inheritedBound();
+    return cast<uint8>(n + staticOfParam() + caseMatched() + forgotten());   // 12 + 5 + 5
+}

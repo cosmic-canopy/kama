@@ -1,0 +1,124 @@
+// A window over a place or a view a call hands back is in every object that call went through, one behind a `Shared` the
+// caller never names included (KR-634, KR-714): the callee records each as it returns, and the window begins on them.
+// Every function below frees the buffer through another handle inside the window, and panics at that write; its region
+// recovers with 1. Through 0.9.1370 each read freed memory (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::memory::Shared };
+
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); } }
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public const fn const ref DynamicArray<int32> itemsC() { return this.xs; }
+    public fn ref int32 at(isize i) { return this.xs[i]; }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 1; }
+}
+type contract HasItems for resource { fn ref DynamicArray<int32> items(); }
+
+// The facade: its caller holds `W`, and what it hands back is in the `Box` that `h` holds.
+type resource W implements ViewableMut<View<int32>>, Viewable<ConstView<int32>>, HasItems {
+    Shared<Box> h;
+    public ctor make(Shared<Box> h) { this.h = give h; }
+    public fn View<int32> viewMut() { return this.h.items().viewMut(); }
+    public const fn ConstView<int32> view() { return this.h.itemsC().view(); }
+    public fn ref DynamicArray<int32> items() { return this.h.items(); }
+    public fn ref int32 at(isize i) { return this.h.at(i: i); }
+    public const fn Optional<ConstView<int32>> find(int32 k) {
+        if (k < 0) { return Optional::None; }
+        return Optional::Some(value: this.h.itemsC().view());
+    }
+    public fn int32 inside(Shared<Box> o) { int32 r = 0; borrow this.h.items().viewMut() as q { o.reset(); r = q[2]; } return 100 + r; }
+}
+// Two objects further out: `E` derefs to the handle it holds.
+type resource E implements Deref<Shared<Box>>, DerefMut<Shared<Box>> {
+    Shared<Box> b;
+    public ctor make(Shared<Box> b) { this.b = give b; }
+    public const fn const ref Shared<Box> deref() { return this.b; }
+    public fn ref Shared<Box> derefMut() { return this.b; }
+}
+// A mint that frees what an earlier binding of the same `borrow` views.
+type resource Z implements ViewableMut<View<int32>> {
+    Shared<Box> b; DynamicArray<int32> mine;
+    public ctor make(Shared<Box> b) { this.b = give b; this.mine = DynamicArray.empty(); this.mine.add(item: 1); }
+    public fn View<int32> viewMut() { this.b.reset(); return this.mine.viewMut(); }
+}
+fn ref DynamicArray<int32> through(ref W w) { return w.items(); }
+fn ref DynamicArray<int32> throughG<T: HasItems>(ref T w) { return w.items(); }
+
+@onPanic(recover: 1)
+fn int32 place() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h); int32 r = 0;
+    borrow w.at(i: 2) as q { h.reset(); r = q; }
+    return 100 + r;
+}
+@onPanic(recover: 1)
+fn int32 mint() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h); int32 r = 0;
+    borrow w.viewMut() as q { h.reset(); r = q[2]; }
+    return 100 + r;
+}
+@onPanic(recover: 1)
+fn int32 constMint() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h); int32 r = 0;
+    borrow w.view() as q { h.reset(); r = q[2]; }
+    return 100 + r;
+}
+@onPanic(recover: 1)
+fn int32 twoBindings() {
+    Shared<Box> h = new Box.make(); int32 r = 0;
+    Z z = Z.make(b: copy h);
+    borrow h.items().viewMut() as q, z.viewMut() as p { r = q[2] + p[0]; }
+    return 100 + r;
+}
+@onPanic(recover: 1)
+fn int32 loop() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h); int32 r = 0;
+    foreach (const ref int32 x in w.items()) { if (x == 1) { h.reset(); } r = r + x; }
+    return 100 + r;
+}
+@onPanic(recover: 1)
+fn int32 matchedPayload() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h); int32 r = 0;
+    match (w.find(k: 1)) { case Some(value: v): { h.reset(); r = v[2]; } case None: { } };
+    return 100 + r;
+}
+@onPanic(recover: 1)
+fn int32 choice(bool c) {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h); int32 r = 0;
+    Shared<Box> h2 = new Box.make();
+    borrow (c ? w.at(i: 2) : h2.at(i: 2)) as x { h.reset(); r = x; }
+    return 100 + r;
+}
+@onPanic(recover: 1)
+fn int32 forwarded() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h); int32 r = 0;
+    borrow through(w: ref w).viewMut() as q { h.reset(); r = q[2]; }
+    return 100 + r;
+}
+@onPanic(recover: 1)
+fn int32 generic() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h); int32 r = 0;
+    borrow throughG(w: ref w).viewMut() as q { h.reset(); r = q[2]; }
+    return 100 + r;
+}
+fn int32 viaC(HasItems c, Shared<Box> h) { int32 r = 0; borrow c.items().viewMut() as q { h.reset(); r = q[2]; } return 100 + r; }
+@onPanic(recover: 1)
+fn int32 contracted() {
+    Shared<Box> h = new Box.make(); W w = W.make(h: copy h);
+    return viaC(c: w, h: copy h);
+}
+@onPanic(recover: 1)
+fn int32 dereferenced() {
+    Shared<Box> h = new Box.make(); E e = E.make(b: copy h); int32 r = 0;
+    borrow e.at(i: 2) as q { h.reset(); r = q; }
+    return 100 + r;
+}
+@onPanic(recover: 1)
+fn int32 ownField() {   // the holder is in a `Shared` too: the window holds both objects, not only the first
+    Shared<Box> h = new Box.make(); Shared<W> w = new W.make(h: copy h);
+    return w.inside(o: copy h);
+}
+fn uint8 main() {
+    int32 n = place() + mint() + constMint() + twoBindings() + loop() + matchedPayload();
+    n = n + choice(c: true) + forwarded() + generic() + contracted() + dereferenced() + ownField();
+    return cast<uint8>(n);
+}

@@ -1,5 +1,6 @@
-// A lock reached through another binding of the same `borrow` (KR-226): the group makes every view before any place
-// exists, so `x.held()` names nothing yet. Open a `borrow` inside this one for it.
+// A lock reached through another binding of the same `borrow` (KR-226): each binding opens inside the ones before it, so
+// `x.held().lock()` takes a lock while `x`'s is held, which no lock window does. Take a handle to the second out of the
+// first's window, and lock it after.
 import { std::concurrent::Locked };
 type value Counter implements Sendable { public int32 n; public ctor zero() { this.n = 0; } }
 type resource Outer implements Sendable {

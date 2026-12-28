@@ -1,0 +1,33 @@
+// A call on what a handle a call returned leads to, `this.anch.at(i: …).node().follow(…)`, names its object first: reading
+// that receiver runs code. It is said once: the call also uses a place past a `Shared` (KR-714), and one already refused is
+// not told of that too.
+import { std::collections::DynamicArray, std::memory::Shared };
+type contract Obj for resource { const fn const ref Node node(); fn ref Node nodeMut(); }
+type resource Anchor {
+    DynamicArray<Shared<Obj>> kids;
+    public ctor make() { this.kids = DynamicArray.empty(); }
+    public const fn Shared<Obj> at(isize i) { return copy this.kids[i]; }
+    public fn void push(Shared<Obj> o) { this.kids.add(item: o); }
+}
+type resource Node {
+    Shared<Anchor> anch; int32 n;
+    public ctor make(Shared<Anchor> anch, int32 n) { this.anch = give anch; this.n = n; }
+    public const fn int32 num() { return this.n; }
+    public fn void add(Shared<Obj> o) { this.anch.push(o: o); }
+    public const fn Optional<Shared<Obj>> follow(const ref DynamicArray<isize> path, isize from) {
+        if (from == path.length() - 1) { return Optional::Some(value: this.anch.at(i: path[from])); }
+        return this.anch.at(i: path[from]).node().follow(path: path, from: from + 1);   // ERROR
+    }
+}
+type resource Mesh implements Obj {
+    Node nd;
+    public ctor make(int32 n) { Shared<Anchor> a = new Anchor.make(); this.nd = Node.make(anch: a, n: n); }
+    public const fn const ref Node node() { return this.nd; }
+    public fn ref Node nodeMut() { return this.nd; }
+}
+fn uint8 main() {
+    Shared<Obj> leaf = new Mesh.make(n: 7); Shared<Obj> mid = new Mesh.make(n: 2); Mesh top = Mesh.make(n: 1);
+    mid.nodeMut().add(o: leaf); top.nodeMut().add(o: mid);
+    DynamicArray<isize> path = DynamicArray.empty(); path.add(item: 0); path.add(item: 0);
+    return match (top.node().follow(path: path, from: 0)) { case Some(value: o): cast<uint8>(o.node().num()); case None: 0; };
+}

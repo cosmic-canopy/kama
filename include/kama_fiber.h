@@ -744,8 +744,8 @@ static inline void kama__fiber_main(kama_fiber* self) {
     // it ends the process, as one in the destructor would (D10).
     if (self->armed) {
         kama_recover_t pad;
-        pad.prev = KAMA_RECOVER_BOUNDARY; pad.accesses = kama_accesses; pad.frames = NULL;
-        if (setjmp(pad.jb)) { self->landed = 1; kama_accesses = pad.accesses; }
+        pad.prev = KAMA_RECOVER_BOUNDARY; pad.access = kama_accesses.head; pad.frames = NULL;
+        if (setjmp(pad.jb)) self->landed = 1;
         else { kama_recover_top = &pad; self->entry(self->arg); }
         kama_recover_top = NULL;
     } else

@@ -1,0 +1,23 @@
+// A fiber that waits may not be lent a place in an object a `Shared` may hold (KR-753), however its isolate came to run it:
+// `run`, which starts the fibers, is named only by a `comptime fn`, whose result `main` calls. Through 0.9.1370 such a
+// program was held to none of the rules an isolate that runs fibers is held to, and `read` read the buffer `reset` had freed.
+import { std::collections::DynamicArray, std::memory::Shared, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { this.xs.add(item: i); } }
+    public fn void reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); }
+    public fn void lend(ref int32 r) { scope { spawn fiber read(xs: ref this.xs, r: ref r); } }
+}
+fn void nap(int64 ms) { sleep(d: Duration.fromMillis(ms: ms)); }
+fn void read(const ref DynamicArray<int32> xs, ref int32 r) { borrow xs.view() as v { nap(ms: 20i64); r = v[50]; } }
+fn void lender(Shared<Box> o, ref int32 r) { o.lend(r: ref r); }
+fn void freer(Shared<Box> o) { nap(ms: 5i64); o.reset(); }
+fn void run(Shared<Box> o, ref int32 r) { scope { spawn fiber lender(o: copy o, r: ref r); spawn fiber freer(o: copy o); } }
+fnptr void Run(Shared<Box> o, ref int32 r);
+comptime fn Run picked() { return run; }
+comptime Run RUN = picked();
+fn uint8 main() {
+    Shared<Box> h = new Box.make(); int32 r = 0;
+    RUN(o: copy h, r: ref r);
+    return cast<uint8>(r);
+}

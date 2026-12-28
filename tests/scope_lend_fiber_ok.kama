@@ -1,0 +1,49 @@
+// On an isolate that runs fibers a LOCAL may be lent to a thread, however the call that lends it is reached: no other
+// fiber can name it (KR-753). A number of an object a `Shared` holds goes through a local too, and is stored back.
+import { std::collections::DynamicArray, std::memory::Shared, std::concurrent::Isolate, std::concurrent::Fiber };
+fn void many(ref int32 n) { for (int32 i = 0; i < 100; i++) { n = n + 1; } }
+fn void count(ref int32 n) { scope { spawn many(n: ref n); } }
+fn void outer(ref int32 n) { count(n: ref n); }
+fnptr void Lender(ref int32 n);
+fn void gen<T>(ref int32 n, T other) { count(n: ref n); }
+fn ref int32 pick(ref int32 a, ref int32 b) { return a; }
+fn void chunks(ref InlineArray<int32>#(4) a) { parallel_for (ref int32 x in a, chunks: 2) { x = x + 1; } }
+fn void workers(ref InlineArray<int32>#(4) a) { scope { parallel_spawn (ref int32 x in a) { x = x + 1; } } }
+fn void eachOf(ref InlineArray<int32>#(4) a) { foreach (ref int32 x in a) { count(n: ref x); } }
+fn void viaFiber(ref int32 n) { scope { spawn fiber count(n: ref n); } }
+type contract Worker for value, resource { fn void work(); }
+type contract Slow for value, resource { fn void slow(ref int32 to); }
+type value Pos implements Worker { public int32 x;
+    public ctor of(int32 x) { this.x = x; }
+    public ctor lent(ref int32 n) { this.x = 1; count(n: ref n); }
+    public fn void work() { scope { spawn many(n: ref this.x); } }
+    public static fn void st(ref int32 n) { count(n: ref n); }
+}
+type value Imp implements Slow { public int32 k; public ctor of(int32 k) { this.k = k; } public fn void slow(ref int32 to) { count(n: ref to); } }
+fn void viaC(Slow s, ref int32 n) { s.slow(to: ref n); }
+type resource Box {
+    int32 n;
+    public ctor make() { this.n = 1; }
+    public const fn int32 get() { return this.n; }
+    public fn void lend() { int32 k = this.n; outer(n: ref k); this.n = k; }
+}
+fn void run(Shared<Box> b, ref int32 r) {
+    int32 n = 0; int32 m = 0;
+    outer(n: ref n); Lender f = count; f(n: ref n); gen::<int32>(n: ref n, other: 3);
+    count(n: ref pick(a: ref n, b: ref m)); viaFiber(n: ref n); Pos::st(n: ref n);
+    Pos q = Pos.lent(n: ref n);
+    Imp i = Imp.of(k: 1); viaC(s: i, n: ref n);
+    if (n != 800) { r = 1; }
+    Pos p = Pos.of(x: 0); p.work(); Worker s = p; s.work();
+    if (p.x != 200) { r = 2; }
+    InlineArray<int32>#(4) a = [1, 2, 3, 4]; chunks(a: ref a); workers(a: ref a); eachOf(a: ref a);
+    if (a[0] + a[3] != 209) { r = 3; }
+    b.lend();
+}
+fn void look(Shared<Box> b, ref int32 r) { if (b.get() == 0) { r = 4; } }
+fn uint8 main() {
+    Shared<Box> a = new Box.make(); int32 r = 0; int32 q = 0;
+    scope { spawn fiber run(b: copy a, r: ref r); spawn fiber look(b: copy a, r: ref q); }
+    if (a.get() != 101) { return 5; }
+    return cast<uint8>(20 + r + q);
+}

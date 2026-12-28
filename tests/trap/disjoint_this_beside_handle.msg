@@ -1,1 +1,1 @@
-`Mix::Both` built with `one` viewing storage an element of `all` holds
+a `Shared` value is mutated while a borrow into it is live

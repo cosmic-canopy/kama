@@ -1,0 +1,24 @@
+// A window a destructor opens over what a facade's mint hands back holds the object the view is in too (KR-714): the
+// write that frees it through another handle panics there. Through 0.9.1370 the read after it was of freed memory.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); } }
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 1; }
+}
+type resource W implements ViewableMut<View<int32>> {
+    Shared<Box> h;
+    public ctor make(Shared<Box> h) { this.h = give h; }
+    public fn View<int32> viewMut() { return this.h.items().viewMut(); }
+}
+type resource D {
+    W w; Shared<Box> h;
+    public ctor make(W w, Shared<Box> h) { this.w = give w; this.h = give h; }
+    ~D() { int32 r = 0; borrow this.w.viewMut() as q { this.h.reset(); r = q[2]; } if (r == 99) { panic(msg: "read"); } }
+}
+fn uint8 main() {
+    Shared<Box> h = new Box.make();
+    { D d = D.make(w: W.make(h: copy h), h: copy h); }
+    return 0;
+}

@@ -1,0 +1,18 @@
+// What a `spawn`ed child reads stays held until its `scope` joins it (KR-753): growing the list through another handle
+// meanwhile panics. Through 0.9.1370 nothing held it, and the child read a freed buffer (ASan, TSan).
+import { std::collections::DynamicArray, std::memory::Shared, std::concurrent::Isolate, std::time::sleep, std::time::Duration };
+type resource Box {
+    DynamicArray<int32> items; int32 n;
+    public ctor make() { this.items = DynamicArray.empty(); for (int32 i = 0; i < 4; i++) { this.items.add(item: i); } this.n = 1; }
+    public const fn int32 count() { return this.n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public fn void grow() { for (int32 i = 0; i < 100; i++) { this.items.add(item: i); } }
+    public fn void lend(Shared<Box> other) { scope { spawn sum(xs: ref this.items); other.grow(); } }
+}
+fn void slowly() { sleep(d: Duration.fromMillis(ms: 20)); }
+fn void sum(const ref DynamicArray<int32> xs) { int32 t = 0; borrow xs.view() as w { slowly(); t = w[2]; } }
+fn uint8 main() {
+    Shared<Box> a = new Box.make();
+    a.lend(other: copy a);
+    return 0;
+}

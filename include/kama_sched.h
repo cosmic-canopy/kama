@@ -349,13 +349,14 @@ static inline kama_fiber* kama__sched_self(const char* where, size_t n) {
 static inline void kama__sched_turn(kama_sched* s);
 // The park rule's run-time depth (KR-3 step 4, fibers.md decision 3). The compiler refuses a park inside a lasting
 // access to `Shared` storage and inside an `@onPanic` region other than an isolate's boundary, so the fiber giving up the
-// thread holds no access, and its recovery slot is empty, its own landing, or its isolate's boundary: the boundary's
+// thread holds no access but what its `scope`'s children were lent, and its recovery slot is empty, its own landing, or its isolate's boundary: the boundary's
 // waits are its isolate's, and the switch keeps each fiber's frames and landing (KR-502 step 2 item 3). A debug build
 // checks it at both ways a fiber gives the thread up.
 static inline void kama__sched_parkClean(void) {
 #ifndef NDEBUG
     static const char acc[] = "fiber scheduler: a park inside an open access to a `Shared` value (the park rule missed it)";
-    if (kama_accesses.head) kama_panic(kama_string_lit(acc, sizeof acc - 1));
+    for (const kama_access* a = kama_accesses.head; a; a = a->next)
+        if (!(a->modify & KAMA_ACC_CHILD)) kama_panic(kama_string_lit(acc, sizeof acc - 1));
 #if defined(KAMA_ONPANIC)
     static const char rec[] = "fiber scheduler: a park inside an `@onPanic` region (the park rule missed it)";
     if (kama_recover_top && kama_recover_top != KAMA_RECOVER_DISARMED && kama_recover_top->prev != KAMA_RECOVER_BOUNDARY)

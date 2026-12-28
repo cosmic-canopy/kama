@@ -1,0 +1,1 @@
+cannot `give` `g` — it is frozen by the enclosing `borrow` (opened at line 14 as `q`)

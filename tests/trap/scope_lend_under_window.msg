@@ -1,0 +1,1 @@
+a `Shared` value is lent to a child of a `scope` while a call or a window may write it (made at scope_lend_under_window.kama:9)

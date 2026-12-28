@@ -1,6 +1,7 @@
-// KR-608: a place is held in each object its path leads to, so a link that runs code past the first (`o.m.getR()`, a
-// method handing back a fresh handle) names no object the hold can hold, and is refused: name the object first.
-// Through 0.9.1253 the place was held in `o` alone, and the compound wrote into the buffer `grow` freed.
+// KR-608: a place is held in each object its path leads to. A link that runs code past the first (`o.m.getR()`, a method
+// handing back a fresh handle) cannot be named again, so its object is taken from what the call returned, and `grow`
+// panics on it. Through 0.9.1253 the place was held in `o` alone, and the compound wrote into the buffer `grow` freed;
+// then the statement was refused, through 0.9.1370.
 import { std::memory::Shared, std::collections::DynamicArray };
 type resource H {
     DynamicArray<int32> items;

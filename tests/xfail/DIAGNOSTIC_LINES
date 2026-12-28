@@ -209,6 +209,9 @@ borrow_place_temporary	borrow_place_temporary.kama:7:4
 borrow_place_value_call	borrow_place_value_call.kama:6:4
 borrow_place_value_fn	borrow_place_value_fn.kama:6:4
 borrow_two_bindings_overlap	borrow_two_bindings_overlap.kama:13:4
+borrow_view_call_bindable	borrow_view_call_bindable.kama:14:24
+borrow_view_call_frozen	borrow_view_call_frozen.kama:14:63
+borrow_view_call_twice	borrow_view_call_twice.kama:7:55
 bound_generic_contract_arg_mismatch	bound_generic_contract_arg_mismatch.kama:10:37
 bound_names_a_type	bound_names_a_type.kama:5:14
 bound_nominal	bound_nominal.kama:15:23
@@ -821,6 +824,10 @@ extern_value_layout	-
 extern_value_nameless	extern_value_nameless.kama:6:18
 extern_value_plain_enum_field	extern_value_plain_enum_field.kama:6:0
 fiber_join_twice	fiber_join_twice.kama:8:19
+fiber_lend_box	fiber_lend_box.kama:11:16
+fiber_lend_comptime_fnptr	fiber_lend_comptime_fnptr.kama:9:0
+fiber_lend_static_fnptr	fiber_lend_static_fnptr.kama:9:0
+fiber_lend_waits	fiber_lend_waits.kama:12:0
 field_attr_format_only	field_attr_format_only.kama:5:34
 field_attr_generate_of	field_attr_generate_of.kama:5:22
 field_default_private_ungranted	field_default_private_ungranted.kama:9:29
@@ -1059,6 +1066,8 @@ graph_handle_not_a_node	graph_handle_not_a_node.kama:11:0
 graph_owned_of_shared	graph_owned_of_shared.kama:16:0
 graph_read_by_value	graph_read_by_value.kama:16:0
 graph_read_by_value_no_ctor	graph_read_by_value_no_ctor.kama:20:0 graph_read_by_value_no_ctor.kama:21:0
+handback_call_impure	handback_call_impure.kama:19:15
+handback_shared_chain	handback_shared_chain.kama:17:0
 handle_field_give	handle_field_give.kama:16:36 handle_field_give.kama:17:72 handle_field_give.kama:19:143 handle_field_give.kama:20:111 handle_field_give.kama:23:46
 handle_private_field	handle_private_field.kama:7:24
 handoff_cross_allocator	handoff_cross_allocator.kama:9:4
@@ -1290,7 +1299,7 @@ local_no_initializer	local_no_initializer.kama:9:4
 local_scope_shadow_match_cond_move	local_scope_shadow_match_cond_move.kama:17:4
 local_scope_sibling_slot_cond_move	local_scope_sibling_slot_cond_move.kama:21:0
 lock_group_place_before_locks	lock_group_place_before_locks.kama:12:0
-lock_group_sibling_receiver	lock_group_sibling_receiver.kama:12:4
+lock_group_sibling_receiver	lock_group_sibling_receiver.kama:13:0
 lock_guard_from_operator	lock_guard_from_operator.kama:11:0
 lock_mint_call_in_place	lock_mint_call_in_place.kama:9:67
 lock_mint_generic_instance	lock_mint_generic_instance.kama:14:67
@@ -1782,11 +1791,13 @@ park_window_channel_recv	park_window_channel_recv.kama:14:0
 park_window_fiber_drop	park_window_fiber_drop.kama:8:0
 park_window_file_read	park_window_file_read.kama:17:0
 park_window_fnptr	park_window_fnptr.kama:12:0
+park_window_handback	park_window_handback.kama:20:0
 park_window_isolate_join	park_window_isolate_join.kama:18:0
 park_window_join	park_window_join.kama:14:0
 park_window_parfor	park_window_parfor.kama:9:0
 park_window_root	park_window_root.kama:13:0
 park_window_scope_close	park_window_scope_close.kama:8:0
+park_window_scope_lend	park_window_scope_lend.kama:10:0
 park_window_sleep	park_window_sleep.kama:13:0
 park_window_socket_read	park_window_socket_read.kama:16:0
 park_window_spawn_job	park_window_spawn_job.kama:12:0
@@ -2033,6 +2044,9 @@ scope_child_ref_by_value	scope_child_ref_by_value.kama:11:0
 scope_child_ref_held_arg	scope_child_ref_held_arg.kama:10:0
 scope_child_ref_use	scope_child_ref_use.kama:18:0
 scope_child_ref_whole	scope_child_ref_whole.kama:18:0
+scope_lend_fiber	scope_lend_fiber.kama:9:0
+scope_lend_fiber_capture	scope_lend_fiber_capture.kama:9:0
+scope_lend_fiber_contract	scope_lend_fiber_contract.kama:11:0
 scope_op_field_leak	scope_op_field_leak.kama:8:36
 scope_op_field_on_type	scope_op_field_on_type.kama:7:28
 scope_op_on_ctor	scope_op_on_ctor.kama:10:14
@@ -2118,7 +2132,6 @@ shared_fn_this_dtor	shared_fn_this_dtor.kama:6:14
 shared_fn_this_plain	shared_fn_this_plain.kama:7:29
 shared_fn_unbound_ref	shared_fn_unbound_ref.kama:10:4
 shared_hold_impure_arg	shared_hold_impure_arg.kama:13:95
-shared_hold_impure_link	shared_hold_impure_link.kama:14:37
 shared_hold_park	shared_hold_park.kama:10:0
 shared_hold_park_fnptr	shared_hold_park_fnptr.kama:15:0
 shared_hold_strict_sibling	shared_hold_strict_sibling.kama:10:26
@@ -2485,7 +2498,8 @@ view_into_shared_contract	view_into_shared_contract.kama:4:50
 view_local_element_write	view_local_element_write.kama:15:34 view_local_element_write.kama:23:37 view_local_element_write.kama:31:35 view_local_element_write.kama:39:36 view_local_element_write.kama:47:38 view_local_element_write.kama:56:74
 view_local_from_method	view_local_from_method.kama:16:4
 view_local_inline_array	view_local_inline_array.kama:7:4
-view_local_made_by_call_used_after_write	view_local_made_by_call_used_after_write.kama:101:11 view_local_made_by_call_used_after_write.kama:106:11 view_local_made_by_call_used_after_write.kama:111:11 view_local_made_by_call_used_after_write.kama:116:11 view_local_made_by_call_used_after_write.kama:120:110 view_local_made_by_call_used_after_write.kama:129:11 view_local_made_by_call_used_after_write.kama:133:11 view_local_made_by_call_used_after_write.kama:19:11 view_local_made_by_call_used_after_write.kama:24:79 view_local_made_by_call_used_after_write.kama:30:80 view_local_made_by_call_used_after_write.kama:36:96 view_local_made_by_call_used_after_write.kama:41:86 view_local_made_by_call_used_after_write.kama:48:56 view_local_made_by_call_used_after_write.kama:56:103 view_local_made_by_call_used_after_write.kama:63:105 view_local_made_by_call_used_after_write.kama:71:94 view_local_made_by_call_used_after_write.kama:78:104 view_local_made_by_call_used_after_write.kama:85:50 view_local_made_by_call_used_after_write.kama:91:70
+view_local_made_by_call_used_after_write	view_local_made_by_call_used_after_write.kama:101:11 view_local_made_by_call_used_after_write.kama:106:11 view_local_made_by_call_used_after_write.kama:111:11 view_local_made_by_call_used_after_write.kama:116:11 view_local_made_by_call_used_after_write.kama:120:110 view_local_made_by_call_used_after_write.kama:129:11 view_local_made_by_call_used_after_write.kama:133:11 view_local_made_by_call_used_after_write.kama:19:11 view_local_made_by_call_used_after_write.kama:24:79 view_local_made_by_call_used_after_write.kama:30:80 view_local_made_by_call_used_after_write.kama:36:96 view_local_made_by_call_used_after_write.kama:41:86 view_local_made_by_call_used_after_write.kama:48:56 view_local_made_by_call_used_after_write.kama:56:103 view_local_made_by_call_used_after_write.kama:63:105 view_local_made_by_call_used_after_write.kama:71:0 view_local_made_by_call_used_after_write.kama:71:94 view_local_made_by_call_used_after_write.kama:78:104 view_local_made_by_call_used_after_write.kama:85:50 view_local_made_by_call_used_after_write.kama:91:70
+view_local_past_shared	view_local_past_shared.kama:15:0
 view_local_ternary_root	view_local_ternary_root.kama:10:4
 view_local_unbounded	view_local_unbounded.kama:9:4
 view_match_unbounded_subject	view_match_unbounded_subject.kama:9:31
@@ -2507,10 +2521,12 @@ view_ref_this_operator	view_ref_this_operator.kama:8:4
 view_ref_this_param	view_ref_this_param.kama:8:0
 view_return_contract_optional	view_return_contract_optional.kama:12:34
 view_return_fresh_receiver	view_return_fresh_receiver.kama:9:46
+view_return_name_of_earlier_param	view_return_name_of_earlier_param.kama:12:27
 view_return_over_local	view_return_over_local.kama:3:85
 view_return_own_storage	view_return_own_storage.kama:11:46
 view_return_ref_binding	view_return_ref_binding.kama:11:51
 view_static	view_static.kama:5:0
+view_store_past_shared	view_store_past_shared.kama:14:0
 view_store_shorter_window	view_store_shorter_window.kama:14:32
 view_store_unbounded	view_store_unbounded.kama:10:4
 view_swap_generic_ref	view_swap_generic_ref.kama:14:61

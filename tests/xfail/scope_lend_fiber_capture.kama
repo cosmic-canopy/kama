@@ -1,0 +1,18 @@
+// The chunks of a `parallel_for` read what its body captures while the fiber that runs it waits for them, so on an isolate
+// that runs fibers a captured parameter may name nothing in an object a `Shared` may hold (KR-753). Through 0.9.1370
+// another fiber's write of it raced with every chunk (TSan data race).
+import { std::collections::DynamicArray, std::memory::Shared, std::concurrent::Isolate, std::concurrent::Fiber };
+type resource Box {
+    int32 n;
+    public ctor make() { this.n = 1; }
+    public fn void bump() { this.n = this.n + 1; }
+    public fn void scale() { DynamicArray<int32> xs = DynamicArray.empty(); xs.add(item: 1); xs.add(item: 2); addAll(xs: ref xs, by: this.n); }
+}
+fn void addAll(ref DynamicArray<int32> xs, const ref int32 by) { parallel_for (ref int32 x in xs, chunks: 2) { x = x + by; } }
+fn void run(Shared<Box> b) { b.scale(); }
+fn void bump(Shared<Box> b) { b.bump(); }
+fn uint8 main() {
+    Shared<Box> a = new Box.make();
+    scope { spawn fiber run(b: copy a); spawn fiber bump(b: copy a); }
+    return 0;
+}

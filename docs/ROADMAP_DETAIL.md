@@ -3831,41 +3831,6 @@ well. **A write of what the local borrows** (`f01`–`f04`, `d13`): `case L(l: v
 and the same over an `Optional`, a `foreach` element and an `InlineArray` element, is the payload-dropping store above.
 **Size:** M.
 
-<a id="s2-second-handle-callee"></a>
-
-### A method on a second handle writes its object unchecked while the call holds a view of it (KR-690)
-
-Found by the review of `0.9.1309`–`0.9.1311` (2026-12-22, probes `a25`, `a29`–`a31`, `a43`, `a44`). It predates them.
-
-```kama fragment
-Shared<H> a = new H.make(); Shared<H> b = copy a;
-b.growRead(v: a.view());       // growRead adds to this.items, then reads v: heap-use-after-free
-gref(v: a.view(), h: b);       // fn int32 gref(ConstView<int32> v, ref H h): the same through a `ref H`
-```
-
-The call arms its access to `a`'s value for `v`, as it should; the write that meets it is the callee's own, through
-`this` or a `ref H` it was handed from a second handle. A method that skips its own checks because its object was clean
-on entry checks them while it holds a place, but an object a call's argument accesses is not clean on entry, and the
-method does not see it. The same view through a forwarder (`m.pass(v: a.view())`) and a `ref a.at(i: 0)` fail alike.
-The fix is at the callee's entry: an object its receiver or a `ref` object parameter reaches that an access of the
-call holds is entered as not clean, so its writes check. **Size:** M.
-
-<a id="s2-variant-run-time-hold"></a>
-
-### A variant built from views reached through a `Shared` is not held at run time (KR-691)
-
-Found by the second review of `0.9.1302` (2026-12-22, probes `a05`, `a06`, `a58`, `a13`, `a14`). It predates it.
-
-```kama fragment
-P::Both(v: s.see(), k: growS(h: s2))                 // s2 a second handle: growS frees what v views
-Two::Halves(top: s1.rows(), bottom: s2.rows())       // two writable views of one buffer, apart by name only
-```
-
-A call's view arguments arm run-time accesses (`emitReorderedCall`), so the same expressions as arguments trap. A
-variant's payloads are judged by the static rules alone: places named through two handles look apart, and the payload
-rule's refusal for a held place says "any write there traps while it is held", which no access arms here. The fix arms
-the payloads' accesses for the construction's length as a call's are, and the message keeps its claim. **Size:** M.
-
 <a id="s2-ref-optional-contract"></a>
 
 ### An `Optional<C>`, `C` a contract, emits C that clang refuses (KR-695)
@@ -4059,8 +4024,8 @@ direct spelling, `this.items[0][2] += reset(x: ref this.other[0])`, builds.
 
 **Fix (recommended):** an operator whose body is one `return` of an exact place from `this` (`this.items[i]`) hands back
 an element of that place, and its call stands at `this.items[…]`, so a write of `this.other` is apart from it and one of
-`this.items[0]` is that element written in place. KR-634's ruling decides the same question for a place-returning
-method, so the two want one rule. Each probe becomes a positive case beside an xfail for an operator that returns
+`this.items[0]` is that element written in place. At run time a place-returning method hands back the object its place is in
+and not the part of it, so this one is the static rules' alone. Each probe becomes a positive case beside an xfail for an operator that returns
 `this.other[i]`. **Size:** S.
 
 <a id="s2-call-view-in-place"></a>
@@ -4108,115 +4073,116 @@ nothing. Both holds now widen to every element, since a view a call made is ende
 (`0.9.1328`) and the arm's window over a binding's mint holds what the binding stands for (`0.9.1327`): the probes `t1`,
 `t4`, `d12`, `v11` and `z_fesp_*_rhost` become positive cases. **Size:** S.
 
-<a id="s2-shared-handle-call-view"></a>
+<a id="s2-shared-nested-read-window"></a>
 
-### A write through another handle of a `Shared` object leaves a view a method or a call made into it live (KR-714)
+### A read window over what a writable one hands out is not refused through another handle (KR-772)
 
-Found by the batch-1 review on 2026-12-24 (probes `k704_15`, `k704_17`), and widened on 2026-12-27, when each form below was
-run on `0.9.1359`. All predate that batch.
-
-```kama fragment
-type resource Box {
-    DynamicArray<int32> xs;
-    public fn ref DynamicArray<int32> items() { return this.xs; }
-    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 1; }
-}
-type resource W implements ViewableMut<View<int32>> {
-    Shared<Box> h;
-    public fn View<int32> viewMut() { return this.h.items().viewMut(); }
-}
-fn View<int32> firstItems(View<Shared<Box>> v) { return v[0].items().viewMut(); }
-```
-
-With `h` a second handle of the same `Box`, `v` a window over a list of handles to it, `use` an `fn int32 use(View<int32> q, int32 k)`:
-
-| Form | `0.9.1359` |
-|---|---|
-| `borrow w.viewMut() as q { int32 k = h.reset(); r = q[2] + k; }`, a granted mint through a `Shared` field | use after free (ASan) |
-| `View<int32> q = firstItems(v: v); int32 k = h.reset(); r = q[2] + k;` | use after free |
-| `use(q: firstItems(v: v), k: h.reset())` | use after free |
-| `View<int32> q = firstItems(v: v); sleep(…); r = q[2];`, a fiber calling `reset` meanwhile | use after free |
-| `borrow v[0].items().viewMut() as q { h.reset(); … }`, the caller naming the object itself | a clean panic; across the `sleep`, a compile error |
-| `View<int32> q = v[0].items().viewMut();` outside a window | a compile error |
-| `View<int32> q = firstItems(v: v); r = q[2]; h.reset();`, written after the last use | builds, and is sound |
-
-**The cause is KR-634's.** A hold needs the *object's* address, and the caller takes the one its own text names: `w`'s, or
-nothing for `v`. The view is in the `Box` the callee chose. "A view local whose roots reach through a `Shared` takes the
-run-time borrow a window takes", the fix written here on 2026-12-24, cannot be built as it stands, since where only the callee
-picks the object (`v[row2()]`) the caller has no place to hold.
-
-**What other languages do (read 2026-12-27).** Swift, SE-0176: "Class properties and global variables will have to enforce
-the rule dynamically." SE-0456, of a `Span`: "As long as the returned value exists (including local copies,) then the
-callee's binding remains borrowed"; it says nothing of storage a class holds. Rust's `RefCell`: "The borrow lasts until the
-returned `Ref` exits scope", so to the scope's end and not to the last use. Across a wait, SE-0306: it is "ill-formed to pass
-[actor-isolated state] to asynchronous functions via `inout` parameters", and clippy's `await_holding_refcell_ref`: "Holding
-a `RefCell` ref across an await suspension point risks panics".
-
-**Ruled 2026-12-27 (the user).**
-
-1. **The callee hands the object back at run time.** As it returns, it records each object behind a `Shared` that its place
-   or view is in, and the caller begins its access on those. A computed index, a contract's method and a `fnptr` are covered
-   with nothing refused. This replaces KR-634's compile-time summary (2026-12-23). A chain that recurses through a `Shared`
-   stays refused, since the number of objects it hands back is not known; one through an `Owned` (`SortedMap.getRef`) is not.
-2. **A view local is refused, and a window is its remedy.** `View<int32> q = firstItems(v: v);` names `borrow
-   firstItems(v: v) as q { … }`, which `borrow` now accepts. The last use, recommended here until then, would freeze "a region
-   nobody wrote", which SPEC refuses for a `ref` local (*Why a window and not a `ref` local*).
-3. **On an isolate that runs fibers**, such a window across a park is a compile error, as every window over a `Shared`'s
-   storage is.
-
-**A second hole, the same rule** (probed 2026-12-27 on `0.9.1359`): a window holds the first object on its path alone, so
-`borrow this.h.items().viewMut() as q { o.reset(); r = q[2]; }`, in a method of a `W` some `Shared` holds, holds `W` and
-not the `Box`, and reads the freed buffer; so does a `foreach` there. A hold already takes every object on the path.
-
-**What it may cost** is measured before the rest is built: a loop whose body is one facade call and one read, interleaved
-against the last commit, and programs that hand nothing back.
-
-**Where:** `accessTargetOf` (the object a place is in), `enterAccess`/`beginAccess` (a window's hold), `viewRootPlaces` (a view's
-places), and `kama_access_begin`, `kama_hold_drop` in `kama_runtime.h`. KR-690 and KR-691 are the same hold missing at two
-more places: read them with it.
-**Size:** M–L.
-
-<a id="s2-shared-handle-child-borrow"></a>
-
-### A child's borrow of a `Shared` object's field is not held against another handle (KR-753)
-
-Found 2026-12-26 on the Mac while giving `parallel_for` its run-time hold. It predates that change: `0.9.1348` breaks
-the same way.
+Found 2026-12-27 on the Mac, while windows were taught to hold every object on their path. It predates that: `0.9.1370` reads
+the freed row too.
 
 ```kama fragment
-type resource Box {
-    DynamicArray<int32> items;
-    public fn void grow() { for (int32 i = 0; i < 1000; i = i + 1) { this.items.add(item: i); } }
-    public fn void lend(Shared<Box> other) {
-        Atomic<int64> sum = Atomic.make(value: 0i64);
-        scope { spawn read(xs: ref this.items, out: ref sum); other.grow(); }   // ASan: the child reads the freed buffer
+type resource Box { DynamicArray<Row> rows; }          // a Row owns a list; `set` replaces it
+fn int32 nest(Shared<Box> other) {                     // a method of Box, `other` a second handle to `this`
+    borrow this.rows.viewMut() as v {
+        borrow other.rows[0].view() as r { v[0].set(v: 7); return r[1]; }   // ASan: `set` freed what `r` reads
     }
 }
-fn uint8 main() { Shared<Box> a = new Box.make(); a.lend(other: copy a); return 0; }
 ```
 
-The compile-time rule holds `this.items` until the `scope` joins, so `this.grow()` there is refused. `other` is another
-place to it, and only a run-time hold can tell that both reach one object. A window over `this.items` takes one, and
-so do a `foreach`, a `parallel_for` and a `parallel_spawn` over it; a `spawn`'s `ref` or `const ref` argument takes none.
+A window holds its storage against mutation, so opening a *read* window checks nothing: a read is no conflict. But `v` may
+change what it was handed for as long as it is open, and its writes are its own work, so no later check meets `r`. The other
+order traps: opening a writable window is checked as a mutation, and it meets `r`. In one method, by one name, the compile-time
+rule refuses the pair.
 
-Run on `0.9.1359` (2026-12-27), the other children break too. `spawn job read(xs: ref this.items)` in place of the
-`spawn` is the same use after free and race. A `spawn fiber` that opens `borrow xs.view() as w { sleep(…); t = w[2]; }` over what it was lent reads the freed buffer
-when `grow` runs during the `sleep`.
+**Fix (recommended):** opening a read window checks it against every live access that was opened to write and whose handed-out
+part covers it, and traps there, as `RefCell::borrow` panics while a `borrow_mut` is live. **What it costs:** a program that
+opens such a window and writes nothing through `v` meanwhile is sound today and would trap. To decide before code: whether that
+break is taken whole, or only where `v`'s elements own something (over numbers nothing is freed, so there is no memory error).
+A call's `const ref` argument beside a live writable window is the same question and wants the same answer.
 
-**Fix (recommended):** two parts.
+A call handed the names of both windows is the pair again, `borrow h.num() as q { borrow o.at() as p { two(a: ref q, b: p); } }`:
+each name is a place the window already holds, so the call compares neither, and where `two` lends `a` to a child on another
+thread while it reads `b` the two race (TSan). Handed `o.at()` itself, without the inner window, the call traps. **Size:** M.
 
-1. A `spawn` and a `spawn job` take the hold a window takes, from the `spawn` to the `scope`'s join. Its extent is the
-   `scope`'s own: each must be a direct statement of its `scope`, and one in an `if`, a loop or a window is refused already. (This
-   section said otherwise until 2026-12-27.) On an isolate that runs fibers the join is a park, so the lend is a compile
-   error there, as a `parallel_for`'s is since `0.9.1350`.
-2. A `spawn fiber` cannot be answered at run time, because its lend spans a park.
+<a id="s2-generated-body-holds"></a>
 
-**Ruled 2026-12-27 (the user): a fiber's lend is refused only where it is unsafe.** Refused when the fiber can wait, or when
-what it is lent can move (an element, a returned place, a field behind a second handle); a field that owns nothing stays
-legal, and so does the fiber that never waits. The way out is a handle of its own, or `replace` the container out of the
-object and put it back.
+### A generated method's calls of a field's methods hold nothing (KR-773)
 
-The compile errors are source breaks. **Size:** M.
+Found 2026-12-27 on the Mac, after `==` turned out to hold nothing either (fixed the same day). It predates both.
+
+```kama fragment
+type resource Row implements Equatable<This> { … public const fn bool equals(const ref Row other) { … sleep(…); … } }
+@generate(Equatable) type resource Box { Row r; public fn void reset() { this.r = Row.make(n: 7); } }
+if (b.equals(other: q)) { … }        // one fiber; another calls `reset` during the sleep: heap-use-after-free
+```
+
+Written by hand, `return this.r.equals(other: other.r);` is a call on a field of an object a `Shared` may hold, so it is an access
+for the call's length, and a compile error where it reaches a wait on an isolate that runs fibers. The generated body is
+C text the emitter writes directly (`fieldMethodCall`), so it is neither. `compareTo`, `hash`, `format` (reached by `"${this}"`)
+and `serialize` fail alike, each run under ASan; a `serialize` into a sink that waits on a socket is the likeliest in a real
+program. `deserialize` builds a new object, which no other handle reaches. On one fiber the bodies are safe, since each is
+`const` and so are the methods they call.
+
+**Fix (recommended):** make the generated call the call it stands for: a region the park rule judges, around each field method
+whose field owns something. The park rule is all they need, since on one fiber nothing can change the field. **Size:** M.
+
+<a id="s2-view-return-refused"></a>
+
+### Two sound ways to return a view are refused as one over a local (KR-774)
+
+Found 2026-12-27 on the Mac, by the review of the hand-back change; `0.9.1370` refuses both too. It is a wrong refusal, not a
+memory error, and each has a way to write it.
+
+```kama fragment
+fn View<int32> rec(ref W w, int32 k) { if (k == 0) { return w.viewMut(); } return rec(w: ref w, k: k - 1); }   // refused
+fn Optional<View<int32>> pick(ref W w, Optional<int32> k) {
+    return match (k) { case Some(value: v): Optional::Some(value: w.viewMut()); case None: Optional::None; };      // refused
+}
+```
+
+Both say the view "would dangle", and both root in `w`, the caller's. The first is a call of the function being checked, handed
+only that function's own `ref` parameter. The second is the return the block-arm form (`case Some(value: v): { return
+Optional::Some(value: w.viewMut()); }`) builds with. **Fix (recommended):** root a call of the function being checked as any call
+is rooted, in its `ref` and view arguments, and read a value `match`'s arm that builds an enum case as `return` of that case is
+read. **Size:** S.
+
+<a id="s2-view-inferred-ctor-variant"></a>
+
+### A view of a local leaves in an enum case, wrapped by a generic view whose arguments are inferred (KR-775)
+
+Found 2026-12-27 on the Mac, by the second review of the hand-back change; `0.9.1370` reads the freed list too.
+
+```kama fragment
+type view Wg<T> { View<T> w; public ctor of(View<T> w) { this.w = w; } public const fn const ref T at(isize i) { return this.w[i]; } }
+fn Optional<Wg<int32>> next() { DynamicArray<int32> d = mk(); return Optional::Some(value: Wg.of(w: d.viewMut())); }   // ASan
+```
+
+The view rules look inside a call's arguments for the ones that carry a view, and ask each for its type. `Wg.of(…)` with its
+argument inferred has none until its destination gives it one, so the walk passes it by and finds no local. Written
+`Wg::<int32>.of(…)`, or returned outside the enum case, the same view is refused.
+
+**Fix (recommended):** one question, "does this argument carry a view", answered also by the name of a generic `type view`, in place
+of the two tests that about ten sites in `kama.cemit.cpp` now make side by side (`viewReturnRoot`, `viewDepthOf`, `viewRootPlaces`,
+`heldTargets` and the call's own checks). A fixture for each site, since each is a way to lose the root. **Size:** M.
+
+<a id="s2-ref-return-view-element"></a>
+
+### An element of a view a method hands back is refused as a returned place (KR-776)
+
+Found 2026-12-27 on the Mac, while testing the hand-back change; `0.9.1370` refuses it too. It is a wrong refusal, not a memory
+error.
+
+```kama fragment
+public const fn const ref int32 at(isize i) { return this.i.allC()[i]; }     // refused: `allC()` is a `ConstView` over `this.i`
+public const fn const ref int32 own(isize i) { return this.xs.view()[i]; }   // refused, where `return this.xs[i];` builds
+fn const ref int32 pick(const ref DynamicArray<int32> xs, isize i) { return xs.view()[i]; }   // refused too
+```
+
+The view is gone at the `return`, and what it covers is not: the element is in storage `this` or a `ref` parameter owns, so the
+caller may hold it as it holds `this.xs[i]`. `refReturnRoot` finds the root of a call's result, and of an index into a raw pointer
+a method returned, and of no other index into a call's result. That is right for a collection handed back by value, which is a
+temporary. **Fix (recommended):** root an index into a call that returns a view where `viewReturnRoot` roots the view itself. The
+hand-back record already covers the case where that view is in an object behind a `Shared`. **Size:** S.
 
 <a id="s2-static-lend-renamed"></a>
 
@@ -4636,7 +4602,11 @@ type resource H { Owned<Locked<C>> o; …
 
 The message reads "`this.o.lock()` closes a window, so only a granted mint may make one". Over a `Locked<C> o` field the same
 body builds and answers 42. The mint gate reads `lock()` as `Owned`'s own member and does not reach the `Locked` behind the
-auto-deref. **Fix:** the gate judges the auto-deref's target, as a call does. A test fixture. **Size:** S?
+auto-deref. The same gate refuses any granted mint through a handle: with `Box implements ViewableMut<View<int32>>` and `h` a
+`Shared<Box>` or an `Owned<Box>`, `borrow h.viewMut() as v` says "`Shared<Box>` has no nullary `.viewMut()`". The way to write
+it today is over a place inside, `borrow h.items().viewMut() as v`, or in a method of `Box` itself. **Fix:** the gate judges the
+auto-deref's target, as a call does; through a `Shared` the window then holds what the call hands back, as over any call. A test
+fixture for each. **Size:** S?
 
 <a id="s2-const-fn-unbound-ref"></a>
 
@@ -5326,7 +5296,7 @@ check (`ternaryJoin`) wants that narrowing as it has a base and a derived class:
 sub-expression that is borrowed, and an arm of an owning `?:` in a returned place is refused so ("`give`/`copy` mark a
 value being handed off"). A whole returned place wants the same refusal. **Size:** S.
 
-### Found by the reviews of the run-time hold, 2026-12-20 (KR-634, KR-636, KR-640, KR-650)
+### Found by the reviews of the run-time hold, 2026-12-20 (KR-636, KR-640, KR-650)
 
 The adversarial review of the run-time hold on a place reached through a `Shared` (`0.9.1253`) ran 98 probes on the build under review and on `0.9.1249`. What
 it found in the hold was fixed before the commit: clang refused a hold an operand that runs only sometimes or a long
@@ -5338,8 +5308,7 @@ held view argument was judged loosely, so one handle built a program the hold tr
 found five more in the hold, fixed too: a free function's `ref` argument naming a handle by a field or an element, and
 a view a free function makes, were not held; neither were the arms of a `?:` argument or receiver; a call through a
 `fnptr` inside a hold was missed by the park rule; and a place reached through a method of a second object along the
-path was not held. KR-634 is older, and `0.9.1249` shows it, through a window as well as through the hold (its
-twin through a contract shipped in `0.9.1306`); KR-636 is an older defect outside the hold that the probes met on the way,
+path was not held. KR-636 is an older defect outside the hold that the probes met on the way,
 and three more were fixed: a resource's compound operator that dropped nothing (`0.9.1289`), a `ref` of a handle a call
 returns (`0.9.1267`) and a `ref` virtual slot's C type (`0.9.1262`). A user operator that writes its operand, which neither the hold nor the static rules
 saw, was refused in `0.9.1283`. A third review (210 probes) found six more,
@@ -5381,60 +5350,6 @@ replaced while its old object lives on elsewhere traps too, since the check sees
 hold or the check. The four older defects it met are fixed: a contract argument's call (`0.9.1307`), `++` on an
 `InlineArray` element (`0.9.1260`), a static method's bare field name (`0.9.1270`) and a collection of handles over a
 contract (`0.9.1311`). A box replaced by an index is older too, and the run-time hold traps it (probed on `0.9.1301`).
-
-<a id="s2-place-other-object"></a>
-
-#### A place a method hands back from another object is held in its receiver (KR-634)
-
-```kama fragment
-type resource H { Shared<Inner> inner; public fn ref int32 at(isize i) { return this.inner.at(i: i); } }
-a.at(i: 0) += c.grow();          // `c` a second handle to the `Inner` that `a.inner` holds
-```
-
-The caller sees a place `at` hands back and holds `a`'s object, where the run-time accesses take every place a method hands back to be
-(`accessTargetOf`); the place is in the `Inner`, which `c.grow()` reallocates (probe `p03`; a window, `p07`). Swift
-answers with the accessor's own access: a `_modify` coroutine begins the access on the storage it yields and holds it
-for the yield, so the conflict is met inside the callee. kama's place-returning method hands back a pointer and is
-done, so the caller must know the object, either from the callee's body (the path its `return` takes, a summary the
-call reads) or by refusing a `ref` return through a handle the receiver holds. The choice wants a ruling (below).
-**Size:** M.
-
-**Still open on `0.9.1308` (2026-12-22, probe `p03` re-run: ASan heap-use-after-free in `kama_addeq_i32`).**
-
-**What other languages do (read 2026-12-22).** Swift (SE-0176, implemented in Swift 4.0): "when you call a `mutating`
-method on a stored property, it's really one long access to the property"; "Class properties and global variables will
-have to enforce the rule dynamically", and "The runtime can keep track of what accesses are underway and report any
-conflicts". A `yielding mutate` accessor (SE-0474, accepted; `_modify` since Swift 5.0) "will be a coroutine": "The caller
-is exclusively borrowing the value yielded by the coroutine", and the accessor's "exclusive access extends for the
-duration of the accessor's execution, including its suspension after" the yield. So Swift's `at` would keep its access
-to the `Inner`'s storage open while the caller writes, and `c.grow()`'s access to the same storage is a run-time
-conflict. Rust has no `&mut` into an `Rc` without a cell: `RefCell::borrow_mut` "Panics if the value is currently
-borrowed", "The borrow lasts until the returned `RefMut` or all `RefMut`s derived from it exit scope", and
-`RefMut::map` "Makes a new `RefMut` for a component of the borrowed data" with the same lifetime. `at` returns
-`RefMut::map(self.inner.borrow_mut(), …)`, and `c.borrow_mut()` inside `grow` panics. Both languages answer at run
-time, at the access that conflicts, and both let a facade hand back a place in shared storage.
-
-**kama's own prior rulings.** The run-time hold (SPEC, *Accesses that last a call*) arms an access on an object a
-`Shared` may hold, and `accessTargetOf` already takes the object a place is in, so the gap is only that the caller
-names `a`'s object where the place is in `a.inner`'s. `0.9.1306` armed a contract value's access the same way.
-
-**Decisions.**
-
-1. **How the caller learns the object.** (a) *Recommended:* a place summary per `ref`-returning method, read from
-   its `return`s: the receiver's own storage, a handle field's object (`this.inner`), a parameter, or another
-   method's summary composed (`this.inner.at(i: i)` gives "`at`'s place in `this.inner`'s object"). The caller arms
-   the run-time access on that object, so `a.at(i: 0) += c.grow()` traps at `c.grow()`, as Swift's and Rust's
-   programs would. It costs a summary pass and one more access per such call, where the summary names a `Shared`.
-   (b) Refuse a `ref` return reached through a `Shared` field, so a facade cannot hand back a place in shared
-   storage. That is stricter than either language, and the program has to move the update into the method
-   (`fn void addAt(isize i, int32 k)`).
-2. **A summary that cannot be known** (a recursive chain of `ref` returns, a virtual method's overrides disagreeing).
-   Recommended: a virtual method's summary is the union of its overrides, which kama can list because the hierarchy is
-   bounded (`maxDepth`). A recursive chain is refused at the method, naming it, as kama refuses what it cannot judge.
-
-**Ruled 2026-12-23: 1(a) and 2**, a place summary per `ref`-returning method. **Replaced 2026-12-27:** the callee hands the
-object back at run time (KR-714's ruling 1); a chain that recurses through a `Shared` stays refused.
-
 
 <a id="s2-trackcaller-local-variant"></a>
 

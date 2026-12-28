@@ -491,14 +491,33 @@ typedef struct kama_access {
     const char* hlo; size_t hlen;    // the part handed out
     const char* hcls;                // ...its class, when it is an object (see kama_access_scan), else NULL
     const char* at;                  // "file:line" of the access, for a conflict's message
-    int modify;
+    int modify;                      // KAMA_ACC_*
     struct kama_access* next;
     const char* plo; const char* phi;   // the envelope before this access began, put back when it ends
 } kama_access;
+// What an access keeps out, and how it began. A `scope` child on another thread that may write what it was lent (KR-753)
+// keeps out every read too, a plain one included, since it writes while the code beside it runs: LENT. What it was lent may
+// be in a buffer an object this isolate's callers hold owns, and that object is not named here: FROM asks each of those that
+// handed the place out (`hlo`, or any opened to write when it is a view, whose storage has no address here). What a child is
+// lent stays held while its parent waits, where another fiber may run: CHILD. Every other access has ended by then.
+// A call handed a place that owns nothing, a number, is held against nothing but that: no change frees it, and a child
+// that writes it beside the callee races. PLAIN: only a lend asks (`modify` 2 to write what it lends, -2 to read it).
+// A view a call may write through is read around freely, but not by a child it runs beside: VIEW. And a read a call holds
+// beside a writable operand it cannot trace to an object (a window's name, a parameter) is kept out by any access that
+// writes, a window's included: `modify` -3.
+enum { KAMA_ACC_HOLDS = 1, KAMA_ACC_WRITES = 2, KAMA_ACC_LENT = 4, KAMA_ACC_FROM = 8, KAMA_ACC_CHILD = 16, KAMA_ACC_PLAIN = 32,
+       KAMA_ACC_VIEW = 64 };
 // The open accesses, and the bytes they span between them: a check outside that envelope — the common case inside a
 // window, a write to some other object — is two compares, and only one inside it walks the list. Empty: lo = hi = 0.
 typedef struct kama_access_state { kama_access* head; const char* lo; const char* hi; } kama_access_state;
 extern KAMA_ISOLATE_LOCAL kama_access_state kama_accesses;   /* defined in the entry TU */
+// What a place or a view a call hands back is in, past what its caller can name (KR-634, KR-714): `fn View<int32> all() {
+// return this.h.items().viewMut(); }` hands back a view of a buffer in the object `this.h` holds. The callee writes the
+// part of each such object here as it returns, after its own cleanup, and the caller takes them at the call, before
+// anything else runs, so its window, its hold or its call's access begins on them. A part with no `at` is none. Defined in
+// the entry TU, as long as the program's longest path needs, and only when some caller holds what a call hands back.
+typedef struct kama_handed_part { const void* at; size_t len; } kama_handed_part;
+extern KAMA_ISOLATE_LOCAL kama_handed_part kama_handed[];
 // The locks this thread holds (KR-226, kama_locked.h). A lock window takes no other lock — the compiler's walk proves it
 // for every call it can read — so an acquire while one is held came through C calling back into kama, and traps.
 // `exclusive` counts the holds that may write their value: a panic while one is open is never recovered (KR-502 D6).
@@ -525,10 +544,9 @@ typedef struct kama_frame_range { void* p; ptrdiff_t n; } kama_frame_range;
 // A `new`'s block before its object is built and adopted: freed whole on a recovery, through the allocator `a` it came
 // from when there is one (KR-502; C++ frees the storage of a `new` whose constructor throws).
 typedef struct kama_frame_block { void* p; void* a; } kama_frame_block;
-// A recovery abandons every frame the region entered, and with them every access those frames began: `accesses` is
-// the list as the region found it, put back on the way out. `frames` is the chain as the region found it: the walk
-// stops there.
-typedef struct kama_recover { jmp_buf jb; struct kama_recover* prev; kama_access_state accesses; kama_frame* frames; } kama_recover_t;
+// A recovery abandons every frame the region entered, and with them every access those frames began: `access` is the
+// newest the region found, where the walk stops. `frames` is the chain as the region found it: its walk stops there.
+typedef struct kama_recover { jmp_buf jb; struct kama_recover* prev; kama_access* access; kama_frame* frames; } kama_recover_t;
 extern KAMA_ISOLATE_LOCAL kama_recover_t* kama_recover_top;   /* defined in the entry TU */
 // KR-502 step 2: an isolate whose entry is `@onPanic` ends at a panic, and its handle keeps how. The entry's trampoline
 // puts this mark in the recovery slot before it calls the entry, so the entry's own region is the one whose `prev` is
@@ -587,10 +605,15 @@ static inline void kama__panic_record(kama_panic_end* e, const kama_panic_info* 
 // Leave every frame `r` did not find, newest first, dropping what each owns while its stack is still there, and land on
 // `r` (the longjmp comes after). Recovery is off meanwhile: a panic in one of these drops ends the process (KR-502 D10),
 // as one in any destructor does. Every access window the panic left is closed first, since a longjmp runs no `cleanup`:
-// a drop may touch the storage such a window held, and may wait, which no fiber does with a window open.
+// a drop may touch the storage such a window held, and may wait, which no fiber does with a window open. What a child on
+// another thread was lent is the frame's to end, once its drop has joined that child (kama_access_children). On an isolate
+// that runs fibers `access` may have ended meanwhile, or another fiber's children have begun theirs: a region that was
+// inside an access of its own cannot have waited, so it is there to stop at, and otherwise every one that is no child's
+// is this fiber's and newer.
 static inline KAMA_NORETURN void kama__land(kama_recover_t* r) {
     kama_recover_top = 0;
-    kama_accesses = r->accesses;
+    for (kama_access** p = &kama_accesses.head; *p && *p != r->access; )
+        if ((*p)->modify & KAMA_ACC_CHILD) p = &(*p)->next; else *p = (*p)->next;
     for (kama_frame* f = kama_frame_top; f && f != r->frames; f = f->prev) {
         kama_frame_top = f->prev;   // a frame whose drops have begun is never walked again
         f->drop(f->entries);
@@ -2977,17 +3000,25 @@ static inline KAMA_NORETURN void kama_panic_at(kama_string msg, const char* file
 // A window holds its storage against mutation only — reading a place a window is open over is legal, as it is
 // statically — while a call handed a field holds it as the call does: a `ref` exclusively, a `const ref` against
 // mutation. Traps in every build, as a bounds miss does, naming both sites.
-static inline KAMA_NORETURN void kama_access_conflict(const kama_access* live, const char* file, int line) {
+static inline KAMA_NORETURN void kama_access_conflict(const kama_access* live, int modify, const char* file, int line) {
     char m[384]; size_t n = 0;
     // A site built with `release.locations: false` has an empty `at` (KR-548), and the message leaves the site out.
     const int located = !live->at || *live->at;
-    const char* parts[5] = { live->modify ? "a `Shared` value is accessed while a mutation of it is in progress"
-                                          : "a `Shared` value is mutated while a borrow into it is live",
-                             !located ? "" : live->modify ? " (begun at " : " (made at ",
+    const int lent = live->modify & KAMA_ACC_LENT, plain = live->modify & KAMA_ACC_PLAIN;
+    const int reader = modify == -2, holds = live->modify & KAMA_ACC_HOLDS;   // `reader`: what a child is about to read
+    const char* parts[5] = { lent ? "a `Shared` value is accessed while a child of a `scope` that may write it runs"
+                             : plain ? "a `Shared` value is lent to a child of a `scope` while a call holds a place in it"
+                             : reader ? "a `Shared` value is lent to a child of a `scope` while a call or a window may write it"
+                             : holds ? "a `Shared` value is accessed while a mutation of it is in progress"
+                                     : "a `Shared` value is mutated while a borrow into it is live",
+                             !located ? "" : lent ? " (lent at " : holds && !reader ? " (begun at " : " (made at ",
                              !located ? "" : live->at ? live->at : "?",
                              !located ? "" : ")",
-                             live->modify ? " — the mutation may free what the access points into"
-                                          : " — the mutation may free what the borrow points into" };
+                             lent ? " — the two would race: use it after the `scope` joins the child"
+                             : plain ? " — the two would race: pass the call a copy"
+                             : reader ? " — the two would race: lend it once that ends, or lend a copy"
+                             : holds ? " — the mutation may free what the access points into"
+                                     : " — the mutation may free what the borrow points into" };
     for (int i = 0; i < 5; ++i) for (const char* s = parts[i]; *s && n + 1 < sizeof m; ++s) m[n++] = *s;
     m[n] = 0;
     kama_panic_at(kama_string_lit(m, n), file, line);
@@ -3002,11 +3033,19 @@ static KAMA_NOINLINE void kama_access_scan(const void* obj, size_t objLen, const
                                            int modify, const char* file, int line) {
     const char* o = (const char*)obj; const char* l = (const char*)lo;
     for (const kama_access* a = kama_accesses.head; a; a = a->next) {
-        if (!modify && !a->modify) continue;
+        if (modify <= 0 && (a->modify & KAMA_ACC_FROM))   // a write meets those themselves
+            for (const kama_access* b = a->next; b; b = b->next)
+                if ((b->modify & KAMA_ACC_WRITES) && l < b->lo + b->len && b->lo < l + len
+                    && (!a->hlo || (a->hlo >= b->hlo && a->hlo < b->hlo + b->hlen
+                                    && !(b->hlo >= b->lo && b->hlo < b->lo + b->len))))
+                    kama_access_conflict(a, modify, file, line);
+        if (a->modify & KAMA_ACC_PLAIN) { if (modify != 2 && !(modify == -2 && (a->modify & KAMA_ACC_WRITES))) continue; }
+        else if (modify <= 0 && !(a->modify & (modify == -1 ? KAMA_ACC_LENT : modify == -2 ? KAMA_ACC_HOLDS | KAMA_ACC_VIEW
+                                               : modify == -3 ? KAMA_ACC_HOLDS | KAMA_ACC_WRITES : KAMA_ACC_HOLDS))) continue;
         if (!(l < a->lo + a->len && a->lo < l + len)) continue;
         if (o >= a->hlo && o + objLen <= a->hlo + a->hlen
             && (objLen < a->hlen || o != a->hlo || (ocls && a->hcls && kama_type_name_eq(ocls, a->hcls)))) continue;
-        kama_access_conflict(a, file, line);
+        kama_access_conflict(a, modify, file, line);
     }
 }
 // Does every open access that touches the object at `obj` hand that object out — its own work, as the conflict rule
@@ -3018,7 +3057,7 @@ __attribute__((cold))
 static KAMA_NOINLINE int kama_access_clean_scan(const void* obj, size_t len, const char* cls) {
     const char* o = (const char*)obj;
     for (const kama_access* a = kama_accesses.head; a; a = a->next) {
-        if (!(o < a->lo + a->len && a->lo < o + len)) continue;
+        if ((a->modify & KAMA_ACC_PLAIN) || !(o < a->lo + a->len && a->lo < o + len)) continue;
         if (o >= a->hlo && o + len <= a->hlo + a->hlen
             && (len < a->hlen || o != a->hlo || (cls && a->hcls && kama_type_name_eq(cls, a->hcls)))) continue;
         return 0;
@@ -3030,7 +3069,8 @@ static inline int kama_access_clean(const void* obj, size_t len, const char* cls
     if (__builtin_expect(!(o < kama_accesses.hi && kama_accesses.lo < o + len), 1)) return 1;
     return kama_access_clean_scan(obj, len, cls);
 }
-// An instant access: a field write.
+// An instant access: a field write, or with `modify` -1 a plain read where a child may be writing (KR-753). A lend's own
+// begins as one with 2 or -2 (KAMA_ACC_PLAIN).
 static inline void kama_access_check(const void* obj, size_t objLen, const char* ocls, const void* lo, size_t len,
                                      int modify, const char* file, int line) {
     const char* l = (const char*)lo;
@@ -3055,7 +3095,7 @@ static inline void kama_access_begin(kama_access* a, const void* obj, size_t obj
     kama_access_check(obj, objLen, ocls, lo, len, modify, file, line);
     const char* l = (const char*)lo;
     a->lo = l; a->len = len; a->hlo = (const char*)hlo; a->hlen = hlen; a->hcls = hcls;
-    a->at = at; a->modify = holds; a->next = kama_accesses.head;
+    a->at = at; a->modify = holds | (modify > 0 ? KAMA_ACC_WRITES : 0); a->next = kama_accesses.head;
     a->plo = kama_accesses.lo; a->phi = kama_accesses.hi;
     if (!a->next) { kama_accesses.lo = l; kama_accesses.hi = l + len; }
     else {
@@ -3071,7 +3111,7 @@ static inline void kama_access_begin_if(kama_access* a, int check, const void* o
     if (check) kama_access_check(obj, objLen, ocls, lo, len, modify, file, line);
     const char* l = (const char*)lo;
     a->lo = l; a->len = len; a->hlo = (const char*)hlo; a->hlen = hlen; a->hcls = hcls;
-    a->at = at; a->modify = holds; a->next = kama_accesses.head;
+    a->at = at; a->modify = holds | (modify > 0 ? KAMA_ACC_WRITES : 0); a->next = kama_accesses.head;
     a->plo = kama_accesses.lo; a->phi = kama_accesses.hi;
     if (!a->next) { kama_accesses.lo = l; kama_accesses.hi = l + len; }
     else {
@@ -3079,6 +3119,27 @@ static inline void kama_access_begin_if(kama_access* a, int check, const void* o
         if (l + len > kama_accesses.hi) kama_accesses.hi = l + len;
     }
     kama_accesses.head = a;
+}
+// A child on another thread is lent `len` bytes at `lo` until its `scope` joins it: to read (`how` 0), or to write
+// (KAMA_ACC_LENT), and KAMA_ACC_FROM with it where a caller may hold what they are in. A view's (`lo` null) are found
+// through those callers alone: the record spans nothing.
+static inline void kama_access_lend(kama_access* a, const void* lo, size_t len, int how, const char* at) {
+    const char* l = (const char*)lo;
+    a->lo = l ? l : (const char*)a; a->len = l ? len : 0; a->hlo = l; a->hlen = 0; a->hcls = 0; a->at = at;
+    a->modify = KAMA_ACC_CHILD | (how ? how | KAMA_ACC_HOLDS : 0); a->next = kama_accesses.head;
+    a->plo = kama_accesses.lo; a->phi = kama_accesses.hi;
+    if (l && !a->next) { kama_accesses.lo = l; kama_accesses.hi = l + len; }
+    else if (l) {
+        if (l < kama_accesses.lo) kama_accesses.lo = l;
+        if (l + len > kama_accesses.hi) kama_accesses.hi = l + len;
+    }
+    kama_accesses.head = a;
+}
+// What a child is about to read (`how` -2) or write (2), against a window of the code beside the `scope` (`a`): a use of a
+// window checks nothing, so the two would race unseen. One that only reads is no conflict with a child that does.
+static inline void kama_access_beside(const kama_access* a, const void* lo, size_t len, int how, const char* file, int line) {
+    const char* l = (const char*)lo;
+    if (a->lo && (how > 0 || (a->modify & KAMA_ACC_WRITES)) && l < a->lo + a->len && a->lo < l + len) kama_access_conflict(a, how, file, line);
 }
 static inline void kama_access_end(kama_access* a) {
     kama_accesses.head = a->next; kama_accesses.lo = a->plo; kama_accesses.hi = a->phi;
@@ -3097,6 +3158,24 @@ static inline void kama_access_end(kama_access* a) {
     if (cond) kama_access_begin(&ka, obj, olen, ocls, lo, len, hlo, hlen, hcls, mod, holds, at, file, line)
 #define KAMA_CALL_CHECK(ka, obj, olen, ocls, lo, len, hlo, hlen, hcls, mod, holds, at, file, line) \
     kama_access_check(obj, olen, ocls, lo, len, mod, file, line)
+// What a call holds of an object (`len` bytes at `lo`) for the place at `p` it is handed there: the place, where that lies
+// in the object itself (`h.items()` returning a field), since nothing else can free what it owns; else all of it, since
+// the place is in a buffer some field of it owns, and which one only the callee that handed it out knew.
+static inline int kama_place_in(const void* p, size_t n, const void* lo, size_t len) {
+    return (const char*)p >= (const char*)lo && (const char*)p + n <= (const char*)lo + len;
+}
+#define KAMA_PLACE_LO(lo, len, p, n) (kama_place_in(p, n, lo, len) ? (const void*)(p) : (const void*)(lo))
+#define KAMA_PLACE_LEN(lo, len, p, n) (kama_place_in(p, n, lo, len) ? (size_t)(n) : (size_t)(len))
+// A place in several objects (`this.h.items()`: the field `h`, and what it holds) is one access to all of them: each is
+// checked before any is held, so two that are one object (a ring of one node) do not meet each other. The others are
+// checked, then the first begins as a lone one does, then the others are held, unchecked; `KAMA_CALL_GONE` where the
+// callee cannot reach them another way, and the checks are all that is left.
+#define KAMA_CALL_CHECK_IF(cond, obj, olen, ocls, lo, len, mod, file, line) \
+    ((cond) ? kama_access_check(obj, olen, ocls, lo, len, mod, file, line) : (void)0)
+#define KAMA_CALL_LINK_IF(ka, cond, lo, len, hlo, hlen, hcls, holds, at, file, line) \
+    kama_access ka __attribute__((cleanup(kama_hold_drop))) = { 0 }; \
+    if (cond) kama_access_begin_if(&ka, 0, 0, 0, 0, lo, len, hlo, hlen, hcls, 0, holds, at, file, line)
+#define KAMA_CALL_GONE(...) (void)0
 // ...and a call on a field of `this` in a method whose object was found clean on entry (`kama_tclean`) checks only when
 // it was not: `KAMA_CALL_HOLD` holds the field for a callee that may reach the value another way, and `KAMA_CALL_NONE`
 // is all that is left for one that cannot.
@@ -3116,10 +3195,24 @@ static inline void kama_access_end(kama_access* a) {
 // sit after the declaration, as C requires of a variable with a cleanup: one never begun drops as nothing.
 static inline void kama_hold_drop(kama_access* h) {
     if (!h->lo) return;
-    if (kama_accesses.head == h) kama_access_end(h);
+    if (kama_accesses.head == h) { kama_access_end(h); if (!h->next) kama_accesses.lo = kama_accesses.hi = 0; }
     else for (kama_access** p = &kama_accesses.head; *p; p = &(*p)->next) if (*p == h) { *p = h->next; break; }
     h->lo = 0;
 }
+#if defined(KAMA_ONPANIC)
+// What a child was lent stays held through a landing until the landing has joined that child: every access begun since
+// `was`, as one entry of the frame, older than the child's own. A destructor the landing runs before the join meets them.
+static inline kama_frame_block kama_access_children(const kama_access* was) {
+    uintptr_t n = 0;
+    for (kama_access* a = kama_accesses.head; a && a != was; a = a->next) { a->modify |= KAMA_ACC_CHILD; ++n; }
+    kama_frame_block b = { kama_accesses.head, (void*)n };
+    return b;
+}
+static inline void kama_access_joined(kama_frame_block* b) {
+    kama_access* a = (kama_access*)b->p;
+    for (uintptr_t n = (uintptr_t)b->a; n > 0; --n) { kama_access* next = a->next; kama_hold_drop(a); a = next; }
+}
+#endif
 #define KAMA_HOLD_DECL(h) kama_access h __attribute__((cleanup(kama_hold_drop))) = { 0 }
 #define KAMA_HOLD(h, obj, olen, ocls, lo, len, at, file, line) \
     kama_access_begin(&h, obj, olen, ocls, lo, len, 0, 0, 0, 0, 0, at, file, line)

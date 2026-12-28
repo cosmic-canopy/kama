@@ -1,0 +1,19 @@
+// A place reached through a chain of `Shared`s of any length is in as many objects as the chain is long, each of which a
+// window must hold (KR-634): their number is known only when it runs, so the window is refused. A read at once takes no
+// hold and builds (tests/shared_handback_ok.kama). Through 0.9.1370 the window built and held the first object alone.
+import { std::collections::DynamicArray, std::memory::Shared };
+type resource Ring {
+    DynamicArray<int32> xs; Optional<Shared<Ring>> next;
+    public ctor make(int32 v) { this.xs = DynamicArray.empty(); this.xs.add(item: v); this.next = Optional::None; }
+    public ctor link(int32 v, Shared<Ring> n) { this.xs = DynamicArray.empty(); this.xs.add(item: v); this.next = Optional::Some(value: give n); }
+    public fn ref DynamicArray<int32> last(int32 k) {
+        if (k == 0) { return this.xs; }
+        match (this.next) { case Some(value: n): { return n.last(k: k - 1); } case None: { return this.xs; } };
+    }
+}
+fn uint8 main() {
+    Shared<Ring> a = new Ring.make(v: 1); Ring b = Ring.link(v: 2, n: copy a);
+    int32 r = 0;
+    borrow b.last(k: 1).viewMut() as q { r = q[0]; }   // ERROR
+    return cast<uint8>(r);
+}

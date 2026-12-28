@@ -1,0 +1,16 @@
+// A window over a view a call returns freezes what the call was handed (KR-714): `v[0]` holds the handle the view is
+// reached through, and replacing it would free the object under `q`.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 8; i++) { this.xs.add(item: i); } }
+    public fn ref DynamicArray<int32> items() { return this.xs; }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 1; }
+}
+fn View<int32> firstItems(View<Shared<Box>> v) { return v[0].items().viewMut(); }
+fn uint8 main() {
+    DynamicArray<Shared<Box>> row = DynamicArray.empty(); row.add(item: new Box.make());
+    int32 r = 0;
+    borrow row.viewMut() as v { borrow firstItems(v: v) as q { v[0] = new Box.make(); r = q[2]; } }   // ERROR
+    return cast<uint8>(r);
+}
