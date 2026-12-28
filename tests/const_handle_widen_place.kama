@@ -1,0 +1,69 @@
+// A handle over a contract or a base class, made from a handle that is read where it lies. The widening calls the
+// source's own accessor, whose C takes a writable pointer, and it was handed the address of the place as it stood: an
+// element of a `const ref` list is a `const` place in C, and one of an inline array was read by value, which has no
+// address. Both passed `kama check` and were no C through `0.9.1375`, into a local, an argument, an
+// `Optional` payload and a `?:` alike. And an array literal took its elements unwidened: `[copy leaf]` of a
+// `Shared<Leaf>` into an `InlineArray<Shared<Named>>` was no C from any place. Every handle here is counted: 42 only if
+// each widened one retained the object and gave it back.
+import { std::collections::DynamicArray };
+
+static int32 drops = 0;
+
+type contract Named for resource { const fn int32 id(); }
+type virtual(maxDepth: 1) resource Shape implements Named {
+    int32 b;
+    public ctor make() { this.b = 100; }
+    public const fn int32 id() { return this.area(); }
+    protected virtual const fn int32 area() { return this.b; }
+    ~Shape() { drops = drops + 1; }
+}
+type final resource Sq extends Shape {
+    int32 side;
+    public ctor of(int32 side) { this.base = Shape.make(); this.side = side; }
+    protected override const fn int32 area() { return this.side; }
+}
+
+fn int32 byName(const Shared<Named> n) { return n.id(); }
+fn int32 byShape(const Shared<Shape> n) { return n.id(); }
+
+fn int32 fromList(const ref DynamicArray<Shared<Sq>> all, bool c) {
+    const Shared<Named> n = copy all[0];
+    const Shared<Shape> s = copy all[1];
+    const Shared<Named> t = c ? copy all[0] : copy all[1];
+    const Optional<Shared<Named>> o = Optional::Some(value: copy all[1]);
+    int32 p = match (o) { case Some(value: v): v.id(); case None: 0; };
+    return n.id() + s.id() + t.id() + p + byName(n: copy all[0]) + byShape(n: copy all[1]);   // 1+2+1+2+1+2 = 9
+}
+fn int32 fromInline(const ref InlineArray<Shared<Sq>>#(2) all) {
+    const Shared<Named> n = copy all[1];
+    const Shared<Shape> s = copy all[0];
+    return n.id() + s.id() + byName(n: copy all[0]) + byShape(n: copy all[1]);                // 2+1+1+2 = 6
+}
+fn int32 fromWritable(ref InlineArray<Shared<Sq>>#(2) all) {
+    Shared<Named> n = copy all[1];
+    Shared<Shape> s = copy all[0];
+    return n.id() + s.id();                                                                   // 3
+}
+fn int32 literals(Shared<Sq> a, Shared<Sq> b) {
+    Shared<Sq> c = new Sq.of(side: 10);
+    InlineArray<Shared<Named>>#(2) k = [copy a, copy b];
+    InlineArray<Shared<Shape>>#(2) m = [copy b, give c];
+    InlineArray<Shared<Named>>#(3) f = [copy b; 3];
+    return k[0].id() + k[1].id() + m[0].id() + m[1].id() + f[0].id() + f[2].id();             // 1+2+2+10+2+2 = 19
+}
+
+fn int32 run() {
+    Shared<Sq> a = new Sq.of(side: 1);
+    Shared<Sq> b = new Sq.of(side: 2);
+    DynamicArray<Shared<Sq>> l = DynamicArray.empty();
+    l.add(item: a);
+    l.add(item: b);
+    InlineArray<Shared<Sq>>#(2) i = [copy a, copy b];
+    return fromList(all: l, c: true) + fromInline(all: i) + fromWritable(all: ref i) + literals(a: a, b: b);   // 37
+}
+
+fn uint8 main() {
+    int32 seen = run();
+    if (drops != 3) { return cast<uint8>(200 + drops); }   // two shared by every widened handle, one made in a literal
+    return cast<uint8>(seen + 5);
+}

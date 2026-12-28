@@ -27391,6 +27391,7 @@ std::string CEmitter::emitArrayLiteral(ArrayLiteralNode* al, const std::string* 
         const int line = v && v->line ? v->line : al->line;
         if (!isInterface(elemCType)) rejectValueKindMismatch(elemCType, v, "an element", line);
         else rejectContractNonConformance(elemCType, v, "an element", line);
+        rejectConstPtrInside(elemCType, v, "an element", line);
     };
     if (al->elements) {
         size_t count = al->elements->size();
@@ -27464,14 +27465,16 @@ std::string CEmitter::emitArrayLiteral(ArrayLiteralNode* al, const std::string* 
             return "0";
         }
         std::string src;
-        if (isNamedValue(al->fillValue.get())) src = "(" + elemCType + "*)&(" + emitPlace(al->fillValue) + ")";
+        const bool into1 = intoHandleKind(elemCType, al->fillValue) != IntoHandle::None;   // widened or boxed once, then copied
+        if (!into1 && isNamedValue(al->fillValue.get())) src = "(" + elemCType + "*)&(" + emitPlace(al->fillValue) + ")";
         else if (!_hoistOK) {
             unsupported("this fill `[v; N]` builds `v` once and copies it, which needs a statement slot — bind the "
                         "array to a local first", al);
             return "0";
         } else {
             const std::string t = "kama_fillv" + std::to_string(_tempCounter++);
-            _hoisted.push_back(elemCType + " " + t + " = " + emitOperandByValue(al->fillValue) + ";");
+            const std::string v = into1 ? emitIntoHandle(elemCType, al->fillValue, 0, al->line) : emitOperandByValue(al->fillValue);
+            _hoisted.push_back(elemCType + " " + t + " = " + v + ";");
             recordDestructibleLocal(t, elemCType);
             src = "&" + t;
         }
@@ -27738,6 +27741,9 @@ std::string CEmitter::ternaryArmHandoff(const SharedExpression& arm, const std::
 // copies — and a `string`, collection or owning array says which it means, as at every other hand-off of one.
 std::string CEmitter::arrayElemHandoff(const SharedExpression& el, const std::string& cls, int line)
 {
+    // A value into a handle it is not, boxed or widened as in every by-value position. Through 0.9.1375 an array literal
+    // took it as it was: `InlineArray<Shared<Named>>#(1) k = [copy leaf];` passed `kama check` and was no C.
+    if (intoHandleKind(cls, el) != IntoHandle::None) return emitIntoHandle(cls, el, 0, line);
     auto* h = dynamic_cast<HandoffNode*>(el.get());
     SharedExpression v = h ? h->value : el;
     const bool named = isNamedValue(v.get());
@@ -28223,7 +28229,11 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
             unsupported("widening a handle here needs a statement slot — bind it to a local first", line);
             return "(" + dstC + "){0}";
         }
-        std::string se = emitExpression(src);
+        // A named handle is read where it lies, and through the writable pointer its accessor's C takes, as every receiver
+        // is: an element of a read-only array is a `const` place in C, and one of an inline array was read by value.
+        // Through 0.9.1375 `const Shared<Named> n = copy all[0];`, `all` a `const ref`, was refused by the C compiler alone.
+        std::string se = !named ? emitExpression(src)
+                       : isConstReceiver(src) ? "(*(" + sc + "*)&(" + emitPlace(src) + "))" : emitPlace(src);
         if (!named) {
             const std::string f = "kama_up" + std::to_string(_tempCounter++);
             _hoisted.push_back(sc + " " + f + " = " + se + ";");
@@ -46785,6 +46795,15 @@ void CEmitter::rejectConstPtrWiden(const std::string& dstCType, SharedExpression
                    "say the launder out loud").c_str(), line);
 }
 
+// ...and at a sink inside another value, a payload or an element, where the pointer is written as one. A type parameter
+// bound to a raw pointer is not: `Map<K, UnsafePtr<X>>.get` hands out `Optional<V>` from a `const fn` for every `V`, and a
+// value that holds a raw pointer, copied whole, is KR-543's general half. The template's own walk asks what it writes itself.
+void CEmitter::rejectConstPtrInside(const std::string& dstCType, SharedExpression src, const char* what, int line)
+{
+    for (auto& kv : _typeSubst) if (kv.second && isRawPtrName(kv.second) && cType(kv.second) == dstCType) return;
+    rejectConstPtrWiden(dstCType, src, what, line);
+}
+
 // The C type of `e` when its KAMA type is a raw pointer (`T*` or `T const*`), else "". Read as exprIsConstRawPtr
 // reads it — a cast's named type, a call's return, a place's `lvalueCType` — so a C pointer the emitter makes for
 // its own plumbing (`this` is `self`, a `T*`) is never mistaken for one.
@@ -52021,6 +52040,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
             // untouched.)
             rejectValueKindMismatch(fcls, argExpr,
                                     ("payload field `" + f.name + "`").c_str(), srcLine);
+            rejectConstPtrInside(fcls, argExpr, ("payload field `" + f.name + "`").c_str(), srcLine);
             // A value into a handle field (`Result::Err(error: e)` at an `Owned<Error>`): boxed or widened, the
             // conversion every by-value position makes (emitIntoHandle).
             if (intoHandleKind(fcls, argExpr) != IntoHandle::None)

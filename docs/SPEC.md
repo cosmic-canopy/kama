@@ -5295,7 +5295,8 @@ const pointer, which is what it says. It obeys the containment rule above exactl
 reading through it is the same `unsafe` read, and it differs in three ways: a
 **store** through it — `q[i] = x`, `q[i] = give x`, `q[i].f = x`, a `ref`/`out` borrow of `q[i]` — is rejected; <!-- xfail: const_ptr_store, const_ptr_store_give, const_ptr_store_field, const_ptr_ref_arg -->
 a **non-`const fn` call** on `q[i]` is rejected as a call on a const receiver; and it <!-- xfail: const_ptr_call_nonconst -->
-**does not convert to `UnsafePtr<T>`** — at a local's initializer, an assignment, an argument, a `return` — <!-- xfail: const_ptr_to_mut_local, const_ptr_to_mut_arg, const_addr -->
+**does not convert to `UnsafePtr<T>`** — at a local's initializer, an assignment, an argument, a `return`, <!-- xfail: const_ptr_to_mut_local, const_ptr_to_mut_arg, const_addr -->
+a payload, an array literal's element — <!-- xfail: const_ptr_into_payload, const_ptr_into_element, const_ptr_into_fill -->
 while `UnsafePtr<T>` → `UnsafeConstPtr<T>` is implicit, as in C, and `cast<UnsafePtr<T>>(q)` inside an
 `unsafe fn` is the explicit launder. It is what a `const fn` may honestly hand out: `addr(of: …)` on a
 const root yields one, and so do `dataPtr()` on every contiguous container and `string.cstr()` (the <!-- test: const_dataptr -->
