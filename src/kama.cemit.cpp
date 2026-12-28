@@ -3403,6 +3403,26 @@ bool CEmitter::rejectConstWiden(const std::string& dst, const std::string& src, 
     return true;
 }
 
+// May a `src` go where a `dst` is wanted because it only gives up writing? A handle NARROWS to its read-only form at every
+// sink (`View<X>` to `View<const X>`), the direction kama already takes for `const ref` parameters and `UnsafePtr<T>` →
+// `UnsafePtr<const T>`. Both hand-off rules ask, the one that names a pair and the last word after it.
+bool CEmitter::narrowsTo(const std::string& dst, const std::string& src, ASTNode* value)
+{
+    if (constNarrows(dst, src)) return true;                  // KR-532's A: a handle narrows to its read-only form
+    if (_constSink && constNarrows(src, dst)) return true;    // ...and a `const` binding of the plain type reads it so
+    // ...and so, through what it holds by value (point b): a `const ref DynamicArray<Shared<Pane>>` reads its handles
+    // read-only, so it takes the list read through a `const` place, and a list of read-only handles.
+    if (_constSink && src != dst && allConst(src) == allConst(dst)) return true;
+    // ...and in the read-only caller's walk of a `const fn` (point h) one `T` is two types: what goes in is plain, and every
+    // other place the body writes `T` is its read-only form. So a value given from one to the other narrows, whatever its
+    // type, and never back: the C is one struct, and the writable caller's walk judges the plain one. Through 0.9.1458
+    // only a `return` was let through, so `T y = give x;` was refused for a `T x` that holds a handle.
+    if (_readView && src != dst && allConst(src) == dst) return true;
+    // ...and a type's own form, which no destination can spell (R1), goes where checkConstCopy found it is kept read-only
+    auto* h = dynamic_cast<HandoffNode*>(value);
+    return ownFormsOnly(src, dst) && _constHandOff.count(h ? h->value.get() : value) > 0;
+}
+
 void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedExpression value,
                                            const char* what, int line)
 {
@@ -3411,26 +3431,10 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
     // `0.9.184` because it fired on `Owned<T, A>.adoptIn`; that was `lvalueCType` auto-dereferencing
     // `this.alloc` onto the pointee (fixed in its member arm), not a substitution defect.
     const std::string src = exprClass(value);
-    // A handle NARROWS to its read-only form at every sink (`View<X>` to `View<const X>`), the direction kama already
-    // takes for `const ref` parameters and `UnsafePtr<T>` → `UnsafePtr<const T>`; the reverse would make a read-only
-    // one writable, and "unrelated types" would name the wrong problem — the remedy is the writable one, taken where
-    // the handle was made.
+    // The reverse of a narrowing would make a read-only one writable, and "unrelated types" would name the wrong problem:
+    // the remedy is the writable one, taken where the handle was made.
     if (!src.empty() && !dstCType.empty()) {
-        if (constNarrows(dstCType, src)) return;                  // KR-532's A: a handle narrows to its read-only form
-        if (_constSink && constNarrows(src, dstCType)) return;    // ...and a `const` binding of the plain type reads it so
-        // ...and so, through what it holds by value (point b): a `const ref DynamicArray<Shared<Pane>>` reads its handles
-        // read-only, so it takes the list read through a `const` place, and a list of read-only handles.
-        if (_constSink && src != dstCType && allConst(src) == allConst(dstCType)) return;
-        // ...and in the read-only caller's walk of a `const fn` (point h) one `T` is two types: what goes in is plain, and every
-        // other place the body writes `T` is its read-only form. So a value given from one to the other narrows, whatever its
-        // type, and never back: the C is one struct, and the writable caller's walk judges the plain one. Through 0.9.1458
-        // only a `return` was let through, so `T y = give x;` was refused for a `T x` that holds a handle.
-        if (_readView && src != dstCType && allConst(src) == dstCType) return;
-        // ...and a type's own form, which no destination can spell (R1), goes where checkConstCopy found it is kept read-only
-        if (ownFormsOnly(src, dstCType)) {
-            auto* h = dynamic_cast<HandoffNode*>(value.get());
-            if (_constHandOff.count(h ? h->value.get() : value.get())) return;
-        }
+        if (narrowsTo(dstCType, src, value.get())) return;
         if (rejectConstWiden(dstCType, src, what, line)) return;  // ...and never back
     }
     // A HEAP OWNER given the very value it would own (`Shared<Pt> p = Pt.make(x: 1)`, `Owned<Geo> g =
@@ -3788,6 +3792,7 @@ void CEmitter::rejectUnrelatedTypes(const std::string& dstCType, SharedExpressio
     };
     if (!known(dstCType) || !known(src)) return;
     if ((scalar(dstCType) && scalar(src)) || (plainUserClass(dstCType) && plainUserClass(src))) return;   // judged above
+    if (narrowsTo(dstCType, src, value.get())) return;   // the value it is, read-only (KR-532)
     if (intoHandleKind(dstCType, v) != IntoHandle::None) return;   // boxed, or widened
     if (isSmartPtrHandoffMismatch(dstCType, v)) { refuseHandleMismatch(dstCType, v, what, line); return; }
     auto shown = [&](const std::string& c) { const std::string k = primKeyOfCType(c); return demangleForDisplay(k.empty() ? c : k); };
@@ -8981,7 +8986,9 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // one of the two production sites (the other is `addr(of:)`). It stays possible, which is what
         // keeps MMIO writable; it just cannot happen in a function carrying no marker.
         if (namesUnsafePtr(v->type)) rejectRawOutsideUnsafe("`cast<UnsafePtr<…>>(…)`", v->line);
-        if (v->type && v->type->value && *v->type->value == "UnsafePtr") noteCellLaunder(v->unaryExpression);   // KR-734
+        // KR-734: a cast to a WRITABLE pointer. One to a read-only pointer writes nothing (`Map` reads its tags through one);
+        // a pointer made from it that is written through is followed on its own.
+        if (isRawPtrName(v->type) && !isConstRawCType(cType(v->type))) noteCellLaunder(v->unaryExpression);
         // A cast lowers to a C cast, and C casts only between SCALARS and POINTERS. Anything that lowers to
         // an aggregate produces `((Pair)(x))`, which the C compiler rejects — and used to reject with no
         // kama diagnostic at all, naming a mangled type the user never wrote.

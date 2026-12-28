@@ -180,11 +180,13 @@ type view ViewIterConst<T> implements IteratorConst<T> {
     // A `const fn`, as `Shared.downgrade()` is: read through `const`, `this` is a `View<const T>`, whose `slice` is a
     // `View<const T>`, so nothing writable comes out; the `cast` is std's own act on the pointer that type already
     // says read-only.
+    // It goes by way of the read-only pointer the element's address is, since a cast from the address itself counts as a
+    // write where a panic may be recovered, and `splitAt`, two of them, would then end the process.
     @trackCaller
     public unsafe const fn View<T> slice(isize from, isize count) {
         if (from < 0 || count < 0 || from + count > this.len) { panic(msg: "View.slice out of bounds"); }
         if (count == 0) { return View::<T>.over(at: cast<UnsafePtr<T>>(this.data), count: 0); }
-        return View::<T>.over(at: cast<UnsafePtr<T>>(addr(of: this.data[from])), count: count);
+        return View::<T>.over(at: cast<UnsafePtr<T>>(cast<UnsafePtr<const T>>(addr(of: this.data[from]))), count: count);
     }
 
     // This view in two at `index`, `[0, index)` and `[index, length())`, taken apart by `match` as every split in std

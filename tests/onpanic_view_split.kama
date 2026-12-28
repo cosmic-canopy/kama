@@ -1,0 +1,35 @@
+// A `View`'s own `slice` and `splitAt` write nothing, so a bounds panic in one, inside an `@onPanic` region, is recovered.
+// `slice` is a `const fn` that hands out a view as writable as its own, so it casts a read-only element's address, and a
+// cast to a writable pointer is counted as a step of what a cell writes: `splitAt`, two slices, ran with recovery off and
+// ended the process. `Map`'s probe reads its tags through a cast to a read-only pointer, which is none either
+// (`onpanic_map_user_panic`).
+import { std::collections::DynamicArray, std::collections::View, std::collections::ViewHalves };
+fn int32 halves(ref DynamicArray<int32> a, isize at) {
+    int32 n = 0;
+    borrow a.viewMut() as v {
+        match (v.splitAt(index: at)) { case Halves(before: l, after: r): { l[0] = 5; n = l.length() == at ? 0 : 2; } };
+    }
+    return n;
+}
+fn int32 slices(ref DynamicArray<int32> a, isize from) {
+    int32 n = 0;
+    borrow a.viewMut() as v {
+        View<int32> x = v.slice(from: 0, count: 1);
+        View<int32> y = v.slice(from: from, count: 1);
+        x[0] = 7;
+        n = y.length() == 1 ? 0 : 2;
+    }
+    return n;
+}
+@onPanic(recover: 1) unsafe fn int32 split(UnsafePtr<DynamicArray<int32>> a, isize at) { return halves(a: ref a[0], at: at); }
+@onPanic(recover: 1) unsafe fn int32 twice(UnsafePtr<DynamicArray<int32>> a, isize from) { return slices(a: ref a[0], from: from); }
+unsafe fn uint8 run() {
+    DynamicArray<int32> a = DynamicArray::<int32>.empty();
+    a.add(item: 1); a.add(item: 2); a.add(item: 3);
+    if (split(a: addr(of: a), at: 2) != 0 || a[0] != 5) { return 10; }
+    if (split(a: addr(of: a), at: 9) != 1 || a[0] != 5) { return 11; }
+    if (twice(a: addr(of: a), from: 2) != 0 || a[0] != 7) { return 12; }
+    if (twice(a: addr(of: a), from: 9) != 1 || a[0] != 7) { return 13; }
+    return 42;
+}
+fn uint8 main() { return run(); }
