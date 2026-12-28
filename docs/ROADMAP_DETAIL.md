@@ -6347,12 +6347,15 @@ built. What each rule of the argument above needs, and where it goes; the names 
 - **What to measure it against:** the runs tagged `s39` in `.scratch/kr532/runs` are this head's (fixtures, packages, C, the
   generator's dump). `kama check`'s CPU is the measure that can sink it: point h then walks every `const fn` of every
   `DynamicArray`, `Map` and `Deque` instance twice.
-- **KR-767 meets this, and its brief does not know it.** It proposes that an instance's body be written only when something
-  reaches it, found by reading the finished C for names. A read-only form has no C of its own: a call through `const` is
-  written under the plain member's name. So "is this form's member reached" cannot be read off the C, and the form's walk
-  is what refuses a body that hands a read-only caller something writable. Skipping a form's walk because no text names it
-  would open this arc's holes again. If KR-767 is ruled first, its decision 1 has to count a call through a form as reaching
-  the form's member. Its measure of the unwritten bodies was taken without this arc's second walk, which it would make cheaper.
+- **KR-767 meets this, and its brief now says so** (*What KR-532's arc needs of decision 1*, measured 2026-12-27). Its decision 1
+  writes an instance's body only when the C names it, and a read-only instance's C is dropped, so the arc adds two rules when
+  it replays over it: a read-only instance's body is walked when its plain one's is written, and dropped text is read for names. As
+  the brief had it, 2 refusal programs and 6 matrix cells were accepted; with both, none.
+- **The arc's second walk already costs that much:** `kama check` of 100 types, each holding a `Shared` and each in a `DynamicArray` of
+  its own, takes 7.1 s of CPU where origin takes 2.7, and 100 plain values 2.9 where origin takes 2.6. With bodies written
+  only when reached it is 2.6 and 1.1. This step gives the plain values the second walk too, so measure them first: if it is
+  built before KR-767 lands, expect them to go the way of the first number. The probes are `v.kama` and `h.kama` in
+  `.scratch/kr532/probes`, the throwaway build `throwaway-reached.patch` in `.scratch/kr532/tools`.
 
 <a id="s2-const-plain-holders"></a>
 **Plain types that hold a handle (2026-12-26): ruled the same day, B.** Found by the order's step 4 and by the generator's
