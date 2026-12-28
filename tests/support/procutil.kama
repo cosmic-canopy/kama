@@ -106,8 +106,12 @@ unsafe fn int32 run() {
     }
     if (cmd == "spin") {
         Duration want = Duration.fromMillis(ms: cast<int64>(parseIntArg(s: argAt(i: 1))));
-        while (processCpuTime().user() < want) { }
-        return 0;
+        // It computes between readings: a loop of system calls alone may be billed as system time, and never end.
+        uint64 x = 1ui64;
+        while (processCpuTime().user() < want) {
+            for (int32 i = 0; i < 100000; i = i + 1) { x = x * 3ui64 % 65521ui64; }
+        }
+        return x == 0ui64 ? 1 : 0;   // never 1, 65521 being prime: it keeps the work from being optimized away
     }
     if (cmd == "printenv") {
         return match (env(name: argAt(i: 1))) {
