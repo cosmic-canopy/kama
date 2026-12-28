@@ -14881,6 +14881,25 @@ driver program", which starts test programs a project wrote with a framework it 
 behind its own boundary, prints what failed and where, and exits non-zero. `--filter` runs some; `--release` runs them in
 release. `kama query` then knows a test, and an editor can run one.
 
+**Why in the `kama` binary and not a package** (asked 2026-12-27). A package cannot do four of its parts: find the
+`@test` functions (kama has "no runtime reflection", so a library cannot list a program's functions), leave them out of
+`kama build`, make `assert` print both values, and tell `kama query` what a test is. That leaves the runner. A runner in
+a package costs every project a dependency and a fetch before its first test. It turns how the compiler tells a built
+program which test to run into an interface that cannot change freely before 1.0. It cannot test the standard library,
+which depends on no package. The binary already holds the package manager, the language server and `kama run
+--target`'s launchers, which the runner uses.
+Rust ("`rustc` has a built-in facility for building and running tests", its harness "part of the standard library"),
+Go, Zig, Odin ("Odin comes with a powerful test runner") and Swift ("You do not need to add it as a package dependency")
+ship theirs in the toolchain. .NET ships the command and leaves the framework to a package.
+*What stays open to a package: another runner, and everything above the runner.* Rust's `harness = false` makes the
+project "responsible for defining a `main()`", Zig's build takes a `test_runner`, and nextest, installed apart, builds
+with `cargo test --no-run` and "queries those binaries to produce a list of all tests". kama needs no new hook for
+that: a suite with its own `main` runs under `kama run`, and `kama test --list --json` hands a tool the tests.
+Generators for property tests, golden files and report formats are packages over that.
+Sources, read 2026-12-27: <https://doc.rust-lang.org/rustc/tests/index.html>,
+<https://doc.rust-lang.org/cargo/reference/cargo-targets.html>, <https://nexte.st/docs/design/how-it-works/>, Zig's
+`lib/std/Build.zig`, and the pages named above.
+
 #### The brief, 2026-12-27: nine decisions, none ruled yet
 
 **The problem.** A suite is one program written by hand. A group its `main` forgets is dropped in silence. One panic
@@ -14989,9 +15008,10 @@ minutes. I would kill by default because a hung CI run says nothing about which 
 *The sacrifice:* a long test must say it is long. *The number is a judgement, not a measurement.*
 
 **7. The command.** *Recommended:* `kama test [kama.json] [--filter <text>] [--list] [--jobs <n>] [--release]
-[--target <t>]`. The filter matches part of `module::function`. A passing test's output is dropped and a failing one's is
+[--target <t>] [--json]`. The filter matches part of `module::function`. A passing test's output is dropped and a failing one's is
 shown. The exit status is 1 when a test fails **and when the filter matches nothing**, so a misspelled filter
 is not a green run. Debug and release are two runs, as with every other verb.
+`--json` prints the list, and each result, for a tool, as `kama check --json` does.
 *The sacrifice:* no expression language for choosing tests, as nextest has.
 
 **8. The browser, phones and boards.** *Recommended: the same runner on the computer, starting tests through `kama run
