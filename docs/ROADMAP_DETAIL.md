@@ -15071,9 +15071,10 @@ set-up. GoogleTest states the price beside it: "the test order is undefined, so 
 preceding or following another", and tests "must either not modify the state of any shared resource" or "restore the
 state to its original value".
 
-**Asked by the maintainer 2026-12-28, after reading that table's first form: "I suppose we probably want to make the
-fixture fresh each time? what about a way to make shared ones?" Recommended: yes to both.** Not yet ruled: confirm it
-at the top of the plan session, with the spelling of the word that shares.
+**Ruled 2026-12-28 by the maintainer, who asked it after reading that table's first form ("I suppose we probably want
+to make the fixture fresh each time? what about a way to make shared ones?"): a `@testFixture`'s value is made for
+each test that names it, and `@testFixture(shared: true)` is the one that is shared.** This replaces the brief's
+first answer, in which every fixture was shared and a value for one test was a call at the top of that test.
 
 ```kama fragment
 @testFixture
@@ -15098,7 +15099,7 @@ fn void aTriangleDraws(ref Device d) { … }          // lent the value either w
   measures its set-up as too slow adds one word to the fixture and edits no test.
 - *The sacrifice:* the attribute has two behaviours, told apart by one written word; and a value for one test can
   now be made two ways, by the attribute or by a call, which GOALS 4 (one way to do a thing) counts against it.
-- *The fork, the word that shares:* `shared: true` reads as `@test(alone: true)` does (recommended); `once: true` is
+- *The word that shares, ruled with it:* `shared: true`, which reads as `@test(alone: true)` does. `once: true` is
   rstest's word and says when, not what follows from it. There is no wider choice to leave room for: a value cannot
   outlive its process, and a server outside the program stays a script's (decision 10).
 - *Not known:* how many of the six suites would write `shared`, since what each of their values costs to make is
@@ -15120,8 +15121,7 @@ Sources: <https://docs.pytest.org/en/stable/how-to/fixtures.html>,
 <https://raw.githubusercontent.com/swiftlang/swift-testing/main/Sources/Testing/Testing.docc/OrganizingTests.md>,
 <https://pkg.go.dev/testing> (the page came back cut short; the *Subtests* and *Main* sections were read whole).
 **The next session opens in plan mode** (maintainer, 2026-12-28), to dig into what the brief has not weighed before
-any code: **first, the maintainer's yes or no on a fixture made for each test with `shared: true` to share**; how a
-shared process with no value is written; what each of the six suites' shared values costs to make, measured; what
+any code: how a shared process with no value is written; what each of the six suites' shared values costs to make, measured; what
 ends a shared fixture's value (rstest never drops its own), and a set-up that answers `Err`; test-only imports in a file
 `kama build` also reads (3); which operands `assert` can print (5); the shape of `unless:` beside a group (12); how
 `refused/` states its expected error (13); the environment variable's name, and a workspace with several executables
@@ -15260,11 +15260,12 @@ where those values are made:
 | one costly value made once and used by many checks: a GPU device (2), a UI context (2), a font library, a loaded level and its physics world | 6 |
 
 *Recommended: a group is named by the function that makes its value, and its tests are lent that value.* (Spelled
-`@testGroup` and `@test(group: device)` when this was ruled; the names below are the ones ruled after it. Under the
-recommendation above, what follows describes a fixture that says `shared: true`.)
+`@testGroup` and `@test(group: device)` when this was ruled; the names below are the ones ruled after it, and what
+follows describes a fixture that says `shared: true`. One that does not is made for each test, in that test's own
+process, and has no group.)
 
 ```kama fragment
-@testFixture
+@testFixture(shared: true)
 fn Result<Device, GpuError> device() { … }          // runs once each time the group's process starts
 
 @test(fixture: device)
