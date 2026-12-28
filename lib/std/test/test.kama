@@ -1,0 +1,19 @@
+file @compileFor(CHILD_PROCESSES);
+// std::test (KR-747): what a test asks `kama test` for that the language has no word for, which is one function.
+import { std::fs::readText, std::path::parent, core::env::programPath };
+export { program };
+
+// The path of a program that `kama test` built for this run, to start with `Command.make(program: …)`: the project's own
+// executable, or one its `kama.json` lists in `programs`. `name` is written as a string, and the compiler refuses one the
+// project has not got, since it is from these calls that the command knows what to build. The path of each is in a file of
+// the program's name, in `programs/` beside the test program.
+fn string program(const ref string name) {
+    string dir = match (programPath()) {
+        case Some(value: self): match (parent(path: self)) { case Some(value: d): give d; case None: ""; };
+        case None: "";
+    };
+    return match (readText(path: "${dir}/programs/${name}")) {
+        case Ok(value: path): give path;
+        case Err(error: _): panic(msg: "`${name}` was not built: `kama test` builds the programs its tests name in `std::test::program`");
+    };
+}

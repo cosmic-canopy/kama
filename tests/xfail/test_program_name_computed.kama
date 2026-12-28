@@ -1,0 +1,4 @@
+// The names are read at the calls, before a test runs, so each is written there.
+import { std::test::program };
+@test fn void t() { string n = "tool"; string p = program(name: n); }
+fn uint8 main() { return 0; }

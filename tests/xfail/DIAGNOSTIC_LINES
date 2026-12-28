@@ -2393,6 +2393,11 @@ test_fn_param_no_fixture	test_fn_param_no_fixture.kama:2:6
 test_fn_returns_value	test_fn_returns_value.kama:2:6
 test_fn_spawned	test_fn_spawned.kama:4:33
 test_fn_unsafe	test_fn_unsafe.kama:2:6
+test_program_in_a_build	test_program_in_a_build.kama:3:29
+test_program_name_computed	test_program_name_computed.kama:3:50
+test_program_unknown	test_program_unknown.kama:3:31
+test_refused_no_text	test_refused_no_text.kama:2:6
+test_refused_with_panics	test_refused_with_panics.kama:2:54
 test_unless_not_a_reason	test_unless_not_a_reason.kama:3:14
 this_assign	this_assign.kama:10:31 this_assign.kama:14:31
 this_bare_handoff	this_bare_handoff.kama:6:36

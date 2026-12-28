@@ -1,0 +1,3 @@
+// A `refused:` test never runs, so how a run is to end says nothing about it.
+@test(refused: "a number was expected", panics: "no") fn void t() { int32 n = "s"; }
+fn uint8 main() { return 0; }

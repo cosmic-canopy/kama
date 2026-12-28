@@ -1060,7 +1060,14 @@ public:
     { _testParse = std::move(parse); }
     // The project's `kind` is "tests", so a `main` in it would never run.
     void setTestsProject(bool on) { _testsProject = on; }
-    const std::vector<TestCase>& tests() const { return _tests; }
+    // `std::test::program(name:)`: why no program of that name can be built for the tests, or "" when one can.
+    void setTestPrograms(std::function<std::string(const std::string& name)> refusal) { _programRefusal = std::move(refusal); }
+    const std::set<std::string>& testPrograms() const { return _testPrograms; }   // ...and the ones the program names
+    // This analysis is of the `@test(refused:)` functions in `decls`, which every other leaves out.
+    void judgeRefused(std::set<const ASTNode*> decls) { _judging = std::move(decls); _testParse = nullptr; }
+    // The tests of the program just emitted. What was written to run them leaves the units with this, so that another
+    // emitter may read those.
+    std::vector<TestCase> takeTests();
 
     // Why a gate can NEVER be active under any configuration, or "" when some configuration could activate
     // it. A callback because the answer needs the manifest's single-select groups, which are the driver's
@@ -2760,6 +2767,9 @@ private:
     std::function<bool(const std::string&)>   _underTest;
     std::function<SharedCompilationUnit(const std::string&, const std::string&)> _testParse;   // setTestProgram
     bool                                      _testsProject = false;
+    std::set<const ASTNode*>                  _judging;                  // judgeRefused
+    std::function<std::string(const std::string&)> _programRefusal;      // setTestPrograms
+    std::set<std::string>                     _testPrograms;
     // A fixture as `kama test`'s program uses it: `kama_test_make_<n>` makes the value, in the fixture's own file, and
     // `kama_test_lend_<n>` hands it to the tests, which may be in any (emitTestLend).
     struct TestFixture {
@@ -2771,7 +2781,8 @@ private:
     std::vector<const CompilationUnit*>       _testUnits;
     std::set<const ASTNode*>                  _testDecls;                // ...and the `@test` functions they run
     std::vector<TestFixture>                  _testFixtures;             // ...the fixtures that lend them a value
-    std::set<const ASTNode*>                  _testEntries;              // ...and the functions it wrote
+    std::set<const ASTNode*>                  _testEntries;              // ...and the functions it wrote, held here for as
+    std::vector<std::pair<SharedCompilationUnit, SharedCompilationUnit>> _testTexts;   // long: a unit, and what was added to it
     bool                                      _strictFlags   = false;    // a manifest was loaded -> validate `@compileFor`/`--define` names
     std::string                               _logDefault;               // baked `KAMA_LOG` project default (M5), seeded in main
     std::string                               _compilerVersion;          // the build mark's version (setCompilerVersion)
@@ -6505,7 +6516,7 @@ private:
     struct TestAttr {
         IdentifierNode* fixture = nullptr;
         IdentifierNode* unless = nullptr;
-        std::string     skip, panics;
+        std::string     skip, panics, refused;
         bool            alone = false, shared = false;
         int             timeout = 0;   // seconds
     };
@@ -6528,6 +6539,7 @@ private:
     void emitTestDispatch();
     bool emitTestLend(const FunctionDeclarationNode& fn);
     std::string testEntry(const std::string& what, const CompilationUnit* unit, size_t n);
+    void gateTestProgram(const std::string& key, InvocationNode* call);
     void rejectTestFnUse(const std::string& key, const std::string& name, const IdentifierNode* site);
     bool resultSides(const std::string& cls, std::string& ok, std::string& err);
 

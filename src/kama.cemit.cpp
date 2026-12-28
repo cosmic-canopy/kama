@@ -53414,6 +53414,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         auto fit = _funcs.find(resolveFunc(name, qual, call->identifier.get()));
         if (fit != _funcs.end()) {
             gateExternCall(fit->second, name, call->line);
+            gateTestProgram(fit->first, call);
             return placeWrap(emitReorderedCall(*qual->back() + "::" + name, symbolOf(fit->second), "", fit->second.params, call->args, call->line),
                              fit->second.isPlaceReturn);
         }
@@ -53505,6 +53506,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         return s + ")";
     }
     gateExternCall(it->second, name, call->line);
+    gateTestProgram(it->first, call);
     return placeWrap(emitReorderedCall(name, symbolOf(it->second), "", it->second.params, call->args, call->line),
                      it->second.isPlaceReturn);
 }
@@ -69116,6 +69118,10 @@ void CEmitter::readTestAttr(const AttributeNode& at, TestAttr& out)
         else if (!fixture && n == "unless")  out.unless = name("a function that answers why the test cannot run here");
         else if (!fixture && n == "skip")    text(out.skip, "the reason the test does not run");
         else if (!fixture && n == "panics")  text(out.panics, "which the message of the panic it ends in must hold");
+        else if (!fixture && n == "refused") {
+            text(out.refused, "which the compiler's first error in this function must hold");
+            if (out.refused.empty()) out.refused = "?";   // said above: the function is one to refuse all the same
+        }
         else if (!fixture && n == "alone")   flag(out.alone);
         else if (!fixture && n == "timeout") {
             auto* v = dynamic_cast<Int32Node*>(e);
@@ -69123,7 +69129,7 @@ void CEmitter::readTestAttr(const AttributeNode& at, TestAttr& out)
             else unsupported("`timeout:` is a number of seconds, 1 or more", a.get());
         }
         else unsupported((an + " takes no `" + n + ":`. It takes " + (fixture ? "`shared:`"
-                            : "`fixture:`, `skip:`, `unless:`, `panics:`, `alone:` and `timeout:`")).c_str(), a.get());
+                            : "`fixture:`, `skip:`, `unless:`, `panics:`, `refused:`, `alone:` and `timeout:`")).c_str(), a.get());
     }
 }
 
@@ -69161,8 +69167,12 @@ void CEmitter::judgeTestAttr(FunctionDeclarationNode* fn, const CompilationUnit&
     const bool fixture = *at->name == "testFixture";
     const std::string who = "`@" + *at->name + " fn " + fname + "`";
     const bool params = fn->parameters && !fn->parameters->empty();
-    if (fname == "main")
+    const bool refused = !t.refused.empty();
+    if (refused && (t.fixture || t.unless || !t.panics.empty() || t.alone || t.timeout))
+        unsupported((who + " is `refused:`, so it never runs: `skip:` is the one argument that goes with it").c_str(), fn);
+    else if (fname == "main")
         unsupported((who + ": `main` is the program's entry point, and `kama test` has its own").c_str(), fn);
+    else if (refused) { }   // any other function may be one the compiler is to refuse
     else if (fn->typeParams && !fn->typeParams->empty())
         unsupported((who + " is generic, and `kama test` has no types to give it — write a test for each type, and share "
                      "the body in a generic function they call").c_str(), fn);
@@ -69202,6 +69212,31 @@ void CEmitter::rejectTestFnUse(const std::string& key, const std::string& name, 
     if (test || hasAttr(f->second.node->attributes, "testFixture"))
         unsupported(("`" + name + "` is a `" + (test ? "@test" : "@testFixture") + "`, which only `kama test` calls: a build "
                      "leaves it out. Put what both need in a function of its own").c_str(), site);
+}
+
+// `std::test::program(name:)` answers for a program the command built before the tests ran, and it builds the ones the tests
+// name: so the name is written at the call, one the project has, in code that is in no build but a test's.
+void CEmitter::gateTestProgram(const std::string& key, InvocationNode* call)
+{
+    if (key != "std__test__program") return;
+    auto in = _funcs.find(_currentFunc);
+    const bool inTest = in != _funcs.end() && in->second.node && (hasAttr(in->second.node->attributes, "test")
+                                                                  || hasAttr(in->second.node->attributes, "testFixture"));
+    if (!inTest && !((_testsProject || _activeFlags.count(kTestFlag)) && _underTest && _underTest(diagFile()))) {
+        unsupported("`std::test::program` finds a program that `kama test` built, and no other command builds one: call it in a "
+                    "`@test` or a `@testFixture`, or in a function or a file gated `@compileFor(KAMA_TEST)`", call);
+        return;
+    }
+    SharedExpression arg = logArgByName(call, "name");
+    if (!arg) return;   // the call's own check says what is missing
+    auto* text = dynamic_cast<StringNode*>(arg.get());
+    if (!text || !text->value) {
+        unsupported("`name:` is written here as a string, since `kama test` builds the programs its tests name before one runs", call);
+        return;
+    }
+    const std::string why = _programRefusal ? _programRefusal(*text->value) : std::string();
+    if (!why.empty()) unsupported(why.c_str(), call);
+    else _testPrograms.insert(*text->value);
 }
 
 // `kama test`'s program has a `main` of the command's own, so the project's is gone before anything collects it.
@@ -69273,7 +69308,7 @@ bool CEmitter::takesFixture(FunctionParameterNode* p, const FixtureValue& v, boo
 // read a body for the instances it needs are still ahead.
 void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnits)
 {
-    _tests.clear(); _testUnits.clear(); _testDecls.clear(); _testFixtures.clear(); _testEntries.clear();
+    _tests.clear(); _testUnits.clear(); _testDecls.clear(); _testFixtures.clear(); _testEntries.clear(); _testTexts.clear();
     if (!_testParse) return;
     const NsCtx saved = _nsCtx;
     std::map<const CompilationUnit*, std::vector<std::pair<int, std::string>>> texts;   // by the line each stands on
@@ -69287,12 +69322,28 @@ void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnit
         if (!u || !u->codeDeclarationList || !u->name || !_underTest || !_underTest(*u->name)) continue;
         _nsCtx = _unitCtx[u.get()];
         ScopedStr _cu(_collectingUnitPath, _nsCtx.unitPath);
-        for (auto& decl : *u->codeDeclarationList) {
-            auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get());
-            if (!fn || !fn->block || !fn->name || !fn->name->value || !hasAttr(fn->attributes, "test")) continue;
+        // In the file's order, a `refused:` test among them though the program has none: they are listed and told as one.
+        std::vector<FunctionDeclarationNode*> tests;
+        for (const auto* decls : { u->codeDeclarationList.get(), &u->heldTests })
+            for (auto& decl : *decls) {
+                auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get());
+                if (fn && fn->block && fn->name && fn->name->value && hasAttr(fn->attributes, "test")) tests.push_back(fn);
+            }
+        std::stable_sort(tests.begin(), tests.end(), [](const FunctionDeclarationNode* a, const FunctionDeclarationNode* b) {
+            return a->line != b->line ? a->line < b->line : a->column < b->column; });
+        for (FunctionDeclarationNode* fn : tests) {
+            const TestAttr t = testAttrOf(*fn);
+            if (!t.refused.empty()) {
+                TestCase c;
+                c.name = _nsCtx.module.empty() ? *fn->name->value : demangleForDisplay(qualify(*fn->name->value));
+                c.file = *u->name; c.skip = t.skip; c.refused = t.refused; c.decl = fn;
+                c.line = fn->line; c.column = fn->column; c.endLine = fn->endLine; c.endColumn = fn->endColumn;
+                _tests.push_back(c);
+                _testUnits.push_back(u.get());
+                continue;
+            }
             // One that judgeTestAttr or checkTests refuses has no entry: one mistake, said once.
             if (fn->isComptime || (fn->typeParams && !fn->typeParams->empty())) continue;
-            const TestAttr t = testAttrOf(*fn);
             const size_t params = fn->parameters ? fn->parameters->size() : 0;
             if (params != (t.fixture ? 1u : 0u)) continue;
             const size_t i = _tests.size();
@@ -69389,6 +69440,7 @@ void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnit
         ScopedStr _cu(_collectingUnitPath, _nsCtx.unitPath);
         collectSignatures(made);
         collectCollections(made);
+        _testTexts.emplace_back(u, made);
         for (auto& d : *made->codeDeclarationList) {
             _testEntries.insert(d.get());
             _declUnit[d.get()] = u.get();
@@ -69396,6 +69448,16 @@ void CEmitter::addTestEntries(const std::vector<SharedCompilationUnit>& userUnit
         }
     }
     _nsCtx = saved;
+}
+
+std::vector<TestCase> CEmitter::takeTests()
+{
+    for (auto& t : _testTexts) {
+        auto& decls = *t.first->codeDeclarationList;
+        decls.erase(std::remove_if(decls.begin(), decls.end(), [&](const SharedStatement& d) { return _testEntries.count(d.get()); }),
+                    decls.end());
+    }
+    return _tests;
 }
 
 // The C name of a function addTestEntries wrote for a test: `what` is "" for the one that runs it.
@@ -69435,6 +69497,7 @@ void CEmitter::emitTestDispatch()
     for (size_t k = 0; k < _testFixtures.size(); ++k) for (size_t t : _testFixtures[k].tests) lender[t] = k;
     *_out << "    switch (kama_test_next()) {\n";
     for (size_t i = 0; i < _tests.size(); ++i) {
+        if (!_tests[i].refused.empty()) continue;
         auto k = lender.find(i);
         *_out << "    case " << i << ": " << (_tests[i].fixture.empty() ? "kama_test_begin(); " : "kama_test_making(); ")
               << (k == lender.end() ? testEntry("", _testUnits[i], i)
@@ -69463,7 +69526,7 @@ void CEmitter::checkTests(const std::vector<SharedCompilationUnit>& units)
         if (!u || !u->codeDeclarationList || u == _preludeUnit) continue;
         for (auto& decl : *u->codeDeclarationList) {
             auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get());
-            if (!fn || !fn->attributes || !fn->block || fn->isComptime) continue;
+            if (!fn || !fn->attributes || !fn->block || fn->isComptime || _judging.count(decl.get())) continue;
             const bool fixture = hasAttr(fn->attributes, "testFixture");
             if (!fixture && !hasAttr(fn->attributes, "test")) continue;
             _nsCtx = _unitCtx[u.get()];
@@ -69641,7 +69704,8 @@ void CEmitter::pruneInactiveDecls(SharedCompilationUnit unit)
                 *ap = filtered;
             } else if (f->block) {
                 judgeTestAttr(f, *unit);
-                if (!_keepTests || (_underTest && !_underTest(_collectingUnitPath))) {
+                const bool refused = !testAttrOf(*f).refused.empty() && !_judging.count(decl.get());
+                if (refused || !_keepTests || (_underTest && !_underTest(_collectingUnitPath))) {
                     const std::string n = nameOf(f);
                     if (!n.empty()) { _prunedNames.insert(n); unit->prunedNames.insert(n); }
                     if (hasAttr(filtered, "testFixture")) _prunedFixtures.insert(n);

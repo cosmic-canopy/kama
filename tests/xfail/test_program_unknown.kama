@@ -1,0 +1,4 @@
+// A name the project has not got would be a program nothing built.
+import { std::test::program };
+@test fn void t() { string p = program(name: "tool"); }
+fn uint8 main() { return 0; }

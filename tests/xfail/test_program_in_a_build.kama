@@ -1,0 +1,3 @@
+// `kama test` alone builds a program for `std::test::program` to find, so a build has no call of it.
+import { std::test::program };
+fn uint8 main() { string p = program(name: "tool"); return 0; }

@@ -2603,6 +2603,12 @@ static bool g_dropTests = false;
 static bool g_testProgram = false;
 static bool g_testsProject = false;       // the manifest's `kind` is "tests"
 static std::vector<TestCase> g_tests;     // ...and the tests of the program just emitted
+// `std::test::program(name:)`: the project's own program ("" for a project that builds none), the others its manifest's
+// `programs` names, each by its project's folder as the manifest spells it, and the ones the tests just emitted ask for.
+static std::string g_ownProgram;
+static std::map<std::string, std::string> g_programs;
+static std::set<std::string> g_testPrograms;
+static std::string testProgramRefusal(const std::string& name);
 
 // `--strict-numeric` (M5a): TALLY every numeric hand-off whose source and destination types differ,
 // as a TSV on stdout. Rejects nothing. Hidden — deliberately absent from `usage()` and the docs,
@@ -3591,6 +3597,7 @@ static void configureEmitter(CEmitter& e)
     e.setPruneUnreached(g_pruneUnreached);   // a build leaves what its program never reaches uncompiled (KR-130)
     e.setTests(g_dropTests, isUnderTest);      // `@test` functions, and whose they are (KR-747)
     e.setTestsProject(g_testsProject);
+    e.setTestPrograms(testProgramRefusal);
     if (g_testProgram)
         e.setTestProgram([](const std::string& text, const std::string& path) { return parseString(text.c_str(), path); });
     e.setSlotsInFirstUnit(g_slotsInFirstUnit); // SHARED/OBJECT: define the runtime slots in a module with no `main`
@@ -4724,6 +4731,7 @@ struct ManifestReader {
     std::map<std::string, DepSpec>* overridesOut = nullptr;// set to capture `overrides` (kama.local.json, M5.3)
     LogConfig* logOut = nullptr;                          // set to capture the `log` config (M5)
     std::vector<std::string>* publishExcludeOut = nullptr;// set to capture `publish.exclude` (KR-100)
+    std::map<std::string, std::string>* programsOut = nullptr;   // set to capture `programs` (KR-747)
     PackageMeta* metaOut = nullptr;                       // set to capture the registry metadata (description, …)
     std::set<std::string>* topKeysOut = nullptr;          // set to capture every top-level key the manifest uses
     std::map<std::string, std::vector<std::string>>* impliesOut = nullptr;  // set to capture each flag's `implies` (KR-384)
@@ -5026,6 +5034,29 @@ struct ManifestReader {
             if (i < s.size() && s[i] == ',') { ++i; ws(); continue; }
             if (i < s.size() && s[i] == '}') { ++i; break; }
             return fail("expected ',' or '}' in `packagerInputs`");
+        }
+        return true;
+    }
+
+    // `programs` (KR-747): { "<a project's name>": "<its folder>" }. The folder may be outside this one, as a path
+    // dependency's may; whether a program is there is asked when a test names it.
+    bool programsObject(std::map<std::string, std::string>& out) {
+        ws(); if (i >= s.size() || s[i] != '{') return fail("`programs` is an object: each program's name and its project's folder");
+        ++i; ws(); if (i < s.size() && s[i] == '}') { ++i; return true; }
+        while (true) {
+            std::string n, dir;
+            if (!str(n)) return false;
+            if (n.empty() || out.count(n)) return fail(n.empty() ? "`programs` has an empty name" : "`programs` names `" + n + "` twice");
+            ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' after a program's name");
+            ++i; ws();
+            if (!str(dir)) return false;
+            if (dir.empty() || isAbsolutePath(dir))
+                return fail("`programs.\"" + n + "\"` is the folder of its project, relative to this manifest");
+            out[n] = dir;
+            ws();
+            if (i < s.size() && s[i] == ',') { ++i; ws(); continue; }
+            if (i < s.size() && s[i] == '}') { ++i; break; }
+            return fail("expected ',' or '}' in `programs`");
         }
         return true;
     }
@@ -6113,6 +6144,11 @@ struct ManifestReader {
                 std::vector<SourceEntry>& into = csourcesOut ? *csourcesOut : scratch;
                 if (!sourceEntries(into, "csources")) return false;
                 for (const SourceEntry& e : into) if (!validCSource(e.path)) return false;
+            }
+            // The programs `std::test::program` finds beside the project's own, each by its project's folder.
+            else if (key == "programs") {
+                std::map<std::string, std::string> scratch;
+                if (!programsObject(programsOut ? *programsOut : scratch)) return false;
             }
             // The emscripten pair. VALIDATED on every target, not just wasm — the same manifest builds
             // both, and a typo caught only under `--target wasm` is a typo found by whoever ships to the
@@ -7510,6 +7546,19 @@ static bool loadManifestKind(const std::string& path, std::string& kindOut, std:
     return true;
 }
 
+// ...and its `programs`: the ones `std::test::program` finds beside the project's own (KR-747).
+static bool loadManifestPrograms(const std::string& path, std::map<std::string, std::string>& out, std::string& err)
+{
+    std::ifstream in(osp(path), std::ios::binary);
+    if (!in) { err = "cannot open '" + path + "'"; return false; }
+    std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::set<std::string> declared, defaults;   // unused here
+    ManifestReader r(src, declared, defaults, path);
+    r.programsOut = &out;
+    if (!r.parse()) { err = r.err.empty() ? "malformed JSON" : r.err; return false; }
+    return true;
+}
+
 // Load a `kama.json` manifest's `toolchain` pin (the version the selector should run for this project).
 // `tcOut` is left empty if the field is absent. Returns false + sets `err` only on malformed JSON. Reused by
 // the PATH selector — a cheap read of one key, done *before* any compiler runs. (M1.)
@@ -8294,6 +8343,8 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
     g_target  = TargetSpec();
     g_release = false;
     g_testsProject = false;
+    g_ownProgram.clear();
+    g_programs.clear();
 
     g_buildConfigRequest = req;
     std::map<std::string, std::string> depDirs;   // a dependency's name -> its real directory (joinDependencyFlags)
@@ -8331,6 +8382,8 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
             return false;
         }
         g_testsProject = kind == "tests";
+        if (!loadManifestPrograms(manifest, g_programs, err)) { err = manifest + ": " + err; return false; }
+        if (kind == "executable") g_ownProgram = manifestModulesCached(manifest).projectName;
 
         // `source` is validated here rather than only in its loader because all three of the loader's
         // other callers discard `err` on purpose — they run on the resolution and editor paths, which
@@ -9866,7 +9919,8 @@ int transpileUnitToFile(SharedCompilationUnit unit, const std::string& srcPath,
     CEmitter emitter(text, srcPath, emitLines);
     configureEmitter(emitter);
     int unsupported = emitter.emit(unit);
-    g_tests = emitter.tests();
+    g_tests = emitter.takeTests();
+    g_testPrograms = emitter.testPrograms();
     const std::string c = emitter.elideCallAccesses(emitter.pruneUnreached(text.str()));
     if (externsMathH) *externsMathH = emitter.externsHeader("<math.h>") || emitter.externsHeader("kama_math.h");   // -> the driver appends -lm
     if (externsNetWeb) *externsNetWeb = emitter.externsHeader("kama_net_web.h");   // -> wasm --js-library
@@ -9933,7 +9987,8 @@ int emitProgramUnits(const std::vector<SharedCompilationUnit>& units,
     configureEmitter(emitter);
     emitter.setOneTranslationUnit(fold != nullptr);
     int unsupported = emitter.emitProgram(units, headerName, headerText, moduleStreams, sourcePaths);
-    g_tests = emitter.tests();
+    g_tests = emitter.takeTests();
+    g_testPrograms = emitter.testPrograms();
     ProgramText text;
     text.header = emitter.elideCallAccesses(headerText.str());
     for (auto& m : moduleTexts) text.units.push_back(emitter.elideCallAccesses(emitter.pruneUnreached(m->str())));
@@ -13962,6 +14017,7 @@ static int chooseTests(const std::string& subject, const std::string& filter, bo
             if (t.timeout)         r.set("timeout", t.timeout);
             if (!t.fixture.empty()) r.set("fixture", t.fixture);
             if (!t.unless.empty())  r.set("unless", t.unless);
+            if (!t.refused.empty()) r.set("refused", t.refused);
             rs.push(r);
         }
         j.set("results", rs);
@@ -13976,6 +14032,89 @@ static int chooseTests(const std::string& subject, const std::string& filter, bo
         fprintf(stderr, "kama test: no test's name holds `%s`: `kama test %s --list` names the %zu there are\n", filter.c_str(),
                 subject.c_str(), g_tests.size());
     return 1;
+}
+
+// The `@test(refused:)` tests of this run (KR-747): does the compiler refuse each function, with a first error that holds
+// the text? The units are analyzed once more with these functions in them. An analysis stops short where an earlier step of
+// it found an error, so the ones it said nothing of are asked again without those it did, until a round adds nothing. What
+// is left has no error inside it (a generic's may be told at the generic it calls), so it is asked alone, and the first
+// error of the program is its own.
+static void judgeRefusals(const std::vector<SharedCompilationUnit>& units, const std::vector<size_t>& chosen,
+                          std::map<size_t, TestResult>& out)
+{
+    auto analyze = [&](const std::vector<size_t>& which) {
+        std::set<const ASTNode*> decls;
+        for (size_t i : which) decls.insert(g_tests[i].decl);
+        CEmitter e(g_tests[which[0]].file);
+        configureEmitter(e);
+        e.judgeRefused(std::move(decls));
+        e.analyze(units);
+        std::vector<Diagnostic> errors;
+        for (const Diagnostic& d : e.diagnostics()) if (d.severity == DiagSeverity::Error) errors.push_back(d);
+        return errors;
+    };
+    auto inside = [](const Diagnostic& d, const TestCase& t) {
+        if (d.file != t.file || d.line < t.line || d.line > t.endLine) return false;
+        if (d.column == 0 && d.endLine == 0) return true;   // it names the line alone
+        return (d.line > t.line || d.column >= t.column) && (d.line < t.endLine || d.column <= t.endColumn);
+    };
+    auto judge = [&](size_t i, const std::vector<Diagnostic>& errors) {
+        const TestCase& t = g_tests[i];
+        TestResult& r = out[i];
+        const Diagnostic* first = nullptr;
+        for (const Diagnostic& d : errors)
+            if (!first || d.line < first->line || (d.line == first->line && d.column < first->column)) first = &d;
+        if (!first) { r.why = "the compiler accepts it, and `refused:` says an error with \"" + t.refused + "\""; return; }
+        if (first->message.find(t.refused) != std::string::npos) { r.end = TestEnd::Passed; return; }
+        r.why = "`refused:` says \"" + t.refused + "\", and its first error is another";
+        r.output = first->file + ":" + std::to_string(first->line) + ": " + first->message;
+    };
+    std::vector<size_t> left;
+    for (size_t i : chosen) if (!g_tests[i].refused.empty() && g_tests[i].skip.empty()) left.push_back(i);
+    while (!left.empty()) {
+        const std::vector<Diagnostic> errors = analyze(left);
+        std::vector<size_t> silent;
+        for (size_t i : left) {
+            std::vector<Diagnostic> own;
+            for (const Diagnostic& d : errors) if (inside(d, g_tests[i])) own.push_back(d);
+            if (!own.empty() || errors.empty()) judge(i, own);
+            else if (left.size() == 1) judge(i, { errors[0] });
+            else silent.push_back(i);
+        }
+        if (silent.size() == left.size()) {
+            for (size_t i : silent) {
+                const std::vector<Diagnostic> alone = analyze({ i });
+                std::vector<Diagnostic> own;
+                for (const Diagnostic& d : alone) if (inside(d, g_tests[i])) own.push_back(d);
+                judge(i, !own.empty() || alone.empty() ? own : std::vector<Diagnostic>{ alone[0] });
+            }
+            break;
+        }
+        left = std::move(silent);
+    }
+}
+
+// Why no program of this name can be built for the project's tests, or "" when one can.
+static std::string testProgramRefusal(const std::string& name)
+{
+    if (!g_ownProgram.empty() && name == g_ownProgram) return "";
+    const std::string& manifest = g_buildConfigRequest.manifest;
+    auto it = g_programs.find(name);
+    if (it == g_programs.end()) {
+        std::string known = g_ownProgram.empty() ? "" : "`" + g_ownProgram + "`";
+        for (auto& p : g_programs) known += (known.empty() ? "`" : ", `") + p.first + "`";
+        return "no program is named `" + name + "`" + (known.empty() ? "" : ": there is " + known) + ". A project's own "
+               "executable has the project's name, and any other is listed in its kama.json, by the folder of its project: "
+               "\"programs\": { \"" + name + "\": \"../" + name + "\" }";
+    }
+    const std::string at = "\"programs\": { \"" + name + "\": \"" + it->second + "\" }: ";
+    const std::string own = joinPathLexical(joinPathLexical(dirName(manifest), it->second), "kama.json");
+    if (!fileExists(own)) return at + "that folder has no kama.json";
+    std::string kind, err;
+    if (!loadManifestKind(own, kind, err)) return at + own + ": " + err;
+    if (kind != "executable") return at + "that project is of kind \"" + kind + "\", and a program is an \"executable\"";
+    const std::string real = manifestModulesCached(own).projectName;
+    return real == name ? "" : at + "that project is named `" + real + "`, so that is the name it is listed and called by";
 }
 
 // ...and the run: a line for each test that did not pass, with what it printed, and one that counts them.
@@ -17789,6 +17928,7 @@ static int kamaMain(int argc, char** argv)
     // dropped silently, as it once was.
     std::vector<std::string> moreTargets;
     bool abiOnly           = false;        // --abi-only: one ABI of an Android app, staged for the kama that packages it
+    std::string builtPathOut;              // --built-path <file>: where to write the path of what was built (hidden)
     std::string linkNeedsOut;              // --link-needs <file>: what a host's link of this library must add (hidden)
     std::vector<std::string> links;        // -l libraries (FFI)
     bool        emitLines  = true;
@@ -17950,6 +18090,7 @@ static int kamaMain(int argc, char** argv)
         else if (a == "--probe-templates")        g_probeTemplates = true;  // size the template probe (hidden)
         else if (a == "--abi-only")               abiOnly = true;   // a child of a several-ABI Android build (hidden)
         else if (a == "--link-needs" && i + 1 < argc) linkNeedsOut = argv[++i];   // an iOS extension's library (hidden)
+        else if (a == "--built-path" && i + 1 < argc) builtPathOut = argv[++i];   // a program `kama test`'s tests start (hidden)
         else if (a == "--app-clip-of" && i + 1 < argc) g_appClipOf = argv[++i];     // an iOS app's App Clip (hidden)
         else if (a == "--release")              { release = true;  releaseExplicit = true; }
         else if (a == "--debug")                { release = false; releaseExplicit = true; }
@@ -18017,6 +18158,14 @@ static int kamaMain(int argc, char** argv)
         std::vector<std::string> loose;
         for (const auto& a : inputs) {
             const std::string base = baseName(a);
+            // A folder opens, reads as nothing, and was then a file with nothing wrong in it.
+            if (dirExists(a)) {
+                const std::string own = joinPathLexical(a, "kama.json");
+                const bool project = fileExists(own);
+                fprintf(stderr, "kama: %s is a folder — name %s%s\n", a.c_str(),
+                        project ? own.c_str() : "the .kama files in it", project ? "" : ", or the kama.json of a project");
+                return 2;
+            }
             if (base != "kama.json" && base != kWorkspaceFile) { loose.push_back(a); continue; }
             if (!manifestOperand.empty()) {
                 fprintf(stderr, "kama: two manifests named (%s and %s) — one names one compilation\n",
@@ -21798,6 +21947,31 @@ static int kamaMain(int argc, char** argv)
                 tr.program = absolutePath(linkDest); tr.words = progArgs; tr.scratch = runDir;
                 tr.dir = manifestOperand.empty() ? std::string() : absolutePath(dirName(manifestOperand));
                 tr.jobs = buildJobs ? buildJobs : machineCores(); tr.timeout = testTimeout; tr.noSkip = testNoSkip;
+                judgeRefusals(units, chosenTests, tr.judged);
+                // The programs the tests start, each built by a kama of its own as `kama build` builds it, into its own
+                // `out/`, as this one is: release or debug, for this target and with this C compiler. The project's own takes
+                // the rest of its configuration too, which is no other project's.
+                if (!g_testPrograms.empty() && !makeDirs(runDir + "/programs")) return 2;
+                for (const std::string& name : g_testPrograms) {
+                    const bool own = name == g_ownProgram;
+                    const std::string of = own ? manifestOperand
+                        : joinPathLexical(joinPathLexical(dirName(manifestOperand), g_programs[name]), "kama.json");
+                    std::string cmd = shellProgram(selfExePath(argv[0])) + " build " + shellArg(of) + (release ? " --release" : " --debug")
+                                    + " --built-path " + shellArg(runDir + "/programs/" + name);
+                    auto with = [&](const char* option, const std::vector<std::string>& values) {
+                        for (const std::string& v : values) cmd += std::string(" ") + option + " " + shellArg(v);
+                    };
+                    if (targetExplicit) with("--target", { target });
+                    if (!cc.empty())    with("--cc", { cc });
+                    if (!cxx.empty())   with("--cxx", { cxx });
+                    if (buildJobs)      with("--jobs", { std::to_string(buildJobs) });
+                    if (noCache) cmd += " --no-cache -o " + shellArg(runDir + "/built/" + name + "/" + name);   // no project's `out/` is touched
+                    if (own) { with("--select", selects); with("--define", defines); with("--undefine", undefines); if (cliNoHeap) cmd += " --no-heap"; }
+                    if (runCmd(cmd) != 0) {
+                        fprintf(stderr, "kama test: `%s`, which the tests start, did not build\n", name.c_str());
+                        return 2;
+                    }
+                }
                 prc = reportTests(manifestOperand.empty() ? input : manifestOperand, chosenTests, tr, jsonOut);
             } else {
                 std::ostringstream run;
@@ -21824,6 +21998,7 @@ static int kamaMain(int argc, char** argv)
 #endif
             return prc;
         }
+        if (!builtPathOut.empty()) return writeIfChanged(builtPathOut, absolutePath(outPath)) ? 0 : 1;
         if (g_appClipOf.empty()) fprintf(stderr, "kama: built %s\n", outPath.c_str());   // a clip's project is its app's to build
         return 0;
     }

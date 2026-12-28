@@ -1,0 +1,3 @@
+// ...and the text is what tells the refusal meant from any other.
+@test(refused: "") fn void t() { int32 n = "s"; }
+fn uint8 main() { return 0; }

@@ -1,0 +1,1 @@
+`name:` is written here as a string, since `kama test` builds the programs its tests name before one runs

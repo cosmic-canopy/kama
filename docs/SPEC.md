@@ -5694,6 +5694,7 @@ a build leaves every test out, so a program is the same with its tests and witho
 @test fn Result<Unit, IoError> readsBack() { ... }              // an `Err` fails it
 @test(skip: "needs a device") fn void rumbles() { ... }         // does not run, and the report says why
 @test(panics: "past the end") fn void refusesIndex() { ... }    // passes when it panics with that text
+@test(refused: "moved") fn void usesAfterGive() { ... }         // passes when the compiler refuses it with that text
 @test(alone: true) fn void bindsPort() { ... }                  // no other test runs beside it
 @test(timeout: 300) fn void compactsLargeLog() { ... }          // seconds, for this test
 @test(unless: noNetwork) fn void fetches() { ... }              // asks `fn Optional<string> noNetwork()` first
@@ -5715,6 +5716,29 @@ no test sees what another left in a `static`, and a process it started ends with
 runs in the project's folder, reads an empty standard input, and `args()` holds what follows `--` on the command line. What it
 prints is shown when it fails. Tests run several at once, in no order; [packages.md § Tests](packages.md#tests--kama-test) has
 the command.
+
+**`refused:` tests that the compiler refuses a function**, which never runs: a type that must not be copied, a private field, a
+call that must not compile. The first error in the function holds the text, or the test fails and shows that error; where the
+error is told at a generic the function calls, the program's first error with this function in it is the one that counts. The
+function is any but `main`: it may be generic, `unsafe` or `comptime`, take parameters and return anything, and `skip:` is the <!-- xfail: test_refused_with_panics, test_refused_no_text -->
+one argument that goes with it. No other command reads it, so a check, a build and the editor say nothing of what is in it.
+It reaches what a function can hold: an `import` and a type's own declaration are outside one.
+
+**`std::test::program(name:)` answers the path of a program to start from outside**, for a test of a command line or a server:
+
+```kama fragment
+import { std::test::program, std::process::Command };
+@test fn void printsItsVersion() {
+    Command c = Command.make(program: program(name: "tool"));
+    ...
+}
+```
+
+`name` is the project's own name, for an executable's own program, or one its manifest lists in
+[`programs`](packages.md#tests--kama-test). It is written as a string at the call, since `kama test` builds the programs its tests <!-- xfail: test_program_name_computed -->
+name before one runs, and a name the project has not got is refused there. Only code that is in a test alone may call it: a <!-- xfail: test_program_unknown, test_program_in_a_build -->
+`@test`, a `@testFixture`, what is gated on `KAMA_TEST`, and a project of tests. It is there where a program can start another
+(`CHILD_PROCESSES`).
 
 **A failed `assert` in a test says what its two sides were.** When the whole condition is a comparison of values an
 interpolation could show, a line for each side goes ahead of the failure: `got = 7`, `parse(text: line) = "a b\n"`, a string

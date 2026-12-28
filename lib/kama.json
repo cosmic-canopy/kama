@@ -156,6 +156,9 @@
         }
       }
     },
+    "test": {
+      "visibility": "public"
+    },
     "time": {
       "visibility": "public"
     },

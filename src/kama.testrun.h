@@ -3,8 +3,11 @@
 // include/kama_test.h.
 #pragma once
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
+
+class ASTNode;
 
 // One `@test` function, as the emitter found it. Its place in the list is the number the program knows it by.
 struct TestCase {
@@ -17,6 +20,9 @@ struct TestCase {
     std::string fixture;         // the `@testFixture` that makes its value, by name, empty where it names none
     int         shares = -1;     // the tests with the same number here share one value, so they run in one process
     std::string unless;          // the function that says why it cannot run here
+    std::string refused;         // what the compiler must say of it: it is judged and never runs, and the program has none of it
+    int         column = 0, endLine = 0, endColumn = 0;   // where a refused one stands, as a diagnostic counts, and its node
+    const ASTNode* decl = nullptr;
 };
 
 enum class TestEnd { Passed, Failed, Skipped };
@@ -37,6 +43,7 @@ struct TestRun {
     int                      timeout = 60;
     bool                     noSkip = false;     // a test its `unless:` skips is a failure
     bool                     progress = false;   // say how many have ended, on stderr
+    std::map<size_t, TestResult> judged;         // the refused tests' results, which need no process
 };
 
 // Runs the tests `chosen` names, and hands each result to `done` in that order, whatever order they end in. Returns 0, or

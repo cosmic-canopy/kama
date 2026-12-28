@@ -1,0 +1,1 @@
+no program is named `tool`. A project's own executable has the project's name, and any other is listed in its kama.json

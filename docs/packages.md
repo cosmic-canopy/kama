@@ -1069,6 +1069,23 @@ program did not build. A sanitizer needs no option of its own: with `--cc "clang
 }
 ```
 
+**A test that starts a program** gets its path from `std::test::program(name: "tool")` ([SPEC.md](SPEC.md) *Tests*). An
+executable project's own program needs no listing. Any other is listed in `programs`, by its project's name and the folder of
+that project, which is how a project of tests beside a tool reaches it:
+
+```json
+{
+  "name": "tool_tests", "version": "0.1.0",
+  "kind": "tests",
+  "programs": { "tool": ".." },
+  "modules": { ".": { "visibility": "internal" } }
+}
+```
+
+`kama test` builds a program that some test names, and no other, as `kama build` does and into that project's own `out/`: with
+the tests' `--release`, `--target`, `--cc` and `--cxx`. The project's own program takes its `--select` and `--define` too. One
+that does not build ends the run with status 2.
+
 A project of kind `tests` has no `entry` and no `main`. `kama build` and `kama run` point at `kama test`, a workspace's build
 passes over it, and it cannot be published.
 

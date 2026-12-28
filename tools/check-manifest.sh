@@ -318,6 +318,23 @@ proj badkind <<'JSON'
 JSON
 reject badkind 'has no `entry`' "\`kind\`: a project of tests with an \`entry\` is refused"
 
+# The programs a project's tests start (KR-747). What is in a folder is asked when a test names it (check-test-refused.sh).
+proj programs <<'JSON'
+{ "name": "programs", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama", "programs": { "tool": "/usr/bin" }, "modules": { ".": { "visibility": "internal" } } }
+JSON
+reject programs 'is the folder of its project, relative to this manifest' "\`programs\` naming an absolute path is refused"
+proj programs <<'JSON'
+{ "name": "programs", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama", "programs": ["../tool"], "modules": { ".": { "visibility": "internal" } } }
+JSON
+reject programs '`programs` is an object' "\`programs\` as a list is refused"
+
+# A folder opens and reads as nothing, so every command once took one for an empty file: a check of it answered OK.
+for verb in check build test stats; do
+    rc=0; "$KAMA" $verb "$tmp/programs/" >"$tmp/o" 2>"$tmp/e" || rc=$?
+    if [ "$rc" = 2 ] && grep -qF 'is a folder — name' "$tmp/e" && grep -qF 'programs/kama.json' "$tmp/e"; then ok "[kama $verb] refuses a folder, naming its kama.json"
+    else bad "[kama $verb] of a folder answered $rc"; head -2 "$tmp/o" "$tmp/e" >&2; fi
+done
+
 proj badkind <<'JSON'
 { "name": "badkind", "version": "0.1.0", "kind": "library", "modules": { ".": { "visibility": "public" } } }
 JSON

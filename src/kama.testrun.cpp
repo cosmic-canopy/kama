@@ -503,6 +503,8 @@ int runTests(const std::vector<TestCase>& tests, const std::vector<size_t>& chos
             finish(i, r);
             continue;
         }
+        auto judged = run.judged.find(chosen[i]);
+        if (judged != run.judged.end()) { finish(i, judged->second); continue; }
         size_t at = work.size();
         if (t.shares >= 0) at = sharing.emplace(t.shares, at).first->second;
         if (at == work.size()) work.emplace_back();

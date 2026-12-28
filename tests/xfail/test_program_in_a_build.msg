@@ -1,0 +1,1 @@
+`std::test::program` finds a program that `kama test` built, and no other command builds one
