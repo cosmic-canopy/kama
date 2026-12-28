@@ -1344,7 +1344,7 @@ cell refcontract.bound.refarg write @handleFor(T) type contract Rf{N}<T> for val
 
 group refiter
 # std's one iterator by place, `RefIterator<T>`, in the two loops: `ref` over a read-only one, and `const ref` over a writable one
-import std::collections::ViewRefIter
+import std::collections::ViewRefIter std::collections::SortedMapValueRefIter
 cell refiter.loop.ref write fn void zap{N}(ViewRefIter<{{const }}int32> it) { foreach (ref int32 x in it) { x = 1; } }
 cell refiter.loop.constref write fn void zap{N}(ViewRefIter<int32> it) { foreach ({{const }}ref int32 x in it) { x = 1; } }
 cell refiter.loop.handle write fn void zap{N}(ViewRefIter<{{const }}Shared<Leaf>> it) { foreach ({{const }}ref Shared<Leaf> x in it) { x.bump(); } }
@@ -1352,3 +1352,10 @@ cell refiter.loop.narrowed write fn void zap{N}(ViewRefIter<Shared<Leaf>> it) { 
 cell refiter.loop.constref.read read fn int32 zap{N}(ViewRefIter<int32> it) { int32 s = 0; foreach ({{const }}ref int32 x in it) { s = s + x; } return s; }
 cell refiter.next.write write fn void zap{N}(ViewRefIter<{{const }}int32> it) { it.next() = 1; }
 cell refiter.sink.widen write fn void take{N}(ViewRefIter<int32> it) { it.next() = 1; } fn void zap{N}(ViewRefIter<{{const }}int32> it) { take{N}(it: it); }
+# `SortedMap`'s walks a tree by read-only node addresses and raises the one it reads: what it hands out is as writable as `V`
+cell refiter.sorted.next write fn void zap{N}(SortedMapValueRefIter<int32, {{const }}Leaf> it) { it.next().bump(); }
+cell refiter.sorted.assign write fn void zap{N}(SortedMapValueRefIter<int32, {{const }}Leaf> it) { it.next() = Leaf.make(); }
+cell refiter.sorted.handle write fn void zap{N}(SortedMapValueRefIter<int32, {{const }}Shared<Leaf>> it) { it.next().bump(); }
+cell refiter.sorted.addr write unsafe fn void zap{N}(SortedMapValueRefIter<int32, {{const }}int32> it) { UnsafePtr<int32> p = addr(of: it.next()); p[0] = 1; }
+cell refiter.sorted.loop write fn void zap{N}(SortedMapValueRefIter<int32, {{const }}int32> it) { foreach (ref int32 x in it) { x = 1; } }
+cell refiter.sorted.widen write fn void take{N}(SortedMapValueRefIter<int32, Leaf> it) { it.next().bump(); } fn void zap{N}(SortedMapValueRefIter<int32, {{const }}Leaf> it) { take{N}(it: it); }

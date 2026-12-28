@@ -1,0 +1,47 @@
+// One iterator type for both loops by place, as SPEC teaches it: marked `@handleFor(T)` and pointing at `T`, it is what
+// `iterMut()` hands out, and at `const T` what `iterConst()` does, minted as the writable one and narrowed by the `return`.
+// The container is a ring of its own, and holds a move-only element.
+import { std::collections::DynamicArray };
+
+@handleFor(T) type view RingRefIter<T> implements RefIterator<T> {
+    UnsafePtr<T> data; isize head; isize cap; isize pos = 0;
+    unsafe ctor make(UnsafePtr<T> data, isize head, isize cap) { this.data = data; this.head = head; this.cap = cap; }
+    public const fn bool hasNext() { return this.pos < this.cap; }
+    public unsafe fn ref T next() {
+        isize i = (this.head + this.pos) % this.cap; this.pos = this.pos + 1;
+        return this.data[i];
+    }
+}
+
+type resource Ring<T> implements IterableMut<T>, IterableConst<T> {
+    DynamicArray<T> xs;
+    isize head;
+    public ctor make(DynamicArray<T> xs, isize head) { this.xs = give xs; this.head = head; }
+    public unsafe fn RingRefIter<T> iterMut() {
+        return RingRefIter::<T>.make(data: this.xs.dataPtrMut(), head: this.head, cap: this.xs.length());
+    }
+    public unsafe const fn RingRefIter<const T> iterConst() {
+        return RingRefIter::<T>.make(data: this.xs.dataPtr(), head: this.head, cap: this.xs.length());
+    }
+}
+
+type resource Leaf {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public fn void bump() { this.v = this.v + 1; }
+    public const fn int32 get() { return this.v; }
+}
+
+fn int32 read(const ref Ring<Leaf> r) {
+    int32 s = 0;
+    foreach (const ref Leaf l in r) { s = s * 10 + l.get(); }
+    return s;
+}
+
+fn uint8 main() {
+    DynamicArray<Leaf> xs = DynamicArray.empty();
+    xs.add(item: Leaf.make(v: 1)); xs.add(item: Leaf.make(v: 2)); xs.add(item: Leaf.make(v: 3));
+    Ring<Leaf> r = Ring::<Leaf>.make(xs: give xs, head: 1);
+    foreach (ref Leaf l in r) { l.bump(); }
+    return read(r: r) == 342 ? 42 : 1;
+}

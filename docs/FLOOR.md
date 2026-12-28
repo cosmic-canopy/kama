@@ -146,7 +146,7 @@ Available everywhere without import (the tier of `Optional`/`Result`); see [SPEC
   `Hashable`, `Equatable<T is This>`, `Comparable<T is This>` (+ `Ordering`), `Error`,
   `Arithmetic<T is This>`, `Castable<T is This>`/`Truncatable<T is This>` (the bounds a generic writes to use
   `+ - * /`, `cast` and `truncate` through its parameter; every number implements them),
-  `Iterator<T>`/`IteratorMut<T>`, `Iterable<T>`/`IterableMut<T>`, `Viewable<V>`/`ViewableMut<V>`,
+  `Iterator<T>`/`RefIterator<T>`, `Iterable<T>`/`IterableMut<T>`, `Viewable<V>`/`ViewableMut<V>`,
   `Sendable` (may cross an isolate), `Immutable`, `Allocator`, `GlobalHeap` (the contract a
   `@globalAllocator` implements; `GlobalAllocator` is the default `value` behind it),
   `Serializable`/`Deserializable`/`Serializer`/`Deserializer` (+ `SerError`, `DeError`, `DeErrorKind`, `FieldKey`).

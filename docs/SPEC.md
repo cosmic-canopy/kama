@@ -808,7 +808,7 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   greppable at declarations. What safe kama can no longer do is hold a correctly-minted view across a
   mutation of the thing it views.
 
-- **A borrowing iterator is itself a view.** Every collection iterator — `ViewIter`/`ViewIterMut`,
+- **A borrowing iterator is itself a view.** Every collection iterator — `ViewIter`/`ViewRefIter`,
   `DynamicArrayIter`, `MapValueIter`, `BitSetIter`, the `string` iterators `Chars`/`Split`, all of them — is
   declared `type view`, so it obeys the same escape rules as the `View<T>` above: a local or a by-value
   parameter, returnable from the container's own `iterator()`/`values()` (it borrows `this`), and **never** a
@@ -1562,8 +1562,8 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
     is never recovered from (below). A `ref` one is refused as any other, since it could replace the cell (through <!-- xfail: onpanic_ref_atomic, onpanic_ref_locked -->
     `0.9.1338` an `Atomic` was exempt, and through `0.9.1341` the other synchronized handles);
   - a writable view, at any depth of an input (inside an `Optional`, a field of a `type view`, a receiver's), and an <!-- xfail: onpanic_writable_view, onpanic_view_in_optional -->
-    iterator that writes (`DynamicArrayIterMut`, `MapValueIterMut`, any view that implements `IteratorMut` or hands <!-- xfail: onpanic_iter_mut_input -->
-    out a writable place);
+    iterator that writes (`DynamicArrayRefIter<T>`, `MapValueRefIter<V>`, any view with a method that hands out a <!-- xfail: onpanic_iter_mut_input -->
+    writable place; a `RefIterator<const T>` hands out none);
   - a method region that writes its receiver in place. A `const fn` region reads it and a `give fn` region owns it, <!-- xfail: onpanic_method_writes_receiver -->
     each judged as an input;
   - an input that carries a writable `Shared` or `Weak` in any field, element or payload, by value or by `const ref`: <!-- xfail: onpanic_shared_input -->
@@ -6199,17 +6199,24 @@ right method shape but no `implements` is rejected (explicit over implicit). <!-
   holds one. It is how a caller that holds a container `const` reads what the container yields and does not lend: the keys and
   pairs of a `const ref` map or set, where a key or value holds a handle. Each copy is then a `const T`, which a plain
   `T x` may not hold, and `const ref` has no place there to bind. <!-- xfail: foreach_const_copy_plain, foreach_const_ref_yields_copies -->
-- **mutable** — `foreach (ref T x in v)`: `v` provides `fn <IterMut> iterMut()` whose iterator
-  `implements IteratorMut<T>` (`fn bool hasNext()` + a place-returning `fn ref T next()` — Rust's
-  `iter()`/`iter_mut()` split; `Optional` can't carry a place, so mutable is a parallel iterator).
-- **read-only** — `foreach (const ref T x in v)`: `v` provides `const fn <IterConst> iterConst()` whose iterator
-  `implements IteratorConst<T>` (`fn bool hasNext()` + a read-only place, `fn const ref T next()`). It reads each
+- **mutable** — `foreach (ref T x in v)`: `v` provides `fn <RefIter> iterMut()` whose iterator
+  `implements RefIterator<T>` (`fn bool hasNext()` + a place-returning `fn ref T next()` — Rust's
+  `iter()`/`iter_mut()` split; `Optional` can't carry a place, so by place is a parallel iterator).
+- **read-only** — `foreach (const ref T x in v)`: `v` provides `const fn <RefIter> iterConst()` whose iterator
+  `implements RefIterator<const T>`, the same contract with its places read-only. One type serves both loops when it is
+  marked `@handleFor(T)` and points at `T`: `iterMut()` returns a `RingRefIter<T>` and `iterConst()` a
+  `RingRefIter<const T>`, minted as a `RingRefIter<T>` and narrowed by the `return`, as std's are (`ViewRefIter`, <!-- test: ref_iterator_one_type -->
+  `DequeRefIter`, `MapValueRefIter`). An iterator that only reads may implement `RefIterator<const T>` alone, its `next()` a
+  `const ref T`. A `const ref` loop takes a writable iterator too, since it only narrows; a `ref` loop over a read-only one <!-- test: ref_iterator_const -->
+  is refused. It reads each <!-- xfail: foreach_ref_over_read_only -->
   element where it lives — a move-only element, or a big one, with no copy — and writes none: the binding is as
   deeply `const` as a `const ref` parameter. It is the loop a **read-only collection** has (a `const ref`
   parameter, a `const` local, a `const fn`'s fields), since its factory is a `const fn`; a `ref` loop over one is
   refused and names this form, because a `ref` binding writes. C++'s `for (const auto& x : v)`, C#'s
   `foreach (ref readonly var x in span)`. Every container with `iterMut()` has `iterConst()`, and each keyed one's
-  `valuesMut()` has `valuesConst()`. A `string` is immutable and has neither: its bytes bind by value. <!-- test: foreach_const_ref --> <!-- xfail: foreach_ref_const_ref_param, foreach_ref_const_local, foreach_ref_const_fn_field, foreach_const_ref_write, foreach_ref_string, foreach_ref_comptime -->
+  `valuesMut()` has `valuesConst()`. Through `0.9.1480` there were two contracts, `IteratorMut<T>` and
+  `IteratorConst<T>`, and two types for each container; an old name is refused where it is written and names its new <!-- xfail: ref_iterator_renamed, ref_iter_import_renamed -->
+  spelling, and `tools/respell-const.sh` rewrites a project. A `string` is immutable and has neither: its bytes bind by value. <!-- test: foreach_const_ref --> <!-- xfail: foreach_ref_const_ref_param, foreach_ref_const_local, foreach_ref_const_fn_field, foreach_const_ref_write, foreach_ref_string, foreach_ref_comptime -->
 - A borrowing iterator holds an `UnsafePtr` cursor (its own `unsafe` internals); the `foreach` surface is safe.
 - The by-value and read-only factories are `const fn` (`iterator()`, `values()`, `entries()`, `iterConst()`), so a
   borrowed collection — a `const ref` parameter — is looped like an owned one, and a collection a call RETURNS
@@ -6218,7 +6225,7 @@ right method shape but no `implements` is rejected (explicit over implicit). <!-
   A view still needs its `borrow` window, and a `ref` loop over a temporary is refused, its writes landing in a dropped value. <!-- xfail: foreach_ref_temporary -->
 
 The prelude contracts (`type contract Iterator<T> for value, view, resource { fn Optional<T> next(); }` and
-`IteratorMut<T>`) are ordinary monomorphized generic contracts, so they double as a static bound —
+`RefIterator<T>`) are ordinary monomorphized generic contracts, so they double as a static bound —
 `fn sum<I: Iterator<int32>>(I it)` (zero-cost, direct `Concrete__next`) or a dynamic fat-pointer value
 `Iterator<int32> it` (vtable). `foreach` uses the same `implements`, checked nominally.
 
@@ -7890,9 +7897,9 @@ What it deliberately does **not** mark is as informative:
   is **the naming convention**: for a read/write pair the unmarked name is the read-only form and `Mut`
   marks the writable one (`view`/`viewMut`, `iterator`/`iterMut`, `dataPtr`/`dataPtrMut`,
   `getRef`/`getRefMut`, `deref`/`derefMut`). A lone place-returner with no
-  read-only use keeps its bare name (`IteratorMut.next()`, `Child.stdout()` — every `File` op but `readAt` is non-const).
+  read-only use keeps its bare name (`RefIterator.next()`, `Child.stdout()` — every `File` op but `readAt` is non-const).
 - **`Map`'s and `SlotMap`'s `hasNext()`** scan forward past empty slots, so asking the question moves the
-  cursor. They are not queries — which is why `IteratorMut.hasNext` is not a const member either, even
+  cursor. They are not queries — which is why `RefIterator.hasNext` is not a const member either, even
   though the other implementations would satisfy it.
 - **`Copyable.copy`** keeps a mutable borrow of its source: a retaining copy (`Shared`, `Weak`, a library
   `Rc`) bumps a refcount reached through it.
@@ -11356,8 +11363,9 @@ collection elements and `Owned`/`Optional` payloads alike — and enum variant p
   you mark, never what it guesses, which is the rule `@field` already applies to a `@generate`d product's
   fields. The attribute goes on a **method**, and the **signature it sits on says which of two roles it
   plays**:
-  - **an accessor** — nullary, returning an `IteratorMut<T>`: *these are the elements carrying my edges;
-    rewire them through here* on the read pass. A KEYED container cannot answer this structurally — `Map`'s
+  - **an accessor** — nullary, returning a `RefIterator<T>`: *these are the elements carrying my edges;
+    rewire them through here* on the read pass, so a read-only `RefIterator<const T>` is refused. <!-- xfail: graph_edges_read_only -->
+    A KEYED container cannot answer this structurally — `Map`'s
     `Iterable` yields KEYS while its edges live in VALUES — which is why it is marked rather than looked up
     by name, and marking is also what FREES the name: a container may call its accessor anything and
     implement as many other iterators as it likes. <!-- test: ser_graph_map --> <!-- xfail: graph_coll_unmarked -->

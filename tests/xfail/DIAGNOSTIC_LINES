@@ -1035,6 +1035,7 @@ foreach_ref_element_held	foreach_ref_element_held.kama:22:71 foreach_ref_element
 foreach_ref_element_reach	foreach_ref_element_reach.kama:106:70 foreach_ref_element_reach.kama:28:94 foreach_ref_element_reach.kama:36:66 foreach_ref_element_reach.kama:46:89 foreach_ref_element_reach.kama:58:49 foreach_ref_element_reach.kama:66:70 foreach_ref_element_reach.kama:74:87 foreach_ref_element_reach.kama:81:81 foreach_ref_element_reach.kama:92:71
 foreach_ref_give	foreach_ref_give.kama:8:30
 foreach_ref_nested_same	foreach_ref_nested_same.kama:8:33
+foreach_ref_over_read_only	foreach_ref_over_read_only.kama:17:4 foreach_ref_over_read_only.kama:19:4
 foreach_ref_rvalue_collection	foreach_ref_rvalue_collection.kama:5:4
 foreach_ref_string	foreach_ref_string.kama:7:4
 foreach_ref_temp_element	foreach_ref_temp_element.kama:5:4
@@ -1169,6 +1170,7 @@ graph_alloc_iface	graph_alloc_iface.kama:23:11
 graph_coll_no_itermut	graph_coll_no_itermut.kama:17:0
 graph_coll_unmarked	graph_coll_unmarked.kama:22:0
 graph_delegate_unmarked	graph_delegate_unmarked.kama:44:41
+graph_edges_read_only	graph_edges_read_only.kama:16:0
 graph_enum_pointee_not_generate	graph_enum_pointee_not_generate.kama:8:0
 graph_handle_edge_pointee	graph_handle_edge_pointee.kama:16:0
 graph_handle_not_a_node	graph_handle_not_a_node.kama:11:0
@@ -2129,6 +2131,8 @@ ref_handle_constref_copy_written	ref_handle_constref_copy_written.kama:10:42
 ref_handle_field_and_holder	ref_handle_field_and_holder.kama:14:27
 ref_handle_object_and_handle	ref_handle_object_and_handle.kama:13:4
 ref_handle_visitor_writes	ref_handle_visitor_writes.kama:14:53 ref_handle_visitor_writes.kama:22:75
+ref_iter_import_renamed	ref_iter_import_renamed.kama:3:34
+ref_iterator_renamed	ref_iterator_renamed.kama:3:25
 ref_literal_mutable	ref_literal_mutable.kama:16:4
 ref_local	ref_local.kama:8:10
 ref_marker_by_value	ref_marker_by_value.kama:4:50
