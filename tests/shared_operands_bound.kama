@@ -3,7 +3,7 @@
 // is written by a callee no name leads to, by a class below the one a handle is over, by an `operator[]`, or whole by
 // `std::memory`'s `replace` and `swap`. Each of `refused` panics at the write that would free what is read, and its region
 // recovers with 1. Through 0.9.1370 each read freed memory (ASan heap-use-after-free).
-import { std::collections::DynamicArray, std::collections::ConstView, std::collections::View, std::memory::Shared, std::memory::replace, std::memory::swap };
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared, std::memory::replace, std::memory::swap };
 fn DynamicArray<int32> hundred() { DynamicArray<int32> r = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { r.add(item: i); } return give r; }
 fn void grow(ref DynamicArray<int32> xs) { for (int32 i = 0; i < 1000; i++) { xs.add(item: i); } }
 fn int32 growWith(ref DynamicArray<int32> xs, const ref int32 c) { grow(xs: ref xs); return 100 + c; }
@@ -51,18 +51,18 @@ type resource Box {
     public const fn const ref DynamicArray<int32> itemsC() { return this.i.allC(); }
     public const fn const ref int32 at(isize i) { return this.i.at(i: i); }
     public const fn const ref int32 rowAt(isize i) { return this.rows[0][i]; }
-    public const fn ConstView<int32> all() { return this.i.allC().view(); }
+    public const fn View<const int32> all() { return this.i.allC().view(); }
     public fn ref DynamicArray<DynamicArray<int32>> rowsR() { return this.rows; }
     public fn View<DynamicArray<int32>> rowsM() { return this.rows.viewMut(); }
-    public ref int32 operator[](ConstView<int32> k) { grow(xs: ref this.i.all()); return this.i.slot(i: cast<isize>(k[50])); }
+    public ref int32 operator[](View<const int32> k) { grow(xs: ref this.i.all()); return this.i.slot(i: cast<isize>(k[50])); }
 }
 type value Free { public ctor make() {} public static fn const ref DynamicArray<int32> itemsOf(const ref Box b) { return b.itemsC(); } }
 fn const ref DynamicArray<int32> itemsOf(const ref Box b) { return b.itemsC(); }
 fn int32 fresh(ref Box b, const ref int32 c) { { Box old = replace(place: ref b, with: Box.make()); } return 100 + c; }
 fn int32 swapped(ref Box b, const ref int32 c) { { Box n = Box.make(); swap(a: ref b, b: ref n); } return 100 + c; }
 fn int32 index(ref Box b, Shared<Box> o) { return 100 + b[o.all()]; }
-fnptr int32 Use(ConstView<int32> v, Shared<Box> o);
-fn int32 use(ConstView<int32> v, Shared<Box> o) { grow(xs: ref o.items()); return 100 + v[50]; }
+fnptr int32 Use(View<const int32> v, Shared<Box> o);
+fn int32 use(View<const int32> v, Shared<Box> o) { grow(xs: ref o.items()); return 100 + v[50]; }
 fn Use pick() { return use; }
 
 @onPanic(recover: 1) fn int32 refused(int32 which) {

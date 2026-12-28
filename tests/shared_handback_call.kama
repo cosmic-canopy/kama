@@ -2,7 +2,7 @@
 // in until the use begins, and while the callee runs, one behind a `Shared` the caller never names included (KR-634,
 // KR-714). Every function below frees the buffer through another handle meanwhile and panics there; its region recovers
 // with 1. Through 0.9.1370 each read or wrote freed memory (ASan heap-use-after-free).
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::memory::Shared };
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
 
 type contract Getter for resource { const fn int32 get(); }
 type resource Cell implements Getter {
@@ -36,7 +36,7 @@ type resource W implements ViewableMut<View<int32>> {
     public fn ref DynamicArray<int32> items() { return this.h.items(); }
     public fn ref int32 at(isize i) { return this.h.at(i: i); }
     public fn ref Cell cell() { return this.h.cell(); }
-    public const fn Optional<ConstView<int32>> find() { return Optional::Some(value: this.h.itemsC().view()); }
+    public const fn Optional<View<const int32>> find() { return Optional::Some(value: this.h.itemsC().view()); }
     public fn ref int32 third() { borrow this.h.items() as q { return q[2]; } }                       // a window's place
     public fn ref int32 two() { borrow this.h.items() as xs { foreach (ref int32 x in xs) { if (x == 2) { return x; } } } return this.h.at(i: 0); }
     public fn int32 own(Shared<Box> o) { return after(p: ref this.h.at(i: 2), o: give o); }
@@ -60,7 +60,7 @@ fn int32 afterC(const ref int32 p, Shared<Box> o) { o.reset(); return 100 + p; }
 fn int32 thenV(View<int32> p, int32 k) { return 100 + p[2] + k; }
 fn int32 afterV(View<int32> p, Shared<Box> o) { o.reset(); return 100 + p[2]; }
 fn int32 afterG(Getter g, Shared<Box> o) { o.reset(); return 100 + g.get(); }
-fn int32 afterO(Optional<ConstView<int32>> p, Shared<Box> o) { o.reset(); return match (p) { case Some(value: v): 100 + v[2]; case None: 100; }; }
+fn int32 afterO(Optional<View<const int32>> p, Shared<Box> o) { o.reset(); return match (p) { case Some(value: v): 100 + v[2]; case None: 100; }; }
 fn int32 ofP1(P1 p) { return match (p) { case Both(v: v, k: k): 100 + v[2] + k; case No: 100; }; }
 fn int32 afterCell(ref Cell x, Shared<Rows> o) { o.reset(); return 100 + x.get(); }
 fn int32 afterGetter(Getter x, Shared<Rows> o) { o.reset(); return 100 + x.get(); }

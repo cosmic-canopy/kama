@@ -2444,7 +2444,8 @@ private:
     std::map<std::string, int> _jobBlind;                                      // body -> a call through an unmarked `fnptr`
     std::string _chunkBody;   // the chunk body being synthesized, which owns its facts (`_currentFunc` is its spawner)
     std::string _factBody;    // a constructor building in place: its `__into` body owns its facts (`_currentFunc` is its name)
-    const std::string& factOwner() const { return !_chunkBody.empty() ? _chunkBody : !_factBody.empty() ? _factBody : _currentFunc; }
+    // By the name its C has: a read-only form's member is its plain instance's function (KR-532).
+    std::string factOwner() const { return eraseConstMark(!_chunkBody.empty() ? _chunkBody : !_factBody.empty() ? _factBody : _currentFunc); }
     void noteNoParksBind(const std::string& sigCName, const std::string& cName, const std::string& shown, int line);
     void checkJobChunks();
     // KR-3 step 4: on an isolate that runs fibers, a lasting access to `Shared` storage may reach no fiber switch.
@@ -4992,9 +4993,10 @@ private:
             if (e._landSpans.size() > spans) e._landSpans.erase(e._landSpans.begin() + (std::ptrdiff_t)spans, e._landSpans.end());
         }
     };
-    // A read-only form's name is its plain instance's with this byte before a marked argument; the emitted C drops it.
+    // A read-only form's name is its plain instance's with this byte before a marked argument; the emitted C drops it. A byte
+    // of its own: `\x01` to `\x04` tag the keys the call facts are looked up by (`V\x01field`), which hold such names.
 public:
-    static constexpr char kConstMark = '\x01';
+    static constexpr char kConstMark = '\x05';
     static bool hasConstMark(const std::string& n) { return n.find(kConstMark) != std::string::npos; }
     static std::string eraseConstMark(std::string n) {
         n.erase(std::remove(n.begin(), n.end(), kConstMark), n.end());

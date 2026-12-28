@@ -1,7 +1,7 @@
 // What a call hands back from an object past a `Shared` is held only while it is used, and only against a write that object
 // may see (KR-634, KR-714): a write to another object inside the window, to this one after it, and a result read at once
 // all build and run as they did through 0.9.1370.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::memory::Shared, std::memory::Owned };
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared, std::memory::Owned };
 type contract Getter for resource { const fn int32 get(); }
 type resource Cell implements Getter {
     int32 v;
@@ -24,7 +24,7 @@ type resource W implements ViewableMut<View<int32>> {
     public fn View<int32> viewMut() { return this.h.items().viewMut(); }
     public fn ref DynamicArray<int32> items() { return this.h.items(); }
     public fn ref int32 at(isize i) { return this.h.at(i: i); }
-    public const fn Optional<ConstView<int32>> find(int32 k) {
+    public const fn Optional<View<const int32>> find(int32 k) {
         if (k < 0) { return Optional::None; }
         return Optional::Some(value: this.h.itemsC().view());
     }

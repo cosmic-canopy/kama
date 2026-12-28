@@ -14125,8 +14125,8 @@ static bool returnHandsBackThis(SharedExpression e)
 
 // The two bytes that bracket a ctor's drops of what it built (emitDropBuiltFields): they are kept when the ctor's
 // storage exists — its prologue was emitted — and cut out with what they bracket when it was not, which is known
-// only once the whole body has been emitted (emitMethodOrCtorBody). Two bytes no name carries: `\x01` is the read-only
-// mark (kConstMark), and through 0.9.1449 the open was that byte, so a read-only form's name in a ctor body's C cut the
+// only once the whole body has been emitted (emitMethodOrCtorBody). Two bytes no name carries: one is the read-only
+// mark's (kConstMark), and through 0.9.1449 the open was that byte, so a read-only form's name in a ctor body's C cut the
 // statement it stood in (`W.withDict(dictionary: none.view().slice(…))` reached clang as `…View__kama_of__ *self = …`).
 static const char kDropBuiltOpen = '\x1c', kDropBuiltClose = '\x1d';
 
@@ -41462,10 +41462,12 @@ std::string CEmitter::handReturn(SharedExpression value, int depth, int line)
 }
 
 // The bodies a callee of a capture may be: a dispatch slot is each override's, a `fnptr` signature what it is bound to, a
-// generic template whichever instance runs. A twin is the method it is a twin of.
-std::set<std::string> CEmitter::handBodies(const std::string& callee)
+// generic template whichever instance runs. A twin is the method it is a twin of, and a read-only form's member its plain
+// instance's (KR-532).
+std::set<std::string> CEmitter::handBodies(const std::string& callee_)
 {
     std::set<std::string> out;
+    const std::string callee = callee_.compare(0, 1, "\x02") == 0 ? callee_ : eraseConstMark(callee_);
     if (callee.empty()) return out;
     if (callee[0] == '\x02') {
         for (auto* m : { &_sigTargets, &_handSigTargets }) {
@@ -41475,7 +41477,7 @@ std::set<std::string> CEmitter::handBodies(const std::string& callee)
         return out;
     }
     if (callee[0] == '\x03') {   // one nothing names: every body that returns its type
-        for (auto& r : _handRets) if (r.second.type == callee.substr(1)) out.insert(r.second.body);
+        for (auto& r : _handRets) if (eraseConstMark(r.second.type) == callee.substr(1)) out.insert(r.second.body);
         return out;
     }
     const size_t slot = callee.find('\x01');
@@ -41498,6 +41500,7 @@ std::set<std::string> CEmitter::handBodies(const std::string& callee)
 // The method a twin's body is (`m__kama_checked`, `m__kama_local`, a constructor's `m__into`).
 static std::string handBodyKey(std::string b)
 {
+    b = CEmitter::eraseConstMark(b);
     for (const std::string t : { "__kama_checked", "__kama_local", "__into" })
         if (b.size() > t.size() && b.compare(b.size() - t.size(), t.size(), t) == 0) b.resize(b.size() - t.size());
     return b;
@@ -41869,7 +41872,8 @@ std::string CEmitter::expandHands(const std::string& marked)
         out.append(s, at, std::string::npos);
         return out;
     };
-    std::string out = expand(text);
+    // What a mark stood for is spelled here, past the stream that drops a read-only form's own mark (EmitCapture).
+    std::string out = eraseConstMark(expand(text));
     if (!captured) return out;
     // Each capture's array, declared where its C function opens, so every use of it is in scope and a jump skips none.
     static const std::string kB = "/*kama:hb:";
@@ -44175,7 +44179,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                                         + std::to_string(c->holds | (c->modify ? 2 : 0)) + ", " + at + ", "   // ...| KAMA_ACC_WRITES
                                         + trapLoc(srcLine) + ");";
                     accessSeq += (c->t.hand ? handFrag(c->t.hand, s) : s) + " ";
-                    noteHandUse(c->t, srcLine, !c->modify && !named.empty() && !meets && !meetsPlain ? cName : std::string());
+                    noteHandUse(c->t, srcLine, !c->modify && !named.empty() && !meets && !meetsPlain ? callee : std::string());
                 }
             }
             // What owns nothing, a number or a struct of them, is freed by no change, so it is held against a child's lend
@@ -52454,7 +52458,7 @@ void CEmitter::checkFnPtrBind(const std::string& sigCName, const FnPtrTarget& t,
 // wins, as for `@foreignEntry`. Reached from the `fnptr` funnel above and from both `BindableFunctionPtr` binds.
 void CEmitter::noteNoParksBind(const std::string& sigCName, const std::string& cName, const std::string& shown, int line)
 {
-    if (!_probingTemplate && !cName.empty()) _sigTargets[sigCName].insert(cName);   // what a call through it may run (KR-494)
+    if (!_probingTemplate && !cName.empty()) _sigTargets[sigCName].insert(eraseConstMark(cName));   // what a call through it may run (KR-494)
     if (!_probingTemplate && !cName.empty())   // a value that may be called, which a boundary may not be (KR-502 S1)
         _entryUses.emplace(cName, BoundaryUse{ line, diagFile(), "bound to `" + demangleForDisplay(sigCName) + "`" });
     auto sit = _sigs.find(sigCName);
@@ -58820,13 +58824,14 @@ std::map<std::vector<std::string>, std::string> CEmitter::staticsHandedOut(const
         return at;
     };
     std::map<std::vector<std::string>, std::string> out;
-    std::map<std::string, std::vector<std::string>> seen{ call };
-    std::vector<PlaceCall> q{ call };
+    std::map<std::string, std::vector<std::string>> seen{ { eraseConstMark(call.first), call.second } };
+    std::vector<PlaceCall> q{ *seen.begin() };
     for (size_t qi = 0; qi < q.size(); ++qi) {
         const PlaceCall at = q[qi];   // a copy: the pushes below may move `q`
         // A callee reached by a second path is asked for all it hands out, so a `fn ref` that returns a field of its own
         // call ends.
-        auto next = [&](const std::string& f, std::vector<std::string> past) {
+        auto next = [&](const std::string& f_, std::vector<std::string> past) {
+            const std::string f = eraseConstMark(f_);   // a read-only form's member is its plain instance's (KR-532)
             auto was = seen.emplace(f, past);
             if (!was.second) {
                 if (was.first->second.empty() || was.first->second == past) return;

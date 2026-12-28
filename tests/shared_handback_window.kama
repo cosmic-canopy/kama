@@ -2,7 +2,7 @@
 // caller never names included (KR-634, KR-714): the callee records each as it returns, and the window begins on them.
 // Every function below frees the buffer through another handle inside the window, and panics at that write; its region
 // recovers with 1. Through 0.9.1370 each read freed memory (ASan heap-use-after-free).
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::memory::Shared };
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
 
 type resource Box {
     DynamicArray<int32> xs;
@@ -15,14 +15,14 @@ type resource Box {
 type contract HasItems for resource { fn ref DynamicArray<int32> items(); }
 
 // The facade: its caller holds `W`, and what it hands back is in the `Box` that `h` holds.
-type resource W implements ViewableMut<View<int32>>, Viewable<ConstView<int32>>, HasItems {
+type resource W implements ViewableMut<View<int32>>, Viewable<View<const int32>>, HasItems {
     Shared<Box> h;
     public ctor make(Shared<Box> h) { this.h = give h; }
     public fn View<int32> viewMut() { return this.h.items().viewMut(); }
-    public const fn ConstView<int32> view() { return this.h.itemsC().view(); }
+    public const fn View<const int32> view() { return this.h.itemsC().view(); }
     public fn ref DynamicArray<int32> items() { return this.h.items(); }
     public fn ref int32 at(isize i) { return this.h.at(i: i); }
-    public const fn Optional<ConstView<int32>> find(int32 k) {
+    public const fn Optional<View<const int32>> find(int32 k) {
         if (k < 0) { return Optional::None; }
         return Optional::Some(value: this.h.itemsC().view());
     }

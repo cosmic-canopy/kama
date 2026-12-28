@@ -3,14 +3,14 @@
 // and the name of a window over a place, which looks like a local. Each function below writes through one and reads the
 // other, and panics at the write; its region recovers with 1. Through 0.9.1370 each read freed memory (ASan
 // heap-use-after-free).
-import { std::collections::DynamicArray, std::collections::ConstView, std::collections::View, std::memory::Shared };
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
 type contract Source for resource { const fn const ref int32 at(isize i); }
 type resource Box implements Source {
     DynamicArray<int32> xs; int32 n;
     public ctor make() { this.n = 7; this.xs = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { this.xs.add(item: i); } }
     public fn ref DynamicArray<int32> items() { return this.xs; }
     public fn ref int32 num() { return this.n; }
-    public const fn ConstView<int32> all() { return this.xs.view(); }
+    public const fn View<const int32> all() { return this.xs.view(); }
     public fn View<int32> allMut() { return this.xs.viewMut(); }
     public const fn const ref int32 at(isize i) { return this.xs[i]; }
     public fn int32 grow(const ref int32 c) { for (int32 i = 0; i < 1000; i++) { this.xs.add(item: i); } return 100 + c; }
@@ -55,7 +55,7 @@ fn int32 growFirst(View<DynamicArray<int32>> v, const ref int32 c) { for (int32 
 
 // Beside a place or a view that owns nothing there is nothing to free, however the other operand reaches the object: a
 // write of a number beside a view of the numbers, and one of two views picked by a condition.
-fn void addTo(ref int32 n, ConstView<int32> v) { n = n + v[2]; }
+fn void addTo(ref int32 n, View<const int32> v) { n = n + v[2]; }
 fn int32 setFirst(View<int32> v) { v[0] = 3; return v[1]; }
 fn int32 sound() {
     Shared<Box> h = new Box.make(); Shared<Box> o = copy h; bool t = h.at(i: 0) == 0;

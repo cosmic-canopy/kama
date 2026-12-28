@@ -2,10 +2,10 @@
 // a `ref` or a view the caller's window is over, `this` held by value in another object, a contract value; and a number
 // handed on to be written. Each of `refused` panics before the two meet, and its isolate ends with the panic. Through
 // 0.9.1370 each ran with the race in it (TSan data race).
-import { std::collections::DynamicArray, std::collections::ConstView, std::collections::View, std::memory::Shared, std::memory::replace, std::memory::swap, std::concurrent::Isolate };
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared, std::memory::replace, std::memory::swap, std::concurrent::Isolate };
 fn void bump(ref int32 n) { for (int32 i = 0; i < 100; i++) { n = n + 1; } }
 fn void read(const ref int32 n, ref int32 r) { for (int32 i = 0; i < 100; i++) { r = n; } }
-fn void readAll(ConstView<int32> v, ref int32 r) { for (int32 i = 0; i < 100; i++) { r = v[1]; } }
+fn void readAll(View<const int32> v, ref int32 r) { for (int32 i = 0; i < 100; i++) { r = v[1]; } }
 fn void set(ref int32 n, int32 v) { n = v; }
 fn void setAll(ref InlineArray<int32>#(4) a) { a[1] = 9; }
 fn void setAny<T>(ref T a, T v) { a = give v; }

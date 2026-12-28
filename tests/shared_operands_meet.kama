@@ -2,7 +2,7 @@
 // free what the other reads, so what it is handed is held while it runs whatever it calls. Each function below panics at the
 // write; its region recovers with 1. Through 0.9.1370 each read freed memory (ASan heap-use-after-free): the call's holds
 // were dropped where its callee reaches no `Shared`.
-import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
 type resource Box {
     DynamicArray<int32> xs; DynamicArray<int32> ys;
     public ctor make() {
@@ -12,10 +12,10 @@ type resource Box {
     public fn ref DynamicArray<int32> items() { return this.xs; }
     public const fn const ref DynamicArray<int32> others() { return this.ys; }
     public fn void reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); }
-    public const fn ConstView<int32> all() { return this.xs.view(); }
+    public const fn View<const int32> all() { return this.xs.view(); }
     public const fn const ref int32 at(isize i) { return this.xs[i]; }
     public fn int32 grow(const ref int32 c) { for (int32 i = 0; i < 1000; i++) { this.xs.add(item: i); } return 100 + c; }
-    public fn int32 growV(ConstView<int32> v) { for (int32 i = 0; i < 1000; i++) { this.xs.add(item: i); } return 100 + v[50]; }
+    public fn int32 growV(View<const int32> v) { for (int32 i = 0; i < 1000; i++) { this.xs.add(item: i); } return 100 + v[50]; }
     public fn ref int32 slot(isize i) { return this.xs[i]; }
     public fn int32 growRef(ref int32 v) { for (int32 i = 0; i < 1000; i++) { this.xs.add(item: i); } return 100 + v; }
     public const fn int32 sumWhile(ref DynamicArray<int32> x) {
@@ -27,9 +27,9 @@ type resource Box {
     public static fn int32 two(Shared<Box> h, Shared<Box> o) { return growWith(xs: ref h.xs, c: o.xs[50]); }
     public static fn int32 apart(Shared<Box> h, Shared<Box> o) { return growWith(xs: ref h.xs, c: o.ys[0]); }
 }
-fn int32 growBy(ref DynamicArray<int32> xs, ConstView<int32> v) { for (int32 i = 0; i < 1000; i++) { xs.add(item: i); } return 100 + v[50]; }
-fn ConstView<int32> passOn(ConstView<int32> v) { return v; }
-fn int32 resetBeside(ref Box b, ConstView<int32> v) { b.reset(); return 100 + v[50]; }
+fn int32 growBy(ref DynamicArray<int32> xs, View<const int32> v) { for (int32 i = 0; i < 1000; i++) { xs.add(item: i); } return 100 + v[50]; }
+fn View<const int32> passOn(View<const int32> v) { return v; }
+fn int32 resetBeside(ref Box b, View<const int32> v) { b.reset(); return 100 + v[50]; }
 fn int32 addFirst(ref DynamicArray<int32> to, const ref DynamicArray<int32> from) { to.add(item: from[0]); return to[to.length() - 1]; }
 fn int32 growWith(ref DynamicArray<int32> xs, const ref int32 c) { for (int32 i = 0; i < 1000; i++) { xs.add(item: i); } return c; }
 

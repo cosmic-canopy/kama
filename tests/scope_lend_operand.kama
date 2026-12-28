@@ -2,7 +2,7 @@
 // the callee would use what it was handed beside the child's write (KR-753). A number moves nothing, so a call holds one
 // against a lend and nothing else. Each of `refused` panics where the child would start, before it does, or at the call, and
 // its isolate ends with the panic. Through 0.9.1370 each ran with the race in it (TSan data race).
-import { std::collections::DynamicArray, std::collections::ConstView, std::collections::View, std::memory::Shared, std::concurrent::Isolate };
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared, std::concurrent::Isolate };
 type contract Num for value { const fn int32 get(); }
 type contract Src for resource { const fn const ref int32 at(); }
 type value Ctr implements Num {
@@ -16,7 +16,7 @@ type resource Box implements Src {
     int32 n; int32 m; Ctr c; InlineArray<int32>#(4) a;
     public ctor make() { this.n = 1; this.m = 1; this.c = Ctr.make(); this.a = [1, 2, 3, 4]; }
     public const fn const ref int32 at() { return this.n; }
-    public const fn ConstView<int32> all() { return this.a.view(); }
+    public const fn View<const int32> all() { return this.a.view(); }
     public fn ref int32 num() { return this.n; }
     public fn View<int32> allMut() { return this.a.viewMut(); }
     public const fn int32 get() { return this.n; }
@@ -56,7 +56,7 @@ fnptr int32 Fwd(Shared<Box> o, const ref int32 q);
 fn int32 forward(Shared<Box> o, const ref int32 q) { return o.lend(q: q); }
 fn int32 two(ref int32 a, const ref int32 b) { int32 r = 0; scope { spawn bump(n: ref a); r = b; } return 100 + r; }
 fn int32 twoW(ref int32 a, ref int32 b) { scope { spawn bump(n: ref a); spawn bump(n: ref b); } return 100 + a + b; }
-fn int32 twoV(ref int32 a, ConstView<int32> b) { int32 r = 0; scope { spawn bump(n: ref a); r = b[1]; } return 100 + r; }
+fn int32 twoV(ref int32 a, View<const int32> b) { int32 r = 0; scope { spawn bump(n: ref a); r = b[1]; } return 100 + r; }
 fn int32 one(ref int32 a) { scope { spawn bump(n: ref a); } a = a + 1; return a; }
 fn void bump(ref int32 n) { for (int32 i = 0; i < 4; i++) { n = n + 1; } }
 fn void read(const ref int32 n, ref int32 r) { r = n; }

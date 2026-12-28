@@ -6,7 +6,7 @@ type contract Obj for resource { const fn const ref Node node(); fn ref Node nod
 type resource Anchor {
     DynamicArray<Shared<Obj>> kids;
     public ctor make() { this.kids = DynamicArray.empty(); }
-    public const fn Shared<Obj> at(isize i) { return copy this.kids[i]; }
+    public const fn Shared<const Obj> at(isize i) { return copy this.kids[i]; }
     public fn void push(Shared<Obj> o) { this.kids.add(item: o); }
 }
 type resource Node {
@@ -14,7 +14,7 @@ type resource Node {
     public ctor make(Shared<Anchor> anch, int32 n) { this.anch = give anch; this.n = n; }
     public const fn int32 num() { return this.n; }
     public fn void add(Shared<Obj> o) { this.anch.push(o: o); }
-    public const fn Optional<Shared<Obj>> follow(const ref DynamicArray<isize> path, isize from) {
+    public const fn Optional<Shared<const Obj>> follow(const ref DynamicArray<isize> path, isize from) {
         if (from == path.length() - 1) { return Optional::Some(value: this.anch.at(i: path[from])); }
         return this.anch.at(i: path[from]).node().follow(path: path, from: from + 1);   // ERROR
     }

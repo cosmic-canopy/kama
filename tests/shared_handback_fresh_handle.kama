@@ -10,7 +10,7 @@ type resource Node {
     public const fn int32 num() { return this.xs[0]; }
     public const fn const ref int32 at(isize i) { return this.xs[i]; }
     public fn void add(Shared<Item> o) { this.kids.add(item: o); }
-    public const fn Shared<Item> child(isize i) { return copy this.kids[i]; }
+    public const fn Shared<const Item> child(isize i) { return copy this.kids[i]; }
     public fn ref Shared<Item> childRef(isize i) { return this.kids[i]; }
     public fn ref DynamicArray<int32> list() { return this.xs; }
 }

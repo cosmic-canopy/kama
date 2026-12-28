@@ -3,7 +3,7 @@
 // view may be in an object a handle among those arguments holds, which the callee records: each `…Freed` below frees it
 // through another handle and panics there, recovered with 1. Through 0.9.1370 `borrow` took no such call, and the view
 // kept in a local read freed memory after the write.
-import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::memory::Shared };
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
 
 type resource Box {
     DynamicArray<int32> xs;
@@ -26,14 +26,14 @@ type view Rows {
 type value Util { public static fn View<int32> firstOf(View<Shared<Box>> v) { return v[0].items().viewMut(); } }
 fnptr View<int32> Pick(View<Shared<Box>> v, isize i);
 fn View<int32> pick(View<Shared<Box>> v, isize i) { return v[i].items().viewMut(); }
-fn ConstView<int32> firstRead(ConstView<Shared<Box>> v) { return v[0].itemsC().view(); }
+fn View<const int32> firstRead(View<const Shared<Box>> v) { return v[0].itemsC().view(); }
 fn View<int32> boxItems(ref Box b) { return b.items().viewMut(); }
 fn DynamicArray<Shared<Box>> twice(Shared<Box> h) {
     DynamicArray<Shared<Box>> row = DynamicArray.empty(); row.add(item: copy h); row.add(item: give h);
     return give row;
 }
 fn View<int32> tail(View<int32> v) { return v.slice(from: 1, count: v.length() - 1); }
-fn ConstView<uint8> bytesOf(const ref string s) { return s.bytes(); }
+fn View<const uint8> bytesOf(const ref string s) { return s.bytes(); }
 
 @onPanic(recover: 1) fn int32 freeFreed() {
     Shared<Box> h = new Box.make(); DynamicArray<Shared<Box>> row = twice(h: copy h); int32 r = 0;
