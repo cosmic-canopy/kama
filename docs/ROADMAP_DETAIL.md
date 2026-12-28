@@ -2296,6 +2296,74 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
   today's check is not patched. Whether an
   `UnsafePtr` field makes its type a handle to the copy rule is KR-532's decision 9, counted first.
 
+#### What a copy shares: the brief for KR-727 and KR-543's general half (2026-12-28)
+
+**Not ruled; put to the maintainer at the end of session 29.** Prototyped on the arc's `0.9.1482` behind three switches (local branch
+`proto/kr532-copies`, never merged). Every number is from a run; the programs are in `.scratch/kr532/probes/s29`.
+
+*The problem.* Copying a handle gives a second way to the same object, so a copy taken out of something `const` must stay read-only. A
+`Shared<Pane>` does: read through `const` it is a `Shared<const Pane>`, wherever it goes next. Three copies still come out writable:
+
+    // 1. inside a copy constructor (KR-727). Safe code; the caller's pane reads 99.
+    public ctor copy(ref H source) { this.h = copy source.h;  Shared<Pane> p = copy source.h;  p.set(v: 99); }
+    fn int32 peek(const ref H x) { const H y = copy x; … }
+
+    // 2. a value that holds a raw pointer (KR-543). `reader` is safe code; the caller's `Pt` is written.
+    type value Rc { UnsafePtr<Pt> p; …  public unsafe fn int32 poke() { return this.p[0].bump(); } }
+    fn void reader(const Rc c) { Rc q = c; q.poke(); }
+
+    // 3. a list of raw pointers (KR-543). `unsafe` code only.
+    unsafe fn void f(const ref DynamicArray<UnsafePtr<Leaf>> v) { DynamicArray<UnsafePtr<Leaf>> q = copy v; q[0][0].bump(); }
+
+*The answer is one sentence: a copy is typed as the thing it was copied from is read.* The type's read-only form already says that for
+a `Shared` and for any type that holds one (S4-6). Each case is a place where that form is not asked, or does not exist:
+1. **A copy constructor is checked a second time, as its read-only caller sees it:** `source` is `const`, and `this` is the type's read-only form. So
+   `this.h = copy source.h` passes, since both are `Shared<const Pane>`, and `p` above is refused. The second check writes no C, as with a routed `const fn`.
+2. **A type copied bit for bit (`type value`, an enum) that holds a typed writable `UnsafePtr` has a read-only form,** as one that holds a `Shared` has.
+   A `resource` does not get one for its pointer: its copy constructor says what is shared, and 1 checks that. A container's copy owns a new buffer.
+3. **A typed raw pointer held as a type argument is read as its read-only self:** out of a `const` list, `UnsafePtr<Leaf>` is `UnsafePtr<const Leaf>`.
+
+*What was run,* each against the same compiler with the switches off:
+
+| | 1. copy constructor | 2. value with a pointer | 3. pointer as an argument |
+|---|---|---|---|
+| the hole's programs | 7 of 7 refused | refused | refused |
+| listed holes closed | the matrix's 17 `copysrc.*` | the matrix's 2 `userhandle.*` | **all 390** of the generator's chains, its last |
+| 454 fixtures with a copy constructor or a raw pointer | 3 newly refused | 9 newly refused, none once `Allocator` changes (below) | 1 newly refused, a gap of the prototype |
+| the twelve packages | the same errors, line for line | the same | the same |
+
+With all three on, the generator accepts no write at all, and what is left of KR-543 in the matrix is an explicit `cast`, which is the launder said aloud and stays.
+`kama check` takes 1 to 2% more CPU over 68 fixtures. **Weak evidence:** nine of the twelve package copies do not check clean with the switches off either.
+
+*What it costs.*
+- **A program's own counted pointer needs a cast in its `ctor copy`** when it is a `resource` with no `@handleFor`: `this.p = cast<UnsafePtr<int32>>(source.p);`. Three
+  fixtures, two refusal programs (refused for another line today), and `Shared`, `Weak`, `Locked` and `ReadWriteLocked` in std, whose
+  `downgrade()` and `lock()` have the same cast already. With `@handleFor(T)` a program's own type needs none *(run: `d3`)*.
+- **A copy constructor stores the handle directly.** `Shared<Pane> p = copy source.h; this.h = give p;` and `foreach (Shared<Pane> p in source.l) { this.l.add(item: give p); }`
+  are refused, though they do no harm: the local would be a writable handle to the caller's object. Written `this.h = copy source.h` and `this.l = copy source.l`. The same goes for
+  handing the copy to another constructor (`return Sink.to(t: copy source.t)`), and for writing through `this.h` after storing it.
+- **`Allocator`'s three members become `const fn`,** for 2. An arena's handle is a value over a raw pointer, so read out of a `const` container it is read-only, and `allocate` is
+  not callable on it: nine fixtures fail. It is the shape `Atomic` and `Locked` have, a `const fn` that writes what it points at, and what its sibling `GlobalHeap`
+  declares already. An allocator that writes through its pointer casts it once per member. With the change all nine pass, and so do the other 445. It breaks every allocator a
+  program wrote, with a refusal that says what to add; none of the twelve packages has one.
+- **3 is a real increment, not a switch.** The prototype refuses every write, and its C does not build everywhere: of the corpus's 83 programs with a pointer as a type argument, 9 are refused by
+  clang, all at one line of std's JSON reader, where a read-only pointer goes into the plain list's slot and needs the cast a handle gets there. Two more pieces are missing: the plain twin of a list that
+  a program names only read-only (`e3`), and `UnsafePtr<UnsafePtr<T>>`, which has to narrow at both levels (`raw_ptr_container`). Step 2 did the same for handles. About a session.
+
+*Would someone else do it differently?* C++ writes through all three (one program, clang 18.1: `99 7 7`), since its `const` stops at a pointer. Rust refuses the first by another road,
+an `Rc<Pane>` never lending its object writable, and allows the other two, a `*mut T` being a plain `Copy` value whose use is `unsafe`. D is this rule:
+its copy constructor is `this(ref return scope inout H source) inout`, checked with the source and the object under one unknown qualifier. (Rust and D from their documentation: neither compiler is on this box.)
+
+*The alternatives.* For 1, patching the copy rule inside copy constructors: it would track locals, `this`'s fields, lists and iterators one by one, 17 shapes in the matrix alone. For 2,
+"mark it with `@handleFor`": it takes a type parameter, which `Rc` has not, and a type that forgets the mark leaks in safe code. For the allocators, leaving their
+arguments out of the forms: a second special case. For 3, saying `const` does not follow a raw pointer through a type argument: cheap, all of it `unsafe`, and an exception SPEC would have to state for good.
+
+*Decisions.*
+1. **The copy constructor's second check** (KR-727). Recommended: yes, now.
+2. **The read-only form of a value that holds a raw pointer, with `Allocator`'s members as `const fn`** (KR-543; KR-532's decision 9). Recommended: yes, now, as one commit after 1.
+3. **The raw pointer as a type argument** (KR-543). Recommended: yes, but after the arc is pushed. Nothing in the arc rests on it, origin has the same hole, and it is `unsafe` code only, while holding the arc
+   costs a replay every session. KR-543 then stays open for this alone.
+
 <a id="s2-readonly-source-copy"></a>
 
 ### A generic that copies a `T` out of a read-only source, when `T` is a handle (KR-545)
@@ -2871,7 +2939,9 @@ why the pointer's twin folds with the rest.
 8. **`Owned<const T>` is allowed.** An `Owned` is its object's only handle, so nothing needs protecting; it comes with
    the mechanism, it says "a list that grows over objects nobody writes", and refusing it would be the special case.
 9. **What stays of the copy rule** is R6. Whether a raw pointer field makes its type a handle to R6 (KR-543's general
-   half) is decided after counting what that refuses in std, where iterators and frames hold one.
+   half) is decided after counting what that refuses in std, where iterators and frames hold one. **Counted 2026-12-28:** of some 80 types
+   in std with a raw pointer field, four are plain values and seven are containers whose copy owns a new buffer, so the field alone cannot decide it: how the
+   type is copied does. Put as *What a copy shares*, under [KR-543](#s2-const-raw-copy), decisions 2 and 3.
 10. **A spike first:** `UnsafePtr<const T>` and `Shared<const T>` only, to choose where the argument's `const` lives
     in the emitter and to size the rest. **Ruled 2026-12-15: yes.**
 11. **The call-result defect.** It has no place to occur under R3, so it lands with step 2 here, or in today's rule first if step 2
@@ -4865,6 +4935,24 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a twenty-ninth session (2026-12-28).**
+The arc replayed onto origin's `bfbca74f9`, step 4's last piece built (`RefIterator<T>`), its whole gate run, and what is left of KR-543 and KR-727
+prototyped and put as one brief (*What a copy shares*, under [KR-543](#s2-const-raw-copy)).
+- **Replayed onto `bfbca74f9`, renumbered by one** (`0.9.1421`..`0.9.1478`). KR-767's decision 1 writes a generic's body only when the finished C names it, and the arc
+  checks bodies whose C it drops, so **`0.9.1479`** makes the one see the other: a read-only form's body is walked when its plain one is named, dropped text is read for names, the
+  reader knows the form's mark, and a held body of a form is dropped. Without the first two, six matrix cells and two refusal programs are accepted; with them, none.
+  Against `s44` 5.05 of 19.2 million lines of corpus C are gone, what nothing names, and no verdict, package or chain moved.
+- **`0.9.1480`, a marked contract at a `const` argument hands out read-only places,** the one line the map asked for.
+- **`0.9.1481`, `IteratorMut<T>` and `IteratorConst<T>` are `RefIterator<T>`,** with one `…RefIter` per collection and `FixedArray` handing out `View`'s three. The old names are
+  refused with the new one, and `tools/respell-const.sh` rewrites them. Found on the way: a type written by hand against `RefIterator<const T>` gave clang an incompatible-pointer
+  warning, since a form shares its plain contract's vtable (`slotConstPlace`).
+- **`0.9.1482`, `SortedMap` has one walk and one iterator by place.** Simpler than the map had it: the iterator walks the read-only `BTreeWalk` and casts the node's
+  values pointer once, so no marked frame was needed.
+- **The gate, on `0.9.1482`:** native 4,796, wasm 4,636, neither with a failure; the sanitizers 4,797 with one, `shared_operands_bound` (KR-780, origin's); 139 guards passed and one failed,
+  `check-grammar`: `0.9.1478` had not regenerated `docs/grammar.bnf`, which this record had said was clean. Regenerated, and it passes. The matrix 2,712 cells; the generator's 27,433
+  chains and 5,239 fixture verdicts unmoved; recovery as origin's over 841 programs. `kama check` against origin's compiler: about a third more CPU over 143 fixtures (42 s against 32), 1.3 s
+  against 1.1 on `v.kama` and 3.0 against 1.2 on `h.kama`. macOS and Windows were not run.
+
 **Done in a twenty-eighth session (2026-12-28).**
 The arc replayed twice, onto origin's `443b65dd0` and then its `2af20e861`; step 5 prototyped, judged and ruled (its brief is *The typed
 route, built as a prototype*: S4-3 as recommended, S4-4 the other way, the mark stays `@handleFor`); the rule built on `dev`; and four defects fixed.
@@ -6051,8 +6139,9 @@ against it; the bodies that run with recovery off are origin's, over 841 program
 (KR-780, origin's), wasm 4,617 with none, and the generator at 3 moves explains all 864 of its minimal holes (401,733 chains). Its guards: 139 passed and one failed, `check-probe-volume`,
 because a marked iterator's two forms are registered where one was (29 more instances, each needed); its ceiling is raised, with the count in the file. On `0.9.1478`, the loop
 that says `const`: native 4,784, and against `0.9.1477` no verdict (5,227), package (12) or chain (27,433) moved, and no C but the added fixture's. The whole of the guards last ran on
-`0.9.1477`; on `0.9.1478` only the thirteen a grammar, a doc or a probe can move. Nothing is left running and nothing red is left but KR-780. The replay in step 1 comes before the rename.
-macOS and Windows were not run.
+`0.9.1477`; on `0.9.1478` only the thirteen a grammar, a doc or a probe can move (and `check-grammar` was red there, unseen until session 29). Then, the same day, onto origin's `bfbca74f9`, renumbered by
+one, with KR-767's rules (`0.9.1479`) and the rename (`0.9.1480` to `0.9.1482`) on top, whose whole gate is in *Done in a twenty-ninth session*. Nothing is left running and nothing red is
+left but KR-780. macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
@@ -6061,15 +6150,9 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    Then origin's new and changed fixtures before anything else (`git diff --name-only --diff-filter=AM <old base>
    origin/dev -- tests`, through `./dev fixture`): a clean textual replay failed 20 of 22 of them in session 25 and 30
    of 152 in session 26. Then the whole native suite: origin's std broke an old fixture there, which those did not show.
-   **The next session opens with one: origin is at `bfbca74f9`, and its `0.9.1377` is KR-767's decision 1 (with 3 and 4).** Renumber the held range by one
-   (`0.9.1421`..`0.9.1478`). A dry merge leaves two hunks of `kama.cemit.cpp` by hand besides `VERSION`: the layout assert's text (origin's
-   `{ "", … }` around the arc's `eraseConstMark`), and the probe's teardown, where origin moved the four `clear()`s out of the
-   sandbox and the arc's six restores above them stay in it. An instance's body is now written only when the C names it, so a clean replay opens
-   holes that no fixture of origin's shows: add the two rules of *What KR-532's arc needs of decision 1* before running anything. The same section
-   says where: (a) in `noteNamed`, marking the read-only twin with the plain one; (b) `readNames` on every text that is checked and dropped, the
-   typed route's second walk (`_emittingMutView`) among them, which is newer than that measurement. The matrix (six cells) and the refusal programs
-   (two) say they work; run both once without the rules first, to see them bite. `throwaway-reached.patch` in `.scratch/kr532/tools` has both
-   rules as they were measured. Then the whole gate, `check-probe-volume` and the CPU of `v.kama` and `h.kama` included, before the rename.
+   **The next session opens with one: origin is at `dc6bb1bcb` (`0.9.1429`), 11 commits on,** `kama test` above all (KR-747). Renumber the held range by nine
+   (`0.9.1378`..`0.9.1473`). A dry merge leaves nothing in `src/` by hand, only `VERSION`, `ROADMAP.md` (one hunk) and this file (three); origin still added some 900 lines to
+   the emitter and 81 test files, so read `kama.cemit.cpp`'s new rules for `@test` against the arc's types as well.
 2. `./dev build`, and `kama --version` names the new head. A gate worktree gets `tree-sitter-kama/node_modules` copied
    from the main tree (a copy, not a link: the ignore rule matches a directory), or `check-treesitter` passes unrun.
 3. `sh tools/check-const-matrix.sh` (90 s) and `KAMA_CONST_CHAINS_JOBS=12 sh tools/check-const-chains.sh` (3 min 15 s;
@@ -6078,7 +6161,8 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
    that is none.
 
-**Nothing next in the order waits on the maintainer.** S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
+**What is next waits on the maintainer: the three decisions of *What a copy shares*** (under [KR-543](#s2-const-raw-copy)). With 1 and 2 taken, build them from
+`proto/kr532-copies`, 1 first; without them, the old copy rule's leftovers and SPEC's *Immutability* can go ahead. S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
 *Built:* records under it). Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
 decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-const-audit) 2 and 3 (the call-result defect closes
@@ -6112,7 +6196,7 @@ waiting programs, its whole gate green.
    (*Done in a twenty-sixth session*), and its step 4's directions run. S4-6, ruled 2026-12-26
    (*Plain types that hold a handle*), is built (*Done in a twenty-seventh session*). The order's step 5, the prototype,
    is built and judged, ruled (S4-3, and the mark keeps its name), and of its step 6 the rule is on `dev` (`0.9.1476`, *Done in a
-   twenty-eighth session*). **What comes next** is the rest of step 6: point e's rename (*Point e, mapped*), then the step's whole gate.
+   twenty-eighth session*). The rest of step 6, point e's rename and the step's whole gate, is done (`0.9.1480` to `0.9.1482`, *Done in a twenty-ninth session*). **Step 4 is done.** What comes next is step 5, *What a copy shares*.
 
 **Step 4, ruled (2026-12-25): the typed route, E2 first.** The prototype's findings (*Done in a twenty-fourth
 session*) were put with "keep the eleven casts" recommended. The maintainer asked what a cast costs a program that
@@ -6511,7 +6595,7 @@ code did nothing, and it is gone.
   And a marked type over raw pointers cannot `return` one of its elements (`fn T peek()` at `T` = `UnsafePtr<int32>`), though it can
   hand it on as an argument, which is how `next()` builds its `Optional<T>`. That one `dev` has today, and it goes with KR-543's general half.
 
-*What stays as it is.* `SortedMap`'s two casts, by the fallback you ruled (S4-2). Its iterators point at tree nodes
+*What stays as it is.* `SortedMap`'s casts, by the fallback you ruled (S4-2): two in its by-value iterators, and since `0.9.1482` the by-place one's, to its node's values. Its iterators point at tree nodes
 (`UnsafePtr<BTreeNode<K, V, A>>`), not at a `V`, and typing them needs the mark to reach through another type's fields: the
 second special case the fallback names. They are sound today, and their constructors are private. The key
 iterators read a key the same way since `0.9.1477`, which is what a map keyed by a type that holds a handle was waiting for. And **a value that holds a raw pointer, copied whole out of a `const` place** is still writable: KR-543's general
@@ -6552,8 +6636,8 @@ Four traps the prototype fell into, each a cell or a fixture now:
 - a form's slot of raw pointers may be handed on as an argument, and nowhere else: a wider exemption let `route.elem.peek.form` write;
 - `view()` must stay built in place: the prototype built it and assigned it, at 3,258 sites of the corpus C.
 
-**Point e, mapped (2026-12-28): the two by-place iterators into `RefIterator<T>`.** Ruled in 2026-12-15's table (row e). Read on `dev` at
-`0.9.1478`; each claim marked *(run)* is a program in `.scratch/kr532/probes/pointe` (box-local). Nothing here waits on the maintainer.
+**Point e, mapped (2026-12-28): the two by-place iterators into `RefIterator<T>`.** **Built** the same day as mapped (`0.9.1480` to `0.9.1482`), but for item 4: `SortedMap` walks `BTreeWalk` and
+marks no frame. Ruled in 2026-12-15's table (row e). Read on `dev` at `0.9.1478`; each claim marked *(run)* is a program in `.scratch/kr532/probes/pointe` (box-local). Nothing here waits on the maintainer.
 
 *What it becomes.* `@handleFor(T) type contract RefIterator<T> for value, view { fn bool hasNext(); fn ref T next(); }`, and per collection one marked type:
 
@@ -7274,7 +7358,9 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   push one to two. **Again at its end:** replayed, and step 5 mapped. It stands: four to five. **Again on 2026-12-28,
   session 28:** a replay, two fixes, and the typed route prototyped and put. Three to four more: the rule, the rename and the
   gate one, steps 5 and 6 one, KR-727's brief and the push one to two. **Again at its end:** a second replay, the rule built, and S4-9 put, ruled and built. About
-  three more: the rename and the gate one, steps 5 and 6 one, KR-727's brief and the push one.
+  three more: the rename and the gate one, steps 5 and 6 one, KR-727's brief and the push one. **Again at session 29's end:** the replay, the rename and its gate done, and steps 5 and 6's rules prototyped and
+  put. Two more: decisions 1 and 2 built, the old copy rule's leftovers deleted and SPEC's *Immutability* rewritten, one; the push, with macOS and Windows, one. A third if decision 3 is to land before the push, or if
+  a replay finds something.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
@@ -8067,7 +8153,7 @@ shares what its handles hold, and its handle is writable. That is KR-545's shape
 writable handles), which closes by typing with KR-532's step 2: a handle read through a `const` place is a
 `Shared<const Pane>`.
 
-**Fix:** not by typing alone. Measured 2026-12-25 on the Linux box's own build of KR-532's arc: with a handle read through the `const` source typed read-only, `Shared<Pane> p = copy source.h;` is refused, and so is `this.h = copy source.h;`, the store every copy constructor makes (std's `Shared` and `Weak` first), so that arc carries the exception above as it is and this program still answers 99 there. It closes with KR-532's arc by checking the constructor as each caller sees it, the source and `this` read-only together; a brief first. Today's copy rule is not patched first. **Size:** M?.
+**Fix:** not by typing alone. Measured 2026-12-25 on the Linux box's own build of KR-532's arc: with a handle read through the `const` source typed read-only, `Shared<Pane> p = copy source.h;` is refused, and so is `this.h = copy source.h;`, the store every copy constructor makes (std's `Shared` and `Weak` first), so that arc carries the exception above as it is and this program still answers 99 there. It closes with KR-532's arc by checking the constructor as each caller sees it, the source and `this` read-only together. Prototyped 2026-12-28, the 17 shapes the matrix lists closed: *What a copy shares*, under [KR-543](#s2-const-raw-copy), decision 1. Today's copy rule is not patched first. **Size:** M?.
 
 <a id="s2-guard-alias-child"></a>
 
