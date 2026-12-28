@@ -14868,6 +14868,14 @@ wrote the same parts again:
 
 Most of these suites are one program, so a panic in one test ends the run and the tests after it are not reported.
 Rust (`cargo test`), Go (`go test`), Zig (`zig test`) and Blood (`blood test`) ship the command.
+So do Odin (`odin test`), Hare (`hare test`), V (`v test`), Crystal (`crystal spec`), Swift (Swift Testing, "included in
+officially-supported Swift toolchains"), D (`unittest` blocks in the language) and Python (`unittest` in its library).
+.NET ships the command (`dotnet test`) and leaves the framework to a package. C++ ships neither: CTest is "the CMake test
+driver program", which starts test programs a project wrote with a framework it chose. Read 2026-12-27:
+<https://odin-lang.org/docs/testing/>, <https://harelang.org/tutorials/introduction/>, <https://docs.vlang.io/testing.html>,
+<https://crystal-lang.org/reference/latest/guides/testing.html>, <https://github.com/swiftlang/swift-testing>,
+<https://dlang.org/spec/unittest.html>, <https://docs.python.org/3/library/unittest.html>,
+<https://learn.microsoft.com/en-us/dotnet/core/testing/> and <https://cmake.org/cmake/help/latest/manual/ctest.1.html>.
 
 **What it is:** a test is marked in the source, `kama test` finds them, builds the program that runs them, runs each
 behind its own boundary, prints what failed and where, and exits non-zero. `--filter` runs some; `--release` runs them in
@@ -14923,6 +14931,31 @@ runner starts that one program once per test and hands it the test's name.
 
 *The sacrifice:* time. A thousand tests cost about 1.1 seconds of starts here when run in parallel, and nextest calls process creation
 "quite slow on Windows". Tests cannot share one expensive set-up either.
+
+*A hybrid, asked 2026-12-27: a process each, and tests that ask for it share one.* *Recommended: yes, asked for in the
+source.* `@test(group: "gpu")` puts every test naming that group in one process, each in its own isolate behind an
+`@onPanic` entry, one after another. The runner stays a process apart and the group's program tells it each test it
+starts, so when that process dies or hangs the runner fails that one test and starts the group again at the next. A
+panic in a destructor, a crash in C and a hang still cost one test. What a group gives up is the fresh start: its tests
+share descriptors, the environment, the working directory and `global::<T>()`. An isolate's own statics are still new
+for each test (SPEC, *An isolate that panics*). Decision 8 needs this runner for phones in any case.
+
+| | what gets a process | where that is chosen |
+|---|---|---|
+| Go | a package: "Each listed package causes the execution of a separate test binary" | fixed |
+| Gradle | `forkEvery` test classes; by default one process is reused, and 1 "is very expensive" | the build script |
+| Swift Testing | the run; `#expect(processExitsWith:)` starts a child for one check, not on iOS or WASI | the test |
+| nextest | a test; it grants "Tests might want to share in-memory state" and "We'll consider opt-ins" | fixed |
+
+Sources, read 2026-12-27: <https://pkg.go.dev/cmd/go>, <https://docs.gradle.org/current/dsl/org.gradle.api.tasks.testing.Test.html>,
+<https://github.com/swiftlang/swift-evolution/blob/main/proposals/testing/0008-exit-tests.md> and nextest's page above.
+
+*The sacrifice:* two ways for a test to run, and a test in a group can pass or fail by what ran before it. A runner
+flag instead of an attribute would make one test pass or fail by how it was started, so it is the source that says.
+*Not measured:* a process start on Windows, which decides how much a group is worth there.
+*Open:* whether a group also has a set-up function whose value each test is lent (one device, one connection). That
+wants a count of the suites that build one costly thing and use it in many tests, and it takes the parameter that
+decision 9 keeps for property tests.
 
 **2. How a test is marked.** *Recommended: `@test` on a free function that takes nothing and returns `void` or
 `Result<Unit, E>`.* It sits where `@onPanic` and `@noheap` do, it can be searched for, and a misspelled one is an error.
