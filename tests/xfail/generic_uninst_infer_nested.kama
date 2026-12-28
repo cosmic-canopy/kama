@@ -1,0 +1,4 @@
+// One inferred call as another's argument: the outer call is solved from what the inner one returns.
+fn T ident<T>(T x) { return x; }
+fn int32 twice<T>(T a) { return ident(x: ident(x: give a)); } // ERROR: a `T` where an `int32` is returned
+fn uint8 main() { return 0; }

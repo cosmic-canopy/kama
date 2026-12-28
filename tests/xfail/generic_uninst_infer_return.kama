@@ -1,0 +1,10 @@
+// An inferred call inside a generic nobody instantiates is solved over the parameters as written, so the USE of its result
+// is checked like any other value's. Through 0.9.1369 the call was left open there: this `Box<T>` passed `kama check`,
+// and the first program to instantiate it got the error.
+fn T ident<T>(T x) { return x; }
+type value Box<T> {
+    T v;
+    public ctor make(T v) { this.v = v; }
+    public fn int32 wrong() { return ident(x: this.v); }     // ERROR: a `T` where an `int32` is returned
+}
+fn uint8 main() { return 0; }

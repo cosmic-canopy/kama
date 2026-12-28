@@ -1,0 +1,5 @@
+// A turbofish on a function that takes no type arguments, inside a generic nobody instantiates. The as-written walk let it
+// pass through 0.9.1369, as it did any turbofish it had no instance for.
+fn int32 plain(int32 x) { return x; }
+fn int32 go<T>(T a) { return plain::<T>(x: 3); }              // ERROR: `plain` is not generic
+fn uint8 main() { return 0; }

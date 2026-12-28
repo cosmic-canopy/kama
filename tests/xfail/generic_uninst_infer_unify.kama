@@ -1,0 +1,4 @@
+// Two arguments of two parameters cannot both be one `T`.
+fn void pair<T>(T x, T y) { }
+fn void mixed<A, B>(A a, B b) { pair(x: give a, y: give b); } // ERROR: `A` and `B` are two types
+fn uint8 main() { return 0; }

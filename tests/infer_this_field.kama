@@ -2,7 +2,7 @@
 // this.yaw)` inside a method failed with "cannot infer generic type parameter 'T' — argument 'x' is not a
 // literal or a locally-typed value", while `cos(x: cam.yaw)` on a local and `float32 y = this.yaw;
 // cos(x: y)` both inferred: discovery typed `v.f` through the receiver's declared type, and `this` had none.
-import { std::math::cos, std::math::sin, std::math::abs };
+import { std::math::cos, std::math::sin, std::math::abs, std::math::Real };
 
 fn bool sized<T>(const ref T x) { return sizeof(T) > 0; }
 
@@ -16,7 +16,7 @@ type value Camera {
     public const fn bool whole() { return sized(x: this); }                             // `this` itself
 }
 
-type value Box<T> {
+type value Box<T: Real<T>> {                                                            // what `abs` asks of a `T`
     public T v;
     public ctor make(T v) { this.v = v; }
     public const fn T magnitude() { return abs(x: this.v); }                            // inside a generic type

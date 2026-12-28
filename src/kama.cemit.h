@@ -1967,7 +1967,6 @@ private:
         DK_RecvBound,        // receiver's type IS a probed param, and that param declares a bound
         DK_RecvUnbound,      // receiver's type IS a probed param with NO bound  <- the source-migration cost
         DK_RecvUnknown,      // receiver's type node is unrecoverable (a collection element, an index)
-        DK_Turbofish,        // `sortWith::<T, C>` — forwards the enclosing params, no instance to route to
         DK_ScopeQual,        // `Natural<T>::compare(…)` — qualifier names a generic instance that has none
         DK_DotCtor,          // `DynamicArray<T>.empty()` — no instance to construct until `T` is bound
         DK_OpaqueScalar,     // a derived member over a field of type `T` (fmt, serde, `==`, hash, order): judged per instance
@@ -3510,7 +3509,7 @@ private:
                               bool isExternFn, int line);   // ...once the C type is known
     std::string whenGateReason(const std::string& inst, const std::string& method);
     static const char* const kCompileForOnMember;
-    bool _inferSawOpenArg = false;   // an inference argument still names the enclosing template's parameter
+    bool _inferSawOpenArg = false;   // an inference argument is an inner generic call that failed (genericCallReturnNode)
     // file:line of a type argument refused at registration — its instance never exists, so a construction on the
     // same line has nothing to build and must not report that as a second, unrelated mistake.
     std::set<std::string> _refusedTypeArgSites;
@@ -3970,6 +3969,8 @@ private:
                              std::map<std::string, SharedIdentifier>* localTys, int line, GenericInst& out);
     void emitGenericInst(const GenericInst& gi, bool prototypeOnly);
     void registerInstColls();   // MCU 6b-1: register const-param-derived collection sizes (`InlineArray<T,(N+1)>`)
+    void scanFnInst(FunctionDeclarationNode* tmpl);      // the generic calls in one generic function body, under the binding in force
+    void scanTypeInst(const std::string& mangled);       // ...and in one generic type instance's member bodies
     void registerInstGenerics(); // discover generic-fn calls inside a generic TYPE's members (per instantiation)
 
     // Smart pointers (Owned, Shared). If `cls` is a smart-pointer type,

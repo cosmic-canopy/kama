@@ -8642,6 +8642,8 @@ fn uint8 main() {
   `>>` needs no space. `type value`/`resource` generics both work (a generic resource is move-only with a
   per-instance dtor). Function type args are inferred from the call — inside a generic body too, where an
   argument typed by the enclosing `T` infers per instantiation (`fn T outer<T>(T v) { return ident(x: v); }`). <!-- test: generic_infer_in_generic -->
+  What the argument names there may be a parameter's field or element, `this.field`, a `comptime` parameter or another <!-- test: generic_infer_in_place -->
+  call's result, as outside one.
 - **A parameter named only in another's bound is read off that parameter's conformance.** In <!-- test: generic_infer_through_bound -->
   `fn A pull<S: Source<A>, A>(ref S s)` the argument binds `S`, and the one `Source<…>` its type implements binds
   `A` — the conformance is declared, so nothing is guessed (Rust infers the same from a single applicable impl).
@@ -8710,7 +8712,9 @@ fn uint8 main() {
   What waits for the instantiation is only what a concrete argument decides: whether a type argument
   satisfies the bounds, which `when [T: …]` members exist for it, which instance a `friend` grant naming one
   (`friend Lens<int32>[c]`) admits, and what a comptime parameter's VALUE decides — a `comptime assert` over
-  it, a constant index against a size it sets. The as-written walk holds a placeholder for a comptime
+  it, a constant index against a size it sets. A generic call in the body is solved over the parameters
+  as declared, so its arguments, its callee's bounds and the use of its result are judged as written too:
+  `fn int32 f<T>(T a) { return ident(x: give a); }` is refused with no caller. The as-written walk holds a placeholder for a comptime <!-- xfail: generic_uninst_infer_return -->
   parameter, so its types resolve, and judges nothing by the value; each instance does, at the use site that
   chose the argument, naming it.
 

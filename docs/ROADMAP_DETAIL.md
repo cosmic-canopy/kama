@@ -4484,31 +4484,6 @@ speaking for it; an arm that names its binding (`v`) is typed by nothing, since 
 **Fix:** type a value arm with its pattern's bindings, from the subject's payload types, as the arm's body is typed.
 **Size:** S?.
 
-<a id="s2-generic-param-element-infer"></a>
-
-### An element of a generic body's `ref` parameter is not typed for inference (KR-721)
-
-Found 2026-12-24 on the Linux box while building another change; reproduced on `0.9.1331`.
-
-```kama fragment
-fn T put<T>(ref DynamicArray<T> d, T x) { return replace(place: d[0], with: x); }
-fn uint8 main() {
-    DynamicArray<int32> xs = DynamicArray.empty(); xs.add(item: 3);
-    int32 old = put(d: xs, x: 4);
-    int32 now = put(d: xs, x: 5);
-    return cast<uint8>(old * 10 + now);
-}
-```
-
-Refused at `replace`: "cannot infer generic type parameter 'T' — argument 'place' is not a literal or a
-locally-typed value". `replace::<T>(place: d[0], with: x)` builds and answers 34, and so does `replace(place: xs[0],
-with: 4)` in plain code and `replace(place: this.data[i], with: x)` in a generic type over a `DynamicArray<T>` field.
-In a generic `type view` holding `UnsafePtr<T> data`, `replace(place: this.data[i], with: x)` is refused the same way.
-So the element of a parameter, or of a raw pointer, whose type names the body's own type parameter is not typed where
-a field's is.
-
-**Fix:** type the element as a field's element is typed; the cause is not yet traced. **Size:** S?.
-
 <a id="s2-copy-ctor-handle-writable"></a>
 
 ### A copy constructor hands out writable handles of its `const` source (KR-727)
@@ -5513,42 +5488,6 @@ OWN fields (a place rooted at `this`, or a bare field name)", and an inherited f
 rule asks which type built the field, so the exemption is for a field the constructor's own type declares
 (`findFieldOwner(...) == _currentClass`), in the bare-name arm too; a destructor's teardown exemption asks the same
 question. It sits beside the Linux box's `const` arc (KR-532), which may want it. **Size:** S.
-
-<a id="s2-probe-inner-calls"></a>
-
-### The as-written probe solves a generic call inside a generic body (KR-286)
-
-`checkTemplatesAsWritten` walks a generic nobody instantiates (a library's) with each type parameter bound to an opaque
-type, so the body is checked without a type argument. A generic call inside it is solved there only when written with a
-turbofish (`ident::<Optional<T>>(x: a)`, solved on demand by `explicitGenericInst`). An inferred one (`ident(x: a)`) is
-never solved, so its arguments, its arity and the use of its result are checked only per instantiation. Since `0.9.804`
-its result reads as an open type, a name nothing declares, and the probe defers on it. Before that, the callee's `T` was
-read as the caller's (fixed in `0.9.804`). Since `0.9.1060` a `match` whose subject is such a call is deferred whole, arms
-included, as a method call on the result is; through `0.9.1059` it was refused ("the subject's type could not be
-resolved") in a body every instance compiled, so `fn count<T>` recursing over `match (split(v: v, …))` did not build. Rust and Swift check a generic body this way: the outer parameters are rigid
-type variables, and `ident(x: a)` with `a: Optional<T>` types as `Optional<T>`.
-
-**Measured 2026-11-01.** In `genericCallReturnNode`, solving the call on demand while probing (`inferGenericInst` over
-`_localTypeNodes`, `explicitGenericInst` for a turbofish) raised two false errors at once, on
-`tests/generic_param_name_capture.kama`. `Holder<T>.get()`'s `ident(x: this.o)` got "cannot infer generic type
-parameter 'T' — argument 'x' is not a literal or a locally-typed value". The probe's emission walk types no `this.field`
-(`_scanThisCls` is a discovery-walk table), and inference reports when it fails. Over the 1,165 top-level fixtures, the
-`0.9.804` fix moved one probe site from resolved to deferred (that fixture's `viaMethod`) and no other template's tally.
-So nothing in the corpus was being checked only through the capture.
-
-**What it needs, in order:** an inference that stays silent when it cannot solve (the call then stays open, as now);
-`this` and its fields typed in the probe walk; the solution recorded in `_callInst`, so emission routes the call and
-checks its arguments as the turbofish arm does; then the gate: zero new diagnostics over the corpus on bodies that
-compile, with `--probe-templates` counting the sites it moves from deferred to resolved.
-
-**The direction both halves are on** (recorded `0.9.1043`, when the probe's type half began sharing its opaques). rustc and Swift check a generic body
-once, with no instance. A parameter is identified by its position: rustc's `TyKind::Param` "index fully defines the
-`Ty`", and Swift uses depth and index. Its bounds travel beside it, in rustc's `ParamEnv` and Swift's generic
-signature. kama's probe registers a real instance over opaque stand-ins, and its type half now names them the same way:
-by canonical signature and position, so templates with one signature share one family of instances. A generic
-function's opaques are still its own. Checking with no instance at all would replace kama's instance-in-`_classes`
-representation with type terms and on-demand member substitution. This row is where that would start: an inner call
-solved over rigid parameters is exactly such a term.
 
 <a id="s2-quoted-format"></a>
 
@@ -13937,12 +13876,10 @@ box's VM, minimum of 7, interleaved, ms:
 `tests/xfail/` as decision 1 would: no instance's body at first, then each one the C names, until no new name appears. **All 2,283 are
 still refused,** one of them with a follow-on error fewer. (With no instance's body at all, 33 are accepted.) The as-written walk, which checks each
 generic once with its parameters opaque, settles 1,713 of the 1,722 uses in std that depend on a parameter, and the 9 it
-leaves are in the derived members of `Optional` and `Result`. That count leaves out a call
-whose type arguments are inferred: the walk's tally has no entry for one, solved or not, so it sees less than those
-numbers say, and KR-286 counts them first. Two kinds of program do change:
+leaves are in the derived members of `Optional` and `Result`. That count left out a call
+whose type arguments are inferred, which the walk did not solve through `0.9.1369`. It solves every one in std since
+`0.9.1370`, so what it leaves is still those 9. One kind of program does change:
 - `Holder<int64>`, where a method nobody calls holds `comptime assert(cond: sizeof(T) <= 4, …)`: refused today, built then.
-- A mistake the as-written walk cannot see yet. `fn int32 wrong() { return ident(x: this.v); }` in a `Box<T>` returns a `T` as
-  an `int32`; an instance reports it, called or not, and the walk does not. That hole is KR-286.
 
 **What others do** (read 2026-12-27).
 - **C++** instantiates a member of a class template only when it is used: "unless the member is used in the program, it is
@@ -13963,9 +13900,9 @@ numbers say, and KR-286 counts them first. Two kinds of program do change:
    does change. It is most of KR-750: the 144 functions `math` hands clang are mostly held by tables nobody uses. *Sacrifice:*
    each way a table is reached must be found (a conversion, a boxed error, a serde sink); one missed is C that does not
    build, not a wrong program. The alternative KR-750 lists, declaring the folded file's functions `static`, helps clang and not `kama check`.
-3. **What only a type argument decides is refused where the member is called.** *Recommended,* as in C++ and Rust, **with KR-286
-   first**, so that what an uncalled member still hides is only what the argument decides, and never a plain mistake. The
-   other answer, `kama check` walking everything while `kama build` does not, keeps the wait in the editor and lets the two
+3. **What only a type argument decides is refused where the member is called.** *Recommended,* as in C++ and Rust. What an
+   uncalled member hides is then only what the argument decides, never a plain mistake: the as-written walk reports those
+   since `0.9.1370`. The other answer, `kama check` walking everything while `kama build` does not, keeps the wait in the editor and lets the two
    disagree.
 4. **A `comptime assert` in a member's body is judged for each instance that reaches it; the type's own, for every instance, as
    now.** *Recommended.* Rust leaves the first open ("If the const block expression is not executed at runtime, it may or may
@@ -14026,7 +13963,7 @@ With both, the 383 accepted fixtures tried are still accepted. The arc's generat
   at run time.
 - **Which first:** KR-767. The arc is some sessions from being pushed and replays over it; waiting would only cost both.
 
-**Order, as ruled:** KR-286 (M), then 1 with 3 and 4 (L), 2 (M), 6 (S), 5 with `publish`'s check (M). KR-501 and KR-750
+**Order, as ruled:** 1 with 3 and 4 (L), then 2 (M), 6 (S), 5 with `publish`'s check (M). KR-501 and KR-750
 close with 5 and 2.
 
 <a id="s9-unchanged-build"></a>

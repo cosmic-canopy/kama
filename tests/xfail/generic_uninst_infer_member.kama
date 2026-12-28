@@ -1,0 +1,5 @@
+// A member reached on an inferred call's result: `wrap` returns a `W<T>`, which declares no `nope`.
+type value W<T> { T v; public ctor make(T v) { this.v = v; } }
+fn W<T> wrap<T>(T x) { return W.make(v: x); }
+fn int32 reach<T>(T a) { return wrap(x: a).nope(); }          // ERROR
+fn uint8 main() { return 0; }

@@ -1,0 +1,57 @@
+// A generic call inside a generic body infers from what the body can name, whether or not anything instantiates it: a field or
+// an element of a parameter, a `comptime` parameter, `this.field`, another call's result. Through 0.9.1369 a generic
+// function's body was also walked with its parameters unbound, where `w.v` of a `W<T> w` had no type, so `right` below was
+// refused ("cannot infer generic type parameter 'T'") although `ident::<T>` built and every instance would have inferred it.
+import { std::collections::DynamicArray, std::memory::replace };
+
+fn T ident<T>(T x) { return x; }
+
+type value W<T> {
+    public T v;
+    public ctor make(T v) { this.v = v; }
+    public const fn T again() { return ident(x: ident(x: this.v)); }     // `this.field`, and one call inside another
+}
+fn T right<T>(W<T> w) { return ident(x: w.v); }                           // a field of a parameter
+fn T third<T: Copyable<T>>(InlineArray<T>#(4) a) { return ident(x: copy a[2]); }        // an element of one
+fn T put<T>(ref DynamicArray<T> d, T x) { return replace(place: d[0], with: give x); }   // ...by `ref`
+
+unsafe fn T poke<T>(UnsafePtr<T> p, T x) { return replace(place: p[1], with: give x); }  // ...through a raw pointer
+type resource Cells<T> {
+    UnsafePtr<T> data;
+    public unsafe ctor over(UnsafePtr<T> data) { this.data = data; }
+    public unsafe fn T poke(T x) { return replace(place: this.data[0], with: give x); }   // ...through a field that is one
+}
+
+fn int32 count() comptime(int32 N) { return ident(x: N); }               // a `comptime` parameter, in a function
+type value Sized<T> comptime(int32 N) {                                   // and in a type
+    public T v;
+    public ctor make(T v) { this.v = v; }
+    public const fn int32 size() { return ident(x: N); }
+}
+
+fn Optional<T> some<T>(T x) { return Optional::Some(value: x); }
+fn T orElse<T>(W<T> w, T other) {                                         // a `match` on a solved call's result
+    return match (some(x: w.v)) { case Some(value: v): v; case None: other; };
+}
+
+fn T neverCalled<T>(W<T> w) { return ident(x: ident(x: w.v)); }           // nobody instantiates this one
+
+unsafe fn int32 pointers() {
+    InlineArray<int32>#(2) raw = [20, 30];
+    UnsafePtr<int32> p = addr(of: raw[0]);
+    Cells<int32> c = Cells.over(data: p);
+    int32 r = poke(p: p, x: 4) + c.poke(x: 3);                            // 50
+    return r + raw[0] + raw[1];                                           // 57
+}
+
+fn uint8 main() {
+    W<int32> w = W.make(v: 3);
+    int32 r = right(w: w) + w.again();                                    // 6
+    InlineArray<int32>#(4) a = [1, 2, 5, 9];
+    r = r + third(a: a);                                                  // 11
+    DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 7);
+    r = r + put(d: ref d, x: 10) + d[0];                                  // 28
+    Sized<int32>#(4) s = Sized.make(v: 0);
+    r = r + s.size() + orElse(w: w, other: 0);                            // 35
+    return cast<uint8>(r + pointers());                                   // 92
+}

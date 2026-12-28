@@ -23101,6 +23101,7 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
     if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
         SharedExpression recv = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
         SharedIdentifier rt = exprTypeNode(recv, localTys);
+        if (isRawPtrName(rt)) return rt->genericArgs && !rt->genericArgs->empty() ? (*rt->genericArgs)[0] : nullptr;   // `p[i]`
         const std::string rc = rt ? cType(rt) : std::string();
         if (rc.empty() || !_classes.count(rc)) return nullptr;
         if (rc == "kama_string") return primTypeNode(IDENTIFIER_UINT8_VAL);            // `s[i]` is a byte
@@ -23183,12 +23184,9 @@ SharedIdentifier CEmitter::genericCallReturnNode(InvocationNode* iv, const std::
         // outer call may be inferred before anything else names `Box<int32>` — so it is registered here.
         if (r && r->genericArg && r->value && _genericTypes.count(*r->value)) registerGenericTypeInst(*r->value, r->genericArgs);
     } else {
-        // Not solved YET: an argument is still open — a template's own walk, where `sin(x: x)` waits on the
-        // enclosing `T` and is solved when the body is re-walked per instantiation. Its declared return type
-        // with its own parameters unbound says exactly that: a return that names them reads as open and the
-        // outer call defers too (bindGenericArg), and one that does not (`fn int32 count<T>(…)`) binds. An
-        // inner call that FAILED reads the same way, and that is right as well: it has said why, and the
-        // outer call deferring on it adds no second error about the same mistake.
+        // Not solved: discovery refused this call and said why. It reads as its declared return type with its own
+        // parameters open, so a return that names them stops the outer call's inference too (bindGenericArg), which
+        // adds no second error about the one mistake, and one that does not (`fn int32 count<T>(…)`) binds.
         //
         // Its parameters are RENAMED on the way out, to names nothing declares, because the caller reads this
         // type in its own scope (KR-277). Returned bare, `ident<T>`'s `T` resolved to the CALLER's `T` there:
@@ -23542,10 +23540,8 @@ bool CEmitter::bindGenericArg(const std::string& pty, const std::string& pname, 
     // generic TYPE's member, being re-walked for one instantiation. Substituting first is what lets
     // an argument declared with the ENCLOSING template's parameter (`V`) read as the concrete type.
     SharedIdentifier at = deepSubstType(exprTypeNode(arg, localTys));
-    // An argument typed by the ENCLOSING template's own parameter (`idA(x: x)` inside `fn T idB<T>(T x)`) is
-    // not a failed inference: this is the template's own walk, where `T` is still open, and each
-    // instantiation re-walks the body with `T` bound (registerInstGenerics) and infers there. Refusing here
-    // is what made a generic calling a generic need a turbofish the argument already implied (KR-21 a).
+    // An inner generic call that failed has said why, and reads as its return type with the parameters open
+    // (genericCallReturnNode): this call stops on it too, and adds no second error about the one mistake.
     if (!isConcreteTypeArg(at) && at && argCarriesUnboundParam(at)) { _inferSawOpenArg = true; return false; }
     if (!isConcreteTypeArg(at)) {
         // A bare function name has no type of its own: `fnptr` types are nominal, so `twice` could be any of the
@@ -23867,7 +23863,7 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
 
     for (auto& tp : *tmpl->typeParams) {
         if (tp && !bind.count(*tp)) {
-            if (_inferSawOpenArg) return false;   // the template's own walk — see bindGenericArg
+            if (_inferSawOpenArg) return false;   // an inner call failed — see bindGenericArg
             // A comptime parameter is a VALUE, and values are written in their own group — pointing the
             // reader at a turbofish would name brackets that can no longer hold one.
             const bool isValue = cps.count(*tp) != 0;
@@ -23979,11 +23975,8 @@ bool CEmitter::explicitGenericInst(FunctionDeclarationNode* tmpl, const std::str
     std::vector<SharedIdentifier> concrete;
     for (size_t i = 0; i < np; ++i) concrete.push_back(absolutizeType(deepSubstType((*typeArgs)[i])));
 
-    // Defer while any argument still carries an unbound parameter: that means this is the scan of a
-    // generic function's body BEFORE instantiation, where the enclosing `T` has no binding yet. The real
-    // instance registers at monomorphization, with concrete args. Both callers treat `false` as "nothing
-    // to register" rather than an error, which is exactly the intent. Mirrors the same skip in
-    // registerGenericTypeInst.
+    // An argument that names no type (`f::<Zork>()`) makes no instance; the call's own lowering says what is wrong with
+    // the name (`tests/xfail/reach_turbofish_unknown`). Mirrors the same skip in registerGenericTypeInst.
     for (auto& c : concrete) if (argCarriesUnboundParam(c)) return false;
 
     // Bounds are checked against the SUBSTITUTED argument, so the diagnostic names the real type.
@@ -24314,7 +24307,11 @@ void CEmitter::collectGenericInsts(SharedCompilationUnit unit)
     };
     for (auto& decl : *unit->codeDeclarationList) {
         if (auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get())) {
-            if (!fn->block) continue;
+            // A GENERIC function's body is walked with its parameters bound, as a generic type's members are below: once
+            // per instantiation (scanFnInst), and as written (checkTemplatesAsWritten). Walked here they were bare names, so
+            // an argument read off one (`w.v` of a `W<T> w`, `d[0]`, a `comptime` `N`) had no type and a body every
+            // instance compiled was refused, through 0.9.1369.
+            if (!fn->block || (fn->typeParams && !fn->typeParams->empty())) continue;
             std::map<std::string, SharedIdentifier> lt; seed(fn->parameters, lt);
             scanStmtForGenerics(fn->block, lt);
         } else if (auto* mv = dynamic_cast<ModuleVariableDeclaration*>(decl.get())) {
@@ -24420,7 +24417,6 @@ const char* CEmitter::deferKindName(int k)
         case DK_RecvBound:   return "recv-param-bounded";
         case DK_RecvUnbound: return "recv-param-unbound";
         case DK_RecvUnknown: return "recv-unknown";
-        case DK_Turbofish:   return "turbofish";
         case DK_ScopeQual:   return "scope-qual";
         case DK_DotCtor:     return "dot-ctor";
         case DK_OpaqueScalar: return "opaque-scalar";
@@ -24750,6 +24746,10 @@ void CEmitter::probeSandboxEnd()
     eraseNew(_primConformances,       _probeSnap.primConf);
     eraseNew(_genericInsts,           _probeSnap.fnInsts);
     eraseNew(_callInst,               _probeSnap.callInsts);
+    // A call an instance resolved too keeps that answer and loses the walk's own, which names an instance just erased.
+    for (auto& kv : _callInst)
+        for (auto it = kv.second.begin(); it != kv.second.end(); )
+            if (_genericInsts.count(it->second)) ++it; else it = kv.second.erase(it);
     eraseNew(_typeConsts,             _probeSnap.typeConsts);
     _genericContractInsts = _probeSnap.contractInsts;
     _opaqueDisplay.clear();          // diagnostics render eagerly, so nothing needs this past the walk
@@ -25209,6 +25209,7 @@ void CEmitter::checkTemplatesAsWritten()
         const long resBefore = _probeResolved;
         long byBefore[DK_Count];
         for (int i = 0; i < DK_Count; ++i) byBefore[i] = _probeDeferBy[i];
+        scanFnInst(tmpl);   // what each inner call resolves to over the opaque parameters, as an instance's walk finds it
         const std::string probeName = key + "__probe";
         ScopedStr _pft(_probeFnTemplate, key);   // a `friend` grant naming this template reaches its body
         ScopedStr _ig(_indexGeneric, key);       // its own `T`/`N` spelled in the body index as its parameters (KR-134)
@@ -25217,7 +25218,7 @@ void CEmitter::checkTemplatesAsWritten()
         // `--probe-templates`: key, file, line, #type-params, errors raised, diagnostics deferred,
         // diagnostics resolved, then ONE COLUMN PER DEFERRAL BUCKET (see DeferKind). The deferred total is
         // the blind spot and `resolved` is its denominator; the buckets say who can close it — a compiler
-        // change (recv-generic, recv-param-bounded, turbofish, scope-qual, dot-ctor) or a SOURCE change in
+        // change (recv-generic, recv-param-bounded, scope-qual, dot-ctor) or a SOURCE change in
         // every generic that calls through an unbounded parameter (recv-param-unbound). See setProbeReport.
         if (_probeReport) {
             std::fprintf(stdout, "probe\t%s\t%s\t%d\t%zu\t%ld\t%ld\t%ld",
@@ -25372,7 +25373,9 @@ void CEmitter::checkTypeTemplatesAsWritten()
             if (git != _genericTypeInsts.end() && git->second.templateKey == tmpl) {
                 ++_probeTypesWalked;
                 ScopedStr _ig(_indexGeneric, tmpl);   // its own `T`/`N` in the bodies index as its parameters (KR-134)
-                emitGenericTypeInst(git->second, 2);   // phase 2 = vtables + member BODIES, the rules
+                const GenericTypeInst root = git->second;   // COPY — the walk may register beside it
+                scanTypeInst(root.mangledName);
+                emitGenericTypeInst(root, 2);   // phase 2 = vtables + member BODIES, the rules
             }
             // Same columns as a function row, under a `probe-type` tag so the two halves can be told
             // apart in one run — they close different halves of the same gap and are sized separately.
@@ -25456,14 +25459,73 @@ std::string CEmitter::callInstOf(const InvocationNode* call)
     return si == ci->second.end() ? "" : si->second;
 }
 
+// A signature's parameters as the locals a body's walk starts from.
+static void seedParamTypes(const SharedParameterList& params, std::map<std::string, SharedIdentifier>& lt)
+{
+    if (params) for (auto& p : *params)
+        if (p && p->identifier && p->identifier->value && p->type) lt[*p->identifier->value] = p->type;
+}
+
+// One generic function's body, under the binding in force: an instantiation's arguments (registerInstGenerics) or the
+// probe's opaque ones (checkTemplatesAsWritten). Both record what each call resolved to under that binding (`_callInst`).
+void CEmitter::scanFnInst(FunctionDeclarationNode* tmpl)
+{
+    std::map<std::string, SharedIdentifier> lt; seedParamTypes(tmpl->parameters, lt);
+    scanStmtForGenerics(tmpl->block, lt);
+}
+
+// ...and one generic type instance's member bodies, which binds the instance's arguments itself.
+void CEmitter::scanTypeInst(const std::string& mangled)
+{
+    auto iit = _genericTypeInsts.find(mangled);
+    if (iit == _genericTypeInsts.end()) return;
+    const GenericTypeInst gi = iit->second;      // COPY — the scan below may rehash the map
+    auto tit = _genericTypes.find(gi.templateKey);
+    auto pit = _genericTypeParams.find(gi.templateKey);
+    if (tit == _genericTypes.end() || !tit->second.node || pit == _genericTypeParams.end()) return;
+    // Walk the SPECIALIZED method set, not the template's raw AST members. `registerGenericTypeInst`
+    // has already dropped every `when [V: Copyable]`-gated member that does not hold for this
+    // instantiation, and walking those would pull in code the program never uses — a `Map<int32, C>`
+    // for a move-only `C` would register `MapValueIter<C>` off the gated `values()`, whose
+    // `return copy v;` then fails to lower.
+    auto sit = _classes.find(mangled);
+    if (sit == _classes.end()) return;
+    ScopedStr _stc(_scanThisCls, mangled);
+    auto cit = _genericTypeCtx.find(gi.templateKey);
+    if (cit != _genericTypeCtx.end()) _nsCtx = cit->second;
+    ScopedStr _cu(_collectingUnitPath, tit->second.declFile);   // as for a generic fn, in registerInstGenerics
+    ScopedAttrSite _as(*this, mangled, tit->second.declFile);
+    // Skip an instance whose own arguments are not concrete. `_genericTypeInsts` can hold a
+    // partially-resolved registration whose argument is still a bare type-parameter name
+    // (`DynamicArray<K>`, seen from inside `SortedMap<K,V>`); binding `T -> K` would substitute one
+    // unresolvable name for another and report the inference failure this pass exists to prevent.
+    // Such an instance is never emitted, so there is nothing in it to discover. A nested generic
+    // (`List<int32>`) and a const argument are both concrete for this purpose.
+    for (size_t i = 0; i < pit->second.size() && i < gi.typeArgs.size(); ++i) {
+        SharedIdentifier a = gi.typeArgs[i];
+        if (a && a->value && !a->genericArg && !a->constArgValue && !isConcreteTypeArg(a)) return;
+    }
+    _typeSubst.clear();
+    _comptimeSubst.clear();
+    for (size_t i = 0; i < pit->second.size() && i < gi.typeArgs.size(); ++i)
+        if (gi.typeArgs[i]) _typeSubst[pit->second[i]] = gi.typeArgs[i];
+    bindInstConstParams(gi.templateKey, gi.typeArgs);   // `ident(x: N)` infers from the value's type, as in a function
+    std::vector<SharedExpression> inits;   // field default initializers — see collectGenericInsts. Listed
+    for (auto& f : sit->second.fields)     // first: a scan may assign over this entry (see forEachBody)
+        if (f.initializer) inits.push_back(f.initializer);
+    for (auto& e : inits) { std::map<std::string, SharedIdentifier> lt; scanExprForGenerics(e, lt); }
+    forEachBody(sit->second, [&](SharedParameterList params, SharedIdentifier, SharedStatement body) {
+        if (!body) return;                                    // intrinsic / synthesized — no body
+        std::map<std::string, SharedIdentifier> lt; seedParamTypes(params, lt);
+        scanStmtForGenerics(body, lt);
+    });
+}
+
 void CEmitter::registerInstGenerics()
 {
     if (_generics.empty()) return;          // no generic functions in the program — nothing to infer
     NsCtx savedCtx = _nsCtx;
-    auto seed = [&](SharedParameterList params, std::map<std::string, SharedIdentifier>& lt) {
-        if (params) for (auto& p : *params)
-            if (p && p->identifier && p->identifier->value && p->type) lt[*p->identifier->value] = p->type;
-    };
+    const auto savedComptime = _comptimeSubst;
     std::set<std::string>& done = _instGenericsWalked;
     std::set<std::string>& doneFns = _instGenericFnsWalked;
     for (;;) {
@@ -25474,13 +25536,9 @@ void CEmitter::registerInstGenerics()
         if (todo.empty() && todoFns.empty()) break;
 
         // A generic FREE FUNCTION calling ANOTHER one with a forwarded type parameter — `sort<T>` calling
-        // `sortWith::<T, Natural<T>>`, or plain `outer<T>` calling `inner::<T>`. The template body is walked
-        // once with `_typeSubst` empty, so that turbofish names the enclosing `T` and no concrete instance is
-        // ever registered; the call then had nothing to route to. (Before `explicitGenericInst` learned to
-        // defer an unbound argument, it registered `T` bound to itself instead, and `mangleElem` recursed on
-        // its own result until the compiler died — this pass is the other half of that fix.) The answer is
-        // the one the generic-TYPE case above already uses: re-walk the body ONCE PER INSTANTIATION with the
-        // substitution bound. Both kinds share this fixpoint because either can discover the other.
+        // `sortWith::<T, Natural<T>>`, or plain `outer<T>` calling `inner(x: v)` — names a concrete instance only once
+        // its own `T` is bound, so its body is walked ONCE PER INSTANTIATION with the substitution bound, as a generic
+        // TYPE's members are. Both kinds share this fixpoint because either can discover the other.
         for (auto& mangled : todoFns) {
             doneFns.insert(mangled);
             auto iit = _genericInsts.find(mangled);
@@ -25501,57 +25559,20 @@ void CEmitter::registerInstGenerics()
             // A const param binds a VALUE, not a type — but it still has to bind, or a generic call in
             // this body that passes one (`ident(x: F)`) cannot infer the callee's type parameter from it.
             bindInstParams(tmpl->typeParams, tmpl->constTypes, gi.typeArgs);
-            std::map<std::string, SharedIdentifier> lt; seed(tmpl->parameters, lt);
-            scanStmtForGenerics(tmpl->block, lt);
+            const int before = _unsupported;
+            scanFnInst(tmpl);
+            if (_unsupported > before) _templatesFaultedInInstance.insert(gi.templateKey);   // said: the probe need not
         }
-
         for (auto& mangled : todo) {
             done.insert(mangled);
-            auto iit = _genericTypeInsts.find(mangled);
-            if (iit == _genericTypeInsts.end()) continue;
-            const GenericTypeInst gi = iit->second;      // COPY — the scan below may rehash the map
-            auto tit = _genericTypes.find(gi.templateKey);
-            auto pit = _genericTypeParams.find(gi.templateKey);
-            if (tit == _genericTypes.end() || !tit->second.node || pit == _genericTypeParams.end()) continue;
-            // Walk the SPECIALIZED method set, not the template's raw AST members. `registerGenericTypeInst`
-            // has already dropped every `when [V: Copyable]`-gated member that does not hold for this
-            // instantiation, and walking those would pull in code the program never uses — a `Map<int32, C>`
-            // for a move-only `C` would register `MapValueIter<C>` off the gated `values()`, whose
-            // `return copy v;` then fails to lower.
-            auto sit = _classes.find(mangled);
-            if (sit == _classes.end()) continue;
-            ScopedStr _stc(_scanThisCls, mangled);
-            auto cit = _genericTypeCtx.find(gi.templateKey);
-            _nsCtx = (cit != _genericTypeCtx.end()) ? cit->second : savedCtx;
-            ScopedStr _cu(_collectingUnitPath, tit->second.declFile);   // as for a generic fn, above
-            ScopedAttrSite _as(*this, mangled, tit->second.declFile);
-            // Skip an instance whose own arguments are not concrete. `_genericTypeInsts` can hold a
-            // partially-resolved registration whose argument is still a bare type-parameter name
-            // (`DynamicArray<K>`, seen from inside `SortedMap<K,V>`); binding `T -> K` would substitute one
-            // unresolvable name for another and report the inference failure this pass exists to prevent.
-            // Such an instance is never emitted, so there is nothing in it to discover. A nested generic
-            // (`List<int32>`) and a const argument are both concrete for this purpose.
-            bool bogus = false;
-            for (size_t i = 0; i < pit->second.size() && i < gi.typeArgs.size(); ++i) {
-                SharedIdentifier a = gi.typeArgs[i];
-                if (a && a->value && !a->genericArg && !a->constArgValue && !isConcreteTypeArg(a)) bogus = true;
-            }
-            if (bogus) continue;
-            _typeSubst.clear();
-            for (size_t i = 0; i < pit->second.size() && i < gi.typeArgs.size(); ++i)
-                if (gi.typeArgs[i]) _typeSubst[pit->second[i]] = gi.typeArgs[i];
-            std::vector<SharedExpression> inits;   // field default initializers — see collectGenericInsts. Listed
-            for (auto& f : sit->second.fields)     // first: a scan may assign over this entry (see forEachBody)
-                if (f.initializer) inits.push_back(f.initializer);
-            for (auto& e : inits) { std::map<std::string, SharedIdentifier> lt; scanExprForGenerics(e, lt); }
-            forEachBody(sit->second, [&](SharedParameterList params, SharedIdentifier, SharedStatement body) {
-                if (!body) return;                                    // intrinsic / synthesized — no body
-                std::map<std::string, SharedIdentifier> lt; seed(params, lt);
-                scanStmtForGenerics(body, lt);
-            });
+            _nsCtx = savedCtx;
+            const int before = _unsupported;
+            scanTypeInst(mangled);
+            if (_unsupported > before) _templatesFaultedInInstance.insert(_genericTypeInsts[mangled].templateKey);
         }
     }
     _typeSubst.clear();
+    _comptimeSubst = savedComptime;
     _nsCtx = savedCtx;
 }
 
@@ -30121,8 +30142,7 @@ void CEmitter::addFileScopeHelper(const std::string& key, const std::string& ahe
 }
 
 // The function a `spawn` starts. A generic's is the instance discovery routed this call to, as an ordinary call's is
-// (emitInvocation): the template names no body, and its signature names no C type. Null after a diagnostic, and silently
-// while a template is probed as written, since discovery never walks that body and each instance's walk judges the spawn.
+// (emitInvocation): the template names no body, and its signature names no C type. Null after a diagnostic.
 const FuncSig* CEmitter::spawnEntry(IsolateNode* iso, InvocationNode* inv)
 {
     const FuncSig* entry = [&]() -> const FuncSig* {
@@ -30137,7 +30157,7 @@ const FuncSig* CEmitter::spawnEntry(IsolateNode* iso, InvocationNode* inv)
     if (!_generics.count(key)) return &it->second;
     const std::string inst = callInstOf(inv);
     if (inst.empty()) {
-        if (!deferUnknownWhileProbing(DK_Turbofish) && !_genericInferFailed.count(inv))
+        if (!_genericInferFailed.count(inv))
             unsupported(("`" + fname + "` is a generic function and no instantiation was resolved for this "
                          "call — pass the type arguments explicitly (`" + fname + "::<…>(…)`)").c_str(), iso);
         return nullptr;
@@ -48252,17 +48272,9 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
             unsupported(("`match` subject has type `" + subjCls + "`, which is neither an enum nor a "
                          "tagged union").c_str(), m);
         else {
-            // A template walked as written leaves an inferred generic call unsolved (KR-286), so a subject that is one
-            // (`match (split(v: v, index: 1))` in `fn count<T>`) has no class there: each instance's walk types it and
-            // checks the arms. Deferred whole, as a method call on such a result is. Through 0.9.1059 it was refused,
-            // "the subject's type could not be resolved", in a body that every instance compiled (KR-465).
             ASTNode* subj = m->subject.get();
             if (auto* h = dynamic_cast<HandoffNode*>(subj)) subj = h->value.get();
             auto* inv = dynamic_cast<InvocationNode*>(subj);
-            if (inv && inv->identifier && inv->identifier->value
-                && _generics.count(resolveFunc(*inv->identifier->value, inv->identifier->qualifier))
-                && deferUnknownWhileProbing(DK_RecvGeneric))
-                return;
             // A downcast whose TARGET does not resolve is why its type is unknown — name that name, not the
             // shape of the `match`.
             const auto before = _unsupported;
@@ -50589,6 +50601,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
             // mangled name has no def-site, and two instantiations must not split one declaration's
             // references. This path returns before the resolveFunc that records every other call.
             recordRef(gi.templateKey, call->identifier.get());
+            if (_probingTemplate) ++_probeResolved;
             return placeWrap(emitReorderedCall(name, gi.mangledName, "", instParamSigs(gi), call->args, call->line),
                              tmpl.isPlaceReturn);
         }
@@ -50641,30 +50654,6 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
     // Turbofish `f::<…>` that didn't resolve to a generic instantiation -> the target isn't a generic
     // function. Reject rather than silently drop the type arguments.
     if (call->identifier->genericArgs) {
-        // While PROBING there is no recorded instantiation for a turbofish, because the discovery pass
-        // never walks a body nobody instantiates — `_callInst` is populated there, not here. The type
-        // arguments ARE resolvable now (the enclosing parameters are bound to opaque types), so do what
-        // discovery would have done, on demand. Without this the whole call is skipped, and with it the
-        // callee's parameter names, arity and argument types are checked like any other call.
-        if (_probingTemplate) {
-            const std::string k = resolveFunc(name, call->identifier->qualifier);
-            auto git = _generics.find(k);
-            if (git != _generics.end()) {
-                GenericInst gi;
-                if (explicitGenericInst(git->second, k, call->identifier->genericArgs,
-                                        call->identifier->nTypeArgs, call->args, nullptr, call->line, gi)) {
-                    if (!_genericInsts.count(gi.mangledName)) _genericInsts[gi.mangledName] = gi;
-                    const FuncSig& tsig = _funcs[k];
-                    recordRef(k, call->identifier.get());   // the reference is to the TEMPLATE, as above
-                    ++_probeResolved;
-                    return placeWrap(emitReorderedCall(name, gi.mangledName, "", instParamSigs(gi), call->args,
-                                                       call->line), tsig.isPlaceReturn);
-                }
-            }
-        }
-        // A turbofish inside an uninstantiated template forwards the enclosing `T` (`sortWith::<T, C>`), so
-        // `explicitGenericInst` deferred it and there is no instantiation to route to — absence, not error.
-        if (deferUnknownWhileProbing(DK_Turbofish)) return "0";
         // An argument that failed above is why no instantiation resolved; the callee may well be generic.
         if (badTypeArg) return "0";
         // ...and so is a call discovery already refused — a wrong type-argument count names a GENERIC
@@ -50687,11 +50676,9 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
     // CLANG find it: `call to undeclared function '_Fd__ident'`. Every discovery hole in this family
     // surfaced that way rather than as a kama diagnostic, which is how they stayed unnoticed.
     //
-    // Silent in the two cases that are absence rather than error: while PROBING an uninstantiated template
-    // (discovery never walks that body, so `_callInst` is legitimately empty — the turbofish arm above says
-    // the same), and when discovery already LOOKED and diagnosed, which would otherwise make one mistake
-    // report twice.
-    if (!_probingTemplate && !_genericInferFailed.count(call) && !callsThroughLocal(call)) {
+    // The as-written walk is held to it as well: it runs discovery over the body it checks (scanFnInst, scanTypeInst).
+    // Silent when discovery already LOOKED and diagnosed, which would otherwise make one mistake report twice.
+    if (!_genericInferFailed.count(call) && !callsThroughLocal(call)) {
         const std::string gk = resolveFunc(name, call->identifier->qualifier);
         if (_generics.count(gk)) {
             unsupported(("`" + name + "` is a generic function and no instantiation was resolved for this "

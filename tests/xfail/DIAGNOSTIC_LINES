@@ -998,7 +998,14 @@ generic_static_const_ref_method	generic_static_const_ref_method.kama:6:43
 generic_turbofish_arg	generic_turbofish_arg.kama:11:4
 generic_unbounded_call	generic_unbounded_call.kama:9:4
 generic_unbounded_instantiated	generic_unbounded_instantiated.kama:11:31
+generic_uninst_infer_bound	generic_uninst_infer_bound.kama:7:43
+generic_uninst_infer_local	generic_uninst_infer_local.kama:3:23
+generic_uninst_infer_member	generic_uninst_infer_member.kama:4:32
+generic_uninst_infer_nested	generic_uninst_infer_nested.kama:3:25
+generic_uninst_infer_return	generic_uninst_infer_return.kama:8:30
+generic_uninst_infer_unify	generic_uninst_infer_unify.kama:3:32
 generic_uninst_param_method	generic_uninst_param_method.kama:11:13
+generic_uninst_turbofish_plain	generic_uninst_turbofish_plain.kama:4:29
 generic_uninst_type_body	generic_uninst_type_body.kama:14:8 generic_uninst_type_body.kama:15:8
 generic_uninst_type_error	generic_uninst_type_error.kama:7:4
 generic_uninst_unknown_fn	generic_uninst_unknown_fn.kama:5:4

@@ -1,0 +1,4 @@
+// The result of an inferred call as a local's initializer, in a generic FUNCTION nobody calls.
+fn T ident<T>(T x) { return x; }
+fn void keep<T>(T a) { int32 k = ident(x: give a); }         // ERROR: a `T` where an `int32` is declared
+fn uint8 main() { return 0; }

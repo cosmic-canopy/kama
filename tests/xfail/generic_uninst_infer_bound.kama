@@ -1,0 +1,9 @@
+// An inferred call asks what its callee's bound asks, of the parameter as it is declared here: `abs` wants a `Real<T>`, and
+// an unbounded `T` promises nothing. The turbofish spelling was refused already; this one waited for an instance.
+import { std::math::abs };
+type value Box<T> {
+    T v;
+    public ctor make(T v) { this.v = v; }
+    public const fn T magnitude() { return abs(x: this.v); }  // ERROR: write `Box<T: Real<T>>`
+}
+fn uint8 main() { return 0; }
