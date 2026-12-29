@@ -5568,6 +5568,42 @@ all and no rule sees it.
 **Fix:** `addr(of: this)` is a pointer to its type, read-only where `this` is `const`: one line there. std takes it in
 eleven places, each to be built again with the fix. An `xfail` for the program above. **Size:** S.
 
+<a id="s2-copy-ctor-hands-on"></a>
+### A copy constructor cannot hand what its source holds to another constructor or member (KR-791)
+
+**Ruled a row of its own on 2026-12-28,** with the rule that closes KR-727, and filed as that rule was built. The rule is
+held with KR-532's arc on the Linux box: none of it is on origin yet, where the three programs below still build.
+
+*What KR-727's fix refuses.* A copy constructor is checked a second time, as the copy a `const` caller makes sees it:
+the source is `const` there, what is copied out of it is read-only, and the copy is its type's read-only form. Three
+good programs do not pass that check:
+
+    // 1. the copy built by another constructor of its type
+    public ctor copy(ref Sink<T> source) { return Sink::<T>.to(t: copy source.t); }
+    // 2. a member called on the copy while it is built
+    public ctor copy(ref H source) { this.h = copy source.h; this.reset(); }
+    // 3. a member of the copy built by that member's own constructor
+    public ctor copy(ref Ou source) { this.k = copy source.k; this.m = Mo.make(s: copy source.k); }
+
+Each hands a handle the source holds to a body that takes it writable, and that body could write through it before it
+is stored. With `s.bump();` as the first line of `Mo.make`, the third writes the object a `const` caller reads (run on
+the arc's `0.9.1452`, before the check: it answers 2 where 1 is read). So the refusal is sound, and it has a cost. The
+first two are written as stores in the copy constructor itself (`this.t = copy source.t;`). **The third has no other
+spelling where `Mo` is move-only:** a copy constructor cannot store into another type's private field. Making `Mo`
+`Copyable` and writing `this.m = copy source.m;` passes.
+
+*How often.* No copy constructor of std's or of the fixtures' does any of the three. Three templates of the `const`
+instruments do: one sink of the generator and two cells of the matrix.
+
+*The answer* is the check that closes KR-727, made once more: the body called is checked a second time as the copy
+sees it, each parameter that is given what the source holds typed read-only, and what the body builds typed as its
+read-only form. A generic body already gets that check for a read-only type argument. Not prototyped, and not briefed:
+the brief owes what a language with a transitive `const` does for a constructor that builds a `const` object.
+
+*To decide.* 1. Which bodies: a constructor only (the first and third), or a member of the copy as well (the second).
+2. Whether the second check is made of every constructor of a type a `Copyable` type holds, or only of one a copy
+constructor calls. **Size:** M?
+
 <a id="s2-contract-refines-instance"></a>
 ### A contract that refines a generic contract's instance (KR-789)
 
