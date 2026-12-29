@@ -10379,7 +10379,7 @@ dependency's manifest. `@kama/gdk_windows` 0.1.0's library is its `GDK_WINDOWS` 
 `platform/kama_platform.h` and `packager/`, a kama project of its own; it has no `.kama` file and no map. A game that
 depends on it and adopts its target checks and builds. `kama check` on the package itself refuses it (`` `source` is
 "src", but src does not exist ``, and then "no `modules`"), and the registry's publish runs that check before it
-uploads, so 0.1.0 could not be published there. 0.1.1 added `src/gdk_windows.kama`, holding a comment, and
+uploads, as `kama publish` itself does since `0.9.1394`, so 0.1.0 could not be published there. 0.1.1 added `src/gdk_windows.kama`, holding a comment, and
 `"modules": { ".": { "visibility": "internal" } }`: a module that exists for the rule alone. A `GDK_WINDOWS` build of the
 package's `examples/hello`, through a compiler that only records its calls, makes the same four calls with it as
 without it.
@@ -14269,15 +14269,7 @@ With both, the 383 accepted fixtures tried are still accepted. The arc's generat
 882 of them, 931 KB of 1,376, are ordinary bodies of std's files, of which `main` reaches 11. `map` has 36 and `alloc` 2, so this decision is
 for `math` and for programs like it.
 
-*First, `kama publish`.* It publishes a package whose own `kama check` fails, and a program that installs it is refused for the
-broken body although it never calls it (probed). After this decision that program builds, so the publisher has to be told instead.
-- **Check what ships, not the directory.** A module file git does not track passes `kama check`, and the archive goes out
-  without it (probed: accepted). `cargo publish` unpacks the archive it is about to send and builds that. The files are in hand as
-  `ship` in `cmdPublish`, before anything is written to the registry.
-- **`--dry-run` runs it too**, since it "runs every check below", and there is no flag to publish anyway, as for uncommitted changes.
-- **`check` is code inside `main()`**, over its locals, so either it becomes a function or publish starts `kama check` as a child. The
-  unpacked copy has no `.kama/deps` of its own: it needs the project's, and a project that was never installed has to say so.
-- The packages `check-packages.sh` and `check-registry-site.sh` publish must then check clean. Not counted.
+*First, `kama publish`*, which refuses a package that does not pass `kama check` since `0.9.1394` (packages.md, *Publishing*).
 
 *Then the bodies.*
 - **Whose a file is, the driver says** (`CEmitter::setFileOwner`, since `0.9.1393`): std's, a fetched package's or the author's, by the real

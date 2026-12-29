@@ -783,6 +783,11 @@ Publish refuses:
   a version that is not released yet. A `path`
   **dev**-dependency is fine: nobody follows a fetched package's dev-dependencies. (Until `0.9.472` publish let
   one through and recorded it as `{}`, and the version was spent.)
+- a package that **does not pass `kama check`**. A program that installs a package never analyses the functions it does not
+  reach, so a broken one would first be found by whichever program calls it. The files that would ship are what is checked,
+  not the folder they are in: a module file git does not track passes the project's own `kama check` and is missing from
+  the package. It is checked against the dependencies as they are installed, so run `kama pkg install` first; one installed
+  through an `overrides` entry is refused by name, since consumers get the released version and not the local copy;
 - a manifest key **newer than the package's `kama` floor**: `publish` needs `"kama"` to start at `0.9.453` or
   later, and `description`, `repository` and `keywords` at `0.9.523` — otherwise every older compiler would
   refuse the package with only "unknown key" instead of saying an update is needed
@@ -1311,7 +1316,7 @@ registry metadata keys — so no registry version is unreadable to an older comp
 | `kama pkg remove <kama.json> <name>` | Drop a dependency and install. |
 | `kama pkg update <kama.json> [<pkg>]` | Re-resolve pins and rewrite the lock. |
 | `kama pkg search <words…> [--registry BASE]…` | List the packages in a registry's catalog whose name, description or keywords match every word (the built-in registry with no `--registry`). Exits 1 when nothing matches. |
-| `kama publish <kama.json> --registry <base> [--key <ssh-key>]` | Archive exactly the files git tracks, as committed, + record (and optionally sign) it in the registry index. Refuses a project outside git or with uncommitted changes. `--dry-run` (no `--registry` needed) lists what would ship and its integrity, and writes nothing — before the first commit too, listing git's index and saying why it is not publishable yet. |
+| `kama publish <kama.json> --registry <base> [--key <ssh-key>]` | Archive exactly the files git tracks, as committed, + record (and optionally sign) it in the registry index. Refuses a project outside git, one with uncommitted changes, and a package that does not pass `kama check`. `--dry-run` (no `--registry` needed) lists what would ship and its integrity, and writes nothing — before the first commit too, listing git's index and saying why it is not publishable yet. |
 | `kama toolchain list` | Installed versions, the global default, and what the current dir resolves to. |
 | `kama toolchain install <v>` | Install version `<v>` into `~/.kama/versions/<v>` (alongside; keeps the default). |
 | `kama toolchain uninstall <v>` | Remove an installed version (refuses the current default). |

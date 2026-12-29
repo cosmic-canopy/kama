@@ -29,11 +29,15 @@ trap 'kama_rm_tree "$tmp"' EXIT
 fail() { echo "check-registry-site: FAIL — $*" >&2; exit 1; }
 
 reg="$(kama_native_path "$tmp")/reg"; mkdir -p "$reg"
+export KAMA_STORE="$(kama_native_path "$tmp")/store"   # what `map` installs, never the real store
 publish() {   # publish <dir> <manifest-json> [readme]
     mkdir -p "$1/src"; printf '%s\n' "$2" > "$1/kama.json"
     printf 'export { v };\nfn int32 v() { return 1; }\n' > "$1/src/$(basename "$1").kama"
     [ -n "${3:-}" ] && printf '%s' "$3" > "$1/README.md"
     git -C "$1" init -q && git -C "$1" add -A && git -C "$1" -c user.name=t -c user.email=t@t commit -qm pub >/dev/null
+    case "$2" in *'"dependencies"'*)   # publish checks a package against its installed dependencies
+        "$KAMA" pkg install "$1/kama.json" >"$tmp/pub.out" 2>&1 || { sed 's/^/    /' "$tmp/pub.out" >&2; fail "installing $(basename "$1")'s dependencies errored"; } ;;
+    esac
     ( cd "$1" && "$KAMA" publish kama.json --registry "file://$reg" ) >"$tmp/pub.out" 2>&1 \
         || { sed 's/^/    /' "$tmp/pub.out" >&2; fail "publishing $(basename "$1") errored"; }
 }
@@ -53,7 +57,7 @@ fn int32 area() { return 1; }
 # One package per rung of the ranking, all matching the query `geo` — the name itself (@t/geo), part of a name
 # (geodesy), a keyword (map), part of a keyword (atlas), the description (charts) — so a page whose weights put
 # any two rungs in another order fails the comparison in step 4, not only one whose matching differs.
-publish "$tmp/map" '{ "name": "map", "version": "0.2.0", "kind": "library", "kama": ">=0.9.523", "description": "Tiles drawn over shapes", "keywords": ["tiles", "geo"], "dependencies": { "@t/geo": { "version": "^1.0.0" } }, "modules": { ".": { "visibility": "public" } } }'
+publish "$tmp/map" '{ "name": "map", "version": "0.2.0", "kind": "library", "kama": ">=0.9.523", "description": "Tiles drawn over shapes", "keywords": ["tiles", "geo"], "dependencies": { "@t/geo": { "version": "^1.0.0", "registry": "file://'"$reg"'" } }, "modules": { ".": { "visibility": "public" } } }'
 publish "$tmp/geodesy" '{ "name": "geodesy", "version": "0.1.0", "kind": "library", "kama": ">=0.9.523", "description": "Distances on an ellipsoid", "modules": { ".": { "visibility": "public" } } }'
 publish "$tmp/atlas" '{ "name": "atlas", "version": "0.1.0", "kind": "library", "kama": ">=0.9.523", "description": "Bound sheets of maps", "keywords": ["geography"], "modules": { ".": { "visibility": "public" } } }'
 publish "$tmp/charts" '{ "name": "charts", "version": "0.1.0", "kind": "library", "kama": ">=0.9.523", "description": "Plots of geo data", "modules": { ".": { "visibility": "public" } } }'

@@ -608,6 +608,8 @@ cat > "$hi/kama.json" <<JSON
 JSON
 printf 'import { rg::area };\nexport { total };\nfn int32 total() { return area() + 8; }\n' > "$hi/src/hi.kama"
 commit_all "$hi"
+"$KAMA" pkg install "$hi/kama.json" >"$tmp/hiin.out" 2>&1 \
+    || { echo "check-packages: FAIL — installing hi's own dependency errored:" >&2; sed 's/^/  /' "$tmp/hiin.out" >&2; exit 1; }   # publish checks a package against it
 if ! ( cd "$hi" && "$KAMA" publish kama.json --registry "file://$reg" ) >"$tmp/hipub.out" 2>&1; then echo "check-packages: FAIL — publish hi errored:" >&2; sed 's/^/  /' "$tmp/hipub.out" >&2; exit 1; fi
 rc2="$tmp/rc2"; mkdir -p "$rc2/src"
 cat > "$rc2/kama.json" <<JSON
@@ -681,7 +683,7 @@ grep -qi "no registry configured" "$tmp/opo.out" || { echo "check-packages: FAIL
 # Native-spelled: these three are REGISTRIES (see the note at `reg=` above), not git repos.
 ntmp=$(kama_native_path "$tmp")
 ra="$ntmp/cf-a"; rb="$ntmp/cf-b"; rc_="$ntmp/cf-c"; mkdir -p "$ra" "$rb" "$rc_"
-mkcf() { d="$tmp/cf-src-$1"; mkdir -p "$d/src"; printf '{ "name": "cf", "version": "1.0.0", "kind": "library" }\n' > "$d/kama.json"; printf 'export { val };\nfn int32 val() { return %s; }\n' "$2" > "$d/src/cf.kama"; commit_all "$d"; echo "$d"; }
+mkcf() { d="$tmp/cf-src-$1"; mkdir -p "$d/src"; printf '{ "name": "cf", "version": "1.0.0", "kind": "library", "modules": { ".": { "visibility": "public" } } }\n' > "$d/kama.json"; printf 'export { val };\nfn int32 val() { return %s; }\n' "$2" > "$d/src/cf.kama"; commit_all "$d"; echo "$d"; }
 csame=$(mkcf same 3); cdiff=$(mkcf diff 4)
 ( cd "$csame" && "$KAMA" publish kama.json --registry "file://$ra" ) >/dev/null 2>&1
 ( cd "$csame" && "$KAMA" publish kama.json --registry "file://$rb" ) >/dev/null 2>&1
@@ -705,7 +707,7 @@ grep -qi "confusion" "$tmp/cfc.out" || { echo "check-packages: FAIL — confusio
 # 24. import-name collision: two DIFFERENT scopes exposing the same bare name to ONE consumer -> a hard error that
 # names the fix, a local name with `package` (KR-291; the KR-291 section below covers what that fix builds).
 creg="$(kama_native_path "$tmp")/creg"; mkdir -p "$creg"
-for scp2 in acme other; do d="$tmp/col-$scp2"; mkdir -p "$d/src"; printf '{ "name": "@%s/cn", "version": "1.0.0", "kind": "library" }\n' "$scp2" > "$d/kama.json"; printf 'export { val };\nfn int32 val() { return 1; }\n' > "$d/src/cn.kama"; commit_all "$d"; ( cd "$d" && "$KAMA" publish kama.json --registry "file://$creg" ) >/dev/null 2>&1; done
+for scp2 in acme other; do d="$tmp/col-$scp2"; mkdir -p "$d/src"; printf '{ "name": "@%s/cn", "version": "1.0.0", "kind": "library", "modules": { ".": { "visibility": "public" } } }\n' "$scp2" > "$d/kama.json"; printf 'export { val };\nfn int32 val() { return 1; }\n' > "$d/src/cn.kama"; commit_all "$d"; ( cd "$d" && "$KAMA" publish kama.json --registry "file://$creg" ) >/dev/null 2>&1; done
 colp="$tmp/colp"; mkdir -p "$colp"
 cat > "$colp/kama.json" <<JSON
 { "name": "colp", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama",
@@ -764,7 +766,7 @@ kfail() { echo "check-packages: FAIL — $1" >&2; if [ -n "${2:-}" ]; then sed '
 kpub() { kd=$1; shift; ( cd "$kd" && "$KAMA" publish kama.json "$@" ); }
 kpkg() {   # kpkg <dir> <name> <version>: a one-file library, not yet committed
     mkdir -p "$1/src"
-    printf '{ "name": "%s", "version": "%s", "kind": "library" }\n' "$2" "$3" > "$1/kama.json"
+    printf '{ "name": "%s", "version": "%s", "kind": "library", "modules": { ".": { "visibility": "public" } } }\n' "$2" "$3" > "$1/kama.json"
     printf 'export { v };\nfn int32 v() { return 1; }\n' > "$1/src/$2.kama"
 }
 # kmembers <tgz> <expected, one per line>: the tarball's FILES, wrapper directory peeled, must be exactly these.
@@ -875,7 +877,7 @@ printf '#!/bin/sh\necho golden\n' > "$gd/tools/run.sh"; chmod +x "$gd/tools/run.
 printf '# notes\n' > "$gd/docs/a_directory_name_long_enough_to_need/a_pax_path_record_in_the_tar/notes.md"
 git -C "$gd" init -q; git -C "$gd" add -A; git -C "$gd" add --chmod=+x tools/run.sh; git -C "$gd" commit -qm golden
 kpub "$gd" --registry "file://$kreg" >"$tmp/gd.out" 2>&1 || kfail "publish of the golden package errored" "$tmp/gd.out"
-KR_GOLDEN=sha256-c810092dce694803902974ee8b297fc27e45f3a2259e7fea8fa7a2cdbc3122d4
+KR_GOLDEN=sha256-b85797ac9a226307c038ac914eef5a38d7e3e1c9f85ff5ba6b8f07534e4e18c0
 grep -q "\"integrity\": \"$KR_GOLDEN\"" "$kreg/golden/index.json" \
     || kfail "the golden package's integrity moved — the archive writer's bytes changed (expected $KR_GOLDEN)" "$kreg/golden/index.json"
 
@@ -946,7 +948,7 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) : ;; *)
     [ ! -e "$kreg/sl/1.0.0.tar.gz" ] || kfail "a refused publish left an archive in the registry"
     if kpub "$sl" --dry-run >"$tmp/sld.out" 2>&1; then kfail "--dry-run accepted a tracked symlink" "$tmp/sld.out"; fi
     grep -q '^    alias.kama$' "$tmp/sld.out" || kfail "--dry-run did not name the tracked symlink" "$tmp/sld.out"
-    printf '{ "name": "sl", "version": "1.0.0", "kind": "library", "kama": ">=0.9.453", "publish": { "exclude": ["alias.kama"] } }\n' > "$sl/kama.json"
+    printf '{ "name": "sl", "version": "1.0.0", "kind": "library", "modules": { ".": { "visibility": "public" } }, "kama": ">=0.9.453", "publish": { "exclude": ["alias.kama"] } }\n' > "$sl/kama.json"
     git -C "$sl" commit -qam exclude
     kpub "$sl" --registry "file://$kreg" >"$tmp/sle.out" 2>&1 || kfail "publish with the link left out by publish.exclude errored" "$tmp/sle.out" ;;
 esac
@@ -976,7 +978,7 @@ src/sk.kama"
 ex="$tmp/kr-exclude"; kpkg "$ex" ex 1.0.0; mkdir -p "$ex/tools" "$ex/tests/tls"
 echo gen > "$ex/tools/gen.sh"; echo notes > "$ex/NOTES.md"; echo fixture > "$ex/tests/tls/server.key"
 exjson() {
-    printf '{ "name": "ex", "version": "1.0.0", "kind": "library", "kama": ">=0.9.453", "publish": { "exclude": [%s] } }\n' "$1" > "$ex/kama.json"
+    printf '{ "name": "ex", "version": "1.0.0", "kind": "library", "modules": { ".": { "visibility": "public" } }, "kama": ">=0.9.453", "publish": { "exclude": [%s] } }\n' "$1" > "$ex/kama.json"
     commit_all "$ex"
     if kpub "$ex" --registry "file://$kreg" >"$tmp/ex.out" 2>&1; then return 0; else return 1; fi
 }
@@ -1027,14 +1029,14 @@ grep -q "no commit yet" "$tmp/nc.err" || kfail "--dry-run before the first commi
 # version published with it could never be installed — and versions are permanent. Refused on --dry-run too, and
 # named with the fix. A `path` DEV-dependency ships: nobody follows a fetched package's dev-dependencies.
 pd="$tmp/kr-pathdep"; kpkg "$pd" pd 1.0.0
-printf '{ "name": "pd", "version": "1.0.0", "kind": "library", "dependencies": { "depa": { "path": "../dep" } } }\n' > "$pd/kama.json"
+printf '{ "name": "pd", "version": "1.0.0", "kind": "library", "modules": { ".": { "visibility": "public" } }, "dependencies": { "depa": { "path": "../dep" } } }\n' > "$pd/kama.json"
 commit_all "$pd"
 if kpub "$pd" --registry "file://$kreg" >/dev/null 2>"$tmp/pd.err"; then kfail "a path dependency was published"; fi
 grep -q "dependency 'depa' is a \`path\` dependency" "$tmp/pd.err" || kfail "path-dependency refusal unclear" "$tmp/pd.err"
 grep -q "overrides" "$tmp/pd.err" || kfail "path-dependency refusal does not name the fix" "$tmp/pd.err"
 [ ! -e "$kreg/pd" ] || kfail "a refused publish wrote into the registry"
 if kpub "$pd" --dry-run >/dev/null 2>"$tmp/pd2.err"; then kfail "--dry-run passed a path dependency"; fi
-printf '{ "name": "pd", "version": "1.0.0", "kind": "library", "dev-dependencies": { "depa": { "path": "../dep" } } }\n' > "$pd/kama.json"
+printf '{ "name": "pd", "version": "1.0.0", "kind": "library", "modules": { ".": { "visibility": "public" } }, "dev-dependencies": { "depa": { "path": "../dep" } } }\n' > "$pd/kama.json"
 git -C "$pd" commit -qam dev >/dev/null
 kpub "$pd" --registry "file://$kreg" >/dev/null 2>"$tmp/pd3.err" || kfail "a path DEV-dependency was refused" "$tmp/pd3.err"
 
@@ -1051,6 +1053,42 @@ kpub "$cz" --registry "file://$kreg" >"$tmp/cz.out" 2>&1 || kfail "publish of co
 tar -xzOf "$tmp/kreg/cz/1.0.0.tar.gz" cz/raw.bin > "$tmp/cz.got" || kfail "raw.bin could not be read back out of the tarball"
 git -C "$cz" cat-file blob HEAD:raw.bin | cmp -s - "$tmp/cz.got" \
     || kfail "the published raw.bin is not the committed bytes — a CR or the Ctrl-Z did not survive the read"
+
+# 26o. a package is checked before it is published, as the files that would ship: a program that installs one does not
+# analyse the bodies it never reaches, so only the publisher can be told of a broken one. Refused on --dry-run too, with
+# the project's own path and line, and nothing reaches the registry.
+bb="$tmp/kr-broken"; kpkg "$bb" bb 1.0.0
+printf 'export { v, w };\nfn int32 v() { return 1; }\nfn int32 w() { return "text"; }\n' > "$bb/src/bb.kama"; commit_all "$bb"
+if kpub "$bb" --registry "file://$kreg" >"$tmp/bb.out" 2>&1; then kfail "a package that does not pass its own check was published" "$tmp/bb.out"; fi
+grep -q "/kr-broken/src/bb\.kama:3:.*error" "$tmp/bb.out" || kfail "the refusal does not name the project's own file and line" "$tmp/bb.out"
+grep -q "does not pass \`kama check\`" "$tmp/bb.out" || kfail "the refusal does not say what failed" "$tmp/bb.out"
+if grep -q "kama-publish-check-" "$tmp/bb.out"; then kfail "the refusal names the folder the package was unpacked in" "$tmp/bb.out"; fi
+[ ! -e "$kreg/bb" ] || kfail "a refused publish wrote into the registry"
+if kpub "$bb" --dry-run >/dev/null 2>"$tmp/bb2.err"; then kfail "--dry-run passed a package that does not pass its own check"; fi
+# ...a module file git does not track is in the project's folder, whose check passes, and not in the package.
+um="$tmp/kr-untracked-module"; kpkg "$um" um 1.0.0
+printf 'import { helper };\nexport { v };\nfn int32 v() { return helper(); }\n' > "$um/src/um.kama"; commit_all "$um"
+printf 'export { helper };\nfn int32 helper() { return 1; }\n' > "$um/src/helper.kama"
+"$KAMA" check "$um/kama.json" >"$tmp/um0.out" 2>&1 || kfail "the project's own check failed, so this case proves nothing" "$tmp/um0.out"
+if kpub "$um" --registry "file://$kreg" >"$tmp/um.out" 2>&1; then kfail "a package missing a module file git does not track was published" "$tmp/um.out"; fi
+grep -q "a file git does not track is not there" "$tmp/um.out" || kfail "the refusal does not say why the project's own check passes" "$tmp/um.out"
+git -C "$um" add -A; git -C "$um" commit -qm helper
+kpub "$um" --registry "file://$kreg" >"$tmp/um2.out" 2>&1 || kfail "publish after committing the module file errored" "$tmp/um2.out"
+# ...a dependency is read as its consumers will get it: installed, and not the local copy an override stands in with.
+ov="$tmp/kr-override"; mkdir -p "$ov/src"
+printf '{ "name": "ov", "version": "1.0.0", "kind": "library", "modules": { ".": { "visibility": "public" } }, "dependencies": { "um": { "version": "^1.0.0", "registry": "file://%s" } } }\n' "$kreg" > "$ov/kama.json"
+printf 'import { um::v };\nexport { t };\nfn int32 t() { return v(); }\n' > "$ov/src/ov.kama"
+printf '.kama/\nkama.lock\nkama.local.json\n' > "$ov/.gitignore"; commit_all "$ov"
+if kpub "$ov" --registry "file://$kreg" >"$tmp/ov0.out" 2>&1; then kfail "a package whose dependencies are not installed was published" "$tmp/ov0.out"; fi
+grep -q "run \`kama pkg install" "$tmp/ov0.out" || kfail "the refusal does not say to install the dependencies" "$tmp/ov0.out"
+printf '{ "overrides": { "um": { "path": "../kr-untracked-module" } } }\n' > "$ov/kama.local.json"
+"$KAMA" pkg install "$ov/kama.json" >"$tmp/ov1.out" 2>&1 || kfail "installing over an override errored" "$tmp/ov1.out"
+if kpub "$ov" --registry "file://$kreg" >"$tmp/ov2.out" 2>&1; then kfail "a package was checked against an override's local copy" "$tmp/ov2.out"; fi
+grep -q "dependency 'um' is installed from .*/kr-untracked-module, a local copy" "$tmp/ov2.out" || kfail "the override refusal is unclear" "$tmp/ov2.out"
+[ ! -e "$kreg/ov" ] || kfail "a refused publish wrote into the registry"
+rm "$ov/kama.local.json"; "$KAMA" pkg install "$ov/kama.json" >"$tmp/ov3.out" 2>&1 || kfail "installing without the override errored" "$tmp/ov3.out"
+kpub "$ov" --registry "file://$kreg" >"$tmp/ov4.out" 2>&1 || kfail "publish against the installed dependency errored" "$tmp/ov4.out"
+[ -f "$ov/.kama/deps/um/kama.json" ] || kfail "the check took the project's installed dependencies with it"
 
 # 26p. a mistake the program's type argument makes in a fetched package's generic is reported at the program's line, with
 # the package's as a note: nobody edits the store. A `path` dependency is the author's own, so its own line stays.

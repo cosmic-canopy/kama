@@ -524,6 +524,7 @@ std::string resolveStdlibDir(const char* argv0)
 // the other build configuration, because `configureEmitter` — the ONE place every CEmitter is set up —
 // is handed an emitter and nothing else, and the answer is a process constant either way.
 static const char* g_argv0 = nullptr;
+static std::string selfExePath(const char* argv0);
 std::string storeDir();   // the content-addressed package store (~/.kama/store)
 
 // Whose a file is: std's, a fetched package's, or the author's own. By its real path, since a package is reached through
@@ -12269,6 +12270,55 @@ static bool secretShaped(const std::string& path)
     return false;
 }
 
+// The refusal of a package whose own `kama check` fails. A program that installs one never analyses the bodies it does not
+// reach, so nobody but the publisher is told of a broken one. What is checked is `entries`, the files about to ship,
+// unpacked into `dir` and read against the project's installed dependencies: the project's own folder may hold a module file git
+// does not track, which its check reads and the archive leaves out. Cargo builds the archive it is about to send too.
+static bool checkWhatShips(const std::string& base, const std::map<std::string, DepSpec>& deps,
+                           const std::vector<ArchiveEntry>& entries, const std::string& dir)
+{
+    const std::string home = absolutePath(base), view = home + "/.kama/deps";
+    if (!deps.empty() && !dirExists(view)) {
+        fprintf(stderr, "kama publish: %s/kama.json declares dependencies and they are not installed, and a package is checked "
+                "before it is published — run `kama pkg install %s/kama.json`\n", base.c_str(), base.c_str());
+        return false;
+    }
+    // What a consumer gets is the released version, never the local copy an override stands in with.
+    const auto ownerOf = fileOwners();
+    for (const std::string& n : viewEntries(view))
+        if (ownerOf(view + "/" + n + "/kama.json") != CEmitter::FileOwner::Package) {
+            fprintf(stderr, "kama publish: dependency '%s' is installed from %s, a local copy, and a package is checked against "
+                    "what its consumers will get. Take it out of `overrides` in kama.local.json (or in the workspace's "
+                    "kama_workspace.local.json), run `kama pkg install`, and publish again\n",
+                    n.c_str(), absolutePath(view + "/" + n).c_str());
+            return false;
+        }
+    const std::string link = dir + "/.kama";
+    bool ok = makeDirs(dir);
+    for (const ArchiveEntry& e : entries) {
+        const std::string to = dir + "/" + e.path;
+        std::ofstream o;
+        if (makeDirs(dirName(to))) o.open(osp(to), std::ios::binary | std::ios::trunc);
+        o << e.data;
+        o.close();
+        ok = ok && !o.fail();
+    }
+    if (dirExists(home + "/.kama")) ok = linkDir(home + "/.kama", link) && ok;
+    int rc = 1;
+    std::string said;
+    if (ok) said = runCmdCapture(shellProgram(selfExePath(g_argv0)) + " check " + shellArg(dir + "/kama.json") + " 2>&1", &rc);
+#ifdef _WIN32
+    _rmdir(osp(link).c_str());   // the link alone, whatever the removal below makes of one
+#endif
+    runCmd(rmRfCmd(dir));
+    if (!ok) { fprintf(stderr, "kama publish: cannot unpack the package in %s to check it\n", dir.c_str()); return false; }
+    if (rc == 0) return true;
+    for (size_t p = 0; (p = said.find(dir, p)) != std::string::npos; p += home.size()) said.replace(p, dir.size(), home);
+    fprintf(stderr, "%s\nkama publish: the package does not pass `kama check`, and a published version is permanent. What is "
+            "checked is what would ship, so a file git does not track is not there\n", said.c_str());
+    return false;
+}
+
 // `kama publish --registry <dir-or-file-uri>`: archive the files git tracks, hash the archive, and record the
 // new version in the registry's `<name>/index.json` (write-once — refuses to overwrite an existing version).
 // A published registry dep reduces to a url dep on install, so the tarball IS the url-dep format.
@@ -12436,6 +12486,7 @@ int cmdPublish(const std::string& base, const std::string& registryArg, const st
                                 std::to_string((long)getpid());
     std::vector<ArchiveEntry> entries;
     if (!vcsRead(ship, tmpBase + ".list", entries, err)) { fprintf(stderr, "kama publish: %s\n", err.c_str()); return 1; }
+    if (!checkWhatShips(base, deps, entries, absolutePath(tempDir()) + "/kama-publish-check-" + std::to_string((long)getpid()))) return 1;
     const std::string tarball = tmpBase + ".tar.gz";
     const std::string tgz = kamaTarGz(importNameOf(name), entries);   // importNameOf: one path component (a scope has a '/')
     {
