@@ -5546,6 +5546,32 @@ refused, as `.equals` and `.concat` refuse it.
 an empty pair of backquotes ("the receiver of ``"), to be fixed with it. Fixtures: `operand_order` gains the string forms, and an xfail
 beside `operator_receiver_argument`.
 
+<a id="s2-contract-refines-instance"></a>
+### A contract that refines a generic contract's instance (KR-789)
+
+**Found 2026-12-28 on `0.9.1377`, reproduced on `0.9.1386`,** by a probe of contracts that refine one another.
+
+    type contract It<T> for value { fn bool hasNext(); fn T next(); }
+    type contract Kid for value implements It<int32> { fn int32 kid(); }
+
+| program | `kama check` | built |
+|---|---|---|
+| the two contracts and an empty `main` | passes | the C compiler refuses it: "type name requires a specifier or qualifier", and "unknown type name 'T'" where `It<T>` declares `fn ref T next()` |
+| with `type value C implements Kid { … public fn int32 next() { … } }` | refused: "`C` implements `Kid`, but its `next` returns `int32` — the contract declares `T`" | |
+| the same where `It<T>` declares `fn void put(T x)` | refused: "its `put` takes `int32` as parameter 1 — the contract declares `T`" | |
+| `type contract Kid<T> for value implements It<T>`, a `C implements Kid<int32>`, called through a `Kid<int32>` | passes | runs, and answers 42 |
+
+So a contract that is not generic cannot refine a generic one at an argument: no type can implement it, and with no
+implementor the two tools disagree.
+
+**Why.** `Kid` takes its parent's members as `It<T>` wrote them. `linkContracts` merges a parent's members into a contract
+that is not generic by resolving each type's names (`absolutizeType`), and never binds the parent's parameters to the
+arguments `Kid` names. The generic route does: `registerGenericContractInst` mints each parent as the instance it is and
+merges its members concrete.
+
+**Fix:** in `linkContracts`, mint the parent instance (`It<int32>`) and merge its members, as the generic route does. A
+fixture for each row above, the first two as they should answer. **Size:** S?.
+
 <a id="s2-derived-ctor-base-const"></a>
 
 ### A derived constructor writes its base's `const` field (KR-662)
