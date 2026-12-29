@@ -20,11 +20,11 @@ Then, from `C:\msys64\usr\bin\bash.exe -l`:
 
 ```sh
 pacman -Syuu --noconfirm                       # twice; the first pass updates the runtime
-pacman -S --needed --noconfirm make bison flex diffutils git \
+pacman -S --needed --noconfirm make bison flex diffutils git perl \
     mingw-w64-ucrt-x86_64-clang
 ```
 
-`diffutils` and `git` are **not** optional. `tools/run-checks.sh` refuses to start without them,
+`diffutils`, `git` and `perl` are **not** optional. `tools/run-checks.sh` refuses to start without them,
 because a guard that cannot find `diff` does not report a missing tool — it reports the comparison as
 failed, and a clean tree gets blamed for it.
 

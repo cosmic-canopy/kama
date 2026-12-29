@@ -163,10 +163,11 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          # diffutils + git: not in the msys2 base install, and tools/run-checks.sh refuses to start
-          # without them (see ci.yml for what their absence looked like before it did).
+          # diffutils, git and perl: not in the msys2 base install, and tools/run-checks.sh refuses to start
+          # without them. tools/check-msys2-packages.sh holds this list to ci.yml's: it lacked perl from v0.9.1230 to
+          # v0.9.1392, so no guard ran here, and the step below may fail without a red mark.
           install: >-
-            make bison flex unzip diffutils git
+            make bison flex unzip diffutils git perl
             mingw-w64-ucrt-x86_64-clang
       - name: Derive version (from tag)
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
