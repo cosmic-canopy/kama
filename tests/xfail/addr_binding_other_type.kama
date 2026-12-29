@@ -1,0 +1,15 @@
+// The address of a `match` binding is a pointer to the binding's type, and the address of an element of a read-only
+// pointer is a read-only pointer. Through 0.9.1484 neither had a type kama judged: `kama check` passed both lines below
+// and only the C compiler refused them ("incompatible pointer types", "discards qualifiers").
+type resource Keep {
+    Optional<int32> o;
+    public ctor make(int32 n) { this.o = Optional::Some(value: n); }
+    public unsafe fn void sneak() {
+        match (this.o) {
+            case Some(value: v): { UnsafePtr<int64> p = addr(of: v); }              // -> REJECT
+            case None: { }
+        };
+    }
+    public unsafe fn void elem(UnsafePtr<const int32> cp) { UnsafePtr<int32> q = addr(of: cp[0]); q[0] = 9; }   // -> REJECT
+}
+fn uint8 main() { Keep a = Keep.make(n: 1); return 0; }

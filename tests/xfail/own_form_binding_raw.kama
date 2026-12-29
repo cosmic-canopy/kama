@@ -1,0 +1,33 @@
+// A value typed as its type's own read-only form is read-only whatever binding holds it: here `v`, the payload of what a
+// `const fn` handed back out of a `const` place, a binding that is not `const` itself (it may be given away). Through
+// 0.9.1484 each line below built and ran, in `unsafe` code with no `cast`, and wrote what the `const` object shares:
+// a store through a raw pointer read out of `v` was not asked what `v` is typed as (a copy of the pointer was), and the
+// address of `v`, of a field of it and of an element of its pointer was the writable pointer to the plain type.
+// The read-only spellings, and a writable holder, are tests/own_form_binding_read.kama.
+type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } public fn void set(int32 v) { this.n = v; } }
+type resource H implements Copyable<This>(bare: copy) {
+    Shared<Pane> h; UnsafePtr<int32> p;
+    public unsafe ctor make(int32 n, UnsafePtr<int32> p) { Shared<Pane> q = new Pane.make(n: n); this.h = give q; this.p = p; }
+    public unsafe ctor copy(ref H source) { this.h = copy source.h; this.p = cast<UnsafePtr<int32>>(source.p); }
+    public const fn int32 get() { return this.h.get(); }
+    public static unsafe fn void sneak(const ref Keep c) {
+        match (c.peek()) {
+            case Some(value: v): {
+                v.p[0] = 90;                                                        // -> REJECT
+                v.p[0] += 89;                                                       // -> REJECT
+                UnsafePtr<int32> e = addr(of: v.p[0]);                              // -> REJECT
+                UnsafePtr<UnsafePtr<int32>> r = addr(of: v.p);                      // -> REJECT
+                UnsafePtr<Shared<Pane>> f = addr(of: v.h);                          // -> REJECT
+                UnsafePtr<H> w = addr(of: v);                                       // -> REJECT
+            }
+            case None: { }
+        };
+    }
+}
+type resource Keep {
+    Optional<H> o;
+    public unsafe ctor make(int32 n, UnsafePtr<int32> p) { this.o = Optional::Some(value: H.make(n: n, p: p)); }
+    public const fn Optional<H> peek() { return copy this.o; }
+}
+unsafe fn uint8 go() { int32 cell = 1; Keep a = Keep.make(n: 1, p: addr(of: cell)); H::sneak(c: a); return cast<uint8>(cell); }
+fn uint8 main() { return go(); }

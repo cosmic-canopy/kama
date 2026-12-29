@@ -53,6 +53,7 @@ adapter_uncovered_member	adapter_uncovered_member.kama:4:0
 adapter_unknown_contract	adapter_unknown_contract.kama:10:44 adapter_unknown_contract.kama:11:28 adapter_unknown_contract.kama:5:32 adapter_unknown_contract.kama:6:33 adapter_unknown_contract.kama:7:28 adapter_unknown_contract.kama:8:30 adapter_unknown_contract.kama:9:42
 adapter_unknown_target	adapter_unknown_target.kama:3:0
 adapter_when_unknown_param	adapter_when_unknown_param.kama:4:0
+addr_binding_other_type	addr_binding_other_type.kama:13:60 addr_binding_other_type.kama:9:35
 addr_comptime_to_mut	main.kama:7:28
 addr_of_contract_deref	addr_of_contract_deref.kama:8:63 addr_of_contract_deref.kama:8:86
 addr_of_temporary	addr_of_temporary.kama:7:25
@@ -1842,6 +1843,7 @@ override_label_mismatch	override_label_mismatch.kama:10:0
 override_nonvirtual	override_nonvirtual.kama:9:0
 override_param_mismatch	override_param_mismatch.kama:11:0
 override_return_mismatch	override_return_mismatch.kama:15:0
+own_form_binding_raw	own_form_binding_raw.kama:16:16 own_form_binding_raw.kama:17:16 own_form_binding_raw.kama:18:16 own_form_binding_raw.kama:19:16 own_form_binding_raw.kama:20:16 own_form_binding_raw.kama:21:16
 own_index_element	own_index_element.kama:20:58 own_index_element.kama:27:85 own_index_element.kama:32:51 own_index_element.kama:39:54 own_index_element.kama:50:37 own_index_element.kama:62:40 own_index_element.kama:67:37 own_index_element.kama:70:36 own_index_element.kama:84:43 own_index_element.kama:90:36
 owned_contract_string_bare	owned_contract_string_bare.kama:7:4
 owned_handoff_paren_receiver	owned_handoff_paren_receiver.kama:14:4

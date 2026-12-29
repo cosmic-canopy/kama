@@ -49824,7 +49824,12 @@ bool CEmitter::chainThroughConstRawPtr(SharedExpression e)
     if (auto* ea = dynamic_cast<ElementAccessNode*>(e.get())) {
         SharedExpression base = ea->expression ? ea->expression
                                                : std::static_pointer_cast<ExpressionNode>(ea->identifier);
-        if (isConstRawCType(placeCType(base))) return true;
+        const std::string bt = placeCType(base);
+        if (isConstRawCType(bt)) return true;
+        // R3: a typed pointer read out of a value typed as a type's own read-only form is the read-only pointer, whatever
+        // binding holds the value. A copy of it was refused (exprIsConstRawPtr) and a store through it was not: through
+        // 0.9.1484 `v.p[0] = 90;` wrote what the `const` object shares, `v` a `match` binding of what a `const fn` handed back.
+        if (isTypedMutRawCType(bt) && ownFormTyped(base)) return true;
         return chainThroughConstRawPtr(base);
     }
     if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get())) return chainThroughConstRawPtr(ma->expression);
@@ -49927,6 +49932,14 @@ bool CEmitter::rejectValueAsRawPtr(const std::string& dstCType, SharedExpression
         if (have == want || have == "void" || want == "void") return false;
         if (dro && allConst(have) == allConst(want)) return false;   // through a read-only pointer `const` is deep (decision 7)
         if (!knownPointee(have) || !knownPointee(want)) return false;   // a type parameter not bound here: its instance judges it
+        // What it points at is the read-only form of what is asked for: the one conversion that would write what `const`
+        // holds, so it says that, and names the pointer that takes it. Through 0.9.1484 it read as two unrelated types.
+        if (allConst(want) == have)
+            unsupported((std::string(what) + " expects " + aOrAn(rawPtrText(dstCType)) + ", and `" + name + "` is "
+                         + aOrAn(rawPtrText(pt)) + " — what it points at is read-only, and nothing widens it. Declare the "
+                           "destination `" + rawPtrText(constRawCType(dstCType)) + "`; an `unsafe fn` says the launder out "
+                           "loud with `cast<" + rawPtrText(dstCType) + ">(…)`").c_str(), line);
+        else
         unsupported((std::string(what) + " expects " + aOrAn(rawPtrText(dstCType)) + ", and `" + name + "` is "
                      + aOrAn(rawPtrText(pt)) + " — a pointer to one type is not a pointer to another; an `unsafe fn` "
                        "says it reads the memory as the other with `cast<" + rawPtrText(dstCType) + ">(…)`").c_str(), line);
@@ -67875,11 +67888,25 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
         SharedExpression a = (*inv->args)[0]->expression;
         std::string ct = lvalueCType(a);
         markIndexWrite(a);   // a writable place's address is a writable pointer: its `[]` is the writable one (KR-579)
-        bool isConst = rootIsConst(rootBinding(a)) || chainThroughConstPlace(a);
-        // `this` is a place of its type, which `lvalueCType` does not answer. Through 0.9.1483 its address had no type, so
-        // no sink judged it: in a `const fn`, `UnsafePtr<Pane> p = addr(of: this);` took a writable pointer to an object the
-        // caller holds `const`, where `addr(of: this.n)` was refused.
-        if (ct.empty() && dynamic_cast<ThisAccessNode*>(a.get()) && _currentClass) ct = _currentClass->name;
+        bool isConst = rootIsConst(rootBinding(a)) || chainThroughConstPlace(a) || chainThroughConstRawPtr(a);
+        // `this` is a place of its type, which `lvalueCType` does not answer, and so is a `match` binding. Through 0.9.1483
+        // the address of `this` had no type, so no sink judged it: in a `const fn`, `UnsafePtr<Pane> p = addr(of: this);`
+        // took a writable pointer to an object the caller holds `const`, where `addr(of: this.n)` was refused. Through
+        // 0.9.1484 a payload binding's had none either.
+        if (ct.empty() && dynamic_cast<ThisAccessNode*>(a.get())) ct = exprClass(a);
+        if (ct.empty())
+            if (auto* id = dynamic_cast<IdentifierNode*>(a.get()))
+                if (id->value && (!id->qualifier || id->qualifier->empty()) && _localTypes.count(*id->value)) ct = typeOfExpr(a);
+        // R3: a place read out of a value typed as a type's own read-only form is read-only whatever binding holds the
+        // value, and its address says so by its type: a pointer to the form the place is read as, a read-only pointer for a
+        // raw pointer, and the read-only pointer where no type says it. The value whole is a pointer to the form itself,
+        // which `UnsafePtr<const T>` takes and `UnsafePtr<T>` does not (rejectValueAsRawPtr). Through 0.9.1484 each was the
+        // writable pointer to the plain type: `UnsafePtr<Shared<Pane>> q = addr(of: v.h); q[0].set(v: 90);`.
+        if (!isConst && !ct.empty() && ownFormTyped(a)) {
+            if (isTypedMutRawCType(ct)) ct = constRawCType(ct);
+            else if (allConst(ct) != ct) ct = allConst(ct);
+            else if (!_ownForms.count(ct)) isConst = true;
+        }
         // A PLACE CALL (`addr(of: b.at(i: 0))`, `addr(of: pick(d: d, i: 0))`) and a user-indexed element
         // (`addr(of: cv[i])`) are places `lvalueCType` does not type. Their element type is what the
         // place-returner / `operator[]` declared; without it the pointer would be untyped, and a

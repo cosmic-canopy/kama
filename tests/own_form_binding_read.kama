@@ -1,0 +1,48 @@
+// What tests/xfail/own_form_binding_raw.kama refuses, spelled so it reads: a value typed as its type's own read-only form
+// gives the read-only pointer to itself and to a field of it, and its pointer reads. A holder taken writable gives the
+// writable ones, and writes through them.
+type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } public fn void set(int32 v) { this.n = v; } }
+type resource H implements Copyable<This>(bare: copy) {
+    Shared<Pane> h; UnsafePtr<int32> p;
+    public unsafe ctor make(int32 n, UnsafePtr<int32> p) { Shared<Pane> q = new Pane.make(n: n); this.h = give q; this.p = p; }
+    public unsafe ctor copy(ref H source) { this.h = copy source.h; this.p = cast<UnsafePtr<int32>>(source.p); }
+    public const fn int32 get() { return this.h.get(); }
+    public static unsafe fn int32 read(const ref Keep c) {
+        int32 r = 0;
+        match (c.peek()) {
+            case Some(value: v): {
+                UnsafePtr<const H> w = addr(of: v);
+                UnsafePtr<const Shared<Pane>> f = addr(of: v.h);
+                UnsafePtr<const int32> e = addr(of: v.p[0]);
+                r = w[0].get() + f[0].get() + e[0] + v.p[0];
+            }
+            case None: { }
+        };
+        return r;
+    }
+    public static unsafe fn void write(ref Keep c) {
+        match (c.peek()) {
+            case Some(value: v): {
+                UnsafePtr<H> w = addr(of: v);
+                UnsafePtr<Shared<Pane>> f = addr(of: v.h);
+                w[0].h.set(v: 10);
+                f[0].set(v: f[0].get() + 1);
+                v.p[0] = 5;
+                v.p[0] += 5;
+            }
+            case None: { }
+        };
+    }
+}
+type resource Keep {
+    Optional<H> o;
+    public unsafe ctor make(int32 n, UnsafePtr<int32> p) { this.o = Optional::Some(value: H.make(n: n, p: p)); }
+    public const fn Optional<H> peek() { return copy this.o; }
+}
+unsafe fn uint8 go() {
+    int32 cell = 1;
+    Keep a = Keep.make(n: 1, p: addr(of: cell));
+    H::write(c: ref a);                 // the Pane is 11, the cell 10
+    return cast<uint8>(H::read(c: a));  // 11 + 11 + 10 + 10
+}
+fn uint8 main() { return go(); }

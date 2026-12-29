@@ -7596,6 +7596,8 @@ pointer, and returning that as an `UnsafePtr<T>` is rejected at the `return`. <!
 `addr(of: this)` is a pointer to the type itself, so in a `const fn` it is the read-only one at every sink a pointer <!-- xfail: addr_this_const_fn -->
 lands in, and in any method it is no pointer to another type: the bytes of an object are reached by a `cast`. <!-- xfail: addr_this_other_type -->
 A plain `fn` takes a writable pointer to itself. <!-- test: addr_this_typed -->
+The address of a `match` binding is a pointer to the binding's type, and the address of an element of a read-only pointer
+is a read-only pointer. <!-- xfail: addr_binding_other_type -->
 
 Symmetrically, a **const receiver** — a `const` local, a `const`/`const ref` parameter, `this` inside a
 `const fn`, or a `const ref T` place (below) — may call only `const fn` methods. That gate is the point of the marker: it is what lets a
@@ -7653,7 +7655,10 @@ enum with a handle in a payload, and a type that holds one of these. A `const Fr
 fn`s are called, a handle read out of it is a `Shared<const Leaf>`, it is compared, hashed and formatted, and it is lent or
 boxed as a contract whose members are all `const fn`s. It never becomes a `Frame` again, whichever road it took: a by-value <!-- xfail: const_holder_plain, const_holder_generic, const_holder_enum -->
 `foreach`, an iterator's `next()`, `new copy`, a function that hands back its `T`, or a box or a list that function made of <!-- xfail: const_holder_generic -->
-one. The members an adapter gives `Frame` are its members too, in whichever module the adapter is. No program writes the <!-- test: const_holder_module --> <!-- xfail: const_holder_module -->
+one. Nor does a pointer to it: the address of a `const Frame`, and of a field of one, is a pointer to what is read there, <!-- xfail: own_form_binding_raw -->
+which an `UnsafePtr<const T>` takes and an `UnsafePtr<T>` does not, and a typed pointer read out of one is the read-only <!-- test: own_form_binding_read -->
+pointer, to a store through it as to a copy of it, whatever binding holds the `const Frame`.
+The members an adapter gives `Frame` are its members too, in whichever module the adapter is. No program writes the <!-- test: const_holder_module --> <!-- xfail: const_holder_module -->
 type, since `const` is a type argument for a handle and a raw pointer only: a `const` local or parameter and a `const ref`
 hold it, and a `const fn Frame get()` hands a `Frame` to a caller that holds its object writable and a `const Frame` to one
 that reads it through `const`. A type that cannot be copied has no such form, as an `Owned` has none.

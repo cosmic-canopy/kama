@@ -5032,6 +5032,18 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   control), two refusal fixtures and one accepted (`addr_this_const_fn`, `addr_this_other_type`, `addr_this_typed`). Native 4,842 with no failure, and against the
   replayed head no verdict (5,288), package (12) or chain (27,433) moved, and no C but the new fixture's and one of origin's own. std takes `addr(of: this)` in eleven places,
   all as before.
+- **`0.9.1485`: a value typed as its type's own read-only form is read-only to its pointers too, whatever binding holds it.** Found reading the code for the
+  copy constructor's second check, before a line of it was written, and the arc's own regression: the payload of what a `const fn` handed back out of a `const` place
+  is bound writable since the arc types it (it may be given away), and two questions were still asked of the binding alone. In `unsafe` code, with no `cast`, each of
+  these built, ran and wrote what the `const` object shares, and origin refuses the first five: `v.p[0] = 90;` and `v.p[0] += 89;` through a raw pointer read out
+  of `v` (a copy of that pointer was refused), `addr(of: v.p[0])`, `addr(of: v.p)` and `addr(of: v.h)` kept as writable pointers, and `addr(of: v)`, whose address
+  had no type on either compiler, as `addr(of: this)` had none. Now a store through a typed pointer read out of such a value is a store through the read-only
+  pointer, and the address of a place read out of one is a pointer to what is read there: the form for a handle, the read-only pointer for a raw one, the form
+  itself for the value whole, which `UnsafePtr<const T>` takes and `UnsafePtr<T>` does not. Two more that passed `kama check` and failed in the C compiler are
+  kama's to refuse: a `match` binding's address given to a pointer of another type, and `UnsafePtr<int32> q = addr(of: cp[0]);` over a read-only `cp`. The refusal
+  of a pointer whose pointee differs by the read-only form alone says so, where it said the two types were unrelated. Twenty-eight programs attacked it (twenty
+  carriers of the value, eight of the address); twelve cells (`ownbind.*`, `constptr.addr.elem`, 2,798 in all: against the compiler before the fix eight writes
+  are accepted), two refusal fixtures and one accepted (`own_form_binding_raw`, `addr_binding_other_type`, `own_form_binding_read`). SPEC says both rules.
 - **`check-test-wasm`, origin's new guard, fails on this box under origin's own compiler as under the arc's.** Its last step stops a run once the run's first report
   appears under `$TMPDIR`, and the snap Firefox kama picks here keeps a run's folder under its own directory, so the guard waits a minute, the run has ended by itself
   ("stopped after 2 seconds") and the `kill` finds no process. It is not `const`, so it is put to the maintainer before it is filed.
