@@ -11117,7 +11117,9 @@ only promises *this* alias will not mutate and therefore cannot license cross-is
 **What a shared immutable value points at is never replaced.** Every isolate holding a `Shared<Leaf>` reads one
 object, so nothing may put another value in its place: over an immutable `T`, `Shared` and `Weak` have no `derefMut()`
 and do not implement `DerefMut<T>`, and `b.derefMut() = Leaf.make(x: 9)` is refused through any copy, in a `const fn` <!-- xfail: shared_immutable_replace, shared_immutable_constfn_replace, shared_immutable_isolate_replace -->
-and in any isolate. The rule is read off the handle's own clause, `Sendable when [T: Immutable]` on its `@handleFor`
+and in any isolate. A `ref` parameter is the other way to put a value in a place, and the handle lends its object to
+none: `set(d: ref b)` over `fn void set(ref Leaf d)` is refused where `b` is a local, a parameter, a field or an element, <!-- xfail: shared_immutable_ref_lend -->
+and through a generic's `T`; a `const ref` parameter borrows it as before. The rule is read off the handle's own clause, `Sendable when [T: Immutable]` on its `@handleFor`
 parameter, so a program's own handle that makes that claim has it too. What makes no such claim is replaced as any <!-- xfail: handle_clause_immutable_get -->
 place is: a local of an immutable type, an element through a `View<Leaf>`, and an `Owned<Leaf>`, its value's only <!-- test: shared_immutable_kept -->
 handle. A value its holders replace is a type with a field: a `Shared<Counter>` over `type value Counter { int32 n; }`

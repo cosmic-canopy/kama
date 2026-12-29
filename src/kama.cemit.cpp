@@ -43762,11 +43762,18 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 std::string roAt;
                 const std::string place = derefCoercionC(dchain, "&(" + val + ")", !p.isConst, argExpr, &roAt);
                 if (!p.isConst) recordDerefWrite(dchain, srcLine);
-                if (!roAt.empty() && _diagAttempts == argSaid)
+                if (!roAt.empty() && _diagAttempts == argSaid) {
+                    // A handle whose `derefMut()` a `when` clause took away (a `Shared` of an immutable type, a read-only
+                    // handle) is not the program's to implement `DerefMut` on: through 0.9.1482 the message said to.
+                    const std::string gate = whenGateReason(roAt, "derefMut");
                     unsupported(("`" + unparseExpr(argExpr) + "` reaches its `" + demangleForDisplay(p.className)
                                  + "` through `" + demangleForDisplay(roAt) + "`'s `deref()`, a read-only place, so `ref "
-                                 + p.name + "` cannot borrow it for writing — implement `DerefMut<…>` on `"
-                                 + demangleForDisplay(roAt) + "`, or take the parameter `const ref`").c_str(), srcLine);
+                                 + p.name + "` cannot borrow it for writing"
+                                 + (gate.empty() ? " — implement `DerefMut<…>` on `" + demangleForDisplay(roAt)
+                                                   + "`, or take the parameter `const ref`"
+                                                 : ": `" + demangleForDisplay(roAt) + "` has no `derefMut()`" + gate
+                                                   + ". Take the parameter `const ref`")).c_str(), srcLine);
+                }
                 s += (p.isConst ? "(" + p.className + "*)" : std::string()) + place;
             } else if (dynamic_cast<ThisAccessNode*>(argExpr.get()) && !(_currentClass && _currentClass->isScalarRecv)) {
                 // `this` lowers to `self`, which is ALREADY a `T*` (the receiver pointer). Pass it straight

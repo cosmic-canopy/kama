@@ -1,0 +1,26 @@
+// What a `Shared` of an immutable type points at is never replaced, and a `ref` parameter is a second way to replace it:
+// a handle lends its object to one as any call does, so `set(d: ref b)` would put another `Leaf` where every holder reads
+// one. The handle reaches its object through `deref()`, a read-only place, having no `derefMut()` over an immutable `T`.
+// Through 0.9.1386 this built, with no `derefMut()` written anywhere, and `s` read 9 where it read 3; two isolates doing
+// it raced on the object. A local of the type, and an `Owned`, its value's only handle, are lent as before
+// (tests/shared_immutable_kept.kama).
+import { std::memory::Shared, std::collections::DynamicArray };
+
+type immutable value Leaf {
+    public int32 x;
+    public ctor make(int32 x) { this.x = x; }
+}
+
+fn void set(ref Leaf d) { d = Leaf.make(x: 9); }
+fn void put<T>(ref T d, T v) { d = give v; }
+
+fn uint8 main() {
+    Shared<Leaf> s = new Leaf.make(x: 3);
+    Shared<Leaf> b = s;
+    set(d: ref b);                                        // -> REJECT
+    put::<Leaf>(d: ref b, v: Leaf.make(x: 9));            // -> REJECT
+    DynamicArray<Shared<Leaf>> xs = DynamicArray.empty();
+    xs.add(item: copy s);
+    set(d: ref xs[0]);                                    // -> REJECT
+    return cast<uint8>(s.x);
+}
