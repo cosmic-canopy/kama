@@ -1,0 +1,25 @@
+// An arena's handle shares its arena, whoever holds it: a list backed by an arena, read through `const`, is copied into a
+// writable list that takes its room from the same arena and grows there, and a `const` handle builds a list as any other
+// does. A copy of a `const` handle is a handle like any other, so neither is a write through `const`, and both must stay
+// sayable whatever a value over a raw pointer is refused for. Returns 42.
+import { std::collections::DynamicArray, std::collections::Arena, std::collections::BumpAllocator };
+
+fn int32 grown(const ref DynamicArray<int32, BumpAllocator> c) {
+    DynamicArray<int32, BumpAllocator> q = copy c;
+    q.add(item: 5); q.add(item: 6);
+    int32 s = 0; foreach (int32 x in q) { s = s + x; }
+    return s + cast<int32>(c.length());
+}
+
+fn uint8 main() {
+    Arena arena = Arena.make(capacity: 4096);
+    DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: arena.handle());
+    xs.add(item: 1); xs.add(item: 2);
+    if (grown(c: xs) != 16) { return 1; }             // 1 + 2 + 5 + 6, and the source's two
+    if (xs.length() != 2) { return 2; }               // the source kept its own
+    const BumpAllocator a = arena.handle();
+    DynamicArray<int32, BumpAllocator> ys = DynamicArray.withAllocator(allocator: a);
+    ys.add(item: 7); ys.add(item: 8);
+    if (ys[0] + ys[1] != 15) { return 3; }
+    return 42;
+}

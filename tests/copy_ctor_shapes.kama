@@ -1,0 +1,90 @@
+// A copy constructor in the shapes a program writes one: stored directly, through a local, a loop that keeps some of its
+// source's handles, a deep copy that writes the fresh object it made, a list copied to a local and given on, and a loop by
+// index. Each is copied out of a `const ref` and out of a writable place, and none writes what its source holds, so each
+// must stay sayable whatever a copy constructor is refused for. Returns 42.
+import { std::collections::DynamicArray, std::memory::Shared };
+
+type resource Pane {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 get() { return this.n; }
+    public fn void set(int32 v) { this.n = v; }
+}
+fn Shared<Pane> pane(int32 n) { Shared<Pane> p = new Pane.make(n: n); return p; }
+fn DynamicArray<Shared<Pane>> three() {
+    DynamicArray<Shared<Pane>> l = DynamicArray.empty();
+    l.add(item: pane(n: 1)); l.add(item: pane(n: 0)); l.add(item: pane(n: 3));
+    return l;
+}
+fn int32 total(const ref DynamicArray<Shared<Pane>> l) { int32 s = 0; foreach (const ref Shared<Pane> p in l) { s = s + p.get(); } return s; }
+
+// Stored directly: the handle, and the list of them.
+type resource Direct implements Copyable<This>(bare: copy) {
+    Shared<Pane> h; DynamicArray<Shared<Pane>> items;
+    public ctor make() { this.h = pane(n: 2); this.items = three(); }
+    public ctor copy(ref Direct source) { this.h = copy source.h; this.items = copy source.items; }
+    public const fn int32 sum() { return this.h.get() + total(l: this.items); }
+}
+// Through a local, and a list copied to a local and given on.
+type resource ViaLocal implements Copyable<This>(bare: copy) {
+    Shared<Pane> h; DynamicArray<Shared<Pane>> items;
+    public ctor make() { this.h = pane(n: 2); this.items = three(); }
+    public ctor copy(ref ViaLocal source) {
+        Shared<Pane> p = copy source.h; this.h = give p;
+        DynamicArray<Shared<Pane>> l = copy source.items; this.items = give l;
+    }
+    public const fn int32 sum() { return this.h.get() + total(l: this.items); }
+}
+// A loop that keeps some: the panes that are not 0.
+type resource Keeps implements Copyable<This>(bare: copy) {
+    DynamicArray<Shared<Pane>> items;
+    public ctor make() { this.items = three(); }
+    public ctor copy(ref Keeps source) {
+        this.items = DynamicArray.empty();
+        foreach (Shared<Pane> n in source.items) { if (n.get() > 0) { this.items.add(item: copy n); } }
+    }
+    public const fn int32 count() { return cast<int32>(this.items.length()); }
+    public const fn int32 sum() { return total(l: this.items); }
+}
+// A deep copy: each pane is a fresh one, which the constructor may write, since nobody else holds it.
+type resource Deep implements Copyable<This>(bare: copy) {
+    DynamicArray<Shared<Pane>> items;
+    public ctor make() { this.items = three(); }
+    public ctor copy(ref Deep source) {
+        this.items = DynamicArray.empty();
+        foreach (Shared<Pane> n in source.items) { Shared<Pane> d = new Pane.make(n: n.get()); d.set(v: n.get() + 10); this.items.add(item: give d); }
+    }
+    public const fn int32 sum() { return total(l: this.items); }
+}
+// By index.
+type resource Indexed implements Copyable<This>(bare: copy) {
+    DynamicArray<Shared<Pane>> items;
+    public ctor make() { this.items = three(); }
+    public ctor copy(ref Indexed source) {
+        this.items = DynamicArray.empty();
+        for (isize i = 0; i < source.items.length(); i = i + 1) { Shared<Pane> n = copy source.items[i]; this.items.add(item: give n); }
+    }
+    public const fn int32 sum() { return total(l: this.items); }
+}
+
+fn int32 readDirect(const ref Direct x) { const Direct y = copy x; return y.sum(); }
+fn int32 readViaLocal(const ref ViaLocal x) { const ViaLocal y = copy x; return y.sum(); }
+fn int32 readKeeps(const ref Keeps x) { const Keeps y = copy x; return y.count() * 10 + y.sum(); }
+fn int32 readDeep(const ref Deep x) { const Deep y = copy x; return y.sum(); }
+fn int32 readIndexed(const ref Indexed x) { const Indexed y = copy x; return y.sum(); }
+
+fn uint8 main() {
+    Direct d = Direct.make(); ViaLocal v = ViaLocal.make(); Keeps k = Keeps.make(); Deep e = Deep.make(); Indexed i = Indexed.make();
+    if (readDirect(x: d) != 6) { return 1; }
+    if (readViaLocal(x: v) != 6) { return 2; }
+    if (readKeeps(x: k) != 24) { return 3; }      // two kept, 1 + 3
+    if (readDeep(x: e) != 34) { return 4; }       // 11 + 10 + 13, the copy's own panes
+    if (e.sum() != 4) { return 5; }               // ...and the source's are as they were
+    if (readIndexed(x: i) != 4) { return 6; }
+    // Out of a writable place, the copy is writable, and shares what a shallow copy shares.
+    Direct w = copy d;
+    if (w.sum() != 6) { return 7; }
+    Deep f = copy e;
+    if (f.sum() != 34 || e.sum() != 4) { return 8; }
+    return 42;
+}

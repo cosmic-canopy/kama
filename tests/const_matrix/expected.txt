@@ -16,6 +16,17 @@
 ptr.arg.cast accepted KR-543
 userhandle.copy accepted KR-543
 userhandle.field accepted KR-543
+userhandle.arg accepted KR-543
+userhandle.ret accepted KR-543
+userhandle.elem accepted KR-543
+userhandle.foreach accepted KR-543
+userhandle.copylist accepted KR-543
+userhandle.nested accepted KR-543
+userhandle.inresource accepted KR-543
+userhandle.opt accepted KR-543
+userhandle.enum accepted KR-543
+userhandle.inline accepted KR-543
+userhandle.generic accepted KR-543
 ptr.tparam.list.next accepted KR-543 a value that holds a raw pointer, copied whole out of a `const` place
 # KR-532 step 4: a shallow form (`Mk<const T>` over a bound handle) is made only by narrowing a writable one
 # ...and any type that holds one its type arguments do not name (found 2026-12-26)
@@ -39,6 +50,38 @@ copysrc.shs.copylist accepted KR-727
 copysrc.shs.viewforeach accepted KR-727
 copysrc.shs.viewaddall accepted KR-727
 copysrc.shs.viewcopyfrom accepted KR-727
+#   the same through the copy being built, which holds what its source holds, and through the copy as a whole
+copythis.sh.mutcall accepted KR-727
+copythis.sh.copylocal accepted KR-727
+copythis.sh.copyexpl accepted KR-727
+copythis.sh.arg accepted KR-727
+copythis.sh.argcopy accepted KR-727
+copythis.sh.derefMut accepted KR-727
+copythis.sh.downgrade accepted KR-727
+copythis.sh.storeelem accepted KR-727
+copythis.sh.wrap accepted KR-727
+copythis.sh.filled accepted KR-727
+copythis.wk.upgrade accepted KR-727
+copythis.wk.copylocal accepted KR-727
+copythis.opt.matchmut accepted KR-727
+copythis.opt.copyexpl accepted KR-727
+copythis.shs.elemmut accepted KR-727
+copythis.shs.elemcopy accepted KR-727
+copythis.shs.foreachval accepted KR-727
+copythis.shs.iternext accepted KR-727
+copythis.shs.copylist accepted KR-727
+copythis.shs.viewforeach accepted KR-727
+copythis.shs.viewaddall accepted KR-727
+copythis.shs.viewcopyfrom accepted KR-727
+copythis.member accepted KR-727
+copythis.refthis accepted KR-727
+copythis.borrow accepted KR-727
+copythis.borrowlist accepted KR-727
+copythis.addrfield accepted KR-727
+copythis.addrthis accepted KR-727
+copythis.part accepted KR-727
+copythis.generic accepted KR-727
+copythis.genericmember accepted KR-727
 # right as it is
 match.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
@@ -49,6 +92,8 @@ match.pt.mutcall accepted right: a `match` binding of a value is a copy of its o
 match.it.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.it.next accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.hv.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+copythis.sh.assign accepted right: a fresh handle stored in the copy's own field writes nothing the source holds
+copythis.shs.add accepted right: a fresh handle added to the copy's own list writes nothing the source holds
 
 # ==== reads refused
 # right as it is
@@ -83,6 +128,8 @@ constref.opt.copylocal none a `give` out of a field or an element is refused wit
 copysrc.arr.give none a `give` out of a field or an element is refused with or without `const`
 copysrc.sh.give none a `give` out of a field or an element is refused with or without `const`
 copysrc.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+copythis.sh.give none a `give` out of a field or an element is refused with or without `const`
+copythis.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
 field.arr.give none a `give` out of a field or an element is refused with or without `const`
 field.sh.give none a `give` out of a field or an element is refused with or without `const`
 field.ow.give none a `give` out of a field or an element is refused with or without `const`
