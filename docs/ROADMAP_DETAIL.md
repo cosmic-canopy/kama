@@ -5054,8 +5054,9 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   instance first made none. **Every program the matrix expects to check clean was then built, 106 shared programs holding its 710 accepted reads and every control**
   (`KAMA_CONST_MATRIX_KEEP=<dir>` keeps them; each is built with a `main` added). All build but one pair, and that is origin's and not `const`: `new Nd<int32>.may(ok: true)`,
   a fallible constructor of a generic type under `new`, passes `kama check` on origin's `0.9.1386` and names `Result<This, Bad>` in its C (the cells
-  `plain.made.failnode*`; put to the maintainer before it is filed). Fixture `own_form_instance_first`, which the compiler before the fix checks clean and cannot build.
-- **Filed on origin and pushed, the session's only push** (two docs-only commits, `a4cb8060d..262055442`): the feature row ruled as 1a (KR-791), and the untyped address
+  `plain.made.failnode*`). Measured again on origin's `0.9.1390` and filed there as a defect of its own, wider than first read: `new` fails this way wherever the
+  constructor's result names its type `This` or names a generic type, and builds only where a plain type names itself. Fixture `own_form_instance_first`, which the compiler before the fix checks clean and cannot build.
+- **Filed on origin and pushed, the first of the session's two pushes** (two docs-only commits, `a4cb8060d..262055442`): the feature row ruled as 1a (KR-791), and the untyped address
   of a `match` binding as a defect, which the arc closes in the same hour. **Replayed a third time** over them, no renumbering: one stop by hand, at the commit that
   deletes `addr(of: this)`'s row and section beside the two new ones. The held diff is the same before and after but two reworded lines.
 - **`0.9.1487`: a copy constructor is checked a second time, as the copy a `const` caller makes sees it,** the second step of *What a copy shares, prepared*. It closes
@@ -5100,9 +5101,39 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     (`map_one_table`, `onpanic_map_user_panic`, `onpanic_ordered_user_panic`, `onpanic_std_copies`), with `const_arena_copy` (42). All 1,726 accepted fixtures check,
     and every program the matrix expects to check clean builds, but the pair with origin's `new` of a fallible constructor. Two refusal fixtures
     (`value_raw_ptr_const_copy`, five lines; `allocator_value_raw_ptr`), each of which the compiler before the change checks clean.
+- **The whole gate on `0.9.1488` found a defect of this session's own, fixed in `0.9.1489`.** The compiler built under ASan read freed memory at the end of
+  `kama check tests/copy_ctor_const_caller.kama`, a heap-use-after-free in `buildPositions`. The AST's rule is that every clone of a node is marked the emitter's
+  (`synthesized`): a clone is usually a temporary, so the reference index must not keep its address. The arc's `constFormType` and `plainTypeOf` cloned a type node
+  without the mark, and nothing recorded such a clone until `0.9.1487`: the second walk retypes a local with the read-only form of its declared type, the index
+  recorded that clone, and it died with the constructor's body. All four clones are marked. No verdict rested on it, since the index is read by `kama query` and
+  the language server. On the fix the guard runs to its end: 4,206 fixtures analysed, 1,726 emitted, the language server's session, no leak.
+  **The native suite, the matrix and the generator cannot see this kind,** and they are what ran after each step: a step that adds a walk is not known to work
+  until `tools/check-compiler-asan.sh` has run on it (15 minutes, alone).
+- **The gate's legs on `0.9.1488`:** native 4,992 passed with no failure, its 141 guards among them; sanitizers 4,851 passed and one failed, `shared_operands_bound` (KR-780, origin's);
+  every guard, 142 passed and the one above failed. **`./dev test all` stops at its first red leg, so the wasm leg did not run:** while KR-780 is open it is run by
+  itself (`./dev test wasm`). Against the head before it (`0.9.1487`) no verdict (5,299), package (12) or chain (27,433) moved, and recovery is origin's over 842
+  programs. The C of 56 programs differs, every line by the arena handle's two pointers and three members, but in the five fixtures whose own allocators were respelled.
+- **The generator at 3 moves, on `0.9.1488`:** 401,733 chains, 396,325 refused and 5,408 that changed the object; 864 minimal, each explained by a listed row, the
+  count it had before the session. None ran and left the object as it was, none was refused by the C compiler, none crashed.
+- **`kama check` CPU, on `0.9.1488`.** Against origin's `0.9.1386`, 19% more over 143 fixtures (28.9 s and 29.3 s against 24.3 s and 24.6 s), and on the two programs
+  of 100 types 1.24 s against 0.97 s (plain values) and 2.79 s against 1.10 s (holders of a `Shared`): the second walk's cost, as measured when it was built. **The
+  session's steps add nothing that shows:** beside the head it opened on (the prototype's tree), the same fixtures take 34.7 s and 35.6 s against 35.2 s and 33.4 s
+  under the same load, and the two programs the same to a tenth. Origin's `0.9.1390` is itself faster than its `0.9.1386` on those two (0.9 s and 0.8 s against 1.2 s
+  and 1.1 s, side by side): std's own generics are checked by std's check since `0.9.1389`. What the arc costs on that base is the next replay's to measure.
+- **On `0.9.1489`, the head the session leaves:** the compiler under ASan to its end, as above; native 4,851 fixtures with no failure, so no refusal's line or
+  column moved by the mark; the wasm leg 4,690 passed and one failed, origin's `check-test-wasm` (below), its ten other guards passing. Against `0.9.1488` no
+  verdict (5,301), package (12) or chain (27,433) moved and **the C of all 1,726 programs is the same**, so the sanitizers' count on `0.9.1488` stands for it. Its
+  guards were not all run again: of the 143, the one that failed, the matrix with the cell this record adds, the generator at 2 moves and the wasm leg's eleven. macOS and
+  Windows were not run.
+- **One refusal is listed as open** (the cell `plain.made.trybox.local.read`, found building what the matrix checks): the handle a generic makes over a type's own
+  form (`Shared<T>`, `T` the form of `Fr`) is not the `Shared<const Fr>` a program writes, so an `Optional` of it goes into no typed local, and the refusal prints the
+  two types alike. It refuses a good program and lets no write through. *What is next* has it.
 - **`check-test-wasm`, origin's new guard, fails on this box under origin's own compiler as under the arc's.** Its last step stops a run once the run's first report
-  appears under `$TMPDIR`, and the snap Firefox kama picks here keeps a run's folder under its own directory, so the guard waits a minute, the run has ended by itself
-  ("stopped after 2 seconds") and the `kill` finds no process. It is not `const`, so it is put to the maintainer before it is filed.
+  appears under `$TMPDIR`, and the snap Firefox kama picks here keeps a run's directory under the snap's own, so the guard waits a minute, the run has ended by itself
+  and the `kill` finds no process. It is not `const`: measured again on origin's `0.9.1390` and filed there as a defect of its own, with the maintainer's yes.
+- **The second push** (`992f2fad9..68ad78c11`, 2026-12-29): those two defects, each a commit of its own, with the maintainer's yes and once origin's CI on its tip
+  had finished, since `ci.yml` cancels a branch's running job on a new push. The second raises the roadmap guard's ceiling from 280 to 290. Neither row is in the
+  held file until the next replay, so this record does not cite their ids.
 
 **Done in a twenty-ninth session (2026-12-28).**
 The arc replayed onto origin's `bfbca74f9`, step 4's last piece built (`RefIterator<T>`), its whole gate run, and what is left of KR-543 and of the copy constructor's defect
@@ -6321,8 +6352,16 @@ one, with KR-767's rules (`0.9.1479`) and the rename (`0.9.1480` to `0.9.1482`) 
 origin's `7b70d1dda`, renumbered by nine, for its `0.9.1386` (`kama test`): three stops by hand, each in this file, none in `src/`. On that head native 4,838, the
 matrix (2,774 cells with ten added), the generator (27,433 chains, none moved), 5,245 fixture verdicts, the twelve packages and the corpus C (1,719 programs, none differs)
 as before the replay, and the bodies that run with recovery off are origin's, over 842 programs; no whole gate. Then onto origin's `a4cb8060d`, renumbered by one (a merge of
-`main`; no stop by hand), with the lend's message (`0.9.1483`) and the typed `addr(of: this)` (`0.9.1484`) on top: native 4,842, and nothing moved but by those two. Nothing is left running and nothing red is
-left but KR-780 and origin's new `check-test-wasm`, which fails on this box under origin's own compiler too (*Done in a thirtieth session*). macOS and Windows were not run.
+`main`; no stop by hand), with the lend's message (`0.9.1483`) and the typed `addr(of: this)` (`0.9.1484`) on top: native 4,842, and nothing moved but by those two. Then onto origin's
+`262055442`, this box's own two filings (one stop by hand, in this file), with `0.9.1485` to `0.9.1489` on top: an own form's binding and its pointers, the instance first met
+over a form, the copy constructor's second check, the form of a value over a typed writable pointer, and the mark on a cloned type node. The whole gate ran on `0.9.1488` and found
+the last (*Done in a thirtieth session*): native 4,992 with its 141 guards, sanitizers 4,851 and one failure (`shared_operands_bound`, KR-780), every guard but the compiler under
+ASan, the generator at 3 moves (401,733 chains, 864 minimal, all explained), recovery as origin's over 842 programs. On `0.9.1489`: that guard to its end, native 4,851, wasm
+4,690 and one failure (`check-test-wasm`), and no verdict, package, chain or line of corpus C moved against `0.9.1488`. **Origin has moved since: it is at `68ad78c11`,
+`0.9.1390`,** six commits past the held base: four of origin's own (`0.9.1388` to `0.9.1390`) and this box's two filings of 2026-12-29. So the session opens with a replay
+renumbered by three at least, over emitter changes (*What is next*, 1). Nothing is left running and nothing red is left but those two failures, both origin's rows. macOS and
+Windows were not run. **`./dev test all` stops at its first red leg:** while KR-780 is open the wasm leg is run by itself, and a step is not gated until
+`tools/check-compiler-asan.sh` has run on it.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
@@ -6341,8 +6380,21 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
    that is none.
 
-**What is next is ruled: build decisions 1 and 2 of *What a copy shares*** (under [KR-543](#s2-const-raw-copy); ruled 2026-12-28, 3 after the push and 1a a feature row filed when 1 is built), by *What a copy shares, prepared* below it: the `addr(of: this)` fix first, then 1, then 2, from
-`proto/kr532-copies` (its tip `e86a20a7c` is the amended prototype). Then the old copy rule's leftovers and SPEC's *Immutability*. S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
+**What is next: the replay, the old copy rule's leftovers with SPEC's *Immutability*, then the push.** Decisions 1 and 2 of *What a copy shares* (under
+[KR-543](#s2-const-raw-copy); ruled 2026-12-28) are built and gated (`0.9.1484` to `0.9.1488`, *Done in a thirtieth session*). In this order:
+1. **The replay onto origin's `992f2fad9` or later, and its whole gate.** Origin issued `0.9.1388` to `0.9.1390` on 2026-12-28, so the held range is renumbered by
+   three at least. Two of those commits change what the arc's second walks stand on, so read both before resolving a stop: std's own generic bodies are checked by
+   std's check, and a conformance's table is written where something converts.
+2. **The old copy rule's leftovers.** Each piece of `checkConstCopy` and of its exceptions that typing now covers is deleted only after the instruments show it
+   redundant on that head: the matrix, the generator, the suite, and attack programs written against the deletion. A deletion is probed as an addition is.
+3. **SPEC's *Immutability* gets its one sentence,** *`const` is given up only by a `cast` in `unsafe` code*, with the copy constructor's second check and the form
+   of a value over a pointer under it. Every negative claim it makes has a refusal fixture in the same commit.
+4. **The refusal the matrix lists as open** (`plain.made.trybox.local.read`): the handle a generic makes over a type's own form is not the `Shared<const Fr>` a
+   program writes, so its `Optional` goes into no typed local, and the refusal prints the two types alike. One type, or a narrowing.
+5. **The push,** a session of its own: the whole gate here, macOS and Windows on their own boxes, the packages moved.
+
+After the push: decision 3 of KR-543, and KR-791, which the move-only member raised in weight (*Done in a thirtieth session*). The prototype stays on
+`proto/kr532-copies` (tip `e86a20a7c`) as the reference for what was ruled. S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
 *Built:* records under it). Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
 decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-const-audit) 2 and 3 (the call-result defect closes
@@ -7541,6 +7593,9 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   three more: the rename and the gate one, steps 5 and 6 one, the copy constructor's brief and the push one. **Again at session 29's end:** the replay, the rename and its gate done, and steps 5 and 6's rules prototyped and
   put. Two more: decisions 1 and 2 built, the old copy rule's leftovers deleted and SPEC's *Immutability* rewritten, one; the push, with macOS and Windows, one. A third if decision 3 is to land before the push, or if
   a replay finds something. **After the attack on the brief, the same day:** still two, the first now carrying the `addr(of: this)` fix and 54 programs to turn into cells; a third as before, or if 1a is taken into the arc.
+  **Again at session 30's end (2026-12-29):** three replays, decisions 1 and 2 built (`0.9.1484` to `0.9.1488`), two defects of the held arc found on the way and a third
+  by the gate (`0.9.1489`). The old copy rule's leftovers and SPEC's *Immutability* are not started, and origin moved again during the gate. Still two: the replay with its
+  whole gate, the leftovers and *Immutability*, one; the push, with macOS and Windows, one. A third if that replay finds something.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
