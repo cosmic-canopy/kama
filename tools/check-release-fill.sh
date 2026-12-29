@@ -28,7 +28,7 @@ fail=0
 
 cat > "$tmp/fill.kama" <<'KAMA'
 import { std::collections::FixedArray };
-extern fn void sink(UnsafeConstPtr<uint8> p);
+extern fn void sink(UnsafePtr<const uint8> p);
 expose unsafe fn void fillzero(int32 n) {
     FixedArray<uint8> a = FixedArray.filled(size: cast<isize>(n), value: 0);
     sink(p: a.dataPtr());
