@@ -11,6 +11,8 @@
 #   1. a fill with zero calls `calloc` (or `memset`);
 #   2. a fill with a value known only at run time calls `memset`;
 #   3. neither function holds the overlap check.
+# Each array is handed to a C function clang cannot see into, so the fill must happen. Read back by the probe itself, a
+# zero fill was no evidence: clang 18 kept its `calloc`, and a newer one answered 0 and allocated nothing.
 #
 # check-legs: native
 set -eu
@@ -26,20 +28,22 @@ fail=0
 
 cat > "$tmp/fill.kama" <<'KAMA'
 import { std::collections::FixedArray };
-expose fn int32 fillzero(int32 n) {
+extern fn void sink(UnsafeConstPtr<uint8> p);
+expose unsafe fn void fillzero(int32 n) {
     FixedArray<uint8> a = FixedArray.filled(size: cast<isize>(n), value: 0);
-    return cast<int32>(a[cast<isize>(n - 1)]);
+    sink(p: a.dataPtr());
 }
-expose fn int32 fillbyte(int32 n, uint8 b) {
+expose unsafe fn void fillbyte(int32 n, uint8 b) {
     FixedArray<uint8> a = FixedArray.filled(size: cast<isize>(n), value: b);
-    return cast<int32>(a[cast<isize>(n - 1)]);
+    sink(p: a.dataPtr());
 }
 fn uint8 main() { return 0; }
 KAMA
 "$KAMA" transpile "$tmp/fill.kama" -o "$tmp/fill.c" >/dev/null 2>"$tmp/transpile.err" || {
     echo "check-release-fill: FAIL — transpile failed on the probe" >&2; sed 's/^/  /' "$tmp/transpile.err" >&2; exit 1; }
+echo "void sink(const unsigned char*);" > "$tmp/sink.h"
 # kama's release C flags, reproduced (kama.driver.cpp, the release block).
-clang -std=c11 -O3 -DNDEBUG -fwrapv -fno-math-errno -I "$ROOT/include" -S "$tmp/fill.c" -o "$tmp/fill.s" 2>"$tmp/cc.err" || {
+clang -std=c11 -O3 -DNDEBUG -fwrapv -fno-math-errno -I "$ROOT/include" -include "$tmp/sink.h" -S "$tmp/fill.c" -o "$tmp/fill.s" 2>"$tmp/cc.err" || {
     echo "check-release-fill: FAIL — clang could not compile the probe" >&2; sed 's/^/  /' "$tmp/cc.err" >&2; exit 1; }
 
 # One function's asm: from its label (its module's name before its own, `fill_fillzero:`, with a `_` ahead on Mach-O) to
