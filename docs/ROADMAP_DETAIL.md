@@ -5005,6 +5005,26 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a thirtieth session (2026-12-28).**
+- **Replayed onto origin's `7b70d1dda`, renumbered by nine** (`0.9.1421`..`0.9.1482`): there `kama test` runs a project's `@test` functions. The held base was
+  `b3631af1c`, four docs commits of origin's past the `bfbca74f9` this record named, and one line of origin's under it names a held number (`where it is held as`), so the
+  renumbering keeps a skip line for it; a first pass cut from `bfbca74f9` without that line rewrote origin's four commits and was thrown away. Three stops by hand, each a
+  section of this file that the arc ships beside one origin added to. The held diff is the same before and after, but `VERSION`'s base line and one line of origin's.
+- **That line is a finding, and the arc already answers it.** Origin added a program to the section on a `Shared` of an immutable type, which the arc ships: the handle
+  lends its object to a `ref` parameter (`fn void set(ref Leaf d) { d = Leaf.make(…); }` called as `set(d: ref s)`), no `derefMut()` written. On origin's `0.9.1386` it
+  builds and the other holder reads the new value. The arc refuses it, since the handle reaches its object through `deref()`, a read-only place, and eight more ways of
+  lending it that were tried: by a parameter, a field, an element, two at once, a generic's `T`, a `DerefMut` bound and a `borrow`. An `Owned` still lends its value. Ten
+  cells hold them (`immshared.*`, 2,774 in all), each control accepted.
+- **Origin's 40 new or changed fixtures passed the first time.** Three of its new guards wrote a retired type in a kama snippet and are respelled (`check-test-command`,
+  `check-test-fixtures`, `check-test-wasm`); the first one's program answers the same two errors under both compilers. `kama test` over the arc's types, by probe, built and
+  run: a failed `assert` prints both sides where they are read through a `Shared<const T>` and a `View<const T>`, and a test handed its fixture `const ref` is refused a
+  write through it by typing.
+- **On the replayed head** (`0.9.1482`): native 4,838 with no failure; the matrix; the generator's 27,433 chains, 5,245 fixture verdicts, the twelve packages and the
+  corpus C of 1,719 programs, none moved against the head before the replay; recovery as origin's over 842 programs. No whole gate yet.
+- **`check-test-wasm`, origin's new guard, fails on this box under origin's own compiler as under the arc's.** Its last step stops a run once the run's first report
+  appears under `$TMPDIR`, and the snap Firefox kama picks here keeps a run's folder under its own directory, so the guard waits a minute, the run has ended by itself
+  ("stopped after 2 seconds") and the `kill` finds no process. It is not `const`, so it is put to the maintainer before it is filed.
+
 **Done in a twenty-ninth session (2026-12-28).**
 The arc replayed onto origin's `bfbca74f9`, step 4's last piece built (`RefIterator<T>`), its whole gate run, and what is left of KR-543 and KR-727
 prototyped and put as one brief (*What a copy shares*, under [KR-543](#s2-const-raw-copy)).
@@ -6218,8 +6238,11 @@ against it; the bodies that run with recovery off are origin's, over 841 program
 because a marked iterator's two forms are registered where one was (29 more instances, each needed); its ceiling is raised, with the count in the file. On `0.9.1478`, the loop
 that says `const`: native 4,784, and against `0.9.1477` no verdict (5,227), package (12) or chain (27,433) moved, and no C but the added fixture's. The whole of the guards last ran on
 `0.9.1477`; on `0.9.1478` only the thirteen a grammar, a doc or a probe can move (and `check-grammar` was red there, unseen until session 29). Then, the same day, onto origin's `bfbca74f9`, renumbered by
-one, with KR-767's rules (`0.9.1479`) and the rename (`0.9.1480` to `0.9.1482`) on top, whose whole gate is in *Done in a twenty-ninth session*. Nothing is left running and nothing red is
-left but KR-780. macOS and Windows were not run.
+one, with KR-767's rules (`0.9.1479`) and the rename (`0.9.1480` to `0.9.1482`) on top, whose whole gate is in *Done in a twenty-ninth session*. Then, the same day in a thirtieth session, onto
+origin's `7b70d1dda`, renumbered by nine, for its `0.9.1386` (`kama test`): three stops by hand, each in this file, none in `src/`. On that head native 4,838, the
+matrix (2,774 cells with ten added), the generator (27,433 chains, none moved), 5,245 fixture verdicts, the twelve packages and the corpus C (1,719 programs, none differs)
+as before the replay, and the bodies that run with recovery off are origin's, over 842 programs; no whole gate. Nothing is left running and nothing red is
+left but KR-780 and origin's new `check-test-wasm`, which fails on this box under origin's own compiler too (*Done in a thirtieth session*). macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
@@ -6228,9 +6251,8 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
    Then origin's new and changed fixtures before anything else (`git diff --name-only --diff-filter=AM <old base>
    origin/dev -- tests`, through `./dev fixture`): a clean textual replay failed 20 of 22 of them in session 25 and 30
    of 152 in session 26. Then the whole native suite: origin's std broke an old fixture there, which those did not show.
-   **The next session opens with one: origin is at `7b70d1dda` (`0.9.1386`), 13 commits on,** `kama test` above all (KR-747), the last two this box's own filings (the two roadmap files only). Renumber the held range by nine
-   (`0.9.1378`..`0.9.1473`). A dry merge onto `dc6bb1bcb`, two commits back, left nothing in `src/` by hand, only `VERSION`, `ROADMAP.md` (one hunk) and this file (three); origin still added some 900 lines to
-   the emitter and 81 test files, so read `kama.cemit.cpp`'s new rules for `@test` against the arc's types as well.
+   The base of the held range is `git merge-base origin/dev dev`, never the commit this record names: in session 30 they differed by
+   four docs commits of origin's, and a renumbering cut from the older one rewrote origin's own lines.
 2. `./dev build`, and `kama --version` names the new head. A gate worktree gets `tree-sitter-kama/node_modules` copied
    from the main tree (a copy, not a link: the ignore rule matches a directory), or `check-treesitter` passes unrun.
 3. `sh tools/check-const-matrix.sh` (90 s) and `KAMA_CONST_CHAINS_JOBS=12 sh tools/check-const-chains.sh` (3 min 15 s;

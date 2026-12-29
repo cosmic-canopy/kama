@@ -34,7 +34,7 @@ C
 cat > "$tmp/web/src/web.kama" <<'KAMA'
 import { core::println, core::env::args, std::app::quit };
 extern "js.h";
-extern fn void run_js(UnsafeConstPtr<cchar> s);
+extern fn void run_js(UnsafePtr<const cchar> s);
 extern fn void trap_now();
 unsafe fn void js(string s) { run_js(s: s.cstr()); }
 unsafe fn void trap() { trap_now(); }

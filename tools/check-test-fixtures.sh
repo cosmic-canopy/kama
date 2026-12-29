@@ -54,7 +54,7 @@ cat > "$tmp/fix/src/make.kama" <<'KAMA'
 import { std::memory::Owned, std::memory::Shared };
 export { Dev, Shape, Bad, note, leave, wait, dev, num, tried, boxed, shape, common, commonShape, noAdapter, bursts, quits, brittle, brittleShared, unused, pair, slow, again, uneven, mild };
 extern "note.h";
-extern fn void note_line(UnsafeConstPtr<uint8> what, int32 n);
+extern fn void note_line(UnsafePtr<const uint8> what, int32 n);
 extern fn void note_leave(int32 code);
 extern fn void note_wait(int32 ms);
 unsafe fn void note(string what, int32 n) { note_line(what: what.cstr(), n: n); }

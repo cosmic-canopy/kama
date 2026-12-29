@@ -325,7 +325,7 @@ grep -qF 'on an isolate that runs fibers' "$tmp/verb.err" || fail "a check refus
 printf '@test fn void a() { }\nfn void my_kama_test_helper() { a(); }\n@test fn void b() { my_kama_test_helper(); }\n' > "$tmp/calls.kama"
 run 2 calls "$tmp/calls.kama"
 grep -qF '`a` is a `@test`, which only `kama test` calls' "$tmp/calls.err" || fail "a call of a test was let through by its caller's name:" "$tmp/calls.err"
-printf 'import { std::collections::ConstView };\nstatic InlineArray<int32>#(3) table = [1, 2, 3];\n@testFixture fn ConstView<int32> all() { return table.view(); }\n@test(fixture: all) fn void a(ConstView<int32> v) { }\n' > "$tmp/viewed.kama"
+printf 'import { std::collections::View };\nstatic InlineArray<int32>#(3) table = [1, 2, 3];\n@testFixture fn View<const int32> all() { return table.view(); }\n@test(fixture: all) fn void a(View<const int32> v) { }\n' > "$tmp/viewed.kama"
 run 2 viewed "$tmp/viewed.kama"
 ! grep -q 'kama_' "$tmp/viewed.err" || fail "an error names a function kama wrote:" "$tmp/viewed.err"
 
