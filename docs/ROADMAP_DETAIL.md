@@ -2296,7 +2296,7 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
   today's check is not patched. Whether an
   `UnsafePtr` field makes its type a handle to the copy rule is KR-532's decision 9, counted first.
 
-#### What a copy shares: the brief for KR-727 and KR-543's general half (2026-12-28)
+#### What a copy shares: the brief for the copy constructor's defect and KR-543's general half (2026-12-28)
 
 **Ruled 2026-12-28, as amended and as recommended: 1 yes; 1a a feature row, filed when 1 is built; 2 yes; 3 after the arc is pushed.** Put to the maintainer at the end of session 29 and amended the same day, after the maintainer asked whether its recommendations were production grade. As first
 written they were not: attacking the two rules found six ways through the first, a good program it could not say, two good programs the second refused, and a run-time regression
@@ -2306,7 +2306,7 @@ in the fix first proposed for those (*What the attack changed*, below). What sta
 *The problem.* Copying a handle gives a second way to the same object, so a copy taken out of something `const` must stay read-only. A
 `Shared<Pane>` does: read through `const` it is a `Shared<const Pane>`, wherever it goes next. Three copies still come out writable:
 
-    // 1. inside a copy constructor (KR-727). Safe code; the caller's pane reads 99.
+    // 1. inside a copy constructor (closed in `0.9.1487`). Safe code; the caller's pane reads 99.
     public ctor copy(ref H source) { this.h = copy source.h;  Shared<Pane> p = copy source.h;  p.set(v: 99); }
     fn int32 peek(const ref H x) { const H y = copy x; … }
 
@@ -2389,7 +2389,7 @@ recovery, and every allocator a program wrote breaks), a recovery rule that does
 For 3, saying `const` does not follow a raw pointer through a type argument: cheap, all of it `unsafe`, and an exception SPEC would have to state for good.
 
 *Decisions.*
-1. **The copy constructor's second check, with its three points** (KR-727). Recommended: yes, now. **Ruled: yes.**
+1. **The copy constructor's second check, with its three points.** Recommended: yes, now. **Ruled: yes; built in `0.9.1487`.**
    - **1a. A member or a constructor of the same type, called from the copy constructor, checked as the copy sees it.** Recommended: not in the arc. Filed as a feature when 1 is built, the stores written in the copy
      constructor until then. **Ruled: as recommended.**
 2. **The read-only form of a value that holds a raw pointer, with `Allocator` as it is** (KR-543; KR-532's decision 9). Recommended: yes, now, as one commit after 1. **Ruled: yes.**
@@ -2404,14 +2404,14 @@ The build of decisions 1 and 2, in order, one commit each. The prototype (`proto
 **What is in the tree already, so the build is watched and not guessed.** The matrix has the copy being built as a position (`copythis`, every write of a handle, a `Weak`, an `Optional` and a list of handles through
 `this.c` after `this.c = copy source.c`) and twenty cells written whole: nine for the copy as a whole (`copythis.member`, `.refthis`, `.borrow`, `.borrowlist`, `.addrfield`, `.addrthis`, `.part`, `.generic`,
 `.genericmember`) and eleven more shapes of a value over a raw pointer (`userhandle.arg`, `.ret`, `.elem`, `.foreach`, `.copylist`, `.nested`, `.inresource`, `.opt`, `.enum`, `.inline`, `.generic`). 52 cells, 2,764 in all:
-42 are listed as accepted today (31 under KR-727, 11 under KR-543) and with the prototype's switches on all 42 close, beside the 19 listed before, with every control still accepted. Two are right as they are (a fresh handle stored in the
+42 are listed as accepted today (31 under the copy constructor's row, 11 under KR-543) and with the prototype's switches on all 42 close, beside the 19 listed before, with every control still accepted. Two are right as they are (a fresh handle stored in the
 copy's field, or added to its list). Two fixtures hold the good programs: `tests/copy_ctor_shapes.kama` (a copy constructor stored directly, through a local, keeping some, deep, by a list local, by index) and
 `tests/const_arena_copy.kama` (a `const` arena-backed list copied and grown, a `const` handle handed on); both return 42 today and with the switches on. The attack's programs themselves are box-local, in `.scratch/kr532/probes/s29`
 (`probe.sh <kama> <files>` says of each "runs, exit N" or "refused").
 
 1. **`addr(of: this)` is a pointer to its type, read-only where `this` is. Built, `0.9.1484`** (*Done in a thirtieth session*): in `callReturnTypeRaw`'s `addr` arm the place is typed by
    `lvalueCType`, which answered nothing for `this`, and it is given the type's name there; the arm's own test of the root already made it read-only in a `const fn`.
-2. **The copy constructor's second check** (closes KR-727).
+2. **The copy constructor's second check. Built, `0.9.1487`** (*Done in a thirtieth session*, which says where the build differs from what is prepared here).
    - *The walk.* `emitMethodOrCtorBody` walks the copy constructor of a `Copyable` `resource` once more under `DiscardC`, as the prototype does (`…__kama_copyview`), with the instance's type parameters bound to its form's arguments, or `bindReadView(owner)`
      where the form is the type's own. The prototype finds the constructor by the name `copy`; find it as `Copyable`'s own lookup does. A body first met inside the walk must not inherit the view: save and clear it at a body's entry, as `_view` is. The prototype never tested that.
    - *What the view types,* each in the one place that types it and not by a flag at the check:
@@ -5055,12 +5055,40 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   (`KAMA_CONST_MATRIX_KEEP=<dir>` keeps them; each is built with a `main` added). All build but one pair, and that is origin's and not `const`: `new Nd<int32>.may(ok: true)`,
   a fallible constructor of a generic type under `new`, passes `kama check` on origin's `0.9.1386` and names `Result<This, Bad>` in its C (the cells
   `plain.made.failnode*`; put to the maintainer before it is filed). Fixture `own_form_instance_first`, which the compiler before the fix checks clean and cannot build.
+- **Filed on origin and pushed, the session's only push** (two docs-only commits, `a4cb8060d..262055442`): the feature row ruled as 1a (KR-791), and the untyped address
+  of a `match` binding as a defect, which the arc closes in the same hour. **Replayed a third time** over them, no renumbering: one stop by hand, at the commit that
+  deletes `addr(of: this)`'s row and section beside the two new ones. The held diff is the same before and after but two reworded lines.
+- **`0.9.1487`: a copy constructor is checked a second time, as the copy a `const` caller makes sees it,** the second step of *What a copy shares, prepared*. It closes
+  the copy constructor's defect, whose row and section are deleted. The second walk is beside the read view's, its C dropped. **It is built by typing and not as it
+  was prepared.** The plan was `this` `const` as a `const fn` makes it, which refuses `this.l.add(…)`, and the prototype's flags skipped four checks for a store into
+  `this`. As built two things are typed and every rule answers from them with no line of its own: `this` whole is its type's read-only form, and a field of it is a
+  writable place typed as its own form. A local or a `foreach` binding given exactly the form of its declared type is that form. The generic instances the walk
+  meets are registered by a scan of their own (`scanCopyView`), and a call's instance is keyed by the walk. std casts in four places (`Shared`, `Weak`, `Locked`,
+  `ReadWriteLocked`), as prepared.
+  - **Against the prototype:** its verdict on each of session 29's 75 programs, 75 of 75. Forty-five more were written against the build. Where the two differ the
+    prototype had a hole, each one read and run: the second name of a declaration (`Shared<Pane> a = copy source.h, b = copy source.h; b.set(…)`, answers 90 on the
+    prototype), a copy of the copy given to a function that writes, a store through the copy's own raw pointer where the type has a form, and a handle handed to
+    another type's constructor.
+  - **A cost the brief understated, found by the matrix.** *What it costs* said that handing the copy to another constructor is refused and that the stores are then
+    written in the copy constructor. Where the other constructor is a move-only member's (`this.m = Mo.make(s: copy source.k);`) there is no store to write: the
+    program has no spelling until 1a is built, short of making the member `Copyable`. The prototype ran it, through the same too-wide skip that let a `Mo.make`
+    which writes its argument change what a `const` caller reads (answers 2 where 1 is read). KR-791's text says so, and the cell `plain.holder.moveonly` is listed
+    with no control under it. **This raises 1a's weight; it does not change the rule.**
+  - **Two limits, both in SPEC.** The names of one declaration are typed together, so a fresh handle declared beside one copied from the source is read-only too:
+    declare it in its own statement. A helper that takes the source `const ref` still hands back handles the first check will not store.
+  - **Fixtures.** `rc_basic`, `rc_dtor` and `onpanic_frame_gaps` cast in their copy constructors, the three the prototype's suite named. The two older refusal
+    fixtures cast too and keep their own claim, where the plan let them gain a line. New: `copy_ctor_const_caller` (the spellings that pass, 42) and two refusal
+    fixtures, eleven lines of safe code and seven of raw pointers, each of which the compiler before the change checks clean.
+  - **Instruments.** 48 lines leave the matrix's listed answers (17 `copysrc.*`, 31 `copythis.*`); what is listed as accepted is KR-543's and what is right. 18 new
+    cells, 2,816 in all: 1,968 writes refused, 717 reads accepted. Against the compiler before the change 59 writes are accepted. `pointh.copy.taker` and the
+    generator's `tsend` write the store. Bodies first reached from inside the second walk (another member, another constructor, a static of the same type) do not
+    inherit its view: three programs.
 - **`check-test-wasm`, origin's new guard, fails on this box under origin's own compiler as under the arc's.** Its last step stops a run once the run's first report
   appears under `$TMPDIR`, and the snap Firefox kama picks here keeps a run's folder under its own directory, so the guard waits a minute, the run has ended by itself
   ("stopped after 2 seconds") and the `kill` finds no process. It is not `const`, so it is put to the maintainer before it is filed.
 
 **Done in a twenty-ninth session (2026-12-28).**
-The arc replayed onto origin's `bfbca74f9`, step 4's last piece built (`RefIterator<T>`), its whole gate run, and what is left of KR-543 and KR-727
+The arc replayed onto origin's `bfbca74f9`, step 4's last piece built (`RefIterator<T>`), its whole gate run, and what is left of KR-543 and of the copy constructor's defect
 prototyped and put as one brief (*What a copy shares*, under [KR-543](#s2-const-raw-copy)).
 - **Replayed onto `bfbca74f9`, renumbered by one** (`0.9.1421`..`0.9.1478`). KR-767's decision 1 writes a generic's body only when the finished C names it, and the arc
   checks bodies whose C it drops, so **`0.9.1479`** makes the one see the other: a read-only form's body is walked when its plain one is named, dropped text is read for names, the
@@ -5141,7 +5169,7 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
   its own ahead of the forms; the part origin shares, a program's own type with `deref()` alone, was filed there and closes
   with it. The matrix had no such axis (group `as`, 29 cells).
 - **What the matrix still lists as a write accepted,** 23 cells in three families, each with its step: a raw pointer copied out
-  of a `const` place (KR-543, step 5), what a copy constructor keeps of its source (KR-727, its own brief), and a shallow
+  of a `const` place (KR-543, step 5), what a copy constructor keeps of its source (its own row and brief), and a shallow
   form made by its constructor's name (`route.shallow.ctor.*`, S4-3). The other nine are right and say why.
 - **For step 5:** the copy rule is one question (`writesPastForm`), and it is where the general half of KR-543 is asked. The
   two key iterators' casts are all that refuses a `SortedMap` keyed by a holder. `.scratch/kr532/probes/b24/gen.py` builds every
@@ -5366,7 +5394,7 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
     `unsafe ctor copy` (calling an `unsafe` member is unrestricted). No cast. `Deque` hands over both runs, since an
     element read through a read-only pointer is a read-only handle too.
   - *What stays open is origin's own row,* "a copy constructor hands out writable handles of its `const` source"
-    (KR-727), which says it "closes with KR-532's step 2, by typing". **It does not, as typing stands:** R3 over the
+    (the copy constructor's row), which says it "closes with KR-532's step 2, by typing". **It does not, as typing stands:** R3 over the
     source closes that row's program and refuses every copy constructor with it (the 20 failures above). Its program
     answers 99 on origin's `0.9.1338` and on this head, and its second form (`this.h.set(v: 98)` after the copy) 98 on
     both; a caller's copy of a `const ref H` is held `const` on both. Closing it wants the constructor checked as each
@@ -5375,7 +5403,7 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
     correction, pushed alone (origin's `4359d16e`).
   - *Instrument.* The matrix has a copy constructor's source as a position (`copysrc`, 55 cells: every operation on
     every copyable type of value, its control the same body in a constructor that is no copy constructor). 17 writes
-    are accepted and listed under KR-727. Origin's compiler, built beside this one, answers the same on 49 of the 52
+    are accepted and listed under the copy constructor's row. Origin's compiler, built beside this one, answers the same on 49 of the 52
     cells it can be asked; the three are this arc's own (`downgrade()` and `tryUpgrade()` as `const fn`s, and a spelling
     origin has not).
   - *Measured.* Origin's 22 fixtures pass; the matrix 1,386 cells; the generator 19,075 chains, 354 minimal, as before;
@@ -5518,7 +5546,7 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
   TSan leg and two lines of its section), issuing no version and no row id. No conflict, no renumbering; the
   symmetric check differs in nothing, and the head differs from the one the suite and the generator ran on by
   origin's commit alone: no file under `src`, `include`, `lib`, `prelude` or `tests`. Then the grammar pin.
-- **KR-727's claim pushed on 2026-12-26, and the held range replayed over it.** Origin had moved 2 more commits (the
+- **The copy constructor row's claim pushed on 2026-12-26, and the held range replayed over it.** Origin had moved 2 more commits (the
   TSan leg as a job in CI, its row shipped and the MemorySanitizer leg's filed, which has shipped since; no version issued). The
   claim was made again on that head (`check-roadmap` green) and pushed alone, a fast-forward: origin's
   `4359d16e`. The replay over it: no conflict, no renumbering; the symmetric check differs in nothing, and the head
@@ -6211,7 +6239,7 @@ held range then replayed onto origin's `9de9525c` the same day, renumbered by on
 (`0.9.1453`, a marked value's read-only form), then E2 as corrected (`0.9.1455`) between two more held defects'
 fixes (`0.9.1454`, a pointer lent `ref`; `0.9.1456`, a form that fails its bound), the whole then replayed onto
 `4f159f99` at that session's end, renumbered by one (no hunk by hand), onto `f261c9d2` (no conflict, no
-renumbering), and on 2026-12-26 onto `4359d16e`, origin's head with KR-727's claim (the same). The last full gate before these ran on the head replayed onto
+renumbering), and on 2026-12-26 onto `4359d16e`, origin's head with the copy constructor row's claim (the same). The last full gate before these ran on the head replayed onto
 `5f4d51e9`, step 3 whole, on 2026-12-25: native 4,530, the sanitizers 4,531, wasm 4,382 and 139 guards, none failing
 (2 h 19 min; `check-treesitter` parsed 5,034 files). The whole gate on `0.9.1453` ran green on 2026-12-25 (native 4,549, the sanitizers 4,550, wasm 4,400, 139 guards;
 2 h 22 min). The whole gate on `0.9.1456`, the last compiler change, as it stood before the replay onto `4f159f99`,
@@ -7479,21 +7507,21 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   decision 9's ground is covered by the pointer-level walk, the push one. A guess, as each of these was.
   **Again the same day, session 25:** the replay onto `2fab453c` and its fix, a held defect found and fixed, and E2
   found unsound as prototyped and put again. Step 4's step 1 is not done. Five to six more: E2 corrected with S4-5 one,
-  then as before (the typed route two, steps 5 and 6 one, the push one), and KR-727's copy constructor, which typing
+  then as before (the typed route two, steps 5 and 6 one, the push one), and the copy constructor's defect, which typing
   alone does not close, a brief of its own within step 5. **Again at its end:** the ruling came the same day and E2
   as corrected is built, with S4-5. Four to five more: the typed route two (its argument and instruments; its
   prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, the push one, and one for what the next
   probe finds, as every session of this arc has found something. **Again on 2026-12-26, session 26:** that one was this
   session (four defects, and S4-6). Five to six more: S4-6 on `dev` one, the typed route two, steps 5 and 6
-  one, KR-727's brief and the push one to two. **Again at its end:** S4-6 ruled, spiked to its last finding and mapped,
+  one, the copy constructor's brief and the push one to two. **Again at its end:** S4-6 ruled, spiked to its last finding and mapped,
   with the sorted map's key found on the way. The count stands: five to six. **Again on 2026-12-27:** the read-only field defect closed, two
   replays, and one fix held back that cannot go ahead of the arc. S4-6 is not started, so it stands: five to six.
   **Again the same day, session 27:** S4-6 built whole, with the two defects that waited on it. Four to five more: the typed
-  route two (its prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, KR-727's brief and the
+  route two (its prototype and S4-3; the rule, the rename and the gate), steps 5 and 6 one, the copy constructor's brief and the
   push one to two. **Again at its end:** replayed, and step 5 mapped. It stands: four to five. **Again on 2026-12-28,
   session 28:** a replay, two fixes, and the typed route prototyped and put. Three to four more: the rule, the rename and the
-  gate one, steps 5 and 6 one, KR-727's brief and the push one to two. **Again at its end:** a second replay, the rule built, and S4-9 put, ruled and built. About
-  three more: the rename and the gate one, steps 5 and 6 one, KR-727's brief and the push one. **Again at session 29's end:** the replay, the rename and its gate done, and steps 5 and 6's rules prototyped and
+  gate one, steps 5 and 6 one, the copy constructor's brief and the push one to two. **Again at its end:** a second replay, the rule built, and S4-9 put, ruled and built. About
+  three more: the rename and the gate one, steps 5 and 6 one, the copy constructor's brief and the push one. **Again at session 29's end:** the replay, the rename and its gate done, and steps 5 and 6's rules prototyped and
   put. Two more: decisions 1 and 2 built, the old copy rule's leftovers deleted and SPEC's *Immutability* rewritten, one; the push, with macOS and Windows, one. A third if decision 3 is to land before the push, or if
   a replay finds something. **After the attack on the brief, the same day:** still two, the first now carrying the `addr(of: this)` fix and 54 programs to turn into cells; a third as before, or if 1a is taken into the arc.
 
@@ -8258,38 +8286,6 @@ speaking for it; an arm that names its binding (`v`) is typed by nothing, since 
 **Fix:** type a value arm with its pattern's bindings, from the subject's payload types, as the arm's body is typed.
 **Size:** S?.
 
-<a id="s2-copy-ctor-handle-writable"></a>
-
-### A copy constructor hands out writable handles of its `const` source (KR-727)
-
-Found 2026-12-25 on the Mac by the adversarial review of `0.9.1336`; reproduced on `0.9.1337`.
-
-```kama fragment
-type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } public fn void set(int32 v) { this.n = v; } }
-type resource H implements Copyable<This>(bare: copy) {
-    Shared<Pane> h;
-    public ctor make(int32 n) { Shared<Pane> p = new Pane.make(n: n); this.h = give p; }
-    public ctor copy(ref H source) {
-        this.h = copy source.h;
-        Shared<Pane> p = copy source.h;
-        p.set(v: 99);
-    }
-    public const fn int32 get() { return this.h.get(); }
-}
-fn int32 peek(const ref H x) { const H y = copy x; return 0; }
-fn uint8 main() { H a = H.make(n: 1); int32 r = peek(x: a); return cast<uint8>(a.get()); }
-```
-
-Answers 99: `peek` holds `a` by `const ref`, and copying it wrote the pane `a`'s handle holds. Since `0.9.1336` the body
-may copy a handle out of the source (the count is what its `ref` exists for), and the copy is writable, so the pane is
-written through a `const` object. Outside a copy constructor, `Shared<Pane> p = copy x.h` from a `const` `x` is
-refused unless `p` is `const`. The same through `this.h` (`this.h.set(v: 99)`) is the general case: a copied object
-shares what its handles hold, and its handle is writable. That is KR-545's shape (a read-only source handing out
-writable handles), which closes by typing with KR-532's step 2: a handle read through a `const` place is a
-`Shared<const Pane>`.
-
-**Fix:** not by typing alone. Measured 2026-12-25 on the Linux box's own build of KR-532's arc: with a handle read through the `const` source typed read-only, `Shared<Pane> p = copy source.h;` is refused, and so is `this.h = copy source.h;`, the store every copy constructor makes (std's `Shared` and `Weak` first), so that arc carries the exception above as it is and this program still answers 99 there. It closes with KR-532's arc by checking the constructor as each caller sees it, the source and `this` read-only together. Prototyped 2026-12-28, the 17 shapes the matrix lists closed: *What a copy shares*, under [KR-543](#s2-const-raw-copy), decision 1, **ruled yes on 2026-12-28** and next to build. Today's copy rule is not patched first. **Size:** M?.
-
 <a id="s2-guard-alias-child"></a>
 
 ### A lock guard named by a `borrow` is refused beside a child holding the lock (KR-736)
@@ -9000,10 +8996,10 @@ handed over; the build into one is a store of a value built aside either way. **
 <a id="s2-copy-ctor-hands-on"></a>
 ### A copy constructor cannot hand what its source holds to another constructor or member (KR-791)
 
-**Ruled a row of its own on 2026-12-28,** with the rule that closes KR-727, and filed as that rule was built. The rule is
-held with KR-532's arc on the Linux box: none of it is on origin yet, where the three programs below still build.
+**Ruled a row of its own on 2026-12-28,** with the copy constructor's second check, and filed as that check was built
+(`0.9.1487`; SPEC, the paragraph on a copy constructor's source).
 
-*What KR-727's fix refuses.* A copy constructor is checked a second time, as the copy a `const` caller makes sees it:
+*What the second check refuses.* A copy constructor is checked a second time, as the copy a `const` caller makes sees it:
 the source is `const` there, what is copied out of it is read-only, and the copy is its type's read-only form. Three
 good programs do not pass that check:
 
@@ -9024,7 +9020,7 @@ spelling where `Mo` is move-only:** a copy constructor cannot store into another
 *How often.* No copy constructor of std's or of the fixtures' does any of the three. Three templates of the `const`
 instruments do: one sink of the generator and two cells of the matrix.
 
-*The answer* is the check that closes KR-727, made once more: the body called is checked a second time as the copy
+*The answer* is that check, made once more: the body called is checked a second time as the copy
 sees it, each parameter that is given what the source holds typed read-only, and what the body builds typed as its
 read-only form. A generic body already gets that check for a read-only type argument. Not prototyped, and not briefed:
 the brief owes what a language with a transitive `const` does for a constructor that builds a `const` object.

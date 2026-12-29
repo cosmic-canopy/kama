@@ -1947,11 +1947,28 @@ nothing at the call: a `Copyable` resource element still copies out of a `const 
 copy funnel casts the const place. **In its body the source reads as `const`**, as `this` does in a `const fn`: <!-- xfail: copy_ctor_source_const -->
 the body copies a handle out of it (`copy source.items`, the count the `ref` exists for), and any other write, <!-- test: copy_ctor_source_handle -->
 a non-`const fn` call or a `ref` argument is refused; a program's own handle writes its count through the raw pointer <!-- xfail: copy_ctor_source_const -->
-it holds, in an `unsafe ctor copy` (`rc[0].strong = rc[0].strong + 1`). Through 0.9.1335 the body could write any field
+it holds, `cast` in an `unsafe ctor copy` (`UnsafePtr<Ctrl> rc = cast<UnsafePtr<Ctrl>>(source.c); rc[0].strong = rc[0].strong + 1;`). Through 0.9.1335 the body could write any field
 of the source, and a caller's `const` object changed (`copy f` of a `const ref F`). A handle copied out shares its
-object, which the copy may write (KR-727): the source's handles and pointers are read there as the source holds them,
-not as the read-only handles any other `const` place hands back (*A copy out of a `const` place stays read-only*),
-since the copy holds what its source holds. A helper that took the source `const ref` would read read-only handles, so
+object, so **a copy constructor is checked twice: as written, and as the copy a `const` caller makes sees it**
+(`const H y = copy x;` over a `const ref H x`). In the second check the source's handles and pointers are read as any
+`const` place hands them back, read-only (*A copy out of a `const` place stays read-only*), and the copy is its type's
+read-only form. Each field of `this` reads as its read-only form and may still be stored into, so
+`this.h = copy source.h;` passes with both sides read-only, and `this.h.set(…)` is refused. A local or a `foreach` <!-- xfail: copy_ctor_const_caller -->
+binding given exactly the read-only form of its declared type is that form, each name of its declaration with it:
+`Shared<Pane> p = copy source.h; this.h = give p;` passes, and so does a loop that keeps some of `source.l`, and <!-- test: copy_ctor_const_caller -->
+`p.set(…)` is refused. Where the type has a read-only form of its own, `this` whole is that form: no member but a <!-- xfail: copy_ctor_const_caller -->
+`const fn` is called on it, it is not lent `ref`, a copy of it is not given to what takes a writable one, and its
+address is a read-only pointer. A raw pointer read out of the source is the read-only pointer, so a type that counts <!-- xfail: copy_ctor_const_caller_raw -->
+what it shares itself says so with a `cast` where it stores it (`this.p = cast<UnsafePtr<T>>(source.p);`, as std's
+`Shared` does), or names the pointer's type parameter with `@handleFor`, and then the copy of a `const` one is the
+read-only handle and no `cast` is written; in a type with a read-only form of its own the pointer is stored as it is
+read, and the copy's is the read-only one. What the source holds is stored in the copy constructor itself: handed to a
+function, another constructor or a member that takes it writable it is refused, since that body could write through <!-- xfail: copy_ctor_const_caller -->
+it before it is stored (checking that body as the copy sees it is KR-791; until then a move-only member built from a
+handle of the source has no spelling, and a `Copyable` member is written `this.m = copy source.m;`). Through 0.9.1486
+the body was checked once, with a writable copy whoever asked for it, and a copy constructor that wrote through a
+handle it had copied changed what a `const` caller reads, in safe code. A helper that took the source `const ref`
+would read read-only handles, which the first check does not store into a writable field, so
 a constructor that copies a buffer of them reads its source's pointer itself, as std's collections do. Copying never consumes <!-- test: copy_ctor_collections_of_handles -->
 it. Opting in **requires declaring the bare-hand-off default**: `Copyable<This>(bare: give)` (a bare hand-off moves)
 or `Copyable<This>(bare: copy)` (a bare hand-off deep-copies). A marker (**`give x`** / **`copy x`**) always

@@ -22,7 +22,7 @@ type resource T {
 type resource C implements Copyable<This>(bare: give) {
     UnsafePtr<int32> n;
     public unsafe ctor make(UnsafePtr<int32> n) { this.n = n; n[0] = n[0] + 1; }
-    public unsafe ctor copy(ref C source) { this.n = source.n; this.n[0] = this.n[0] + 1; this.n[2] = this.n[2] + 1; int32 q = 10 / (3 - this.n[2]); }
+    public unsafe ctor copy(ref C source) { this.n = cast<UnsafePtr<int32>>(source.n); this.n[0] = this.n[0] + 1; this.n[2] = this.n[2] + 1; int32 q = 10 / (3 - this.n[2]); }
     unsafe ~C() { this.n[1] = this.n[1] + 1; }
 }
 type enum E { Two(C a, C b), Empty }

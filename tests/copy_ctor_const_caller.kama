@@ -1,0 +1,76 @@
+// A copy constructor is checked a second time, as the copy a `const` caller makes sees it (SPEC, *Immutability*): there
+// the source is `const` and the copy is its type's read-only form. These are the spellings that check passes: what the
+// source holds is stored in a field of `this`, in the constructor, as it is read. What it refuses is
+// tests/xfail/copy_ctor_const_caller.kama and, for raw pointers, tests/xfail/copy_ctor_const_caller_raw.kama.
+import { std::collections::DynamicArray };
+type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } public fn void set(int32 v) { this.n = v; } }
+fn T pass<T>(T x) { return give x; }
+fn Shared<Pane> pane(int32 n) { Shared<Pane> p = new Pane.make(n: n); return give p; }
+
+// A handle and a list of them: stored, kept in part by a loop, taken through a local, a generic, `?:` and a payload.
+type resource H implements Copyable<This>(bare: copy) {
+    Shared<Pane> h; Shared<Pane> g; DynamicArray<Shared<Pane>> l; Optional<Shared<Pane>> o;
+    public ctor make(int32 n) {
+        this.h = pane(n: n); this.g = pane(n: n + 1); this.l = DynamicArray.empty(); this.o = Optional::None;
+        this.l.add(item: pane(n: 1)); this.l.add(item: pane(n: 20)); this.l.add(item: pane(n: 3));
+    }
+    public ctor copy(ref H source) {
+        Shared<Pane> a = copy source.h;
+        Shared<Pane> fresh = new Pane.make(n: 7);
+        fresh.set(v: 8);                                         // a local that starts fresh is the constructor's own
+        this.h = give a;                                         // a local given what the source holds, then stored
+        this.g = source.g.get() > 5 ? pass(x: copy source.g) : copy source.h;
+        this.o = Optional::Some(value: copy source.g);
+        this.l = DynamicArray.empty();
+        foreach (Shared<Pane> e in source.l) { if (e.get() < 10) { this.l.add(item: copy e); } }   // keeps some
+        this.l.add(item: give fresh);
+        int32 seen = H::count(x: this);                          // the copy, lent `const ref`
+    }
+    public const fn int32 get() { return this.h.get() + this.g.get(); }
+    public static fn int32 count(const ref H x) { return cast<int32>(x.l.length()); }
+    public const fn int32 kept() { return cast<int32>(this.l.length()); }
+}
+
+// A type that counts what it shares itself: the pointer is `cast` where it is stored (as std's `Shared` does).
+type resource Rc implements Copyable<This>(bare: copy) {
+    UnsafePtr<int32> n;
+    public unsafe ctor over(UnsafePtr<int32> n) { this.n = n; }
+    public unsafe ctor copy(ref Rc source) { this.n = cast<UnsafePtr<int32>>(source.n); this.n[0] = this.n[0] + 1; }
+    public unsafe const fn int32 count() { return this.n[0]; }
+}
+
+// Its pointer named by `@handleFor`: the copy of a `const` one is an `Rd<const int32>`, and no cast is written.
+@handleFor(T) type resource Rd<T> implements Copyable<This>(bare: copy) {
+    UnsafePtr<T> p;
+    public unsafe ctor over(UnsafePtr<T> p) { this.p = p; }
+    public unsafe ctor copy(ref Rd<T> source) { this.p = source.p; }
+    public unsafe const fn const ref T at() { return this.p[0]; }
+}
+
+// A type that holds a handle too has a read-only form of its own, and its raw pointer is stored as it is read.
+type resource Both implements Copyable<This>(bare: copy) {
+    Shared<Pane> h; UnsafePtr<int32> p;
+    public unsafe ctor make(UnsafePtr<int32> p) { this.h = pane(n: 2); this.p = p; }
+    public unsafe ctor copy(ref Both source) { this.h = copy source.h; this.p = source.p; }
+    public unsafe const fn int32 at() { return this.p[0] + this.h.get(); }
+}
+
+fn int32 peek(const ref H x) { const H y = copy x; return y.get() + y.kept(); }
+unsafe fn int32 raw() {
+    int32 n = 0; int32 cell = 5;
+    Rc r = Rc.over(n: addr(of: n));
+    const Rc r2 = copy r;                                        // counts: n is 1
+    Rd<int32> d = Rd::<int32>.over(p: addr(of: cell));
+    const Rd<int32> d0 = copy d;
+    Rd<const int32> d2 = copy d0;
+    Both b = Both.make(p: addr(of: cell));
+    const Both b0 = copy b;
+    const Both b2 = copy b0;
+    return r2.count() + d2.at() + b2.at();                       // 1 + 5 + 7
+}
+fn uint8 main() {
+    H a = H.make(n: 9);                                          // h 9, g 10
+    int32 r = peek(x: a);                                        // 9 + 10 + 3 kept (1, 3, and the fresh one)
+    H b = copy a;                                                // a writable copy is the same constructor
+    return cast<uint8>(r + raw() + b.get() - 12);                // 22 + 13 + 19 - 12
+}

@@ -30,58 +30,6 @@ userhandle.generic accepted KR-543
 ptr.tparam.list.next accepted KR-543 a value that holds a raw pointer, copied whole out of a `const` place
 # KR-532 step 4: a shallow form (`Mk<const T>` over a bound handle) is made only by narrowing a writable one
 # ...and any type that holds one its type arguments do not name (found 2026-12-26)
-# KR-727: a copy constructor's source reads as `const` in its body, and a handle copied out of it is read as its source
-#   holds it, since the copy must hold what its source holds. So every copy out of the source is writable there, as on
-#   origin, where the copy rule lets it through; a write, a non-`const fn` call and a `ref` argument are refused
-copysrc.sh.copylocal accepted KR-727
-copysrc.sh.copyexpl accepted KR-727
-copysrc.sh.arg accepted KR-727
-copysrc.sh.argcopy accepted KR-727
-copysrc.sh.downgrade accepted KR-727
-copysrc.sh.storeelem accepted KR-727
-copysrc.sh.wrap accepted KR-727
-copysrc.sh.filled accepted KR-727
-copysrc.wk.copylocal accepted KR-727
-copysrc.opt.copyexpl accepted KR-727
-copysrc.shs.elemcopy accepted KR-727
-copysrc.shs.foreachval accepted KR-727
-copysrc.shs.iternext accepted KR-727
-copysrc.shs.copylist accepted KR-727
-copysrc.shs.viewforeach accepted KR-727
-copysrc.shs.viewaddall accepted KR-727
-copysrc.shs.viewcopyfrom accepted KR-727
-#   the same through the copy being built, which holds what its source holds, and through the copy as a whole
-copythis.sh.mutcall accepted KR-727
-copythis.sh.copylocal accepted KR-727
-copythis.sh.copyexpl accepted KR-727
-copythis.sh.arg accepted KR-727
-copythis.sh.argcopy accepted KR-727
-copythis.sh.derefMut accepted KR-727
-copythis.sh.downgrade accepted KR-727
-copythis.sh.storeelem accepted KR-727
-copythis.sh.wrap accepted KR-727
-copythis.sh.filled accepted KR-727
-copythis.wk.upgrade accepted KR-727
-copythis.wk.copylocal accepted KR-727
-copythis.opt.matchmut accepted KR-727
-copythis.opt.copyexpl accepted KR-727
-copythis.shs.elemmut accepted KR-727
-copythis.shs.elemcopy accepted KR-727
-copythis.shs.foreachval accepted KR-727
-copythis.shs.iternext accepted KR-727
-copythis.shs.copylist accepted KR-727
-copythis.shs.viewforeach accepted KR-727
-copythis.shs.viewaddall accepted KR-727
-copythis.shs.viewcopyfrom accepted KR-727
-copythis.member accepted KR-727
-copythis.refthis accepted KR-727
-copythis.borrow accepted KR-727
-copythis.borrowlist accepted KR-727
-copythis.addrfield accepted KR-727
-copythis.addrthis accepted KR-727
-copythis.part accepted KR-727
-copythis.generic accepted KR-727
-copythis.genericmember accepted KR-727
 # right as it is
 match.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
@@ -110,6 +58,7 @@ genbody.visitor.borrowed refused right: decision 7's second part, through a type
 # R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the
 #   program that would hand out a writable one is refused where its getter is declared, with or without the `const`
 #   under test: the hole has no program (the call-result defect's `Weak` getter, a `const` field's getter, a contract's implementations)
+plain.holder.moveonly none KR-791 a copy constructor that builds a move-only member from a handle its source holds (`this.m = Mo.make(s: copy source.k)`) is refused by its second check, and has no other spelling
 chain.weak none R4: the getter `const fn Weak<Leaf> up() { return this.w; }` is refused, `this.w` being read-only
 sink.return.constfield none R4: the getter `const fn Shared<Leaf> get() { return this.c; }` is refused
 contract.handle.kept none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused

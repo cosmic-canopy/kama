@@ -1,6 +1,7 @@
 // A copy constructor's source reads as `const` in its body, and the body copies handles out of it (KR-677, ruled
 // 2026-12-23): `copy source.h`, a collection of handles and a deep copy each build, and a caller's `const` object's
-// own fields are left as they were (a handle copied out shares its object, which the copy may write: KR-727). Through
+// own fields are left as they were (a handle copied out shares its object, so the constructor is checked once more as a
+// `const` caller's copy sees it: tests/copy_ctor_const_caller.kama). Through
 // 0.9.1335 the body could write any field of the source, so `copy f` of a `const ref F`
 // changed the caller's `F`; `xfail/copy_ctor_source_const` refuses each write. A program's own handle bumps its count
 // through the raw pointer it holds, in an `unsafe ctor copy` (`tests/rc_basic.kama`).

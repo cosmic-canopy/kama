@@ -12,7 +12,7 @@ type resource F implements Copyable<This>(bare: copy) {
     public unsafe ctor copy(ref F source) {
         this.n = source.n;
         this.xs = copy source.xs;
-        this.c = source.c;
+        this.c = cast<UnsafePtr<Ctrl>>(source.c);
         source.n = 99;
         source.n += 1;
         source.bump();

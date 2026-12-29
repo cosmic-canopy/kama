@@ -110,7 +110,7 @@ unsafe fn void moveOut<T>(UnsafePtr<const T> from, out T into) {
     public unsafe fn ref T derefMut() when [T: nonconst] { return this.p[0]; }   // the writable half (`DerefMut`)
     public unsafe ctor copy(ref Shared<T, A> source) {                                   // Copyable -> retain, carry the allocator
         kama_ctrl_retain_strong(c: cast<UnsafePtr>(source.c), atomic: __kama_ctrl_atomic());
-        return Shared.make(p: source.p, c: source.c, alloc: source.alloc);
+        return Shared.make(p: cast<UnsafePtr<T>>(source.p), c: cast<UnsafePtr<Ctrl>>(source.c), alloc: source.alloc);
     }
     // A `const fn` (KR-532's decision C): it writes the counts and never the object, as `copy` does, so a `const fn`
     // follows its links. Read through `const`, `this` is a `Shared<const T>`, whose `downgrade()` is a `Weak<const T>`,

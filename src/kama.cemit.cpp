@@ -721,6 +721,14 @@ void CEmitter::unsupportedAt(const char* rawWhat, int srcLine, int column, int e
                    "parameter is its read-only form there)";
         what = display.c_str();
     }
+    // KR-727: ...and what the second walk of a copy constructor finds says which walk found it, and what to write.
+    if (_copyView) {
+        display += " (found checking this copy constructor as the copy a `const` caller makes: there the source is `const` "
+                   "and the copy shares what it holds, so the copy is read-only too. Store what the source holds in a field "
+                   "of `this`, in this constructor; a pointer the type counts itself is `cast` here, or named by "
+                   "`@handleFor`)";
+        what = display.c_str();
+    }
     // The ONE record of this defect. It is NOT printed here: `unsupported` is a hard error at the driver
     // (unsupported > 0 fails the build), and a stderr line printed from inside the walk could only ever be
     // a second, differently-worded rendering of what this struct already says — which is exactly what it
@@ -3417,6 +3425,9 @@ bool CEmitter::narrowsTo(const std::string& dst, const std::string& src, ASTNode
     // type, and never back: the C is one struct, and the writable caller's walk judges the plain one. Through 0.9.1458
     // only a `return` was let through, so `T y = give x;` was refused for a `T x` that holds a handle.
     if (_readView && src != dst && allConst(src) == dst) return true;
+    // ...and in a copy constructor's second walk (KR-727) one type is two the same way: what the constructor builds fresh
+    // is plain, and every place the copy holds is its read-only form. A list filled in a local and stored in a field.
+    if (_copyView && src != dst && allConst(src) == dst) return true;
     // ...and a type's own form, which no destination can spell (R1), goes where checkConstCopy found it is kept read-only
     auto* h = dynamic_cast<HandoffNode*>(value);
     return ownFormsOnly(src, dst) && _constHandOff.count(h ? h->value.get() : value) > 0;
@@ -14636,6 +14647,20 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                                             : nodeCast<ConstLocalVariableDeclaration*>(n);
         SharedIdentifier declType = lvd ? lvd->type : (cvd ? cvd->type : SharedIdentifier());
         bool isConstDecl = (cvd != nullptr);
+        // KR-727: in a copy constructor's second walk, a local given exactly the read-only form of its type holds what the
+        // copy shares with its source, and its declaration is read as that form, as a type parameter is there: whatever is
+        // done with it afterwards is judged by that type. A local given a fresh value keeps the type it was written with.
+        if (_copyView && lvd && declType && lvd->variables) {
+            const std::string plain = classifierCType(declType);
+            for (auto& d : *lvd->variables) {
+                SharedExpression v = d ? d->initializer : SharedExpression();
+                if (auto* h = nodeCast<HandoffNode*>(v.get())) v = h->value;
+                if (v && !plain.empty() && allConst(plain) != plain && exprClass(v) == allConst(plain)) {
+                    declType = constFormType(declType);   // this walk only: the AST node stays
+                    break;
+                }
+            }
+        }
         if (declType) {
             // An initializer is a hand-off into the new binding, and the declaration's paths emit it in several
             // places, so it is registered once, before any of them.
@@ -23843,6 +23868,9 @@ bool CEmitter::ownFormTyped(SharedExpression e)
         if (_ownForms.count(exprClass(e))) return true;
         ASTNode* n = e.get();
         if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+            // The copy a `const` caller makes (KR-727) is its type's form whole, and its fields are still the constructor's
+            // to fill: each a place typed as its own form (constFormIfReadOnly), which `this.l.add(…)` may write.
+            if (copyViewWhole(ma->expression)) return false;
             if (ma->identifier && ma->identifier->value   // ...or out of one a handle holds: `box(v: first(v: v)).leaf`
                 && _ownForms.count(memberHolder(exprClass(ma->expression), *ma->identifier->value, /*field=*/true))) return true;
             e = ma->expression;
@@ -26313,7 +26341,14 @@ void CEmitter::scanStmtForGenerics(SharedStatement s, std::map<std::string, Shar
             // Flat name->type map; scoping is the CALLER's (a block, a loop, an arm) — each recurses on a
             // copy, so a name declared inside ends with its scope. Declarations do not shadow (a compile
             // error), but `foreach`/`match` bindings do, and those binders scope their own copy too.
-            if (v->name && v->name->value && d->type) bindScanName(localTys, *v->name->value, d->type, false);
+            SharedIdentifier ty = d->type;
+            if (_scanCopyView && ty && v->initializer) {   // KR-727, as the walk itself declares it (emitStatementBody)
+                ScopedBool _bv(_scanByValue, true);
+                const SharedIdentifier given = exprTypeNode(v->initializer, localTys);
+                const SharedIdentifier plain = deepSubstType(ty), f = constFormType(plain);
+                if (given && f != plain && cType(given) == cType(f)) ty = f;
+            }
+            if (v->name && v->name->value && ty) bindScanName(localTys, *v->name->value, ty, false);
         }
     } else if (auto* cd = nodeCast<ConstLocalVariableDeclaration*>(n)) {
         if (cd->variables) for (auto& v : *cd->variables) if (v) {
@@ -26437,6 +26472,8 @@ void CEmitter::collectGenericInsts(SharedCompilationUnit unit)
                             if (d && d->initializer) { std::map<std::string, SharedIdentifier> lt; scanExprForGenerics(d->initializer, lt); }
                 } else visitBody(mn, scanBody);
             }
+            auto self = _classes.find(_scanThisCls);
+            if (self != _classes.end()) scanCopyView(self->second);   // KR-727
         } else if (auto* ed = dynamic_cast<EnumDeclarationNode*>(decl.get())) {
             // An enum's methods and ctors are code too. Nothing walked them, so a generic call in one — `same(x: n)`,
             // or the turbofish `same::<int64>(…)` — reached the emitter with no instance registered and was refused
@@ -27558,6 +27595,7 @@ std::string CEmitter::substSig()
     std::string s;
     for (auto& kv : _typeSubst) { s += kv.first; s += '='; s += mangleElem(kv.second); s += ';'; }
     if (_readView) s += "@read;";   // the read-only caller's walk binds what the form's own body does, and types `x` otherwise
+    if (_copyView || _scanCopyView) s += "@copy;";   // ...and a copy constructor's second walk types its source otherwise (KR-727)
     return s;
 }
 
@@ -27634,6 +27672,7 @@ void CEmitter::scanTypeInst(const std::string& mangled)
         scanStmtForGenerics(body, lt);
     });
     scanReadViews(_classes.at(mangled));
+    scanCopyView(_classes.at(mangled));
 }
 
 // The generic calls each `const fn` of `ci` makes in its read-only caller's walk (point h), which binds each `T` to its
@@ -27660,6 +27699,32 @@ void CEmitter::scanReadViews(const ClassInfo& ci, const std::set<const ASTNode*>
             ScopedBool _rv(_readView, true);
             scanStmtForGenerics(body, lt);
         });
+}
+
+// KR-727: ...and the generic calls a copy constructor makes in its second walk (`_copyView`), where its source is `const`,
+// a field of `this` is read as its form, each type parameter is the form's argument and a local given exactly its type's
+// form is declared as it. No other scan is that walk: without this one `this.h = pass(x: copy source.h)` named an
+// instance of `pass` nothing had made, and was refused at the argument it had just been inferred from.
+void CEmitter::scanCopyView(const ClassInfo& ci)
+{
+    auto m = ci.methods.find("copy");
+    if (m == ci.methods.end() || !m->second.isCtor || !m->second.node || !isCopyCtor(ci, "copy", m->second.node->params)) return;
+    const std::string form = allConst(ci.name);
+    auto fi = form == ci.name ? _genericTypeInsts.end() : _genericTypeInsts.find(form);
+    std::vector<SharedIdentifier> formArgs;
+    std::vector<std::string> formParams;
+    if (fi != _genericTypeInsts.end()) { formArgs = fi->second.typeArgs; formParams = _genericTypeParams[fi->second.templateKey]; }
+    visitBody(m->second.node, [&](SharedParameterList params, SharedIdentifier, SharedStatement body) {
+        if (!body) return;
+        std::map<std::string, SharedIdentifier> lt;
+        if (params) for (auto& p : *params)
+            if (p && p->type && p->identifier && p->identifier->value)
+                bindScanName(lt, *p->identifier->value, deepSubstType(p->type), /*isConst=*/true);
+        ScopedSubst _vs(_typeSubst, _typeSubst);
+        for (size_t i = 0; i < formParams.size() && i < formArgs.size(); ++i) _typeSubst[formParams[i]] = formArgs[i];
+        ScopedBool _tc(_scanThisConst, true), _cv(_scanCopyView, true);
+        scanStmtForGenerics(body, lt);
+    });
 }
 
 void CEmitter::registerInstGenerics()
@@ -29246,6 +29311,14 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     // every non-zero element silently became `true`. Skipped when actualElem could not be determined, so
     // an iterator shape this does not understand keeps working rather than becoming an error.
     // A `const ref` or `const` binding reads what it is bound to read-only, so it takes an element in either form (point b).
+    // KR-727: ...and in a copy constructor's second walk a by-value binding handed exactly its type's read-only form is
+    // read as that form, as a local declared there is.
+    SharedIdentifier bindType = fe->type;
+    if (_copyView && !fe->isRef && actualElem != elemTy && allConst(elemTy) == actualElem) {
+        elemTy = actualElem;
+        if (!elemClass.empty()) elemClass = elemTy;
+        bindType = constFormType(fe->type);
+    }
     if (!actualElem.empty() && actualElem != elemTy && !((fe->isConstRef || fe->isConst) && allConst(actualElem) == allConst(elemTy))) {
         if (rejectConstWiden(elemTy, actualElem, "a `foreach` binding", fe->line)) { *_out << "\n"; return; }
         std::string msg = "foreach element type does not match what the iterator yields (binding is `"
@@ -29328,7 +29401,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     noteScopedBinding(nm);   // the loop scope owns the binding — see the indexed path
     hideShadowedLocal(nm, fe->isRef);
     _localTypes[nm] = !elemClass.empty() ? elemClass : isSigType(elemTy) ? elemTy : std::string();   // see the indexed path
-    if (fe->type) _localTypeNodes[nm] = fe->type;   // element kama type node (char vs uint32 for interpolation)
+    if (bindType) _localTypeNodes[nm] = bindType;   // element kama type node (char vs uint32 for interpolation)
     const bool closingLoop = ic && ic->closesWindow;
     if (closingLoop) _closingLoopRefs.insert(nm);   // what it points into closes with the loop (the `fn ref` return check)
     checkConstForeachCopy(fe, elemTy, fe->line);   // KR-531
@@ -49163,6 +49236,34 @@ bool CEmitter::isConstReceiver(SharedExpression receiver)
     return readThroughConst(receiver) || chainThroughConstPlace(receiver);
 }
 
+// KR-727, the copy constructor's second walk (`_copyView`): is `e` the object being built, whole?
+bool CEmitter::copyViewWhole(SharedExpression e) const
+{
+    return _copyView && _currentClass == _copyView && e && dynamic_cast<ThisAccessNode*>(e.get());
+}
+// ...or a field of it, `this.f`: a constructor reaches its fields through `this` alone. One step: what lies past a field
+// is typed by the field's form.
+bool CEmitter::copyViewField(SharedExpression e) const
+{
+    auto* ma = dynamic_cast<MemberAccessNode*>(e.get());
+    return ma && copyViewWhole(ma->expression);
+}
+// What such a field is typed as, `ct` its declared type: its read-only form. A typed raw pointer has none, and is the
+// read-only pointer where the type is marked itself: read out of a `const` copy it is one (R3), and a store of the source's
+// meets it. Where the type's form is by its arguments the field is as they say, and a pointer they do not name stays
+// writable: the type counts what it points at itself, and its constructor says so with a `cast`.
+std::string CEmitter::copyViewFieldCType(const std::string& ct)
+{
+    const std::string f = allConst(ct);
+    return f == ct && isTypedMutRawCType(ct) && _ownForms.count(allConst(_copyView->name)) ? constRawCType(ct) : f;
+}
+// A `Copyable` resource's copy constructor: `ctor copy(ref This source)`.
+bool CEmitter::isCopyCtor(const ClassInfo& owner, const char* memberName, const SharedParameterList& params)
+{
+    return memberName && std::string(memberName) == "copy" && owner.copyable && owner.kind != TypeKind::Value
+        && params && params->size() == 1 && (*params)[0] && (*params)[0]->identifier && (*params)[0]->identifier->value;
+}
+
 // Is `e` read through a `const` place: a `const` binding (`this` in a `const fn` among them), a `const ref` place, an
 // element of a read-only pointer, a `comptime` constant? KR-532's R3: what such a read reaches has the read-only form of
 // its type, so a copy of it is checked as types are. A raw pointer's is the read-only pointer (exprIsConstRawPtr), and a
@@ -49466,7 +49567,9 @@ std::string CEmitter::constFormIfReadOnly(const std::string& cls, SharedExpressi
     auto cf = _constFormOf.find(cls);
     if (cf == _constFormOf.end()) return cls;
     ASTNode* n = e.get();
-    if (dynamic_cast<ThisAccessNode*>(n)) return cls;
+    // KR-727: the copy a `const` caller makes is its type's read-only form, and each field of it is typed as its own.
+    if (dynamic_cast<ThisAccessNode*>(n)) return copyViewWhole(e) ? cf->second : cls;
+    if (copyViewField(e)) return cf->second;
     if (!_r3Busy.insert(n).second) return cls;
     const CopySourceLift lift(*this);   // a handle copied out of a copy constructor's source keeps its type (KR-677)
     bool ro;
@@ -49714,6 +49817,7 @@ void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int li
 // or element by element (`foreach`).
 bool CEmitter::constOnlyViaCopySource(SharedExpression e)
 {
+    if (_copyView) return false;   // the copy a `const` caller makes: its source is `const` like any other (KR-727)
     if (_copySource.empty() || !_constLocals.count(_copySource) || !constDerived(e)) return false;
     _constLocals.erase(_copySource);
     const bool still = constDerived(e);
@@ -62191,9 +62295,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     // because a retaining copy bumps a refcount through it, and the copy funnel casts a `const` place to reach it, so a
     // write the body made changed a caller's `const` object (`copy f` of a `const ref F`). The one write SPEC wants, a
     // handle copied out of it, stays (checkConstCopy); the signature keeps `ref This`.
-    const bool copyCtor = ctorBody && memberName && std::string(memberName) == "copy" && owner.copyable
-                       && owner.kind != TypeKind::Value && params && params->size() == 1 && (*params)[0]
-                       && (*params)[0]->identifier && (*params)[0]->identifier->value;
+    const bool copyCtor = ctorBody && isCopyCtor(owner, memberName, params);
     ScopedStr _cs(_copySource, copyCtor ? *(*params)[0]->identifier->value : std::string());
     // KR-734: a std handle's copy takes a count its drop gives back, which a recovery runs, so what it writes so is no
     // step (noteCellBase). A program's own copy is counted as any body is: what it writes, no drop of its undoes.
@@ -62257,6 +62359,21 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
         }
     } _view{ *this, _typeSubst, _currentReturnCType, _placeElemCType, false, _readView, _routedRetC };
     _routedRetC.clear();
+    // KR-727: the copy a `const` caller makes is the type's read-only form, so each type parameter is that form's argument
+    // (the source keeps the plain type it came in with, and is `const`), and what the constructor hands back is the form.
+    if (_copyView == &owner) {
+        const std::string form = allConst(owner.name);
+        auto fi = form == owner.name ? _genericTypeInsts.end() : _genericTypeInsts.find(form);
+        if (fi != _genericTypeInsts.end()) {
+            const std::vector<std::string>& ps = _genericTypeParams[fi->second.templateKey];
+            for (size_t i = 0; i < ps.size() && i < fi->second.typeArgs.size(); ++i) _typeSubst[ps[i]] = fi->second.typeArgs[i];
+        }
+        // What another constructor of the type hands back there is the instance the arguments name, unmarked.
+        if (form != owner.name) {
+            _view.on = true;
+            if (_currentReturnCType == owner.name) _currentReturnCType = _ownForms.count(form) ? form.substr(0, form.size() - 1) : form;
+        }
+    }
     if (!_emittingMutView && pointHApplies(owner, isConstMethod, isStatic, routed)) {
         const bool carries = routed && resultCarriesPointer(owner.name, routed);
         _view.on = bindReadView(owner) || carries;
@@ -62607,6 +62724,18 @@ void CEmitter::emitClassDefinitions(ClassInfo& ci)
             ScopedNoHeap _ci(_ctorInto, ctorBuildsInto(ci, mi, kv.first) && !wtwin && !rtwin);   // ScopedFlag's conditional twin
             emitMethodOrCtorBody(bodyName, ret.c_str(), mi.node->params, mi.node->body, ci, mi.isConst, mi.isStatic,
                                  mi.isUnsafe, kv.first.c_str(), mi.node->attributes);
+            // KR-727: a copy constructor is one body for two callers, and the one that holds its object `const` is handed a
+            // copy that shares what the source holds. So the body is checked once more as that caller's copy sees it
+            // (`_copyView`), after its own walk, so that what both find is said once and as the body's own. Each instance
+            // of a generic type is: a template's probe has no form to be, its parameters standing for any type.
+            if (mi.isCtor && !wtwin && !rtwin && !_emittingCheckedTwin && !_probingTemplate
+                && isCopyCtor(ci, kv.first.c_str(), mi.node->params)) {
+                ScopedPtr<ClassInfo> _cv(_copyView, &ci);
+                ScopedBool _tw(_emittingCheckedTwin, true);
+                DiscardC _drop(*this, true);
+                emitMethodOrCtorBody(bodyName + "__kama_copyview", ret.c_str(), mi.node->params, mi.node->body, ci, mi.isConst,
+                                     mi.isStatic, mi.isUnsafe, kv.first.c_str(), mi.node->attributes);
+            }
         }
         if (wdel || rdel) {
             line(mi.node->line);
@@ -67573,7 +67702,8 @@ std::string CEmitter::lvalueCType(SharedExpression e)
             ClassInfo* owner = findFieldOwner(&_classes[recv], *ma->identifier->value);
             if (owner)
                 for (auto& f : owner->fields)
-                    if (f.name == *ma->identifier->value && f.type) return fieldCType(recv, f);
+                    if (f.name == *ma->identifier->value && f.type)
+                        return copyViewField(e) ? copyViewFieldCType(fieldCType(recv, f)) : fieldCType(recv, f);   // KR-727
         }
         return "";
     }

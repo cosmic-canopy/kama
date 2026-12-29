@@ -28,7 +28,7 @@ extern fn usize     kama_head_align(usize halign, usize align);
     public unsafe ctor make(UnsafePtr<T> p, UnsafePtr<Ctrl> c, A alloc) { this.p = p; this.c = c; this.alloc = alloc; }
     public unsafe ctor copy(ref Weak<T, A> source) {                                     // Copyable -> another weak handle
         if (cast<usize>(source.c) != 0) { kama_ctrl_retain_weak(c: cast<UnsafePtr>(source.c), atomic: __kama_ctrl_atomic()); }
-        return Weak.make(p: source.p, c: source.c, alloc: source.alloc);
+        return Weak.make(p: cast<UnsafePtr<T>>(source.p), c: cast<UnsafePtr<Ctrl>>(source.c), alloc: source.alloc);
     }
     // A `const fn`, as `downgrade()` is (KR-532's decision C): a `Weak<const T>` upgrades to a `Shared<const T>`.
     public unsafe const fn Optional<Shared<T, A>> tryUpgrade() {

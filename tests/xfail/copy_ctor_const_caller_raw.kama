@@ -1,0 +1,49 @@
+// The copy constructor's second check (SPEC, *Immutability*), for raw pointers. Read out of the `const` source a typed
+// pointer is the read-only pointer, so a copy constructor that shares what one leads to says so with a `cast`, as std's
+// `Shared` does; and where the type has a read-only form of its own, the copy's pointer is the read-only one whole.
+// Through 0.9.1486 each line below built with no `cast`, and a copy of a `const` one wrote what its caller reads.
+// The spellings that pass are tests/copy_ctor_const_caller.kama.
+type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } public fn void set(int32 v) { this.n = v; } }
+
+// No form of its own: the pointer is shared, and stored with no `cast`.
+type resource Rc implements Copyable<This>(bare: copy) {
+    UnsafePtr<int32> n;
+    public unsafe ctor over(UnsafePtr<int32> n) { this.n = n; }
+    public unsafe ctor copy(ref Rc source) {
+        this.n = source.n;                                                  // -> REJECT
+    }
+}
+
+// Its pointer named by `@handleFor`: that one is stored as it is read, and the other pointer it holds is not named.
+@handleFor(T) type resource Rd<T> implements Copyable<This>(bare: copy) {
+    UnsafePtr<T> p; UnsafePtr<int32> count;
+    public unsafe ctor over(UnsafePtr<T> p, UnsafePtr<int32> count) { this.p = p; this.count = count; }
+    public unsafe ctor copy(ref Rd<T> source) {
+        this.p = source.p;
+        this.count = source.count;                                          // -> REJECT
+    }
+}
+
+// A handle beside the pointer gives the type a read-only form of its own: the pointer is stored as it is read, and the
+// copy's is then the read-only one.
+type resource Both implements Copyable<This>(bare: copy) {
+    Shared<Pane> h; UnsafePtr<int32> p;
+    public unsafe ctor make(UnsafePtr<int32> p) { Shared<Pane> q = new Pane.make(n: 1); this.h = give q; this.p = p; }
+    public unsafe ctor copy(ref Both source) {
+        this.h = copy source.h;
+        this.p = source.p;
+        this.p[0] = 90;                                                     // -> REJECT
+        UnsafePtr<int32> q = this.p;                                        // -> REJECT
+        UnsafePtr<UnsafePtr<int32>> r = addr(of: this.p);                   // -> REJECT
+        UnsafePtr<Shared<Pane>> f = addr(of: this.h);                       // -> REJECT
+        UnsafePtr<Both> w = addr(of: this);                                 // -> REJECT
+    }
+}
+unsafe fn uint8 go() {
+    int32 cell = 1; int32 n = 0;
+    Rc a = Rc.over(n: addr(of: n)); const Rc a2 = copy a;
+    Rd<int32> d = Rd::<int32>.over(p: addr(of: cell), count: addr(of: n)); const Rd<int32> d2 = copy d;
+    Both b = Both.make(p: addr(of: cell)); const Both b2 = copy b;
+    return cast<uint8>(cell);
+}
+fn uint8 main() { return go(); }

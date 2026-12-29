@@ -4952,6 +4952,16 @@ private:
     bool _r3Off = false;   // F: classify a value as it was built, before a `const` place or a read-only handle adapted it
     std::string allConst(const std::string& cls) const { auto f = _constFormOf.find(cls); return f == _constFormOf.end() ? cls : f->second; }
     std::string constFormIfReadOnly(const std::string& cls, SharedExpression e);
+    // KR-727: a `Copyable` resource's copy constructor is walked once more, after its own walk and with its C dropped, as
+    // the copy a `const` caller makes sees it. `_copyView` is the type whose constructor that walk is in, null outside it,
+    // and a body of another type met inside the walk is not in it. There the source is `const` with no exception, the
+    // object being built is its type's read-only form, and each field of it is a place the constructor fills, typed as
+    // that field's own form.
+    ClassInfo* _copyView = nullptr;
+    bool copyViewWhole(SharedExpression e) const;            // `this` in that walk
+    bool copyViewField(SharedExpression e) const;            // ...and a field of it, `this.f`
+    std::string copyViewFieldCType(const std::string& ct);   // what such a field is typed as
+    static bool isCopyCtor(const ClassInfo& owner, const char* memberName, const SharedParameterList& params);
     bool _readView = false;          // point h: a generic `const fn` checked as its read-only caller sees it (emitted)
     std::string _routedRetC;   // the plain C type a read-only view's raw pointer is handed back as
     bool _emittingMutView = false;   // point h: ...and as its writable caller sees it, its C dropped
@@ -4971,6 +4981,9 @@ private:
     std::string writesPastForm(const std::string& cls, const std::string& path);
     std::set<std::string> markedParams(const ClassInfo& owner);
     void scanReadViews(const ClassInfo& ci, const std::set<const ASTNode*>* of = nullptr);
+    // KR-727: ...and the generic calls a copy constructor makes in its second walk (`_copyView`), which no other scan is
+    void scanCopyView(const ClassInfo& ci);
+    bool _scanCopyView = false;   // in that scan: a local given exactly its type's read-only form is declared as it
     bool constFnTypeParamResult(InvocationNode* inv);
     bool memberResultNamesParam(const std::string& recv, const std::string& name, bool roRecv, bool onThis);
     bool resultNamesParam(const MethodInfo* mi, const ClassInfo* oc);
@@ -6624,7 +6637,7 @@ private:
     // its source holds. So R3's two questions are asked with the source's own `const` lifted, as the copy rule's is.
     struct CopySourceLift {
         CEmitter& e; bool had;
-        explicit CopySourceLift(CEmitter& e) : e(e), had(!e._copySource.empty() && e._constLocals.erase(e._copySource) != 0) {}
+        explicit CopySourceLift(CEmitter& e) : e(e), had(!e._copyView && !e._copySource.empty() && e._constLocals.erase(e._copySource) != 0) {}
         ~CopySourceLift() { if (had) e._constLocals.insert(e._copySource); }
     };
     std::map<std::string, SharedExpression>  _constBindingSource;   // a `match` binding made `const` by its subject: that subject

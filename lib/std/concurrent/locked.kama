@@ -83,7 +83,7 @@ type resource Locked<T: Sendable> implements Sendable, Copyable<This>(bare: give
     public unsafe ctor copy(ref Locked<T> source) {
         kama_locked_retain(cell: source.cell);
         this.cell = source.cell;
-        this.payload = source.payload;
+        this.payload = cast<UnsafePtr<T>>(source.payload);
     }
     // Acquires; the window that holds the guard releases.
     public unsafe const fn LockGuard<T> lock() {
@@ -123,7 +123,7 @@ type resource ReadWriteLocked<T: Sendable> implements Sendable, Copyable<This>(b
     public unsafe ctor copy(ref ReadWriteLocked<T> source) {
         kama_locked_retain(cell: source.cell);
         this.cell = source.cell;
-        this.payload = source.payload;
+        this.payload = cast<UnsafePtr<T>>(source.payload);
     }
     public unsafe const fn LockGuard<T> lock() {
         kama_locked_acquire(cell: this.cell);

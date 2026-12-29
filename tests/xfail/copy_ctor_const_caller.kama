@@ -1,0 +1,44 @@
+// A copy constructor is checked a second time, as the copy a `const` caller makes sees it (SPEC, *Immutability*): there
+// the source is `const`, and the copy shares what it holds, so the copy is its type's read-only form whole. Through
+// 0.9.1486 every line below built, in safe code, and `const H y = copy x;` over a `const ref H x` wrote the pane its
+// caller reads: the body was checked once, with a writable copy, whoever asked for the copy.
+// The spellings that pass are tests/copy_ctor_const_caller.kama.
+import { std::collections::DynamicArray };
+type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } public fn void set(int32 v) { this.n = v; } }
+type resource H implements Copyable<This>(bare: copy) {
+    Shared<Pane> h; DynamicArray<Shared<Pane>> l;
+    public ctor make(int32 n) { Shared<Pane> q = new Pane.make(n: n); this.l = DynamicArray.empty(); this.l.add(item: copy q); this.h = give q; }
+    public ctor copy(ref H source) {
+        this.h = copy source.h;
+        this.l = copy source.l;
+        Shared<Pane> p = copy source.h;
+        p.set(v: 99);                                                       // -> REJECT  a local given what the source holds
+        Shared<Pane> a = copy source.h, b = copy source.h;
+        b.set(v: 98);                                                       // -> REJECT  ...the second name of its declaration too
+        this.h.set(v: 97);                                                  // -> REJECT  a field of the copy
+        this.bump();                                                        // -> REJECT  a member that is no `const fn`
+        poke(x: ref this);                                                  // -> REJECT  the copy lent `ref`
+        sink(x: copy this);                                                 // -> REJECT  a copy of the copy, given away
+        borrow this.h as r { r.set(v: 96); }                                // -> REJECT
+        foreach (Shared<Pane> e in source.l) { e.set(v: 95); }              // -> REJECT  a loop's binding
+        foreach (ref Shared<Pane> e in this.l) { e.set(v: 94); }            // -> REJECT
+        Shared<Pane> w = keep(x: copy source.h);                            // -> REJECT  handed to what takes a writable one
+    }
+    public fn void bump() { this.h.set(v: 92); }
+    public const fn int32 get() { return this.h.get(); }
+}
+// A member built by its own type's constructor, from a handle of the source: that constructor takes it writable.
+type resource Mo { Shared<Pane> s; public ctor make(Shared<Pane> s) { s.set(v: 90); this.s = give s; } }
+type resource Ou implements Copyable<This>(bare: copy) {
+    Shared<Pane> k; Mo m;
+    public ctor make(int32 n) { Shared<Pane> q = new Pane.make(n: n); this.m = Mo.make(s: copy q); this.k = give q; }
+    public ctor copy(ref Ou source) {
+        this.k = copy source.k;
+        this.m = Mo.make(s: copy source.k);                                 // -> REJECT
+    }
+}
+fn void poke(ref H x) { x.bump(); }
+fn void sink(H x) { x.bump(); }
+fn Shared<Pane> keep(Shared<Pane> x) { x.set(v: 91); return give x; }
+fn int32 peek(const ref H x) { const H y = copy x; return x.get(); }
+fn uint8 main() { H a = H.make(n: 1); Ou o = Ou.make(n: 1); const Ou o2 = copy o; return cast<uint8>(peek(x: a)); }
