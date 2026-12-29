@@ -1,0 +1,26 @@
+// The payload of a `const` enum is read through `const`, whatever it writes through: a value over a raw pointer, marked
+// `@handleFor` or not, is bound read-only. Through 0.9.1490 each of these wrote what the caller lent read-only. Must fail.
+type value Pv {
+    UnsafePtr<int32> p;
+    public unsafe ctor over(UnsafePtr<int32> p) { this.p = p; }
+    public unsafe fn void put(int32 x) { this.p[0] = x; }
+    public unsafe const fn int32 at() { return this.p[0]; }
+}
+@handleFor(T) type value Hv<T> {
+    UnsafePtr<T> p;
+    public unsafe ctor over(UnsafePtr<T> p) { this.p = p; }
+    public unsafe fn void put(T x) when [T: nonconst] { this.p[0] = x; }
+}
+type enum E {
+    Plain(Pv v), Marked(Hv<int32> h);
+    public const fn void poke() { match (this) { case Plain(v: v): { v.put(x: 9); } case Marked(h: h): { h.put(x: 9); } }; }   // ERROR: twice, `this` in a `const fn`
+}
+fn void byRef(const ref E e) { match (e) { case Plain(v: v): { v.put(x: 9); } case Marked(h: h): { h.put(x: 9); } }; }   // ERROR: twice
+fn void copied(const E e) { match (e) { case Plain(v: v): { Pv q = v; q.put(x: 9); } case Marked(h: h): { Hv<int32> q = h; q.put(x: 9); } }; }   // ERROR: twice, a writable local
+unsafe fn int32 go() {
+    int32 n = 1;
+    E a = E::Plain(v: Pv.over(p: addr(of: n)));
+    a.poke(); byRef(e: ref a); copied(e: a);
+    return n;
+}
+fn uint8 main() { return cast<uint8>(go()); }

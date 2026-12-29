@@ -27,6 +27,18 @@ match.pt.mutcall accepted right: a `match` binding of a value is a copy of its o
 match.it.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.it.next accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.hv.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum.int.refarg accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum.pt.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum.pt.fieldwrite accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum.pt.mutcall accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum-ref.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum-ref.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum-ref.int.refarg accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum-ref.pt.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum-ref.pt.fieldwrite accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum-ref.pt.mutcall accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 copythis.sh.assign accepted right: a fresh handle stored in the copy's own field writes nothing the source holds
 copythis.shs.add accepted right: a fresh handle added to the copy's own list writes nothing the source holds
 
@@ -128,6 +140,14 @@ match.arr.give none a `give` of a borrowed `match` payload is refused with or wi
 match.sh.give none a `give` of a borrowed `match` payload is refused with or without `const`
 match.ow.give none a `give` of a borrowed `match` payload is refused with or without `const`
 match.opt.copylocal none a `give` of a borrowed `match` payload is refused with or without `const`
+match-enum.arr.give none a `give` of a borrowed `match` payload is refused with or without `const`
+match-enum.sh.give none a `give` of a borrowed `match` payload is refused with or without `const`
+match-enum.ow.give none a `give` of a borrowed `match` payload is refused with or without `const`
+match-enum.opt.copylocal none a `give` of a borrowed `match` payload is refused with or without `const`
+match-enum-ref.arr.give none a `give` of a borrowed `match` payload is refused with or without `const`
+match-enum-ref.sh.give none a `give` of a borrowed `match` payload is refused with or without `const`
+match-enum-ref.ow.give none a `give` of a borrowed `match` payload is refused with or without `const`
+match-enum-ref.opt.copylocal none a `give` of a borrowed `match` payload is refused with or without `const`
 # a store through a `?:` place is refused with or without `const`: the place is read and never written (SPEC), so a
 # `?:` over two writable raw pointers is stored through after a copy to a local
 ptr.arg.cond.store none a store through a `?:` place is refused with or without `const`

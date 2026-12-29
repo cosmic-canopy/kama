@@ -67,6 +67,15 @@ head     public unsafe const fn Hv<T> again() { return Hv::<T>.over(at: this.d);
 head }
 head unsafe fn Hv<int32> mkHv() { return Hv::<int32>.over(at: addr(of: hvSlot)); }
 head fn int32 takeHv(Hv<int32> h) { h.put(v: 9); return 0; }
+head type value Pv {
+head     UnsafePtr<int32> p;
+head     public unsafe ctor over(UnsafePtr<int32> at) { this.p = at; }
+head     public unsafe fn void put(int32 v) { this.p[0] = v; }
+head     public unsafe const fn int32 read() { return this.p[0]; }
+head     public const fn Pv again() { return this; }
+head }
+head unsafe fn Pv mkPv() { return Pv.over(at: addr(of: hvSlot)); }
+head fn int32 takePv(Pv h) { h.put(v: 9); return 0; }
 head @handleFor(T) type value It<T: Copyable<T>> implements Iterator<T> {
 head     UnsafePtr<T> d;
 head     isize p;
@@ -91,6 +100,7 @@ leaf hold Holder Holder.make()
 leaf shi Shared<Frozen> mkShi()
 leaf hv Hv<int32> mkHv()
 leaf it It<Shared<Leaf>> mkIt()
+leaf pv Pv mkPv()
 
 # ---- the operations on each
 op int assign write {R} = 1;
@@ -180,6 +190,21 @@ op hv constcopy read const Hv<int32> q = {R}; int32 z = q.read();
 op hv narrow read Hv<const int32> q = {R}; int32 z = q.read();
 op hv mint write {R}.again().put(v: 9);
 op hv mintread read int32 z = {R}.again().read();
+# A plain value over a raw pointer, marked for nothing: copied bit for bit, so its copy writes what it points at. Its
+# read-only form is its own name marked, which no program writes.
+op pv assign write {R} = mkPv();
+op pv put write {R}.put(v: 9);
+op pv copylocal write Pv q = {R}; q.put(v: 9);
+op pv arg write takePv(h: {R});
+op pv storeelem write DynamicArray<Pv> keep = DynamicArray.empty(); keep.add(item: {R}); keep[0].put(v: 9);
+op pv wrap write Optional<Pv> wrapped = Optional::Some(value: {R}); int32 z = match (wrapped) { case Some(value: u): takePv(h: u); case None: 0; };
+op pv filled write FixedArray<Pv> a = FixedArray::<Pv>.filled(size: 1, value: {R}); a[0].put(v: 9);
+op pv read read int32 z = {R}.read();
+op pv constcopy read const Pv q = {R}; int32 z = q.read();
+op pv mint write {R}.again().put(v: 9);
+op pv mintread read int32 z = {R}.again().read();
+op pv srcforeach write foreach (Pv u in {S}) { u.put(v: 9); }
+op pv srcaddall write DynamicArray<Pv> mine = DynamicArray.empty(); mine.addAll(items: {S}); mine[0].put(v: 9);
 # A program's own marked iterator, by value over a raw pointer (KR-532 step 4: what std's become): each step hands out its
 # element's handle, so a copy of it out of a `const` place is its read-only form, whose elements are read-only handles
 op it assign write {R} = mkIt();
@@ -248,6 +273,15 @@ pos match
   place c
   decl  fn int32 probe{N}() { {{const}} Optional<{T}> m = Optional::Some(value: {I}); int32 r = match (m) { case Some(value: c): { {OP} return 1; } case None: 0; }; return r; }
   drive probe{N}();
+# The payload of an enum a program writes, whose read-only form names none of what the payload holds
+pos match-enum
+  place c
+  decl  type enum Pe{N} { A({T} c), B } fn int32 probe{N}() { {{const}} Pe{N} m = Pe{N}::A(c: {I}); int32 r = match (m) { case A(c: c): { {OP} return 1; } case B: 0; }; return r; }
+  drive probe{N}();
+pos match-enum-ref
+  place c
+  decl  type enum Pe{N} { A({T} c), B } fn int32 probe{N}({{const ref|ref}} Pe{N} m) { int32 r = match (m) { case A(c: c): { {OP} return 1; } case B: 0; }; return r; }
+  drive Pe{N} m = Pe{N}::A(c: {I}); probe{N}(m: ref m);
 pos sharedconstfn
   place this.c
   decl  type resource Outer{N} { {T} c; public ctor make() { this.c = {I}; } public shared {{const}} fn int32 probe() { {OP} return 0; } }
