@@ -14196,6 +14196,59 @@ With both, the 383 accepted fixtures tried are still accepted. The arc's generat
 
 **Order, as ruled:** 1 with 3 and 4 (L), then 2 (M), 6 (S), 5 with `publish`'s check (M). KR-501 closes with 5.
 
+**Where decision 5 starts** (read in the code and probed on `0.9.1389`, 2026-12-28; nothing built). `math` transpiled is 1,065 functions, and
+882 of them, 931 KB of 1,376, are ordinary bodies of std's files, of which `main` reaches 11. `map` has 36 and `alloc` 2, so this decision is
+for `math` and for programs like it.
+
+*First, `kama publish`.* It publishes a package whose own `kama check` fails, and a program that installs it is refused for the
+broken body although it never calls it (probed). After this decision that program builds, so the publisher has to be told instead.
+- **Check what ships, not the directory.** A module file git does not track passes `kama check`, and the archive goes out
+  without it (probed: accepted). `cargo publish` unpacks the archive it is about to send and builds that. The files are in hand as
+  `ship` in `cmdPublish`, before anything is written to the registry.
+- **`--dry-run` runs it too**, since it "runs every check below", and there is no flag to publish anyway, as for uncommitted changes.
+- **`check` is code inside `main()`**, over its locals, so either it becomes a function or publish starts `kama check` as a child. The
+  unpacked copy has no `.kama/deps` of its own: it needs the project's, and a project that was never installed has to say so.
+- The packages `check-packages.sh` and `check-registry-site.sh` publish must then check clean. Not counted.
+
+*Then the bodies.*
+- **A fetched file cannot be told from a `path` dependency's by its name.** Both are units called `.kama/deps/<name>/src/…`, kept that way for the
+  editor, and only the real path says which is in the store. The roots the emitter is given (`setForeignRoots`) are real paths, so
+  they match std and never a package: that is KR-793. The driver knows which package a unit came from and can say so once.
+- **Five places in `emitModuleContent` write ordinary bodies:** a class's (`emitClassDefinitions`, whose members already ask
+  `HeldBody` and are written because nothing is held), an adapter's, a free function's, an enum's (drop, copy, own methods, derived
+  members, graph helpers) and a class hierarchy's table, which names every override and has to wait as a contract's does.
+- **The rounds run as the header's.** `writeReachedBodies` sets `_inHeaderPass` and no unit, which is right for an instance. An ordinary body
+  belongs to its module: its trampolines, `bind` helpers and primitive tables (`addFileScopeHelper`, `intrinsicContractVtbl`) go to that module's
+  C, and the sets that keep them single (`_moduleHelperKeys`, `_intrinsicVtblsModule`) are cleared after each module, so they have to
+  be kept with its `ModuleText`. This is the part to get right; `check-release-fold.sh` and `check-module-emit-parity.sh` hold it.
+- **Roots.** `isRootBody` knows `@foreignEntry` and `@section`. An `expose fn` in a package is entered by symbol and has to join them.
+- **A query and the editor's index write every body,** since the references inside come from writing them: the switch decision 6 added
+  (`configureEmitter`'s `stdAsWritten`) is the same question. std's own check writes them all too, as the project's own files.
+- **What refuses less:** a whole-program walk that reads a fact out of a std or package function nothing reaches, such as a `static`
+  assigned there. The same ruling as decision 2's covers it; look at what stops being refused.
+- **The gate is exact again.** A build already cuts what `main` does not reach, so the C it compiles should not change by a function. Compare
+  with the pruning copy of `0.9.1389` (`c-sub.mjs`), and link the fixtures too: a comparison of C alone passed a missing function once.
+
+<a id="s9-fetched-attribution"></a>
+
+### A refusal inside a fetched package's generic is reported in the package (KR-793)
+
+Found 2026-12-28 on `0.9.1389`, preparing KR-767's decision 5. A refusal that only a type argument decides is raised inside the
+generic, at a line the author cannot edit, so it is reported where the program instantiated it, with the generic's own line as a note. That
+holds for std and the prelude. For a package it never happens:
+
+```kama fragment
+fn int32 small<T: value>(T x) { comptime assert(cond: sizeof(T) <= 4, msg: "small() takes at most 4 bytes"); return 1; }   // in the package `pk`
+return cast<uint8>(small(x: big));   // in the program, `big` an `int64`
+```
+
+`kama check` answers `.kama/deps/pk/src/pk.kama:3:4: error: … small() takes at most 4 bytes [with T = int64]` and never names the program's line.
+
+**The cause.** `isForeignFile` compares a unit's name with the store's real path, and a package's unit is named through the deps view
+(`.kama/deps/<name>/…`), a link. A `path` dependency is named the same way and is the author's own to edit, so the fix is not to match
+`.kama/deps/`: the driver says which units came from the store. Decision 5 needs the same answer, so one test serves both. A
+fixture needs a fetched package, which only a guard can install (`check-packages.sh`).
+
 <a id="s9-unchanged-build"></a>
 
 ### A build does again what nothing changed (KR-768)
