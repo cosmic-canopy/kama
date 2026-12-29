@@ -4883,6 +4883,43 @@ Refused with it: counting every kept pointer as many steps (sound and short, but
 guard over a C handle, `return Guard.over(h: this.h);` after `c_lock(h: this.h)`, which recovers today), and leaving it to
 the `unsafe` author.
 
+**Ruled 2026-12-29: no attribute; the order of the writes decides.** The ruling above left a destructor's write to "a grant", and
+the grant drafted was an attribute on the destructor. The maintainer asked how an author would know to write it. They would not:
+without it a panic ends the process, and nothing says a missing mark was why. Nor does the compiler need to know whether a
+destructor gives a value back or finishes one. Once the object is built its destructor runs, panic or none, so its write is never
+the missing one; what can tear is another write. Measured on `0.9.1395`, a guard whose destructor clears `busy` and a `Finish`
+whose destructor writes `b`, with the panic at P:
+
+| order | today | right? |
+|---|---|---|
+| set `busy`, build the guard, P | recovers, `busy` cleared | yes |
+| write `a`, build the `Finish`, P | recovers, `a` and `b` written | yes: what a full run leaves |
+| build the `Finish`, P, write `a` | recovers, `b` written and `a` not | **no** |
+| set `busy`, P, build the guard | recovers, `busy` still set | **no**, and no mark on the destructor would have seen it |
+| set `busy`, build the guard, write `a`, P before that write or after it | the process ends | yes, the safe side |
+
+So **a destructor's write through a pointer its object keeps is no step of its own where the object is built right after the write
+before it, with nothing between that can panic, and nothing else is written while it lives; otherwise it is a step.** It asks nothing
+of what the destructor calls, so a C library's unlock is covered as kama's own code is. `c_lock(h: this.h); return Guard.over(h: this.h);`
+recovers as it does today. *Sacrifice:* a guard with one more write under it ends the process, as it does today, and as a `Locked`
+does for a panic anywhere in an exclusive window.
+
+It changes one clause of the first ruling: an object that is **returned** is followed into the type's own body that receives it, not
+counted as many steps. One stored in a field or a collection still counts as many.
+
+**The panic says why it was not recovered.** Today a two-step body prints the panic's own line and nothing else, where a lock says
+`kama: not recovered: this thread holds a lock …`. The line to add names the body and its first two writes, which the compiler
+already has (`CellWrite`).
+
+Refused: **an attribute on the destructor** (`@undoes`, `@restores(q)`, `@releases(q)`; the nearest peer is Clang's thread safety
+analysis, whose `scoped_lockable` class carries `RELEASE()` on its destructor), for the reason above; **reading it off the type**, an
+object only whose destructor writes being a guard, which is wrong for `Finish`; and **a contract with no members**, Rust's
+`impl UnwindSafe`, which says what no caller uses. .NET's `[ReliabilityContract(Consistency.WillNotCorruptState, …)]` documented the
+same claim on a method and is obsolete since the runtime dropped the feature (pages read 2026-12-29).
+
+**To prove first when building it:** that the emitter can say, at an object's construction, which step came before it and that nothing
+between can panic, since the steps are placed by where they stand in the C (`noteCellSite`).
+
 **Size:** M.
 
 <a id="s2-increment-value"></a>
