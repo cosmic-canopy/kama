@@ -2298,7 +2298,7 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
 
 #### What a copy shares: the brief for KR-727 and KR-543's general half (2026-12-28)
 
-**Not ruled. Put to the maintainer at the end of session 29, and amended the same day,** after the maintainer asked whether its recommendations were production grade. As first
+**Ruled 2026-12-28, as amended and as recommended: 1 yes; 1a a feature row, filed when 1 is built; 2 yes; 3 after the arc is pushed.** Put to the maintainer at the end of session 29 and amended the same day, after the maintainer asked whether its recommendations were production grade. As first
 written they were not: attacking the two rules found six ways through the first, a good program it could not say, two good programs the second refused, and a run-time regression
 in the fix first proposed for those (*What the attack changed*, below). What stands here is the amended brief. Prototyped on the arc's `0.9.1482` behind three switches (local branch
 `proto/kr532-copies`, never merged). Every number is from a run; the programs are in `.scratch/kr532/probes/s29`.
@@ -2376,7 +2376,7 @@ get there: three whose own counted pointer now says its sharing with a cast, and
 - **3 is a real increment, not a switch.** The prototype refuses every write, and its C does not build everywhere: of the corpus's 83 programs with a pointer as a type argument, 9 are refused by
   clang, all at one line of std's JSON reader, where a read-only pointer goes into the plain list's slot and needs the cast a handle gets there. Two more pieces are missing: the plain twin of a list that
   a program names only read-only (`e3`), and `UnsafePtr<UnsafePtr<T>>`, which has to narrow at both levels (`raw_ptr_container`). Step 2 did the same for handles. About a session.
-- **The prototype is not the implementation.** It is flags read at a dozen sites. The build types `this` and the locals once, and each of the 54 programs above becomes a matrix cell or a refusal fixture.
+- **The prototype is not the implementation.** It is flags read at a dozen sites. The build types `this` and the locals once (*What a copy shares, prepared*, below); the shapes of the 54 programs above are in the matrix since the ruling, 42 cells listed as accepted until then.
 
 *Would someone else do it differently?* C++ writes through all three (one program, clang 18.1: `99 7 7`), since its `const` stops at a pointer. Rust refuses the first by another road,
 an `Rc<Pane>` never lending its object writable, and allows the other two, a `*mut T` being a plain `Copy` value whose use is `unsafe`. D is this rule:
@@ -2389,12 +2389,50 @@ recovery, and every allocator a program wrote breaks), a recovery rule that does
 For 3, saying `const` does not follow a raw pointer through a type argument: cheap, all of it `unsafe`, and an exception SPEC would have to state for good.
 
 *Decisions.*
-1. **The copy constructor's second check, with its three points** (KR-727). Recommended: yes, now.
+1. **The copy constructor's second check, with its three points** (KR-727). Recommended: yes, now. **Ruled: yes.**
    - **1a. A member or a constructor of the same type, called from the copy constructor, checked as the copy sees it.** Recommended: not in the arc. Filed as a feature when 1 is built, the stores written in the copy
-     constructor until then.
-2. **The read-only form of a value that holds a raw pointer, with `Allocator` as it is** (KR-543; KR-532's decision 9). Recommended: yes, now, as one commit after 1.
+     constructor until then. **Ruled: as recommended.**
+2. **The read-only form of a value that holds a raw pointer, with `Allocator` as it is** (KR-543; KR-532's decision 9). Recommended: yes, now, as one commit after 1. **Ruled: yes.**
 3. **The raw pointer as a type argument** (KR-543). Recommended: yes, but after the arc is pushed. Nothing in the arc rests on it, origin has the same hole, and it is `unsafe` code only, while holding the arc
-   costs a replay every session. KR-543 then stays open for this alone.
+   costs a replay every session. KR-543 then stays open for this alone. **Ruled: after the push.**
+
+#### What a copy shares, prepared (2026-12-28)
+
+The build of decisions 1 and 2, in order, one commit each. The prototype (`proto/kr532-copies`, tip `e86a20a7c`) is the reference for *what* is refused; it is not the code to merge: it reads two flags
+(`_copyView`, `_copyDstThis`) at a dozen sites and passes a local's new type through a member (`_copyRetype`) that a refused declaration can leave set.
+
+**What is in the tree already, so the build is watched and not guessed.** The matrix has the copy being built as a position (`copythis`, every write of a handle, a `Weak`, an `Optional` and a list of handles through
+`this.c` after `this.c = copy source.c`) and twenty cells written whole: nine for the copy as a whole (`copythis.member`, `.refthis`, `.borrow`, `.borrowlist`, `.addrfield`, `.addrthis`, `.part`, `.generic`,
+`.genericmember`) and eleven more shapes of a value over a raw pointer (`userhandle.arg`, `.ret`, `.elem`, `.foreach`, `.copylist`, `.nested`, `.inresource`, `.opt`, `.enum`, `.inline`, `.generic`). 52 cells, 2,764 in all:
+42 are listed as accepted today (31 under KR-727, 11 under KR-543) and with the prototype's switches on all 42 close, beside the 19 listed before, with every control still accepted. Two are right as they are (a fresh handle stored in the
+copy's field, or added to its list). Two fixtures hold the good programs: `tests/copy_ctor_shapes.kama` (a copy constructor stored directly, through a local, keeping some, deep, by a list local, by index) and
+`tests/const_arena_copy.kama` (a `const` arena-backed list copied and grown, a `const` handle handed on); both return 42 today and with the switches on. The attack's programs themselves are box-local, in `.scratch/kr532/probes/s29`
+(`probe.sh <kama> <files>` says of each "runs, exit N" or "refused").
+
+1. **`addr(of: this)` is a pointer to its type, read-only where `this` is.** The defect filed on origin (its row arrives with the replay, and this commit closes it). In `callReturnTypeRaw`'s `addr` arm the place is typed by
+   `lvalueCType`, which answers nothing for `this`: give it the type's name, and the read-only pointer when `isConstReceiver` says so. A matrix cell and a refusal fixture with it (`public unsafe const fn void sneak() { UnsafePtr<Pane> p = addr(of: this); p[0].set(v: 70); }`
+   answers 70 today). In the prototype none of 454 fixtures changed its answer.
+2. **The copy constructor's second check** (closes KR-727).
+   - *The walk.* `emitMethodOrCtorBody` walks the copy constructor of a `Copyable` `resource` once more under `DiscardC`, as the prototype does (`…__kama_copyview`), with the instance's type parameters bound to its form's arguments, or `bindReadView(owner)`
+     where the form is the type's own. The prototype finds the constructor by the name `copy`; find it as `Copyable`'s own lookup does. A body first met inside the walk must not inherit the view: save and clear it at a body's entry, as `_view` is. The prototype never tested that.
+   - *What the view types,* each in the one place that types it and not by a flag at the check:
+     `this` as an expression is a `const` receiver where the type has an own form (`_ownForms`): no member but a `const fn` (`isConstReceiver`), not lent `ref` (`checkConstWrite`), a read-only address (the `addr` arm of 1).
+     A field path on `this` reads as its form (`constFormIfReadOnly`), and a raw pointer field of an own-form type as read-only (`exprIsConstRawPtr`); a `borrow` of one names the form (`emitBorrow`).
+     A store into a field of `this` is judged against the field's form. The prototype instead skips four checks for such a store (`rejectConstWiden` when the two types differ only by the mark, `rejectClassIdentityMismatch`, `rejectUnrelatedTypes`, `rejectConstPtrWiden`): too wide, replace it.
+     The exception for the copy source (`constOnlyViaCopySource`) is off in the view. A local or a `foreach` binding whose initializer is exactly the form of its declared type (`allConst(declared) == given`) is registered as that form.
+   - *Messages.* Every refusal raised in the second walk says that a copy constructor is also checked as a `const` caller's copy, and what to write: a cast or `@handleFor(T)` for a pointer the type counts itself; the store in the constructor for a member or another constructor;
+     the field for a fresh local. The prototype reuses the general wording (`declare it const fn if it does not mutate`), which misleads here. Each message gets a refusal fixture.
+   - *std and fixtures.* `Shared.copy`, `Weak.copy`, `Locked.copy` and `ReadWriteLocked.copy` cast what they share. `rc_basic`, `rc_dtor` and `onpanic_frame_gaps` cast in their own `ctor copy`. The refusal fixtures `copy_const_ref_retain_write` and `copy_ctor_source_const`
+     gain a refused line each (`this.c = source.c`): read it, then `KAMA_UPDATE_DIAG_LINES=1`.
+   - *Instruments.* 48 lines leave `expected.txt` (17 `copysrc.*`, 31 `copythis.*`). `pointh.copy.taker` and the generator's `tsend` template hand the copy to another constructor: write the store. `copy_ctor_shapes` still returns 42.
+   - *Then file 1a* as a feature row (ruled): a member or constructor of the same type called from the copy constructor, checked as the copy sees it.
+3. **A value that holds a typed writable raw pointer has a read-only form** (KR-543's general half; the row stays open for decision 3).
+   - `writtenHolds` gains the arm the prototype has: a `value` or an enum, not an `extern` struct, holding `UnsafePtr<T>` by value, `T` not a handle parameter its mark names.
+   - `BumpAllocator` declares `UnsafePtr<const uint8> buffer; UnsafePtr<const isize> offset;` and casts in `allocate`, `reallocate` and `deallocate`, which stay plain `fn`. **`Allocator`, `GlobalAllocator`, the secure heap and the wipe allocator do not change.**
+   - Six fixtures' own allocators do the same (`collections_no_room_arrays`, `_fixed`, `_hashes`, `_sorted`, `map_one_table`, `new_value_allocator`), and the bound's refusal (`const Budget` does not satisfy `Allocator`) says to.
+   - 13 lines leave `expected.txt` (`userhandle.*`); what stays under KR-543 is the explicit cast and decision 3's chains. `const_arena_copy` still returns 42.
+   - **Run, do not check:** `map_one_table`, `onpanic_map_user_panic`, `onpanic_ordered_user_panic` and `onpanic_std_copies` recover a user panic inside an arena-backed container, and `kama check` cannot see them fail. Then `recover.sh` against origin's compiler: no body's recovery may move.
+4. **The whole gate** on the result, every leg (native, the sanitizers, wasm, the guards, the generator, the packages, CPU against origin), since the prototype ran native only. Then step 6 as planned: the old copy rule's leftovers, and SPEC's *Immutability* with its one sentence, *`const` is given up only by a `cast` in `unsafe` code*.
 
 <a id="s2-readonly-source-copy"></a>
 
@@ -2973,7 +3011,7 @@ why the pointer's twin folds with the rest.
 9. **What stays of the copy rule** is R6. Whether a raw pointer field makes its type a handle to R6 (KR-543's general
    half) is decided after counting what that refuses in std, where iterators and frames hold one. **Counted 2026-12-28:** of some 80 types
    in std with a raw pointer field, four are plain values and seven are containers whose copy owns a new buffer, so the field alone cannot decide it: how the
-   type is copied does. Put as *What a copy shares*, under [KR-543](#s2-const-raw-copy), decisions 2 and 3.
+   type is copied does. Put as *What a copy shares*, under [KR-543](#s2-const-raw-copy), decisions 2 and 3, **ruled 2026-12-28:** a value that holds one has a read-only form, a `resource`'s copy constructor is checked instead, and a pointer as a type argument follows after the push.
 10. **A spike first:** `UnsafePtr<const T>` and `Shared<const T>` only, to choose where the argument's `const` lives
     in the emitter and to size the rest. **Ruled 2026-12-15: yes.**
 11. **The call-result defect.** It has no place to occur under R3, so it lands with step 2 here, or in today's rule first if step 2
@@ -4990,6 +5028,8 @@ prototyped and put as one brief (*What a copy shares*, under [KR-543](#s2-const-
   19 cells closed, the generator's 27,433 chains unmoved. **The lesson: a rule is attacked, and the suite run under it, before it is put for a yes;** `kama check` over the corpus saw none of the run-time fault.
 - **Two defects filed on origin, each a docs-only commit** (origin `7b70d1dda`; their rows arrive with the replay): `addr(of: this)` in a `const fn` is a writable pointer, claimed with this arc, since the copy constructor's
   check needs it; and a contract that refines an instance of a generic contract cannot be implemented and alone is no C, unclaimed, found while reading `registerGenericContractInst` for the rename.
+- **Ruled the same day, and the build prepared** (*What a copy shares, prepared*): 52 matrix cells for the shapes the attack used (2,764 in all, 42 of them listed as accepted until the rules are built, and all 42 closed by the prototype),
+  and two fixtures of the good programs, `copy_ctor_shapes` and `const_arena_copy`.
 
 **Done in a twenty-eighth session (2026-12-28).**
 The arc replayed twice, onto origin's `443b65dd0` and then its `2af20e861`; step 5 prototyped, judged and ruled (its brief is *The typed
@@ -6199,8 +6239,8 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
    that is none.
 
-**What is next waits on the maintainer: the decisions of *What a copy shares*, as amended** (under [KR-543](#s2-const-raw-copy)). With 1 and 2 taken, build them from
-`proto/kr532-copies` (its tip `e86a20a7c` is the amended prototype), the `addr(of: this)` fix first, then 1, then 2; without them, the old copy rule's leftovers and SPEC's *Immutability* can go ahead. S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
+**What is next is ruled: build decisions 1 and 2 of *What a copy shares*** (under [KR-543](#s2-const-raw-copy); ruled 2026-12-28, 3 after the push and 1a a feature row filed when 1 is built), by *What a copy shares, prepared* below it: the `addr(of: this)` fix first, then 1, then 2, from
+`proto/kr532-copies` (its tip `e86a20a7c` is the amended prototype). Then the old copy rule's leftovers and SPEC's *Immutability*. S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
 *Built:* records under it). Point h was ruled on 2026-12-19. The rest is put when the step it
 holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
 decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-const-audit) 2 and 3 (the call-result defect closes
@@ -8191,7 +8231,7 @@ shares what its handles hold, and its handle is writable. That is KR-545's shape
 writable handles), which closes by typing with KR-532's step 2: a handle read through a `const` place is a
 `Shared<const Pane>`.
 
-**Fix:** not by typing alone. Measured 2026-12-25 on the Linux box's own build of KR-532's arc: with a handle read through the `const` source typed read-only, `Shared<Pane> p = copy source.h;` is refused, and so is `this.h = copy source.h;`, the store every copy constructor makes (std's `Shared` and `Weak` first), so that arc carries the exception above as it is and this program still answers 99 there. It closes with KR-532's arc by checking the constructor as each caller sees it, the source and `this` read-only together. Prototyped 2026-12-28, the 17 shapes the matrix lists closed: *What a copy shares*, under [KR-543](#s2-const-raw-copy), decision 1. Today's copy rule is not patched first. **Size:** M?.
+**Fix:** not by typing alone. Measured 2026-12-25 on the Linux box's own build of KR-532's arc: with a handle read through the `const` source typed read-only, `Shared<Pane> p = copy source.h;` is refused, and so is `this.h = copy source.h;`, the store every copy constructor makes (std's `Shared` and `Weak` first), so that arc carries the exception above as it is and this program still answers 99 there. It closes with KR-532's arc by checking the constructor as each caller sees it, the source and `this` read-only together. Prototyped 2026-12-28, the 17 shapes the matrix lists closed: *What a copy shares*, under [KR-543](#s2-const-raw-copy), decision 1, **ruled yes on 2026-12-28** and next to build. Today's copy rule is not patched first. **Size:** M?.
 
 <a id="s2-guard-alias-child"></a>
 
