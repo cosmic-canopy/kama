@@ -57,6 +57,8 @@ addr_comptime_to_mut	main.kama:7:28
 addr_of_contract_deref	addr_of_contract_deref.kama:8:63 addr_of_contract_deref.kama:8:86
 addr_of_temporary	addr_of_temporary.kama:7:25
 addr_of_temporary_element	addr_of_temporary_element.kama:7:32
+addr_this_const_fn	addr_this_const_fn.kama:11:42 addr_this_const_fn.kama:12:43 addr_this_const_fn.kama:13:52 addr_this_const_fn.kama:14:43 addr_this_const_fn.kama:15:43 addr_this_const_fn.kama:19:8 addr_this_const_fn.kama:20:8 addr_this_const_fn.kama:21:38 addr_this_const_fn.kama:29:42 addr_this_const_fn.kama:35:42
+addr_this_other_type	addr_this_other_type.kama:8:38 addr_this_other_type.kama:9:38
 alias_write_moves_place	alias_write_moves_place.kama:22:28 alias_write_moves_place.kama:27:58 alias_write_moves_place.kama:32:35 alias_write_moves_place.kama:37:28 alias_write_moves_place.kama:41:24 alias_write_moves_place.kama:46:31 alias_write_moves_place.kama:51:80
 align_no_argument	align_no_argument.kama:4:0
 align_not_power_of_two	align_not_power_of_two.kama:5:0

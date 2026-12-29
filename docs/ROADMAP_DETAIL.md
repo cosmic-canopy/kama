@@ -2353,8 +2353,8 @@ get there: three whose own counted pointer now says its sharing with a cast, and
 *What the attack changed.* The first version of this brief recommended 1 and 2 before either had been attacked. Then:
 - **1 typed the fields and not `this`.** Six of the attack's programs still wrote the caller's object: `this.bump()`, `poke(x: ref this)`, `borrow this.h as r { r.set(…); }`, a member called in a generic,
   `addr(of: this.h)` and `addr(of: this)`. Hence *`this` whole is the form*.
-- **`addr(of: this)` is a writable pointer in any `const fn` today,** on origin too (`addr(of: this.n)` is refused). It is a defect of its own, filed on origin the same day; its row arrives with the replay.
-  One line types it, none of 454 fixtures changes its answer, and 1 needs it first.
+- **`addr(of: this)` was a writable pointer in any `const fn`,** on origin too (`addr(of: this.n)` is refused). It was a defect of its own, filed on origin the same day and
+  fixed in `0.9.1484` (*Done in a thirtieth session*): one line types it, and 1 needs it first.
 - **A copy that keeps some of its source had no spelling:** the loop's binding was a writable handle to the caller's object in one check and a read-only one in the other. Hence the third point of 1.
 - **2 refused copying a `const` list backed by an arena, and handing its `const` handle on.** The fix first proposed was `Allocator`'s three members as `const fn`, each allocator casting its pointer.
   **The suite refused it where `kama check` over 454 fixtures could not:** a cast of a read-only `this`'s pointer is a write through a cell to the recovery rule (SPEC, *a type's own body that writes through synchronized cells in two steps is not recovered*), so a container body that allocates twice ran with
@@ -2409,9 +2409,8 @@ copy's field, or added to its list). Two fixtures hold the good programs: `tests
 `tests/const_arena_copy.kama` (a `const` arena-backed list copied and grown, a `const` handle handed on); both return 42 today and with the switches on. The attack's programs themselves are box-local, in `.scratch/kr532/probes/s29`
 (`probe.sh <kama> <files>` says of each "runs, exit N" or "refused").
 
-1. **`addr(of: this)` is a pointer to its type, read-only where `this` is.** The defect filed on origin (its row arrives with the replay, and this commit closes it). In `callReturnTypeRaw`'s `addr` arm the place is typed by
-   `lvalueCType`, which answers nothing for `this`: give it the type's name, and the read-only pointer when `isConstReceiver` says so. A matrix cell and a refusal fixture with it (`public unsafe const fn void sneak() { UnsafePtr<Pane> p = addr(of: this); p[0].set(v: 70); }`
-   answers 70 today). In the prototype none of 454 fixtures changed its answer.
+1. **`addr(of: this)` is a pointer to its type, read-only where `this` is. Built, `0.9.1484`** (*Done in a thirtieth session*): in `callReturnTypeRaw`'s `addr` arm the place is typed by
+   `lvalueCType`, which answered nothing for `this`, and it is given the type's name there; the arm's own test of the root already made it read-only in a `const fn`.
 2. **The copy constructor's second check** (closes KR-727).
    - *The walk.* `emitMethodOrCtorBody` walks the copy constructor of a `Copyable` `resource` once more under `DiscardC`, as the prototype does (`…__kama_copyview`), with the instance's type parameters bound to its form's arguments, or `bindReadView(owner)`
      where the form is the type's own. The prototype finds the constructor by the name `copy`; find it as `Copyable`'s own lookup does. A body first met inside the walk must not inherit the view: save and clear it at a body's entry, as `_view` is. The prototype never tested that.
@@ -5006,21 +5005,33 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   ids: the next session opens with a renumbering replay.
 
 **Done in a thirtieth session (2026-12-28).**
-- **Replayed onto origin's `7b70d1dda`, renumbered by nine** (`0.9.1421`..`0.9.1482`): there `kama test` runs a project's `@test` functions. The held base was
-  `b3631af1c`, four docs commits of origin's past the `bfbca74f9` this record named, and one line of origin's under it names a held number (`where it is held as`), so the
-  renumbering keeps a skip line for it; a first pass cut from `bfbca74f9` without that line rewrote origin's four commits and was thrown away. Three stops by hand, each a
-  section of this file that the arc ships beside one origin added to. The held diff is the same before and after, but `VERSION`'s base line and one line of origin's.
+- **Replayed twice: onto origin's `7b70d1dda`, renumbered by nine, and an hour later onto its `a4cb8060d`, renumbered by one** (the held range is `0.9.1421` on). The first
+  brings `kama test`, which runs a project's `@test` functions. The held base was `b3631af1c`, four docs commits of origin's past the `bfbca74f9` this record named, and one
+  line of origin's under it names a held number (`where it is held as`), so the renumbering keeps a skip line for it; a first pass cut from `bfbca74f9` without that line
+  rewrote origin's four commits and was thrown away. Three stops by hand, each a section of this file that the arc ships beside one origin added to. The second is a merge
+  of `main` (the build's header order, two CPU-time fixtures) that issued the arc's first number: no stop by hand. Each time the held diff is the same before and after,
+  but `VERSION`'s base line and, the first time, one line of origin's.
 - **That line is a finding, and the arc already answers it.** Origin added a program to the section on a `Shared` of an immutable type, which the arc ships: the handle
   lends its object to a `ref` parameter (`fn void set(ref Leaf d) { d = Leaf.make(…); }` called as `set(d: ref s)`), no `derefMut()` written. On origin's `0.9.1386` it
   builds and the other holder reads the new value. The arc refuses it, since the handle reaches its object through `deref()`, a read-only place, and eight more ways of
   lending it that were tried: by a parameter, a field, an element, two at once, a generic's `T`, a `DerefMut` bound and a `borrow`. An `Owned` still lends its value. Ten
-  cells hold them (`immshared.*`, 2,774 in all), each control accepted.
+  cells hold them (`immshared.*`), each control accepted. **`0.9.1483`:** its message told the reader to implement `DerefMut` on std's `Shared`; it names the `when`
+  clause that took `derefMut()` away, as a call of that member does. SPEC says the lend is refused, with a refusal fixture (`shared_immutable_ref_lend`).
 - **Origin's 40 new or changed fixtures passed the first time.** Three of its new guards wrote a retired type in a kama snippet and are respelled (`check-test-command`,
   `check-test-fixtures`, `check-test-wasm`); the first one's program answers the same two errors under both compilers. `kama test` over the arc's types, by probe, built and
   run: a failed `assert` prints both sides where they are read through a `Shared<const T>` and a `View<const T>`, and a test handed its fixture `const ref` is refused a
   write through it by typing.
-- **On the replayed head** (`0.9.1482`): native 4,838 with no failure; the matrix; the generator's 27,433 chains, 5,245 fixture verdicts, the twelve packages and the
+- **On the head of the first replay:** native 4,838 with no failure; the matrix; the generator's 27,433 chains, 5,245 fixture verdicts, the twelve packages and the
   corpus C of 1,719 programs, none moved against the head before the replay; recovery as origin's over 842 programs. No whole gate yet.
+- **`0.9.1484`: `addr(of: this)` is a pointer to its type, read-only where `this` is,** the first step of *What a copy shares, prepared* and the defect filed on origin for
+  it. One line: the `addr` arm types `this`, which `lvalueCType` did not answer, and the arm's own test of the root already made it read-only in a `const fn`. Refused
+  now, where each built and wrote an object its caller held `const`: the pointer kept in a local, passed as an argument, returned, assigned, used at once
+  (`addr(of: this)[0].set(…)`), taken as a `?:` arm, put in a payload and kept as the opaque pointer, in a resource, a `value` and a generic. Two more that passed
+  `kama check` and failed only in the C compiler are judged by kama: the pointer given to a pointer of another type is refused, and `cast<usize>(addr(of: this))` builds.
+  The explicit `cast` in an `unsafe fn` stays. Twelve cells (`addrthis.*`, 2,786 in all; against the compiler before the fix nine writes are accepted and a tenth has no
+  control), two refusal fixtures and one accepted (`addr_this_const_fn`, `addr_this_other_type`, `addr_this_typed`). Native 4,842 with no failure, and against the
+  replayed head no verdict (5,288), package (12) or chain (27,433) moved, and no C but the new fixture's and one of origin's own. std takes `addr(of: this)` in eleven places,
+  all as before.
 - **`check-test-wasm`, origin's new guard, fails on this box under origin's own compiler as under the arc's.** Its last step stops a run once the run's first report
   appears under `$TMPDIR`, and the snap Firefox kama picks here keeps a run's folder under its own directory, so the guard waits a minute, the run has ended by itself
   ("stopped after 2 seconds") and the `kill` finds no process. It is not `const`, so it is put to the maintainer before it is filed.
@@ -6241,7 +6252,8 @@ that says `const`: native 4,784, and against `0.9.1477` no verdict (5,227), pack
 one, with KR-767's rules (`0.9.1479`) and the rename (`0.9.1480` to `0.9.1482`) on top, whose whole gate is in *Done in a twenty-ninth session*. Then, the same day in a thirtieth session, onto
 origin's `7b70d1dda`, renumbered by nine, for its `0.9.1386` (`kama test`): three stops by hand, each in this file, none in `src/`. On that head native 4,838, the
 matrix (2,774 cells with ten added), the generator (27,433 chains, none moved), 5,245 fixture verdicts, the twelve packages and the corpus C (1,719 programs, none differs)
-as before the replay, and the bodies that run with recovery off are origin's, over 842 programs; no whole gate. Nothing is left running and nothing red is
+as before the replay, and the bodies that run with recovery off are origin's, over 842 programs; no whole gate. Then onto origin's `a4cb8060d`, renumbered by one (a merge of
+`main`; no stop by hand), with the lend's message (`0.9.1483`) and the typed `addr(of: this)` (`0.9.1484`) on top: native 4,842, and nothing moved but by those two. Nothing is left running and nothing red is
 left but KR-780 and origin's new `check-test-wasm`, which fails on this box under origin's own compiler too (*Done in a thirtieth session*). macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -8961,32 +8973,11 @@ answer is a copy: `{ let mut d = r.data; put(&mut d); r.data = d; }`. kama's cho
 receiver and a build into such a member, naming the copy to write, and making the copy itself where the member is
 handed over; the build into one is a store of a value built aside either way. **Size:** M.
 
-<a id="s2-addr-this-const"></a>
-### `addr(of: this)` in a `const fn` is a writable pointer (KR-790)
-
-**Found 2026-12-28 on `0.9.1386`,** attacking a rule for copy constructors (KR-727) through every way a body can reach `this`.
-
-    type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; }
-        public fn void set(int32 v) { this.n = v; }
-        public unsafe const fn void sneak() { UnsafePtr<Pane> p = addr(of: this); p[0].set(v: 70); } }
-    fn void look(const ref Pane x) { x.sneak(); }
-    fn uint8 main() { Pane a = Pane.make(n: 1); look(x: a); return cast<uint8>(a.get()); }
-
-Answers 70: `look` holds the pane by `const ref`, and a `const fn` wrote it with no `cast`. The same body over a field,
-`UnsafePtr<int32> p = addr(of: this.n);`, is refused, as SPEC says it is: "`addr(of: …)` on a const root yields" the
-read-only pointer, which "does not convert to `UnsafePtr<T>`", and a `cast` "inside an `unsafe fn` is the explicit launder".
-
-**Why.** The call's type is the place's type and a star, `const` where the place is (`callReturnTypeRaw`'s `addr` arm). The
-place is typed by `lvalueCType`, which answers for a local and a field and not for `this`, so the result has no type at
-all and no rule sees it.
-
-**Fix:** `addr(of: this)` is a pointer to its type, read-only where `this` is `const`: one line there. std takes it in
-eleven places, each to be built again with the fix. An `xfail` for the program above. **Size:** S.
 
 <a id="s2-addr-match-binding"></a>
 ### The address of a `match` binding has no type (KR-792)
 
-**Found 2026-12-28 on `0.9.1386`,** reading the code for KR-727's rule: KR-790's cause, at another place.
+**Found 2026-12-28 on `0.9.1386`,** reading the code for KR-727's rule: the cause `addr(of: this)` had (fixed in `0.9.1484`), at another place.
 
     type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; }
         public fn void set(int32 v) { this.n = v; } }

@@ -1,0 +1,16 @@
+// `addr(of: this)` is a pointer to its own type, so it is no pointer to another: through 0.9.1483 its address had no type,
+// `kama check` passed both lines below, and only the C compiler refused them ("incompatible pointer types"). The bytes of
+// an object are reached by a `cast`, in an `unsafe fn`, as from any other typed pointer (tests/addr_this_typed.kama).
+type value Other { public int32 k; public ctor make() { this.k = 0; } }
+type resource Pane {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public unsafe fn void asOther() { UnsafePtr<Other> p = addr(of: this); p[0].k = 70; }                         // -> REJECT
+    public unsafe fn void asBytes() { UnsafePtr<uint8> p = addr(of: this); p[0] = 70; }                           // -> REJECT
+    public const fn int32 get() { return this.n; }
+}
+fn uint8 main() {
+    Pane a = Pane.make(n: 3);
+    a.asOther(); a.asBytes();
+    return cast<uint8>(a.get());
+}

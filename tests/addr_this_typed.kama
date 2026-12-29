@@ -1,0 +1,44 @@
+// `addr(of: this)` is a pointer to its type (typed since 0.9.1484; tests/xfail/addr_this_const_fn.kama is what that
+// refuses). A plain `fn` takes a writable pointer to itself, a `const fn` a read-only one it reads through, the address
+// is a number like any other pointer's (`cast<usize>`, which the C compiler refused while the pointer had no type), and
+// an `unsafe fn` that means to write through `const` says so with a `cast`, as everywhere else.
+type resource Pane {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void set(int32 v) { this.n = v; }
+    public const fn int32 get() { return this.n; }
+    public unsafe fn void viaSelf() { UnsafePtr<Pane> p = addr(of: this); p[0].set(v: 30); }
+    public unsafe fn void chained() { addr(of: this)[0].set(v: this.n + 1); }
+    public unsafe const fn int32 peek() { UnsafePtr<const Pane> p = addr(of: this); return p[0].get(); }
+    public unsafe const fn bool placed() { UnsafePtr<const void> p = addr(of: this); return cast<usize>(p) == cast<usize>(addr(of: this)); }
+    public unsafe const fn void aloud() { UnsafePtr<Pane> p = cast<UnsafePtr<Pane>>(addr(of: this)); p[0].set(v: 5); }
+    public unsafe fn int32 firstByte() { UnsafePtr<uint8> p = cast<UnsafePtr<uint8>>(addr(of: this)); return cast<int32>(p[0]); }
+}
+type value Pt {
+    public int32 x;
+    public ctor make(int32 x) { this.x = x; }
+    public unsafe fn void bump() { UnsafePtr<Pt> p = addr(of: this); p[0].x = p[0].x + 1; }
+    public unsafe const fn int32 peek() { UnsafePtr<const Pt> p = addr(of: this); return p[0].x; }
+}
+type resource Box<T> {
+    T item;
+    int32 n;
+    public ctor make(T item) { this.item = give item; this.n = 1; }
+    public unsafe fn void bump() { UnsafePtr<Box<T>> p = addr(of: this); p[0].n = p[0].n + 1; }
+    public unsafe const fn int32 peek() { UnsafePtr<const Box<T>> p = addr(of: this); return p[0].n; }
+}
+
+fn uint8 main() {
+    Pane a = Pane.make(n: 3);
+    a.viaSelf();                       // 30
+    a.chained();                       // 31
+    const Pane b = Pane.make(n: 2);
+    b.aloud();                         // 5, the launder said aloud
+    Pt c = Pt.make(x: 1);
+    c.bump();                          // 2
+    Box<int32> d = Box.make(item: 7);
+    d.bump();                          // 2
+    int32 placed = a.placed() ? 1 : 0;
+    int32 low = a.firstByte() == 31 ? 1 : 0;   // little-endian: the first byte of `n`
+    return cast<uint8>(a.peek() + b.peek() + c.peek() + d.peek() + placed + low);   // 31 + 5 + 2 + 2 + 1 + 1
+}

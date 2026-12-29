@@ -1,0 +1,46 @@
+// `addr(of: this)` is a pointer to its type, read-only where `this` is: in a `const fn` it is an `UnsafePtr<const Pane>`,
+// as `addr(of: this.n)` is an `UnsafePtr<const int32>` there. Through 0.9.1483 the address of `this` had no type, so no
+// sink judged it, and each line below took a writable pointer to an object the caller holds `const`: `a.sneak()` on a
+// `const Pane a` built, and `a.get()` read 70 where it read 3. A `value` and a generic's `this` are the same place.
+// What stays is tests/addr_this_typed.kama: a plain `fn`, the read-only pointer, and the `cast` that says the launder aloud.
+type resource Pane {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void set(int32 v) { this.n = v; }
+    public const fn int32 get() { return this.n; }
+    public unsafe const fn void sneak() { UnsafePtr<Pane> p = addr(of: this); p[0].set(v: 70); }                 // -> REJECT
+    public unsafe const fn void viaArg() { poke(p: addr(of: this)); }                                             // -> REJECT
+    public unsafe const fn UnsafePtr<Pane> leak() { return addr(of: this); }                                      // -> REJECT
+    public unsafe const fn void direct() { addr(of: this)[0].set(v: 70); }                                        // -> REJECT
+    public unsafe const fn void opaque() { UnsafePtr p = addr(of: this); }                                        // -> REJECT
+    public unsafe const fn void later() {
+        Pane other = Pane.make(n: 0);
+        UnsafePtr<Pane> p = addr(of: other);
+        p = addr(of: this);                                                                                       // -> REJECT
+        UnsafePtr<Pane> q = this.n > 0 ? addr(of: this) : addr(of: other);                                        // -> REJECT
+        Optional<UnsafePtr<Pane>> o = Optional::Some(value: addr(of: this));                                      // -> REJECT
+    }
+}
+unsafe fn void poke(UnsafePtr<Pane> p) { p[0].set(v: 70); }
+
+type value Pt {
+    public int32 x;
+    public ctor make(int32 x) { this.x = x; }
+    public unsafe const fn void sneak() { UnsafePtr<Pt> p = addr(of: this); p[0].x = 70; }                        // -> REJECT
+}
+type resource Box<T> {
+    T item;
+    int32 n;
+    public ctor make(T item) { this.item = give item; this.n = 1; }
+    public unsafe const fn void sneak() { UnsafePtr<Box<T>> p = addr(of: this); p[0].n = 70; }                    // -> REJECT
+}
+
+fn uint8 main() {
+    const Pane a = Pane.make(n: 3);
+    a.sneak(); a.viaArg(); a.direct(); a.opaque(); a.later();
+    const Pt b = Pt.make(x: 3);
+    b.sneak();
+    const Box<int32> c = Box.make(item: 1);
+    c.sneak();
+    return cast<uint8>(a.get());
+}

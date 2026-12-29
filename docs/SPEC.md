@@ -7593,6 +7593,9 @@ through `this.a.b[i]`, `++`/`--` on any of those, and passing any of them to a n
 parameter are all rejected. So is **moving** out of it — `give` leaves its source holding a moved-from
 value, which is a mutation. `addr(of: …)` into it hands back an `UnsafePtr<const T>`, never a writable
 pointer, and returning that as an `UnsafePtr<T>` is rejected at the `return`. <!-- xfail: const_addr -->
+`addr(of: this)` is a pointer to the type itself, so in a `const fn` it is the read-only one at every sink a pointer <!-- xfail: addr_this_const_fn -->
+lands in, and in any method it is no pointer to another type: the bytes of an object are reached by a `cast`. <!-- xfail: addr_this_other_type -->
+A plain `fn` takes a writable pointer to itself. <!-- test: addr_this_typed -->
 
 Symmetrically, a **const receiver** — a `const` local, a `const`/`const ref` parameter, `this` inside a
 `const fn`, or a `const ref T` place (below) — may call only `const fn` methods. That gate is the point of the marker: it is what lets a

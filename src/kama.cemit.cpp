@@ -67876,6 +67876,10 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
         std::string ct = lvalueCType(a);
         markIndexWrite(a);   // a writable place's address is a writable pointer: its `[]` is the writable one (KR-579)
         bool isConst = rootIsConst(rootBinding(a)) || chainThroughConstPlace(a);
+        // `this` is a place of its type, which `lvalueCType` does not answer. Through 0.9.1483 its address had no type, so
+        // no sink judged it: in a `const fn`, `UnsafePtr<Pane> p = addr(of: this);` took a writable pointer to an object the
+        // caller holds `const`, where `addr(of: this.n)` was refused.
+        if (ct.empty() && dynamic_cast<ThisAccessNode*>(a.get()) && _currentClass) ct = _currentClass->name;
         // A PLACE CALL (`addr(of: b.at(i: 0))`, `addr(of: pick(d: d, i: 0))`) and a user-indexed element
         // (`addr(of: cv[i])`) are places `lvalueCType` does not type. Their element type is what the
         // place-returner / `operator[]` declared; without it the pointer would be untyped, and a
