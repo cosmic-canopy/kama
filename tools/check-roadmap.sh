@@ -36,7 +36,9 @@ RD="$ROOT/docs/ROADMAP_DETAIL.md"
 #   260: 188 one-line rows, 70 of them defects.
 # 270 -> 280 (2026-12-28): the plan session for `kama test` filed three features beside it and the list stood at 272 of 270,
 #   every row one line.
-MAX_LINES=280
+# 280 -> 290 (2026-12-28): two defects filed from the Linux box took the list to 281 of 280, every row one line: 206 rows,
+#   79 of them defects. That box holds an arc that closes nineteen of the defects, not pushed yet.
+MAX_LINES=290
 
 fail() { echo "check-roadmap: FAIL — $1" >&2; exit 1; }
 

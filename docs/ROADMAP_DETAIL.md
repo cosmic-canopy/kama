@@ -14480,6 +14480,38 @@ visible run's screenshot or the browser's console over BiDi. The fix is then tha
 `--disable-infobars` is for Chromium. Prior art to read: the preferences Firefox's own automation sets
 (`remote/shared/RecommendedPreferences.sys.mjs`).
 
+<a id="s10-test-wasm-snap"></a>
+
+### `check-test-wasm` fails where kama's browser is a snap (KR-795)
+
+**Found 2026-12-28** on the Linux box (x86-64, Ubuntu, snap Firefox, which is kama's pick there), the first time the
+guard ran on it, under origin's `0.9.1386`. **Measured again on `0.9.1390`,** the guard alone, twice: it ends after 186 s
+and 190 s with exit 1, and its only line is the shell's:
+
+    tools/check-test-wasm.sh: 132: kill: No such process
+
+- **Everything before its last step passes:** each way a test ends on a page, on the browser kama picks, in a release
+  build and with `KAMA_BROWSER=firefox`, `--json`, and the two runs that are refused by name.
+- **The last step stops a run.** It starts `kama test … --filter hangs --timeout 200` in the background, waits for the
+  run's first report (`"$tmp"/runs/*/1.say`, up to a minute), sends `TERM`, and wants exit 143 with "kama test: stopped,
+  with 0 of 1 tests done". It finds the run's directory through `TMPDIR`, which it points at `$tmp/runs`.
+- **A snap browser's run is not there.** A snap has a `/tmp` of its own, so kama puts such a run in
+  `~/snap/<snap>/common/kama-test-<pid>` whatever `TMPDIR` says (`docs/targets.md`, *It links the page into a directory
+  of its own*). Watched during the guard: eight such directories, one per run, and none under `$tmp/runs`. The last one's
+  first report is written 5 s after its directory appears, and the directory is gone a second later: the run has ended.
+- **So** the wait lasts its whole minute, the process is gone, and under `set -e` the failed `kill` ends the guard before
+  it reads anything.
+- **Its two closing checks are blind on such a box.** That a stopped run left no browser is asked of command lines that
+  name `$tmp`, and that it left no file is asked of `$tmp/runs`: a snap browser's command line names kama's pid, and its
+  files are in the snap's directory. (Nothing was left there either time, by a listing made beside the guard.)
+
+`check-wasm-run.sh` already answers the browser half: it records kama's pid for each run, and the processes it counts as
+left running are those whose command lines name its `TMPDIR` or a snap's run directory.
+
+**Fix:** the same in this guard. The run's pid is the one it already holds (`$p`), so on Linux the wait, the file check
+and the browser check also look at `~/snap/*/common/kama-test-$p`. Then the step that stops a run is read on this box for
+the first time, and what it says is a second measurement. **Size:** S.
+
 <a id="s10-firefox-inflight-blur"></a>
 
 ### A Firefox request in flight at the macOS blur loses the focus (KR-513)
