@@ -1278,13 +1278,30 @@ KAMA_SHR_CHK(kama_shr_u64, uint64_t, 64)
 // trapped on both. Both bounds are exact doubles for every width: `hi + 1.0` is 2^8 … 2^64, and `lo - 1.0`
 // is exact down to -2^31 - 1. At `lo == INT64_MIN` it rounds back to -2^63, so `v >= lo` takes that end,
 // and no double lies strictly between -2^63 - 1 and -2^63 for it to miss. A NaN fails every comparison.
+// `lo` is a constant at every call, so the choice folds and ONE compare is left at the low end: asking both,
+// `v >= lo || v > lo - 1.0`, kept two in the machine code of every cast (through 0.9.1390).
 static inline int kama_f2i_ok(double v, long long lo, unsigned long long hi) {
-    return (v >= (double)lo || v > (double)lo - 1.0) && v < (double)hi + 1.0;
+    return ((double)lo - 1.0 < (double)lo ? v > (double)lo - 1.0 : v >= (double)lo) && v < (double)hi + 1.0;
 }
 // An out-of-range (or NaN) float -> int conversion is UB in C and was `-fsanitize-trap`. The check is
 // the range test above; the truncation toward zero is still C's own cast, applied by the caller to the
 // value handed back.
+//
+// On x86-64 a target of 32 bits or fewer truncates FIRST and tests the integer, one compare where the test above is two
+// floating-point ones, each with its own branch. `cvttsd2si` is defined where C's cast is not: a NaN and a value past
+// int64 both give INT64_MIN, which is in no such target's range, so it fails exactly what the test above fails. It hands
+// back the truncated value, which the caller's cast leaves alone. x86-64 only: AArch64's `fcvtzs` turns a NaN into 0,
+// which is in range, and wasm's `i64.trunc_f64_s` faults by itself. A renderer that writes three `cast<uint8>`s a pixel
+// ran 1.26 times as fast with it as with the test above (0.9.1392).
 static inline double kama_f2i_chk(double v, long long lo, unsigned long long hi, const char* kama_f, int32_t kama_l) {
+#if defined(__x86_64__) && defined(__SSE2__)
+    if (lo >= INT32_MIN && hi <= UINT32_MAX) {
+        typedef double kama__f64x2 __attribute__((vector_size(16)));
+        const long long t = __builtin_ia32_cvttsd2si64((kama__f64x2){ v, 0.0 });
+        if ((unsigned long long)t - (unsigned long long)lo > hi - (unsigned long long)lo) kama_fcast_fail(kama_f, kama_l);
+        return (double)t;
+    }
+#endif
     if (!kama_f2i_ok(v, lo, hi)) kama_fcast_fail(kama_f, kama_l);
     return v;
 }
@@ -1314,7 +1331,7 @@ static inline double kama_f2i_chk(double v, long long lo, unsigned long long hi,
 // `uint64_t` are both `unsigned long`, and two `_Generic` associations for one type does not compile.
 // The 10 integer builtins + plain `char` cover every numeric type kama can emit.
 //
-// A float/double source takes the range test (kama_f2i_chk) and hands the VALUE back unchanged, so the
+// A float/double source takes the range test (kama_f2i_chk) and hands back a value of the same truncation, so the
 // caller's cast still truncates toward zero (`cast<int32>(3.9f64) == 3`).
 #define KAMA_NARROW(x, LO, HI, F, L) _Generic((x),                                    \
     signed char:        kama_narrow_chk_s((long long)(x), (LO), (HI), (F), (L)),          \
