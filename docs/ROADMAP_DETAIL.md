@@ -14034,6 +14034,36 @@ the per-byte checks of a strided index (`3 * i + k` under `i < b.length() / 3`) 
 are. A slow safe path is a feature, not a defect. **A brief is owed:** the two directions, the comparison read and
 cited, 24-bit (which has no primitive) and the wasm numbers, measured on the brief's own day.
 
+<a id="s9-field-element-reloads"></a>
+
+### A byte array held in a field is read afresh at every element (KR-796)
+
+**Found 2026-12-29** in a software renderer whose framebuffer is a `FixedArray<uint8>` field, written as
+`this.fb[i] = cast<uint8>(r)`, three stores a pixel. `operator[]` reads `size` and `data` through `self`, and what it
+returns is stored through a `uint8_t*`, which C lets alias anything, `*self` included. So clang loads both again after
+every store, and again for the texture read beside it. A `float32` or `int32` element should not pay this, since C's
+type-based aliasing keeps its store apart from a pointer and an `isize` (reasoned, not measured).
+
+```kama
+while (x < n) { this.fb[i] = r; … }                                    // 6 loads of `fb`'s own fields a pixel
+borrow this.fb.viewMut() as v { while (x < n) { v[i] = r; … } }        // none: the view is a local
+```
+
+Measured on `0.9.1392` (x86-64, clang 18, `--release`, medians of 11 and of 5 interleaved rounds), the renderer's whole
+frame, with the four pixel loops respelled and nothing else changed:
+
+| frame | through the field | through the window |
+|---|---|---|
+| 640x360 | 0.607 ms | 0.577 ms |
+| 1280x720 | 2.413 ms | 2.303 ms |
+
+The window is safe kama, so the fast form exists today. What is missing is that nobody is told.
+
+**Asked:** either the emitter reads a field container's pointer and size once ahead of a loop in which nothing can replace
+or resize it (a `FixedArray` never resizes, so only an assignment to the field, or a call handed `this`, can), or
+[SPEC.md](SPEC.md)'s *The window* and `agents/AGENTS.md` teach the window for a hot loop over bytes. **A brief is
+owed:** the two directions, what Rust's `noalias` and Swift's exclusivity give there, and the wasm numbers.
+
 <a id="s9-checked-release"></a>
 
 ### An optimised build that keeps its checks (KR-748)
