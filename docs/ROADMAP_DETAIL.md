@@ -5029,7 +5029,7 @@ prototyped and put as one brief (*What a copy shares*, under [KR-543](#s2-const-
 - **Two defects filed on origin, each a docs-only commit** (origin `7b70d1dda`; their rows arrive with the replay): `addr(of: this)` in a `const fn` is a writable pointer, claimed with this arc, since the copy constructor's
   check needs it; and a contract that refines an instance of a generic contract cannot be implemented and alone is no C, unclaimed, found while reading `registerGenericContractInst` for the rename.
 - **Ruled the same day, and the build prepared** (*What a copy shares, prepared*): 52 matrix cells for the shapes the attack used (2,764 in all, 42 of them listed as accepted until the rules are built, and all 42 closed by the prototype),
-  and two fixtures of the good programs, `copy_ctor_shapes` and `const_arena_copy`.
+  and two fixtures of the good programs, `copy_ctor_shapes` and `const_arena_copy`. On that tip (`0.9.1482`, the cells and fixtures in): the matrix 2,764 cells, both fixtures 42 on native, under the sanitizers and on wasm, and every guard, 140 passed and none failed. The suites were not run again, no compiler or std line having moved since the gate above.
 
 **Done in a twenty-eighth session (2026-12-28).**
 The arc replayed twice, onto origin's `443b65dd0` and then its `2af20e861`; step 5 prototyped, judged and ruled (its brief is *The typed
