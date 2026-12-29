@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-790**
+**Next id: KR-791**
 
 **Three machines work this list** (the Mac, a Linux box and a Windows box). A row one of them is building starts with *Claimed: <machine>, <date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is released.
 
@@ -108,6 +108,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-780 | *Claimed: Mac, 2026-12-28.* **A value given to a call that a check refuses is never dropped** — in an `@onPanic(recover:)` region, `replace(place: ref b, with: Box.make())` over an object held elsewhere panics and leaks the `Box` (`0.9.1374`), and so does `two(a: ref rows[i], b: ref rows[j], n: Box.make())` where `i` is `j` (before it too): the argument leaves the recovery's list before the check runs. `shared_operands_bound` fails the sanitizer leg on Linux for it | S | [§2](ROADMAP_DETAIL.md#s2-checked-call-argument-leak) |
 | KR-786 | *Claimed: Mac, 2026-12-28. Ruled 2026-12-28: as `.equals` does.* **`xs[left()] == right()` on strings runs `right` first** — `==`, `!=` and `+`, when the left side is a string in a place that a call finds (an element, a `fn ref`) and the right side makes a new one; SPEC says an operator's operands run left to right. Numbers and a class's own `==` keep the order (measured `0.9.1384`) | S | [§2](ROADMAP_DETAIL.md#s2-string-operand-order) |
 | KR-789 | **A contract that refines a generic contract's instance cannot be implemented, and alone is no C** — `type contract Kid for value implements It<int32> { … }`, where `It<T>` declares `fn T next()`: with no implementor `kama check` passes and the C compiler refuses the program ("unknown type name 'T'"); with one, the type is refused, since the members `Kid` inherits still say `T` ("its `next` returns `int32` — the contract declares `T`"), a parameter as a result. The generic form, `Kid<T> implements It<T>`, builds and runs (measured `0.9.1386`) | S? | [§2](ROADMAP_DETAIL.md#s2-contract-refines-instance) |
+| KR-790 | *Claimed: Linux box, 2026-12-28, with KR-532's arc.* **`addr(of: this)` in a `const fn` is a writable pointer** — `public unsafe const fn void sneak() { UnsafePtr<Pane> p = addr(of: this); p[0].set(v: 70); }` builds, and called through a `const ref Pane` it writes the pane (answers 70 where 1 is read). `addr(of: this.n)` in the same body is refused, being the read-only pointer; `this` whole is given no type, so no `const` either, and no cast is written (measured `0.9.1386`) | S | [§2](ROADMAP_DETAIL.md#s2-addr-this-const) |
 
 ## NOW — the next features, in build order
 

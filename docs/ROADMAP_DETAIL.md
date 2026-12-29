@@ -5546,6 +5546,28 @@ refused, as `.equals` and `.concat` refuse it.
 an empty pair of backquotes ("the receiver of ``"), to be fixed with it. Fixtures: `operand_order` gains the string forms, and an xfail
 beside `operator_receiver_argument`.
 
+<a id="s2-addr-this-const"></a>
+### `addr(of: this)` in a `const fn` is a writable pointer (KR-790)
+
+**Found 2026-12-28 on `0.9.1386`,** attacking a rule for copy constructors (KR-727) through every way a body can reach `this`.
+
+    type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; }
+        public fn void set(int32 v) { this.n = v; }
+        public unsafe const fn void sneak() { UnsafePtr<Pane> p = addr(of: this); p[0].set(v: 70); } }
+    fn void look(const ref Pane x) { x.sneak(); }
+    fn uint8 main() { Pane a = Pane.make(n: 1); look(x: a); return cast<uint8>(a.get()); }
+
+Answers 70: `look` holds the pane by `const ref`, and a `const fn` wrote it with no `cast`. The same body over a field,
+`UnsafePtr<int32> p = addr(of: this.n);`, is refused, as SPEC says it is: "`addr(of: …)` on a const root yields" the
+read-only pointer, which "does not convert to `UnsafePtr<T>`", and a `cast` "inside an `unsafe fn` is the explicit launder".
+
+**Why.** The call's type is the place's type and a star, `const` where the place is (`callReturnTypeRaw`'s `addr` arm). The
+place is typed by `lvalueCType`, which answers for a local and a field and not for `this`, so the result has no type at
+all and no rule sees it.
+
+**Fix:** `addr(of: this)` is a pointer to its type, read-only where `this` is `const`: one line there. std takes it in
+eleven places, each to be built again with the fix. An `xfail` for the program above. **Size:** S.
+
 <a id="s2-contract-refines-instance"></a>
 ### A contract that refines a generic contract's instance (KR-789)
 
