@@ -1,0 +1,36 @@
+// A view over a raw pointer writes the caller's storage, so read through `const` it is its read-only form (KR-532). Through
+// 0.9.1491 a view was seen to write only by a member that hands back a writable place, and this one's writes are all in
+// `put`: each of these wrote what the caller lent read-only. A window on one was writable for any such view. Must fail.
+import { std::collections::DynamicArray };
+@viewable type contract LendsCur for resource { fn Cur lendCur(); }
+@viewable type contract LendsPair for resource { fn Pair lendPair(); }
+@viewable type contract Lends for view { const fn Cur lend(); }
+type view Cur {
+    UnsafePtr<int32> p;
+    unsafe ctor over(UnsafePtr<int32> p) { this.p = p; }
+    public unsafe fn void put(int32 x) { this.p[0] = x; }
+}
+type view Pair implements Lends {
+    Cur c;
+    ctor over(Cur c) { this.c = c; }
+    public const fn Cur lend() { return this.c; }
+}
+type enum Slot { Held(Cur c), Empty }
+type resource Row implements LendsCur, LendsPair {
+    DynamicArray<int32> a;
+    public ctor make(int32 n) { this.a = DynamicArray.empty(); this.a.add(item: n); }
+    public unsafe fn Cur lendCur() { return Cur.over(p: addr(of: this.a[0])); }
+    public fn Pair lendPair() { return Pair.over(c: this.lendCur()); }
+    public const fn int32 at() { return this.a[0]; }
+}
+fn void local(const Cur c) { Cur q = c; q.put(x: 9); }                                   // ERROR: a writable local
+fn Cur back(const Cur c) { return c; }                                                   // ERROR: handed back writable
+fn void inner(const Pair p) { p.lend().put(x: 9); }                                      // ERROR: what its `const fn` hands back
+fn void window(const Pair p) { borrow p.lend() as w { w.put(x: 9); } }                   // ERROR: a window on it
+fn void payload(const Slot s) { match (s) { case Held(c: c): { c.put(x: 9); } case Empty: { } }; }   // ERROR: a payload
+fn uint8 main() {
+    Row r = Row.make(n: 1);
+    borrow r.lendCur() as c { local(c: c); back(c: c).put(x: 9); payload(s: Slot::Held(c: c)); }
+    borrow r.lendPair() as p { inner(p: p); window(p: p); }
+    return cast<uint8>(r.at());
+}

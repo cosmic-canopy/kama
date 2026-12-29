@@ -1,5 +1,5 @@
-// A borrow type that writes the caller's storage and is not marked has no read-only form (KR-532): a copy of one out of a
-// `const` place is held `const`, in a local or a parameter, and read there. Held writable, it writes. Exit 42.
+// A view that holds a writable view has a read-only form (KR-532): a copy of one out of a `const` place is held in a `const`
+// local or parameter, and read there. Held writable, it writes. Exit 42.
 import { std::collections::View, std::collections::DynamicArray };
 @viewable type contract LendsEdge for resource { fn Edge lendEdge(); }
 @viewable type contract LendsPair for resource { fn Pair lendPair(); }

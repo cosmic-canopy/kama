@@ -4925,7 +4925,7 @@ private:
     std::set<std::string> _ownForms;
     void registerPlainForms();
     void fileOwnForm(const std::string& cls);
-    static bool copiesOut(const ClassInfo& ci) { return !ci.isBorrow && (ci.copyable || ci.kind == TypeKind::Value || !ci.variants.empty()); }
+    static bool copiesOut(const ClassInfo& ci) { return (ci.isBorrow ? !ci.closesWindow : ci.copyable || ci.kind == TypeKind::Value || !ci.variants.empty()); }
     bool writtenHolds(const SharedIdentifier& t, const std::string& owner, const std::vector<std::string>& own,
                       const std::vector<SharedIdentifier>* conc);
     bool anyFieldHolds(const std::string& owner, const ClassInfo& ci, const std::vector<std::string>& own,
@@ -4937,7 +4937,7 @@ private:
     std::string stripOwnForms(const std::string& name) const;   // `name` with every own form in it named as its type
     std::string rawPtrFormHint(const std::string& form);         // what to write where a form is owed to a raw pointer its type holds
     bool ownFormsOnly(const std::string& form, const std::string& cls) const { return form != cls && stripOwnForms(form) == cls; }
-    std::set<const ASTNode*> _constHandOff;   // a hand-off that may take a type's own form as the type (checkConstCopy)
+    std::set<const ASTNode*> _constHandOff;   // a hand-off that may take a type's own form as the type (noteConstHandOff)
     void registerReadOnlyForm(const std::string& tmpl, const std::string& mangled, const std::vector<SharedIdentifier>& concrete);
     bool readOnlyFormArgs(const std::string& tmpl, const std::string& mangled, std::vector<SharedIdentifier>& form, bool* unmet = nullptr);
     SharedIdentifier constFormType(SharedIdentifier t);   // point b: a type argument's read-only form, or itself
@@ -4978,8 +4978,6 @@ private:
     static std::string constRawCType(const std::string& ct);
     std::string dotOnTypeInstanceImpl(MemberAccessNode* recv, const std::string& typeName, InvocationNode* call);
     bool bindReadView(const ClassInfo& owner);
-    bool constFnResultHeldConst(SharedExpression e);
-    std::string writesPastForm(const std::string& cls, const std::string& path);
     std::set<std::string> markedParams(const ClassInfo& owner);
     void scanReadViews(const ClassInfo& ci, const std::set<const ASTNode*>* of = nullptr);
     // KR-727: ...and the generic calls a copy constructor makes in its second walk (`_copyView`), which no other scan is
@@ -6613,29 +6611,17 @@ private:
     bool        readThroughConst(SharedExpression e);                   // R3 (KR-532): `e` is read through a `const` place
     bool        shallowAtHandleParam(SharedExpression e);               // E2 (KR-532): a marked type's own `T` pointer, read in its `const fn`
     bool        _bodyInForm = false;                                    // E2: the member being checked is one its instance's read-only form has too
-    // KR-531: `const` is deep through a copy. A value read through a const place, or handed back by a `const fn` called on
-    // one, that still writes what no read-only form says (writesPastForm) goes only into a `const` local or a `const`
-    // parameter, or back out of the `const fn` whose `this` it came through. One destination, as each hand-off site
-    // describes it; see checkConstCopy.
-    struct ConstCopyDest {
-        std::string what;               // "the local `x`", "an argument", … — the destination, in the message
-        std::string remedy;             // what to write instead
-        bool accepted = false;          // a `const` local or parameter: the copy stays read-only there
-        bool constFnReturn = false;     // the `return` of a `const fn`: a value read only through `this` is the caller's to judge
-    };
     void        constSources(SharedExpression e, bool& viaThis, bool& viaOther);
     bool        constDerived(SharedExpression e) { bool t = false, o = false; constSources(e, t, o); return t || o; }
-    bool        constOnlyViaCopySource(SharedExpression e);   // read-only through a copy ctor's source alone (KR-677)
     bool        isVariantConstruction(InvocationNode* inv);
     const VariantCase* variantCaseOf(InvocationNode* inv, ClassInfo** owner = nullptr);
-    void        checkConstCopy(SharedExpression v, const ConstCopyDest& d, int line);
-    void        checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy, int line);
-    std::set<const ASTNode*>                 _constCopyJudged;      // a variant payload the hand-off around it judged
-    std::map<const ASTNode*, ConstCopyDest>  _constCopyDeferred;    // a `match` arm value, judged at the arm (its bindings live there)
+    void        noteConstHandOff(SharedExpression v, bool toConst, bool constFnReturn = false);
+    void        bindForeachConst(ForEachNode* fe, const std::string& elemTy);
+    std::map<const ASTNode*, std::pair<bool, bool>> _armHandOff;    // a `match` arm's value: noteConstHandOff's two answers, noted at the arm
     std::string _copySource;   // a `Copyable` copy constructor's source: `const` in its body, a handle copy out of it excepted (KR-677)
     // R3 types what is read through a `const` place, and the copy source is `const` for what the body may do to it (a
     // write, a non-`const fn` call, a `ref` argument), not for the type of what is copied out of it: the copy holds what
-    // its source holds. So R3's two questions are asked with the source's own `const` lifted, as the copy rule's is.
+    // its source holds. So R3's two questions are asked with the source's own `const` lifted.
     struct CopySourceLift {
         CEmitter& e; bool had;
         explicit CopySourceLift(CEmitter& e) : e(e), had(!e._copyView && !e._copySource.empty() && e._constLocals.erase(e._copySource) != 0) {}

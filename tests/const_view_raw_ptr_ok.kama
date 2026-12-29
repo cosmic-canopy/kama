@@ -1,0 +1,66 @@
+// A view over a raw pointer has a read-only form (KR-532): read through `const` it is copied into a `const` local, handed to
+// a `const` parameter, lent by a window and read. Held writable, it writes. A view that closes its window cannot be copied,
+// so it has none: `const fn hold()` lends one that writes, as a lock's guard does. An iterator that only reads declares its
+// pointer `UnsafePtr<const int32>`, and steps in a window on a `const` place. Exit 42.
+import { std::collections::DynamicArray };
+@viewable type contract LendsCur for resource { fn Cur lendCur(); }
+@viewable type contract LendsPair for resource { fn Pair lendPair(); }
+@viewable type contract Lends<W> for resource, view { const fn W lend(); }
+@viewable type contract Holds for resource { const fn Guard hold(); }
+type view Cur {
+    UnsafePtr<int32> p;
+    unsafe ctor over(UnsafePtr<int32> p) { this.p = p; }
+    public unsafe fn void put(int32 x) { this.p[0] = x; }
+    public unsafe const fn int32 at() { return this.p[0]; }
+}
+type view Pair implements Lends<Cur> {
+    Cur c;
+    ctor over(Cur c) { this.c = c; }
+    public const fn Cur lend() { return this.c; }
+}
+type view Guard {
+    UnsafePtr<int32> p;
+    unsafe ctor over(UnsafePtr<int32> p) { this.p = p; }
+    public unsafe fn void put(int32 x) { this.p[0] = x; }
+    unsafe ~Guard() { this.p[0] = this.p[0] + 1; }
+}
+type view Step implements Iterator<int32> {
+    UnsafePtr<const int32> p; int32 left;
+    unsafe ctor over(UnsafePtr<const int32> p, int32 left) { this.p = p; this.left = left; }
+    public unsafe fn Optional<int32> next() {
+        if (this.left == 0) { return Optional::None; }
+        this.left = this.left - 1;
+        return Optional::Some(value: this.p[0]);
+    }
+}
+type resource Row implements LendsCur, LendsPair, Holds, Lends<Step> {
+    DynamicArray<int32> a;
+    public ctor make(int32 n) { this.a = DynamicArray.empty(); this.a.add(item: n); }
+    public unsafe fn Cur lendCur() { return Cur.over(p: addr(of: this.a[0])); }
+    public fn Pair lendPair() { return Pair.over(c: this.lendCur()); }
+    public unsafe const fn Guard hold() { return Guard.over(p: cast<UnsafePtr<int32>>(addr(of: this.a[0]))); }
+    public unsafe const fn Step lend() { return Step.over(p: addr(of: this.a[0]), left: 2); }
+    public const fn int32 at() { return this.a[0]; }
+}
+fn int32 read(const Cur c) { return c.at(); }
+fn int32 all(const Pair p) {
+    const Cur c = p.lend();
+    int32 n = c.at() + p.lend().at() + read(c: p.lend());
+    borrow p.lend() as w { n = n + w.at() + read(c: w); }
+    return n;
+}
+fn int32 steps(const ref Row r) {
+    int32 n = 0;
+    borrow r.lend() as it { match (it.next()) { case Some(value: v): { n = n + v; } case None: { } }; }
+    return n;
+}
+fn void hold(const ref Row r) { borrow r.hold() as g { g.put(x: 6); } }
+fn uint8 main() {
+    Row r = Row.make(n: 1);
+    int32 n = 0;
+    borrow r.lendPair() as p { n = all(p: p); }                     // 5
+    borrow r.lendPair() as p { borrow p.lend() as w { w.put(x: 5); } }
+    n = n + r.at() * 5;                                             // 25: 30
+    hold(r: r);                                                     // 6, and 7 when the window closes
+    return cast<uint8>(n + steps(r: r) + r.at() - 2);               // 7 + 7 - 2: 42
+}

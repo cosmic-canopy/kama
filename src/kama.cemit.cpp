@@ -3429,7 +3429,7 @@ bool CEmitter::narrowsTo(const std::string& dst, const std::string& src, ASTNode
     // ...and in a copy constructor's second walk (KR-727) one type is two the same way: what the constructor builds fresh
     // is plain, and every place the copy holds is its read-only form. A list filled in a local and stored in a field.
     if (_copyView && src != dst && allConst(src) == dst) return true;
-    // ...and a type's own form, which no destination can spell (R1), goes where checkConstCopy found it is kept read-only
+    // ...and a type's own form, which no destination can spell (R1), goes where noteConstHandOff found it is kept read-only
     auto* h = dynamic_cast<HandoffNode*>(value);
     return ownFormsOnly(src, dst) && _constHandOff.count(h ? h->value.get() : value) > 0;
 }
@@ -8458,12 +8458,6 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             }
         }
         if (v->token == EQ) rejectConstPtrWiden(lvalueCType(v->unaryExpression), v->expression, "this assignment", v->line);
-        if (v->token == EQ && _storeChecked != v) {   // KR-531, for a store the statement path did not judge
-            ConstCopyDest cd;
-            cd.what = "`" + unparseExpr(v->unaryExpression) + "`";
-            cd.remedy = "keep it in a `const` local, or take the place it is read through mutably";
-            checkConstCopy(v->expression, cd, v->line);
-        }
         // A plain `=` STORES to its target: the LHS mention that follows is a write, not a read, and the
         // foreign-entry walk must not count it (writing a static inside the region is per-thread scratch).
         // A compound `+=` reads first, so it keeps the read; `recordStaticRead` consumes this once.
@@ -12859,6 +12853,9 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             }
             noteScopedBinding(alias);   // the window's scope owns the alias — popScope retires all three entries
             _localTypes[alias] = viewCType;
+            // What a `const fn` lends of its own through a `const` place is its type's read-only form, wherever it goes. A
+            // marked handle's says so in its arguments, and its own steps are still the window's to take.
+            if (_ownForms.count(constFormIfReadOnly(viewCType, b->host))) _constLocals.insert(alias);
             // An alias is an ordinary local in every way a later statement can ask about, and generic
             // INFERENCE asks through `_localCTypes` — without this, `sort(items: v)` on an alias could not
             // infer `T` and demanded a turbofish. No fixture caught it because the only `borrow` fixture
@@ -14670,14 +14667,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     SharedExpression v = d->initializer;
                     if (auto* h = nodeCast<HandoffNode*>(v.get())) v = h->value;
                     noteHandoffValue(v);
-                    const std::string vn = d->name && d->name->value ? *d->name->value : std::string("x");
-                    ConstCopyDest cd;   // KR-531
-                    cd.what = "the local `" + vn + "`"; cd.accepted = isConstDecl;
-                    cd.remedy = "declare it `const " + (declType ? kamaTypeText(declType) : std::string("T")) + " " + vn + "`";
                     // A contract local over a place borrows it, which the declaration judges below (KR-534).
                     std::vector<SharedExpression> borrowed;
                     if (isInterface(cType(declType))) contractBorrowPlaces(v, borrowed);
-                    if (borrowed.empty()) checkConstCopy(v, cd, n->line);
+                    if (borrowed.empty()) noteConstHandOff(v, isConstDecl);
                 }
             };
             if (lvd) noteInits(lvd->variables.get());
@@ -15530,19 +15523,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (retExpr) armsOf(retExpr);
         if (_returnIsPlace && !_returnIsConstPlace) for (auto& a : retArms) markIndexWrite(a);   // a writable place (KR-579)
         noteCellResult(retExpr);   // KR-763
-        if (retExpr && !_returnIsPlace) {   // KR-531: a `const fn` hands back what it reads through `this`; its caller judges that
-            ConstCopyDest cd;
-            // An operator's caller holds its result as it holds any value, never as `const` (KR-579): no exemption.
-            cd.what = "this `return`"; cd.constFnReturn = _constLocals.count("this") != 0 && !_operatorReadsThisBody;
-            cd.remedy = cd.constFnReturn
-                ? "a `const fn` hands back what it reads through `this`, which its caller then holds as `const` as the receiver "
-                  "it called it on, and nothing it reads through another `const` place — take that one mutably"
-                : _operatorReadsThisBody
-                ? "an operator reads `this` as `const`, and its caller holds what it returns as a fresh value — hand the "
-                  "copy out of a method, or write the operator in the free form, which takes its operands by value"
-                : "take the place it is read through mutably, or keep the copy in a `const` local";
-            checkConstCopy(retExpr, cd, n->line);
-        }
+        // A `const fn` hands back what it reads through `this`, whose caller holds it as `const` as the receiver. An operator's
+        // caller holds its result as it holds any value, never as `const` (KR-579).
+        if (retExpr && !_returnIsPlace) noteConstHandOff(retExpr, false, _constLocals.count("this") != 0 && !_operatorReadsThisBody);
         // A place return hands back the place, not a pointer value: its read-only check is the `ref T` result's own.
         if (!_returnIsPlace) rejectConstPtrWiden(_currentReturnCType, retExpr, "this `return`", n->line);
         // A `ref T operator[]` returns a PLACE: address the lvalue directly (`return &(place)`) — no
@@ -16248,7 +16231,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // mutation persists; `e` joins `_refParams` so reads/writes in the body deref it (`(*e)`),
         // exactly like a `ref` parameter. Plain `foreach` binds a borrowed COPY (`__get`). Neither
         // is recorded destructible (the collection owns the element).
-        checkConstForeachCopy(fe, elemTy, fe->line);   // KR-531
+        bindForeachConst(fe, elemTy);
         const int step = openLandSpan();   // F5: the element's copy is a span, checked before the body
         indent(depth + 2);
         if (fe->isRef) {
@@ -16368,10 +16351,6 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             SharedExpression rhs = as->expression;
             if (auto* h = nodeCast<HandoffNode*>(rhs.get())) rhs = h->value;   // judge on the value
             noteHandoffValue(rhs);   // a store consumes its value
-            ConstCopyDest cd;   // KR-531: a field, an element or a local that is not `const`
-            cd.what = "`" + unparseExpr(as->unaryExpression) + "`";
-            cd.remedy = "keep it in a `const` local, or take the place it is read through mutably";
-            checkConstCopy(rhs, cd, n->line);
             rejectValueKindMismatch(typeOfExpr(as->unaryExpression), rhs, "an assignment", n->line);
         }
         // The store rule (KR-225 decision 6), here as well as in the expression arm: the handlers below lower some
@@ -23768,7 +23747,7 @@ bool CEmitter::writtenHolds(const SharedIdentifier& t, const std::string& owner,
         if (isConstRawPtrName(t) || !t->genericArg) return false;
         auto c = _classes.find(owner); auto g = _genericTypes.find(owner);
         const ClassInfo* ci = c != _classes.end() ? &c->second : g != _genericTypes.end() ? &g->second : nullptr;
-        if (!ci || !(ci->kind == TypeKind::Value || !ci->variants.empty()) || ci->isExternStruct) return false;
+        if (!ci || !(ci->isBorrow || ci->kind == TypeKind::Value || !ci->variants.empty()) || ci->isExternStruct) return false;
         const SharedIdentifier& p = t->genericArg;
         for (size_t i = 0; i < own.size(); ++i) if (p->value && *p->value == own[i] && handleParam(owner, i)) return false;
         return true;
@@ -23786,7 +23765,7 @@ bool CEmitter::writtenHolds(const SharedIdentifier& t, const std::string& owner,
     else if (t->genericArg) args.push_back(t->genericArg);
     auto tt = _genericTypes.find(n);
     // A handle that can be copied, or a window: an `Owned` is its value's only handle, and is asked for what it owns.
-    const bool handle = _handleParams.count(n) && tt != _genericTypes.end() && (tt->second.isBorrow || copiesOut(tt->second));
+    const bool handle = _handleParams.count(n) && tt != _genericTypes.end() && copiesOut(tt->second);
     if (handle) {
         // Its clause is read in the handle's own module, so an argument is resolved here, in the one that writes it.
         std::vector<SharedIdentifier> as(args);
@@ -23828,12 +23807,12 @@ void CEmitter::registerPlainForms()
         grew = false;
         for (auto& kv : _classes) {
             const ClassInfo& ci = kv.second;
-            if (_holders.count(kv.first) || ci.isGenericInst || ci.isIntrinsicColl || ci.isExternStruct || ci.isBorrow) continue;
+            if (_holders.count(kv.first) || ci.isGenericInst || ci.isIntrinsicColl || ci.isExternStruct) continue;
             ScopedClassHome home(*this, kv.first);
             if (anyFieldHolds(kv.first, ci, {}, nullptr)) { _holders.insert(kv.first); grew = true; }
         }
         for (auto& kv : _genericTypes) {
-            if (_holders.count(kv.first) || kv.second.isBorrow) continue;
+            if (_holders.count(kv.first)) continue;
             BoundCtxScope bc(this, kv.first);
             if (anyFieldHolds(kv.first, kv.second, _genericTypeParams[kv.first], nullptr)) { _holders.insert(kv.first); grew = true; }
         }
@@ -23853,6 +23832,7 @@ void CEmitter::fileOwnForm(const std::string& cls)
     const std::string f = cls + kConstMark;
     ClassInfo ci = c->second;
     ci.name = f;
+    ci.preludeStatic = false;   // the header writes a prelude type's members and tables once, its own
     _classes[f] = ci;
     auto gi = _genericTypeInsts.find(cls);
     if (gi != _genericTypeInsts.end()) {
@@ -29445,7 +29425,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     if (bindType) _localTypeNodes[nm] = bindType;   // element kama type node (char vs uint32 for interpolation)
     const bool closingLoop = ic && ic->closesWindow;
     if (closingLoop) _closingLoopRefs.insert(nm);   // what it points into closes with the loop (the `fn ref` return check)
-    checkConstForeachCopy(fe, elemTy, fe->line);   // KR-531
+    bindForeachConst(fe, elemTy);
     const int step = openLandSpan();   // F5: the step (`next()`) is a span, checked before the body
     if (fe->isRef) {
         _refParams.insert(nm);   // reads/writes deref the place, like a `ref` param / built-in `foreach ref`
@@ -42856,10 +42836,6 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         auto it = operandNames.find(n);
         return it != operandNames.end() ? "the " + it->second : "argument `" + n + "`";
     };
-    auto paramWord = [&](const std::string& n) -> std::string {   // what its declaration calls it
-        auto it = operandNames.find(n);
-        return it != operandNames.end() ? it->second : std::string("parameter");
-    };
     auto argNamed = [&](const std::string& n) -> std::string {
         auto it = operandNames.find(n);
         return it != operandNames.end() ? "the " + it->second : "`" + n + "`";
@@ -43293,24 +43269,15 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // pointer) and the untyped read-only intrinsics borrow it, and there a ternary stays a place.
         if (!p.byRef && !p.isOut && !p.className.empty() && !isInterface(p.className) && ternaryOwns(p.className))
             noteHandoffValue(argExpr);
-        // KR-531: a by-value parameter keeps what it is handed; a `const` one keeps it read-only.
-        if (!p.byRef && !p.isOut && !p.className.empty() && !isInterface(p.className) && !_genericContracts.count(p.className)) {
-            ConstCopyDest cd;
-            cd.what = "the " + argWord(p.name); cd.accepted = p.isConst;
-            cd.remedy = "declare the " + paramWord(p.name) + " `const`, or take the place it is read through mutably";
-            checkConstCopy(argExpr, cd, srcLine);
-        }
+        // A `const` by-value parameter keeps what it is handed read-only.
+        if (!p.byRef && !p.isOut && !p.className.empty() && !isInterface(p.className) && !_genericContracts.count(p.className))
+            noteConstHandOff(argExpr, p.isConst);
         // A contract parameter borrows a place, which is judged where the borrow is made (contractBorrowOf). A fresh
         // value it is handed is no place, and is kept as any by-value parameter keeps one (KR-534).
         else if (!p.byRef && !p.isOut && isInterface(p.className)) {
             std::vector<SharedExpression> borrowed;
             contractBorrowPlaces(argExpr, borrowed);
-            if (borrowed.empty()) {
-                ConstCopyDest cd;
-                cd.what = "the " + argWord(p.name); cd.accepted = p.isConst;
-                cd.remedy = "declare the " + paramWord(p.name) + " `const`";
-                checkConstCopy(argExpr, cd, srcLine);
-            }
+            if (borrowed.empty()) noteConstHandOff(argExpr, p.isConst);
         }
         // A callback crossing to C must state which thread it runs on — see checkForeignCrossing. Here
         // rather than at the extern call sites for the same reason the call EDGE is recorded here: this
@@ -49316,22 +49283,7 @@ bool CEmitter::readThroughConst(SharedExpression e)
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get()))
         return readThroughConst(t->LHS) || readThroughConst(t->RHS);
     return e && ((rootIsConst(rootBinding(e)) && !shallowAtHandleParam(e)) || chainThroughConstRawPtr(e)
-                 || chainThroughConstPlace(e) || rootsInComptimeConst(e) || constFnResultHeldConst(e) || ownFormTyped(e));
-}
-
-// Is `e` a value a `const fn` handed back through a `const` place, or read out of one, that still writes what no form says
-// (writesPastForm)? A binding of it must be `const` (checkConstCopy) and a `match` over it binds its payload so (KR-531),
-// and so is it read where nothing binds it: `c.inner().put()`, a view's own view.
-bool CEmitter::constFnResultHeldConst(SharedExpression e)
-{
-    InvocationNode* inv = nullptr;
-    while (e && !(inv = dynamic_cast<InvocationNode*>(e.get()))) {
-        if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get())) e = ma->expression;
-        else if (auto* ea = dynamic_cast<ElementAccessNode*>(e.get())) e = ea->expression;
-        else return false;
-    }
-    if (!inv || invocationReturnsPlace(inv) || !constDerived(e) || constOnlyViaCopySource(e)) return false;
-    return !writesPastForm(typeOfExpr(e), "").empty();
+                 || chainThroughConstPlace(e) || rootsInComptimeConst(e) || ownFormTyped(e));
 }
 
 // E2 (KR-532's step 4): in a marked type's own `const fn`, what is read from `this` through a field spelled
@@ -49791,98 +49743,41 @@ const VariantCase* CEmitter::variantCaseOf(InvocationNode* inv, ClassInfo** owne
 }
 bool CEmitter::isVariantConstruction(InvocationNode* inv) { return variantCaseOf(inv) != nullptr; }
 
-// What a value of `cls` still writes once it is read as its read-only form: what no form says, a borrow type that writes the
-// caller's storage through a raw pointer (an iterator over writable places, a view that holds a `View<int32>`).
-std::string CEmitter::writesPastForm(const std::string& cls, const std::string& path)
+// Note whether one hand-off of `v` keeps it read-only. A type's own read-only form (S4-6) cannot be spelled (R1), so such a
+// hand-off takes the form as the type: into a `const` binding (`toConst`), and out of a `const fn` that read it through `this`
+// alone (`constFnReturn`), whose caller's own `const` types the call (constFormIfReadOnly). Typing asks, and has the value but
+// not where it goes (rejectClassIdentityMismatch). A ternary hands off each arm, a variant construction each payload, and a
+// `match` each arm's value, noted at the arm, where its bindings live.
+void CEmitter::noteConstHandOff(SharedExpression v, bool toConst, bool constFnReturn)
 {
-    std::set<std::string> seen;
-    return regionInputReason(allConst(cls), path, seen, /*definite=*/true);
-}
-
-// One hand-off of `v` into `d`. A ternary hands off each arm, a variant construction each payload (the payload site
-// is told so), and a value-producing `match` each arm value — judged at the arm, where its bindings live. Anything
-// else is judged here: read through a const place, still writing what no read-only form says, and going where a writable
-// copy would outlive the promise.
-void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int line)
-{
-    if (!v) return;
+    if (!v || _ownForms.empty()) return;
     ASTNode* n = v.get();
-    if (auto* h = dynamic_cast<HandoffNode*>(n)) { checkConstCopy(h->value, d, line); return; }
-    // A type's own read-only form (S4-6) cannot be spelled (R1), so a hand-off that keeps it read-only takes it as the type:
-    // into a `const` binding, and out of a `const fn` that read it through `this` alone, whose caller's own `const` types
-    // the call (constFormIfReadOnly). Typing asks, and has the value but not where it goes (rejectClassIdentityMismatch).
-    if (!_ownForms.empty()) {
-        bool t = false, o = false;
-        if (!d.accepted && d.constFnReturn) constSources(v, t, o);
-        if (d.accepted || (t && !o)) _constHandOff.insert(n); else _constHandOff.erase(n);
+    if (auto* h = dynamic_cast<HandoffNode*>(n)) { noteConstHandOff(h->value, toConst, constFnReturn); return; }
+    bool t = false, o = false;
+    if (!toConst && constFnReturn) constSources(v, t, o);
+    if (toConst || (t && !o)) _constHandOff.insert(n); else _constHandOff.erase(n);
+    if (auto* te = dynamic_cast<TernaryExpressionNode*>(n)) {
+        noteConstHandOff(te->LHS, toConst, constFnReturn);
+        noteConstHandOff(te->RHS, toConst, constFnReturn);
+    } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+        if (isVariantConstruction(inv) && inv->args)
+            for (auto& a : *inv->args) if (a) noteConstHandOff(a->expression, toConst, constFnReturn);
+    } else if (auto* m = dynamic_cast<MatchNode*>(n)) {
+        if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) _armHandOff[av.get()] = { toConst, constFnReturn };
     }
-    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) { checkConstCopy(t->LHS, d, line); checkConstCopy(t->RHS, d, line); return; }
-    if (auto* inv = dynamic_cast<InvocationNode*>(n))
-        if (isVariantConstruction(inv)) {
-            if (inv->args) for (auto& a : *inv->args) {
-                if (!a || !a->expression) continue;
-                SharedExpression pv = a->expression;
-                if (auto* h = dynamic_cast<HandoffNode*>(pv.get())) pv = h->value;
-                _constCopyJudged.insert(pv.get());
-                checkConstCopy(pv, d, line);   // held where the whole value goes
-            }
-            return;
-        }
-    if (auto* m = dynamic_cast<MatchNode*>(n)) {
-        if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) _constCopyDeferred[av.get()] = d;
-        return;
-    }
-    if (_probingTemplate) return;
-    if (constOnlyViaCopySource(v)) return;   // a copy constructor copies its source's handles (KR-677)
-    // A type that holds a handle has a read-only form, and a value read through `const` is that form, checked as types are
-    // wherever it goes (KR-532). What is left to this rule is what no form says.
-    if (d.accepted) return;
-    const std::string reason = writesPastForm(typeOfExpr(v), unparseExpr(v));
-    if (reason.empty()) return;
-    bool viaThis = false, viaOther = false;
-    constSources(v, viaThis, viaOther);
-    if (!viaThis && !viaOther) return;
-    // A `const fn` hands back what it reads through `this`, and its caller holds the result as `const` as the receiver it
-    // called it on (constFnResultHeldConst).
-    if (d.constFnReturn && !viaOther && !writesPastForm(_currentReturnCType, "the return").empty()) return;
-    auto* call = dynamic_cast<InvocationNode*>(n);
-    const bool fromCall = call && !invocationIsConstPlace(call);   // a `const ref` place is read through, as a field is
-    unsupported(("cannot copy `" + unparseExpr(v) + "` into " + d.what + " — it is "
-                 + (fromCall ? "handed back by a `const fn` called on a `const` place" : "read through a `const` place")
-                 + ", and " + reason + ". A copy out of a `const` place stays read-only: " + d.remedy).c_str(), line);
-}
-
-// Is `e` read-only only because it is read through a copy constructor's source? That source is `const` so the body
-// writes nothing through it, and `ref This` so it can copy the source's handles out (KR-677): a copy out of it is the
-// one hand-off the copy rule lets through, field by field (`copy source.h`), through a `const fn` (`source.entries()`)
-// or element by element (`foreach`).
-bool CEmitter::constOnlyViaCopySource(SharedExpression e)
-{
-    if (_copyView) return false;   // the copy a `const` caller makes: its source is `const` like any other (KR-727)
-    if (_copySource.empty() || !_constLocals.count(_copySource) || !constDerived(e)) return false;
-    _constLocals.erase(_copySource);
-    const bool still = constDerived(e);
-    _constLocals.insert(_copySource);
-    return !still;
 }
 
 // A by-value `foreach` binding is a hand-off of each element. One that says `const` is a `const` local: nothing is written
 // through it, whatever place the element was read out of.
-void CEmitter::checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy, int line)
+void CEmitter::bindForeachConst(ForEachNode* fe, const std::string& elemTy)
 {
-    if (fe && fe->isConst && fe->name && fe->name->value) { _constLocals.insert(*fe->name->value); return; }
-    if (!fe || fe->isRef || _probingTemplate || !constDerived(fe->expression)) return;
-    if (constOnlyViaCopySource(fe->expression)) return;   // a copy constructor copies its source's handles (KR-677)
-    const std::string nm = (fe->name && fe->name->value) ? *fe->name->value : "x";
+    if (!fe || !fe->name || !fe->name->value) return;
+    if (fe->isConst) { _constLocals.insert(*fe->name->value); return; }
+    if (fe->isRef || _probingTemplate || !isTypedMutRawCType(elemTy)) return;
     // KR-532's R3: a typed raw pointer read through a `const` place is the read-only pointer, so its copy binds `const`,
     // as a `match` over such a subject does; the deep write rule and R3 then judge what is done with it.
-    if (isTypedMutRawCType(elemTy)) { _constLocals.insert(nm); return; }
-    const std::string reason = writesPastForm(elemTy, nm);
-    if (reason.empty()) return;
-    const std::string tn = fe->type ? kamaTypeText(fe->type) : "T";
-    unsupported(("`foreach (" + tn + " " + nm + " in …)` copies each element out of a `const` place, and " + reason
-                 + ". A copy out of a `const` place stays read-only: hold each one so with `foreach (const " + tn + " "
-                 + nm + " in …)`").c_str(), line);
+    const CopySourceLift lift(*this);   // a copy constructor copies its source's pointers (KR-677)
+    if (constDerived(fe->expression)) _constLocals.insert(*fe->name->value);
 }
 
 // ---- `UnsafePtr<const T>` — the read-only raw pointer ---------------------------------------------
@@ -53197,12 +53092,7 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
                      "`BindableFunctionPtr` keeps the object it binds and calls through it, so the handle stays read-only "
                      "only on a `const fnptr` signature, to which only a `const fn` binds. Bind it onto one, or take the "
                      "writable handle where the object is held mutably").c_str(), ln);
-    else {
-        ConstCopyDest cd;
-        cd.what = "the `BindableFunctionPtr` that binds it"; cd.accepted = _sigs.at(sigCName).isConst;
-        cd.remedy = "bind it onto a `const fnptr` signature, to which only a `const fn` binds";
-        checkConstCopy(objArg, cd, ln);
-    }
+    else noteConstHandOff(objArg, _sigs.at(sigCName).isConst);
     noteNoParksBind(sigCName, mi->cName, "method '" + cls + "::" + *mid->value + "'", ln);
     // KR-395: a `shared fn` bound over a `Shared` is called on the object that handle holds, and the bindable keeps the
     // handle for as long as it can be called, so the bind passes the call rule. Over an `Owned` it does not.
@@ -53469,12 +53359,9 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
     SharedExpression v = value;
     if (v) if (auto* h = dynamic_cast<HandoffNode*>(v.get())) { handoff = h->isGive ? 1 : 2; v = h->value; }
     noteHandoffValue(v);
-    if (what == kMatchArm) {   // KR-531: an arm hands its value to wherever the `match`'s value goes
-        auto dd = _constCopyDeferred.find(value.get());
-        ConstCopyDest cd;
-        if (dd != _constCopyDeferred.end()) cd = dd->second;
-        else { cd.what = "a `match` arm"; cd.remedy = "bind the `match`'s value to a `const` local"; }
-        checkConstCopy(v, cd, line);
+    if (what == kMatchArm) {   // an arm hands its value to wherever the `match`'s value goes
+        auto dd = _armHandOff.find(value.get());
+        if (dd != _armHandOff.end()) noteConstHandOff(v, dd->second.first, dd->second.second);
         // A `match` is typed by where its value goes, so each arm is a value going there: a read-only pointer arm of a
         // writable `match` passed `kama check` through 0.9.1425, whatever arm came first.
         rejectConstPtrWiden(dstCType, v, kMatchArm, line);
@@ -55416,14 +55303,6 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                 std::vector<std::vector<std::string>> roots;
                 viewRootPlaces(argExpr, roots);
                 for (auto& r : roots) heldOf(r, "the view payload `" + f.name + "`", false, pendingHold);
-            }
-            // KR-531: a construction is the hand-off around it, which judged this payload already; one built as a
-            // temporary (a receiver, a discarded value) keeps the payload where nothing holds it `const`.
-            if (!_constCopyJudged.count(argExpr.get())) {
-                ConstCopyDest cd;
-                cd.what = "the payload `" + f.name + "`";
-                cd.remedy = "hand the whole value to a `const` local or parameter, or take the place it is read through mutably";
-                checkConstCopy(argExpr, cd, srcLine);
             }
             // The kind rule for a payload. This construction does its own named-argument matching instead
             // of going through `emitReorderedCall`, so it is the fourth hand-off site and needs its own
@@ -62339,7 +62218,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     // A `Copyable` copy constructor's source reads as `const` in its body (KR-677, ruled 2026-12-23): it is `ref This`
     // because a retaining copy bumps a refcount through it, and the copy funnel casts a `const` place to reach it, so a
     // write the body made changed a caller's `const` object (`copy f` of a `const ref F`). The one write SPEC wants, a
-    // handle copied out of it, stays (checkConstCopy); the signature keeps `ref This`.
+    // handle copied out of it, stays (CopySourceLift); the signature keeps `ref This`.
     const bool copyCtor = ctorBody && isCopyCtor(owner, memberName, params);
     ScopedStr _cs(_copySource, copyCtor ? *(*params)[0]->identifier->value : std::string());
     // KR-734: a std handle's copy takes a count its drop gives back, which a recovery runs, so what it writes so is no
@@ -72060,10 +71939,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         if (mi && !mi->isConst && !isConsumingMethod(mi))   // a consuming call's own refusal says it, once (KR-261)
             if (!rejectCaptureWrite(receiver, call->line) && !refuseTernaryWrite(receiver, call->line))
                 unsupported(("cannot call non-const method `" + method + "` on a const receiver"
-                         + (constFnResultHeldConst(receiver)
-                                ? " — `" + unparseExpr(receiver) + "` is handed back by a `const fn` called on a `const` place, so "
-                                  "what it holds is read-only here too (declare `" + method + "` `const fn` if it does not mutate)"
-                            : ownFormTyped(receiver)
+                         + (ownFormTyped(receiver)
                                 ? " — `" + unparseExpr(receiver) + "` was read through a `const` place, so what it holds is "
                                   "read-only here too (declare `" + method + "` `const fn` if it does not mutate)"
                             : constRootNote(rootBinding(receiver)).empty() ? std::string(" (declare it `const fn` if it does not mutate)")

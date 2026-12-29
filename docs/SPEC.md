@@ -7693,19 +7693,21 @@ An allocator a program writes that keeps its state behind a pointer is spelled t
 is refused at the container over it, whose `const fn`s read their allocator as its read-only form. Through 0.9.1487 a <!-- xfail: allocator_value_raw_ptr -->
 plain copy of such a `const` value was writable, and safe code handed one wrote what its caller read.
 
-**What no read-only form says is held `const`.** A borrow type that writes the caller's storage without being marked, as a
-`type view` with a `View<int32>` in a field is, has no such form. A copy of one out of a `const` place goes into a `const`
-local or parameter alone, and what a `const fn` hands back of its own is held as its receiver is. <!-- test: const_view_holder_ok --> <!-- xfail: const_view_holder_copy -->
+**So has a view that writes the caller's storage.** A `type view` with a writable pointer, a `View<int32>` or another such
+view in a field is a copy of the caller's access, so read through `const` it is its read-only form, whether or not a member <!-- test: const_view_raw_ptr_ok, const_view_holder_ok -->
+of it hands back a writable place. What a `const fn` hands back of its own is held as its receiver is, and so is what a <!-- xfail: const_view_raw_ptr_copy, const_view_holder_copy -->
+window opened on it names. A view that closes its window cannot be copied, so it has no form: a `const fn` may lend one
+that writes, as a `Locked<T>` lends its guard. An iterator that only reads declares its pointer `UnsafePtr<const T>`, and
+steps in a window on a `const` place.
 
-What has no read-only form is judged by its type instead, through its fields, variants and type arguments: a type with
-a `Shared` field, a generic type whose bounds rule a form out, and a writable view `@handleFor` does not mark. A `Locked<T>` (each write is made under
-its lock), a `Shared<immutable T>` and a plain value copy freely. Such a copy may initialize a `const` local or a `const`
-by-value parameter, and go nowhere else: not a plain local, <!-- xfail: const_copy_const_local, const_copy_element, const_copy_argument -->
+A read-only form no program can spell goes into a `const` local or a `const` by-value parameter, and nowhere writable: not
+a plain local, <!-- xfail: const_copy_const_local, const_copy_element, const_copy_argument -->
 a field or an element, an argument to a parameter that is not `const`, an operator's operand or index that is not <!-- xfail: const_copy_operand -->
 `const`, or the `return` of a function that read it <!-- xfail: const_copy_return, const_copy_payload_field -->
-through a `const` parameter. A variant built around it and a value-producing `match` are judged where their whole
-value goes. A by-value `foreach` over a `const` place of one copies each element, so it holds each copy `const`,
-`foreach (const T x in …)`, or borrows it, `foreach (const ref T x in …)`. `sameObject` takes `const` handles, so it compares them too.
+through a `const` parameter. A by-value `foreach` over a `const` place of one copies each element, so it holds each copy
+`const`, `foreach (const T x in …)`, or borrows it, `foreach (const ref T x in …)`. What holds nothing to write copies
+freely: a `Locked<T>` (each write is made under its lock), a `Shared<immutable T>` and a plain value. `sameObject` takes
+`const` handles, so it compares them too.
 
 **What a `const fn` hands back is what its return type says.** A handle it reads through `this` is read-only, so a
 `const fn` that hands one back declares the read-only type, and one that declares a writable handle is refused where it <!-- xfail: const_fn_result_spelled -->

@@ -573,6 +573,7 @@ const_two_marks_crossed	const_two_marks_crossed.kama:13:59 const_two_marks_cross
 const_view_form_write	const_view_form_write.kama:10:46 const_view_form_write.kama:11:38 const_view_form_write.kama:7:39 const_view_form_write.kama:8:104 const_view_form_write.kama:9:109
 const_view_form_writers	const_view_form_writers.kama:10:47 const_view_form_writers.kama:11:38 const_view_form_writers.kama:6:39 const_view_form_writers.kama:7:61 const_view_form_writers.kama:8:44 const_view_form_writers.kama:9:40
 const_view_holder_copy	const_view_holder_copy.kama:25:30 const_view_holder_copy.kama:26:28 const_view_holder_copy.kama:27:29 const_view_holder_copy.kama:28:30 const_view_holder_copy.kama:29:29 const_view_holder_copy.kama:30:30
+const_view_raw_ptr_copy	const_view_raw_ptr_copy.kama:26:29 const_view_raw_ptr_copy.kama:27:27 const_view_raw_ptr_copy.kama:28:30 const_view_raw_ptr_copy.kama:29:54 const_view_raw_ptr_copy.kama:30:63
 const_view_to_mut	const_view_to_mut.kama:9:8
 const_view_write	const_view_write.kama:9:8
 const_void_to_mut	const_void_to_mut.kama:7:4

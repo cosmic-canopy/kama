@@ -1,0 +1,16 @@
+// A prelude view handed over as a contract: `Chars` and `Split` each have a read-only form (KR-532), whose members and
+// tables are the plain type's own, written once. Exit 36.
+fn int32 chars(Iterator<char> it) {
+    int32 n = 0; bool more = true;
+    while (more) { match (it.next()) { case Some(value: c): { n = n + 1; } case None: { more = false; } }; }
+    return n;
+}
+fn int32 pieces(Iterator<string> it) {
+    int32 n = 0; bool more = true;
+    while (more) { match (it.next()) { case Some(value: s): { n = n + 1; } case None: { more = false; } }; }
+    return n;
+}
+fn uint8 main() {
+    string s = "a,b,cd";
+    return cast<uint8>(chars(it: s.chars()) + 10 * pieces(it: s.split(separator: ",")));
+}
