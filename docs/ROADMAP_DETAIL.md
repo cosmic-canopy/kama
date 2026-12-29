@@ -14280,9 +14280,8 @@ broken body although it never calls it (probed). After this decision that progra
 - The packages `check-packages.sh` and `check-registry-site.sh` publish must then check clean. Not counted.
 
 *Then the bodies.*
-- **A fetched file cannot be told from a `path` dependency's by its name.** Both are units called `.kama/deps/<name>/src/…`, kept that way for the
-  editor, and only the real path says which is in the store. The roots the emitter is given (`setForeignRoots`) are real paths, so
-  they match std and never a package: that is KR-793. The driver knows which package a unit came from and can say so once.
+- **Whose a file is, the driver says** (`CEmitter::setFileOwner`, since `0.9.1393`): std's, a fetched package's or the author's, by the real
+  path. A `path` dependency is named as a fetched one is (`.kama/deps/<name>/src/…`) and is the author's.
 - **Five places in `emitModuleContent` write ordinary bodies:** a class's (`emitClassDefinitions`, whose members already ask
   `HeldBody` and are written because nothing is held), an adapter's, a free function's, an enum's (drop, copy, own methods, derived
   members, graph helpers) and a class hierarchy's table, which names every override and has to wait as a contract's does.
@@ -14297,26 +14296,6 @@ broken body although it never calls it (probed). After this decision that progra
   assigned there. The same ruling as decision 2's covers it; look at what stops being refused.
 - **The gate is exact again.** A build already cuts what `main` does not reach, so the C it compiles should not change by a function. Compare
   with the pruning copy of `0.9.1389` (`c-sub.mjs`), and link the fixtures too: a comparison of C alone passed a missing function once.
-
-<a id="s9-fetched-attribution"></a>
-
-### A refusal inside a fetched package's generic is reported in the package (KR-793)
-
-Found 2026-12-28 on `0.9.1389`, preparing KR-767's decision 5. A refusal that only a type argument decides is raised inside the
-generic, at a line the author cannot edit, so it is reported where the program instantiated it, with the generic's own line as a note. That
-holds for std and the prelude. For a package it never happens:
-
-```kama fragment
-fn int32 small<T: value>(T x) { comptime assert(cond: sizeof(T) <= 4, msg: "small() takes at most 4 bytes"); return 1; }   // in the package `pk`
-return cast<uint8>(small(x: big));   // in the program, `big` an `int64`
-```
-
-`kama check` answers `.kama/deps/pk/src/pk.kama:3:4: error: … small() takes at most 4 bytes [with T = int64]` and never names the program's line.
-
-**The cause.** `isForeignFile` compares a unit's name with the store's real path, and a package's unit is named through the deps view
-(`.kama/deps/<name>/…`), a link. A `path` dependency is named the same way and is the author's own to edit, so the fix is not to match
-`.kama/deps/`: the driver says which units came from the store. Decision 5 needs the same answer, so one test serves both. A
-fixture needs a fetched package, which only a guard can install (`check-packages.sh`).
 
 <a id="s9-unchanged-build"></a>
 

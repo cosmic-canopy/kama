@@ -1088,10 +1088,12 @@ public:
     // changes (the Makefile's stamp), so this TU would carry whichever version last compiled it.
     void setCompilerVersion(const std::string& v) { _compilerVersion = v; }
     void setAssetNames(const std::vector<std::string>& names) { _assetNames = names; }   // std::asset's record
-    // Roots of source the author cannot edit — the stdlib and the package store (realpath'd, no trailing '/'). A
-    // diagnostic raised while emitting a generic instance whose template lives under one names the INSTANTIATION
-    // site instead (KR-38): see attributeToInstSite.
-    void setForeignRoots(const std::vector<std::string>& roots) { _foreignRoots = roots; }
+    // Whose a source file is. The driver says, by its real path: a fetched package's unit is named through the deps view
+    // (`.kama/deps/<name>/…`) as a `path` dependency's is, and only the store tells them apart. A diagnostic raised while
+    // emitting a generic instance whose template the author cannot edit names the INSTANTIATION site instead (KR-38): see
+    // attributeToInstSite.
+    enum class FileOwner : char { Author, Std, Package };
+    void setFileOwner(std::function<FileOwner(const std::string&)> f) { _fileOwner = std::move(f); }
     // Whether std's own generics are checked as written too (checkTemplatesAsWritten). What that finds depends on std and
     // the target alone, so a program that only uses std leaves it to std's own check, `kama check lib/kama.json`.
     void setStdAsWritten(bool on) { _stdAsWritten = on; }
@@ -3593,7 +3595,9 @@ private:
     // file:line of a type argument refused at registration — its instance never exists, so a construction on the
     // same line has nothing to build and must not report that as a second, unrelated mistake.
     std::set<std::string> _refusedTypeArgSites;
-    std::vector<std::string> _foreignRoots;
+    std::function<FileOwner(const std::string&)> _fileOwner;
+    mutable std::unordered_map<std::string, FileOwner> _fileOwners;   // ...asked once a file
+    FileOwner ownerOf(const std::string& path) const;
     bool isForeignFile(const std::string& path) const;
     struct InstSite { std::string file; int line = 0; std::string label; };
     std::map<std::string, InstSite> _instSites;   // instance mangled name -> the user site that instantiated it

@@ -557,25 +557,26 @@ const char* const CEmitter::kCompileForOnMember =
     "ignored here. Gate the enclosing `type` instead (which drops every member with it), or split the member "
     "into two types";
 
-static bool isUnder(const std::string& root, const std::string& path)
+CEmitter::FileOwner CEmitter::ownerOf(const std::string& path) const
 {
-    return !root.empty() && path.size() > root.size() && path.compare(0, root.size(), root) == 0 && path[root.size()] == '/';
+    if (!_fileOwner) return FileOwner::Author;
+    auto it = _fileOwners.find(path);
+    if (it == _fileOwners.end()) it = _fileOwners.emplace(path, _fileOwner(path)).first;
+    return it->second;
 }
 
-// Source the author cannot edit: a compiler-owned `<…>` unit, or a file under the stdlib or package-store roots.
+// Source the author cannot edit: a compiler-owned `<…>` unit, or a file of the stdlib or of a fetched package.
 bool CEmitter::isForeignFile(const std::string& path) const
 {
     if (path.empty()) return false;
-    if (path[0] == '<') return true;
-    for (auto& r : _foreignRoots) if (isUnder(r, path)) return true;
-    return false;
+    return path[0] == '<' || ownerOf(path) != FileOwner::Author;
 }
 
-// A prelude declaration has no file. The stdlib's is the first of the roots.
+// A prelude declaration has no file.
 bool CEmitter::walkedAsWritten(const std::string& declFile) const
 {
     if (_stdAsWritten) return true;
-    return !declFile.empty() && declFile[0] != '<' && !(!_foreignRoots.empty() && isUnder(_foreignRoots.front(), declFile));
+    return !declFile.empty() && declFile[0] != '<' && ownerOf(declFile) != FileOwner::Std;
 }
 
 // The site that instantiated `mangled`, recorded once, when it is registered: the use site's file and line —

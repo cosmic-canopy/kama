@@ -524,13 +524,26 @@ std::string resolveStdlibDir(const char* argv0)
 // the other build configuration, because `configureEmitter` — the ONE place every CEmitter is set up —
 // is handed an emitter and nothing else, and the answer is a process constant either way.
 static const char* g_argv0 = nullptr;
+std::string storeDir();   // the content-addressed package store (~/.kama/store)
 
-// Is `path` one of the stdlib's own files?
-static bool isStdSource(const std::string& path)
+// Whose a file is: std's, a fetched package's, or the author's own. By its real path, since a package is reached through
+// `.kama/deps/<name>`, a link: a fetched one's leads into the store, and a `path` dependency's or an override's to a folder
+// the author edits. The two roots are resolved once, for however many files are asked about.
+static std::function<CEmitter::FileOwner(const std::string&)> fileOwners()
 {
-    const std::string root = absolutePath(resolveStdlibDir(g_argv0)) + "/";
-    return absolutePath(path).compare(0, root.size(), root) == 0;
+    const std::string lib = absolutePath(resolveStdlibDir(g_argv0)) + "/", store = absolutePath(storeDir()) + "/";
+    return [lib, store](const std::string& path) {
+        auto under = [](const std::string& root, const std::string& p) {   // no root (`KAMA_STORE` set to nothing) holds no file
+            return root.size() > 1 && p.compare(0, root.size(), root) == 0;
+        };
+        if (under(lib, path)) return CEmitter::FileOwner::Std;   // a std unit is named by its real path already
+        const std::string real = absolutePath(path);
+        return under(lib, real)   ? CEmitter::FileOwner::Std
+             : under(store, real) ? CEmitter::FileOwner::Package : CEmitter::FileOwner::Author;
+    };
 }
+
+static bool isStdSource(const std::string& path) { return fileOwners()(path) == CEmitter::FileOwner::Std; }
 
 // The text the BINARY compiled for a compiler-owned unit, or null when it carries none. `<prelude>` and
 // the triad are embedded (tools/embed_prelude.sh); `<builtin>` is a documentation file read off disk, so
@@ -1815,7 +1828,6 @@ static std::string packageIdentityOf(const std::string& packageDir);
 static std::string packageImportNameOf(const std::string& packageDir);
 // Where a dependency view (or another directory of packages) keeps the package `identity`.
 static std::string viewDirOf(const std::string& root, const std::string& identity);
-std::string storeDir();   // the content-addressed package store (~/.kama/store)
 
 // The directory of the nearest `kama.json` at or above `fromDir` — the package that OWNS a file. A
 // `.kama` component stops the walk, so a vendored dependency is never owned by its host project. "" if
@@ -3626,7 +3638,7 @@ static void configureEmitter(CEmitter& e, bool stdAsWritten = false)
     e.setLogDefault(g_logDefault);     // baked `KAMA_LOG` project default (M5), compiled into main
     e.setCompilerVersion(KAMA_VERSION);   // the build mark beside main (KR-472); see setCompilerVersion for why not there
     e.setAssetNames(g_assetNames);     // the `assets` record std::asset looks names up in, compiled beside main
-    e.setForeignRoots({ absolutePath(resolveStdlibDir(g_argv0)), absolutePath(storeDir()) });   // KR-38 attribution
+    e.setFileOwner(fileOwners());
     // The shipped runtime headers, so the no-heap call graph can READ what kama's own C does with the heap
     // instead of trusting a `@heap` mark placed against it by hand (KR-74). Same directory the `-I` uses, and
     // GLOBBED rather than listed: a header added later joins the scan by existing.

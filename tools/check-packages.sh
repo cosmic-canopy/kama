@@ -1052,6 +1052,26 @@ tar -xzOf "$tmp/kreg/cz/1.0.0.tar.gz" cz/raw.bin > "$tmp/cz.got" || kfail "raw.b
 git -C "$cz" cat-file blob HEAD:raw.bin | cmp -s - "$tmp/cz.got" \
     || kfail "the published raw.bin is not the committed bytes — a CR or the Ctrl-Z did not survive the read"
 
+# 26p. a mistake the program's type argument makes in a fetched package's generic is reported at the program's line, with
+# the package's as a note: nobody edits the store. A `path` dependency is the author's own, so its own line stays.
+gn="$tmp/kr-generic"; mkdir -p "$gn/src"
+printf '{ "name": "gn", "version": "1.0.0", "kind": "library", "modules": { ".": { "visibility": "public" } } }\n' > "$gn/kama.json"
+printf 'export { small };\nfn int32 small<T: value>(T x) {\n    comptime assert(cond: sizeof(T) <= 4, msg: "small() takes at most 4 bytes");\n    return 1;\n}\n' > "$gn/src/gn.kama"
+commit_all "$gn"
+kpub "$gn" --registry "file://$kreg" >"$tmp/gn.out" 2>&1 || kfail "publish of a generic nobody instantiates errored" "$tmp/gn.out"
+ga="$tmp/kr-generic-app"; mkdir -p "$ga/src"
+printf 'import { gn::small };\nfn uint8 main() {\n    int64 big = 3;\n    return cast<uint8>(small(x: big));\n}\n' > "$ga/src/main.kama"
+gapp() { printf '{ "name": "ga", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "modules": { ".": { "visibility": "internal" } }, "dependencies": { "gn": %s } }\n' "$1" > "$ga/kama.json"
+    "$KAMA" pkg install "$ga/kama.json" >"$tmp/ga.out" 2>&1 || kfail "installing the generic's package errored" "$tmp/ga.out"
+    if "$KAMA" check "$ga/kama.json" >"$tmp/ga.out" 2>&1; then kfail "the generic's assert did not fire" "$tmp/ga.out"; fi; }
+gapp "{ \"version\": \"^1.0.0\", \"registry\": \"file://$kreg\" }"
+grep -q "src/main\.kama:4:.*small() takes at most 4 bytes.*instantiated here; raised at .*gn/src/gn\.kama:3" "$tmp/ga.out" \
+    || kfail "a mistake in a fetched package's generic is not reported at the program's line" "$tmp/ga.out"
+gapp '{ "path": "../kr-generic" }'
+grep -q "gn/src/gn\.kama:3:.*small() takes at most 4 bytes" "$tmp/ga.out" \
+    || kfail "a mistake in a \`path\` dependency's generic is not reported in it" "$tmp/ga.out"
+if grep -q "instantiated here" "$tmp/ga.out"; then kfail "a \`path\` dependency was taken for a fetched package" "$tmp/ga.out"; fi
+
 # 24b. THE HOSTED REGISTRY'S SHAPE, over HTTP. Every registry case above uses a `file://` base, so the fetch the
 # live registry depends on never ran here. Production is two origins: registry.kama-lang.org (Pages) serves each
 # `index.json`, and its `_redirects` 302s every other path to dl.kama-lang.org (R2), so an index's `tarball` stays
