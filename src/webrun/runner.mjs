@@ -641,8 +641,11 @@ function openBrowser(url) {
     // `--disable-infobars`: Chrome for Testing draws an infobar over the page about 200 ms after load (Playwright's
     // Chromium, run as root, draws two), each 56 px tall, so a page laid out at load was resized under the program and
     // `--window` gave it no steady size (800x600: 800x513, then 800x457). Puppeteer and Playwright pass it on every run.
+    // `--disable-component-update`, which they pass too: a fresh profile has Edge download its components into the run's own
+    // folder, by a Windows service that can hold a file there after the browser has ended, and the folder was then left behind.
     const root = process.platform === 'linux' && process.getuid && process.getuid() === 0;
     args = ['--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', '--disable-infobars',
+            '--disable-component-update',
             ...(headless ? ['--headless=new', '--autoplay-policy=no-user-gesture-required'] : []),
             ...(root ? ['--no-sandbox'] : []),
             ...(settings.input ? ['--remote-debugging-pipe'] : []),
