@@ -21124,6 +21124,11 @@ static int kamaMain(int argc, char** argv)
         // `link.exe` spells both its own way, and its GUI subsystem enters at `WinMain` unless told kama's `main` is there.
         if (!wasm && !stopsAtObject && g_target.isWin32())
             link << (g_target.isMsvc() ? "-Wl,/STACK:8388608 " : "-Wl,--stack,8388608 ");
+        // The program carries no link time, as its objects carry none (noStamp). GNU ld and lld write it into the PE header, to
+        // the second, so one program released twice was two files: the stamp, and the checksum over it. An MSVC link writes
+        // none. zig is left as it is: it refuses a linker flag it does not know, and this one was never tried on it.
+        if (!wasm && !stopsAtObject && g_target.isWin32() && !g_target.isMsvc() && !isZig(compiler))
+            link << "-Wl,--no-insert-timestamp ";
         // A debug build's PDB (KR-462 decision 7): `-g` makes clang's link step pass `/DEBUG`, and `link.exe` writes CodeView
         // into `<out>.pdb` beside the output. `/DEBUG` also turned on incremental linking, which kama never uses, and left an
         // `<out>.ilk` beside it. The binary named its PDB by absolute path; `/PDBALTPATH:%_PDB%` embeds the file name alone,

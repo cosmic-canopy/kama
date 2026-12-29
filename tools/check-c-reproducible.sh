@@ -218,4 +218,18 @@ if ! grep -qF "the same file-private scope" "$tmp/clash2.log"; then
     exit 1
 fi
 
-echo "check-c-reproducible: OK — filenames and emitted C identical across operand orders; no positional form; adding a file moves nothing; both identity collisions reported"
+# ---- 6. the program too -------------------------------------------------------------------------------
+# A release built twice is one file. A Windows linker writes the link's time into the program, to the second, so two
+# builds agreed only when both ended within one: the wait makes them never do.
+for d in four five; do
+    "$KAMA" build "$tmp/src/main.kama" "$tmp/src/a/x.kama" "$tmp/src/b/x.kama" --release -o "$tmp/$d/app" > "$tmp/release.log" 2>&1 \
+        || { echo "check-c-reproducible: FAIL — the fixture does not build for release:" >&2; cat "$tmp/release.log" >&2; exit 1; }
+    sleep 1
+done
+if ! cmp -s "$tmp/four/app" "$tmp/five/app"; then
+    echo "check-c-reproducible: FAIL — one program released twice is two different files:" >&2
+    cmp -l "$tmp/four/app" "$tmp/five/app" 2>&1 | head -8 | sed 's/^/  /' >&2
+    exit 1
+fi
+
+echo "check-c-reproducible: OK — filenames and emitted C identical across operand orders; no positional form; adding a file moves nothing; both identity collisions reported; a release built twice is one file"
