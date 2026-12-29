@@ -61438,7 +61438,9 @@ void CEmitter::emitClassInterfaceVtables(ClassInfo& ci)
         auto it = _interfaces.find(ifn);
         if (it == _interfaces.end() || it->second.isViewable) continue;   // reported, or a mint protocol, which emits no type
         InterfaceInfo& ii = it->second;
-        HeldBody held(*this, kamaMember(ci.name, "as_" + ii.name));
+        // Held under its C name: a contract at a `const` argument (`RefIterator<const T>`) shares its plain one's, and the mark
+        // that says a body is a form's, checked and dropped, is the implementer's alone (bodyReached).
+        HeldBody held(*this, kamaMember(ci.name, "as_" + eraseConstMark(ii.name)));
         if (!held) continue;
         // the slot casts must MATCH the vtbl struct's slot types EXACTLY, so render the contract's method
         // sigs under the CONTRACT's own name-resolution scope (its imports) — not the implementing unit's.
@@ -74614,7 +74616,7 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
     _tableDeclsAt = (size_t)_out->tellp();
     auto declareTable = [&](const char* linkage, const std::string& contract, const std::string& cls) {
         const std::string name = kamaMember(cls, "as_" + contract);
-        _tableDecls.push_back({ name, linkage + kamaMember(contract, "vtbl") + " " + name + ";\n" });
+        _tableDecls.push_back({ kamaMember(cls, "as_" + eraseConstMark(contract)), linkage + kamaMember(contract, "vtbl") + " " + name + ";\n" });
     };
     for (ClassInfo* ci : classes) {
         if (ci->isIntrinsicColl || ci->isExternStruct) continue;

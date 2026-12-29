@@ -1,0 +1,21 @@
+// `total` is `@noheap` and calls through a `RefIterator<const int32>`; `Grow` allocates in its `next()` and is converted to one,
+// so it is what the slot can hold (KR-767 over a contract at a `const` argument, KR-532). The twin that converts nothing and
+// builds is tests/noheap_unconverted_const_contract. Must fail.
+import { std::collections::DynamicArray };
+type value Grow implements RefIterator<const int32> {
+    int32 at;
+    public ctor make() { this.at = 0; }
+    public fn bool hasNext() { return this.at < 5; }
+    public fn const ref int32 next() {
+        DynamicArray<int32> seen = DynamicArray.empty();
+        seen.add(item: 5);
+        this.at = this.at + seen[0];
+        return this.at;
+    }
+}
+@noheap fn int32 total(ref RefIterator<const int32> it) { int32 s = 0; while (it.hasNext()) { s = s + it.next(); } return s; }   // ERROR
+fn uint8 main() {
+    Grow g = Grow.make();
+    RefIterator<const int32> i = g;
+    return cast<uint8>(total(it: ref i));
+}

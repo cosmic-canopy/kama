@@ -1,0 +1,1 @@
+`RefIterator<int32>.next [Grow]` -> `Grow::next`

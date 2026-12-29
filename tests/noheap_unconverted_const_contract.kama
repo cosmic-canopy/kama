@@ -1,0 +1,46 @@
+// A table for a contract at a `const` argument waits to be named as every table does (KR-767, KR-532): nothing converts `Grow`
+// to a `RefIterator<const int32>`, so it is no target of the call in `total`, though its `next()` allocates. `Src<Shared<const
+// Leaf>>` is the same, a contract whose own argument is a read-only handle. Hand `total` a `Grow` and it is refused:
+// tests/xfail/noheap_const_contract_slot. Returns 42.
+import { std::collections::DynamicArray, std::memory::Shared };
+type value Up implements RefIterator<const int32> {
+    int32 at;
+    InlineArray<int32>#(4) of;
+    public ctor make() { this.at = 0; this.of = [1, 2, 3, 4]; }
+    public fn bool hasNext() { return this.at < 4; }
+    public fn const ref int32 next() { this.at = this.at + 1; return this.of[this.at - 1]; }
+}
+type value Grow implements RefIterator<const int32> {
+    int32 at;
+    public ctor make() { this.at = 0; }
+    public fn bool hasNext() { return this.at < 5; }
+    public fn const ref int32 next() {
+        DynamicArray<int32> seen = DynamicArray.empty();
+        seen.add(item: 5);
+        this.at = this.at + seen[0];
+        return this.at;
+    }
+}
+type resource Leaf { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 get() { return this.v; } }
+type contract Src<T> for resource { fn int32 look(const ref T x); }
+type resource Near implements Src<Shared<const Leaf>> {
+    public ctor make() { }
+    public fn int32 look(const ref Shared<const Leaf> x) { return x.get(); }
+}
+type resource Fresh implements Src<Shared<const Leaf>> {
+    public ctor make() { }
+    public fn int32 look(const ref Shared<const Leaf> x) { Shared<Leaf> n = new Leaf.make(v: 7); return n.get(); }
+}
+@noheap fn int32 total(ref RefIterator<const int32> it) { int32 s = 0; while (it.hasNext()) { s = s + it.next(); } return s; }
+@noheap fn int32 read(ref Src<Shared<const Leaf>> s, const ref Shared<const Leaf> x) { return s.look(x: x); }
+fn uint8 main() {
+    Up a = Up.make();
+    RefIterator<const int32> i = a;
+    Grow g = Grow.make();
+    int32 own = g.next();                               // 5
+    Shared<const Leaf> l = new Leaf.make(v: 20);
+    Near n = Near.make();
+    Src<Shared<const Leaf>> s = n;
+    Fresh f = Fresh.make();
+    return cast<uint8>(total(it: ref i) + own + read(s: ref s, x: l) + f.look(x: l));   // 10 + 5 + 20 + 7
+}

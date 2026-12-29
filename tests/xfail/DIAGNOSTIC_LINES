@@ -1651,6 +1651,7 @@ no_ctor_try_new	no_ctor_try_new.kama:5:4
 no_ctor_value	no_ctor_value.kama:6:4
 no_such_field	no_such_field.kama:8:41
 no_such_field_this	no_such_field_this.kama:5:35
+noheap_const_contract_slot	noheap_const_contract_slot.kama:16:0
 noheap_container_growth	noheap_container_growth.kama:5:0
 noheap_container_local	noheap_container_local.kama:7:0
 noheap_contract_impl	noheap_contract_impl.kama:6:0
