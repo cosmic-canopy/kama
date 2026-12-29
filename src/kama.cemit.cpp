@@ -22990,6 +22990,7 @@ SharedIdentifier CEmitter::plainTypeOf(SharedIdentifier t)
         SharedIdentifier in = plainTypeOf(t->genericArg->genericArg);
         if (in == t->genericArg->genericArg) return t;
         auto c = std::make_shared<IdentifierNode>(*t);
+        c->synthesized = true;
         c->genericArg = constArgOf(in);
         c->genericArgs = std::make_shared<IdentifierList>(1, c->genericArg);
         return c;
@@ -23002,6 +23003,7 @@ SharedIdentifier CEmitter::plainTypeOf(SharedIdentifier t)
         SharedIdentifier pa = plainTypeOf(t->genericArg);
         if (pa == t->genericArg) return t;
         auto c = std::make_shared<IdentifierNode>(*t);
+        c->synthesized = true;
         c->genericArg = pa;
         return c;
     }
@@ -23010,6 +23012,7 @@ SharedIdentifier CEmitter::plainTypeOf(SharedIdentifier t)
     for (auto& a : *t->genericArgs) { SharedIdentifier pa = plainTypeOf(a); changed = changed || pa != a; args->push_back(pa); }
     if (!changed) return t;
     auto c = std::make_shared<IdentifierNode>(*t);
+    c->synthesized = true;
     c->genericArgs = args;
     if (t->genericArg) c->genericArg = (*args)[0];
     return c;
@@ -23945,7 +23948,11 @@ SharedIdentifier CEmitter::constFormType(SharedIdentifier t)
         for (auto& a : *t->genericArgs) if (a && a->argName) positional = false;
         if (positional) n = t->genericArgs->size();
     }
+    // A clone is the emitter's, and says so (ASTNode::synthesized): through 0.9.1488 it did not, so the reference index
+    // kept the address of one that died with the body it was made in. A copy constructor's second walk, which retypes a
+    // local with one, read freed memory at the end of `kama check` (the compiler under ASan, `copy_ctor_const_caller`).
     auto c = std::make_shared<IdentifierNode>(*t);
+    c->synthesized = true;
     c->genericArgs = std::make_shared<IdentifierList>(form.begin(), form.begin() + (std::ptrdiff_t)n);
     c->genericArg = n == 0 ? SharedIdentifier() : form[0];
     return c;
