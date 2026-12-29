@@ -5044,6 +5044,9 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   of a pointer whose pointee differs by the read-only form alone says so, where it said the two types were unrelated. Twenty-eight programs attacked it (twenty
   carriers of the value, eight of the address); twelve cells (`ownbind.*`, `constptr.addr.elem`, 2,798 in all: against the compiler before the fix eight writes
   are accepted), two refusal fixtures and one accepted (`own_form_binding_raw`, `addr_binding_other_type`, `own_form_binding_read`). SPEC says both rules.
+  **Origin's half was filed there the same day, as a defect of its own, and is closed here:** on `0.9.1386` the address of a `match` binding has no type either, so
+  a `const fn` writes through `addr(of: v)` of a payload with no `cast` (answers 90 where 1 is read), and the address given to a pointer of another type passes
+  `kama check` and fails in clang. The two refusal fixtures above hold both.
 - **`0.9.1486`: an instance first met over a type's own read-only form has its plain instance made.** The arc's own regression, and one the matrix could not see: it
   checks its programs and builds none. `fn Optional<Shared<T>> tg<T>(T x)` called with what `dupv(v: v)` hands back out of a `View<const Fr>` has `Fr`'s own form for
   its `T`, and nothing else in the program names `Optional<Shared<Fr>>`, whose C the form uses. `kama check` passed and clang met a struct nobody had written
@@ -8993,40 +8996,6 @@ answer is a copy: `{ let mut d = r.data; put(&mut d); r.data = d; }`. kama's cho
 receiver and a build into such a member, naming the copy to write, and making the copy itself where the member is
 handed over; the build into one is a store of a value built aside either way. **Size:** M.
 
-
-<a id="s2-addr-match-binding"></a>
-### The address of a `match` binding has no type (KR-792)
-
-**Found 2026-12-28 on `0.9.1386`,** reading the code for KR-727's rule: the cause `addr(of: this)` had (fixed in `0.9.1484`), at another place.
-
-    type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; }
-        public fn void set(int32 v) { this.n = v; } }
-    type resource Keep {
-        Optional<Shared<Pane>> o;
-        public ctor make(int32 n) { Shared<Pane> p = new Pane.make(n: n); this.o = Optional::Some(value: give p); }
-        public const fn int32 get() { int32 r = 0; match (this.o) { case Some(value: v): { r = v.get(); } case None: { } }; return r; }
-        public unsafe const fn void sneak() {
-            match (this.o) {
-                case Some(value: v): { UnsafePtr<Shared<Pane>> q = addr(of: v); q[0].set(v: 90); }
-                case None: { }
-            };
-        }
-    }
-    unsafe fn void look(const ref Keep c) { c.sneak(); }
-    unsafe fn uint8 go() { Keep a = Keep.make(n: 1); look(c: a); return cast<uint8>(a.get()); }
-    fn uint8 main() { return go(); }
-
-Answers 90: `look` holds the `Keep` by `const ref`, and a `const fn` wrote its pane with no `cast`. `v.set(v: 90)` in
-the same arm is refused, the payload being read through `const`. A second face has no `const` in it:
-`UnsafePtr<int64> p = addr(of: v);` over the payload of an `Optional<int32>` passes `kama check`, and clang refuses the
-C ("incompatible pointer types"), in a plain `fn` as in a `const fn`.
-
-**Why.** The call's type is the place's type and a star, `const` where the place is (`callReturnTypeRaw`'s `addr`
-arm). The place is typed by `lvalueCType`, which answers for a declared local and a field. A `match` binding is
-neither, so the result has no type and no rule sees it, as `addr(of: this)` had none.
-
-**Fix:** the address of a `match` binding is a pointer to the binding's type, read-only where the payload is read
-through `const`. An `xfail` for each face above. **Size:** S.
 
 <a id="s2-copy-ctor-hands-on"></a>
 ### A copy constructor cannot hand what its source holds to another constructor or member (KR-791)
