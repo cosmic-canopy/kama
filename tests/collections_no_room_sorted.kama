@@ -26,24 +26,27 @@ type value Tally {
     public ctor make(isize budget) { this.live = 0; this.budget = budget; this.asked = 0; }
 }
 type value Budget implements Allocator {
-    UnsafePtr<Tally> t;
+    UnsafePtr<const Tally> t;
     public unsafe ctor make(UnsafePtr<Tally> t) { this.t = t; }
     public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
-        this.t[0].asked = this.t[0].asked + 1;
-        if (this.t[0].live + cast<isize>(bytes) > this.t[0].budget) { return Optional::None; }
+        UnsafePtr<Tally> c = cast<UnsafePtr<Tally>>(this.t);
+        c[0].asked = c[0].asked + 1;
+        if (c[0].live + cast<isize>(bytes) > c[0].budget) { return Optional::None; }
         Optional<UnsafePtr> p = GlobalAllocator.make().allocate(bytes: bytes, align: align);
-        if (p.isSome()) { this.t[0].live = this.t[0].live + cast<isize>(bytes); }
+        if (p.isSome()) { c[0].live = c[0].live + cast<isize>(bytes); }
         return p;
     }
     public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
-        this.t[0].asked = this.t[0].asked + 1;
-        if (this.t[0].live - cast<isize>(bytes) + cast<isize>(newBytes) > this.t[0].budget) { return Optional::None; }
+        UnsafePtr<Tally> c = cast<UnsafePtr<Tally>>(this.t);
+        c[0].asked = c[0].asked + 1;
+        if (c[0].live - cast<isize>(bytes) + cast<isize>(newBytes) > c[0].budget) { return Optional::None; }
         Optional<UnsafePtr> p = GlobalAllocator.make().reallocate(pointer: pointer, bytes: bytes, newBytes: newBytes, align: align);
-        if (p.isSome()) { this.t[0].live = this.t[0].live - cast<isize>(bytes) + cast<isize>(newBytes); }
+        if (p.isSome()) { c[0].live = c[0].live - cast<isize>(bytes) + cast<isize>(newBytes); }
         return p;
     }
     public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
-        this.t[0].live = this.t[0].live - cast<isize>(bytes);
+        UnsafePtr<Tally> c = cast<UnsafePtr<Tally>>(this.t);
+        c[0].live = c[0].live - cast<isize>(bytes);
         GlobalAllocator.make().deallocate(pointer: pointer, bytes: bytes, align: align);
     }
 }

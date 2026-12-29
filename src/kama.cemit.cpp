@@ -3406,7 +3406,8 @@ bool CEmitter::rejectConstWiden(const std::string& dst, const std::string& src, 
                  + (handle ? " is read-only: what it points at is read through it and never written, and nothing widens it. "
                              "Take the writable handle where it was made"
                            : " holds read-only handles: what they point at is read through them and never written, and "
-                             "nothing widens them. Take the value where it is held mutably") + remedy).c_str(), line);
+                             "nothing widens them. Take the value where it is held mutably") + remedy
+                 + rawPtrFormHint(src)).c_str(), line);
     return true;
 }
 
@@ -23754,7 +23755,21 @@ std::string CEmitter::readOnlyFormName(const std::string& tmpl, const std::strin
 bool CEmitter::writtenHolds(const SharedIdentifier& t, const std::string& owner, const std::vector<std::string>& own,
                             const std::vector<SharedIdentifier>* conc)
 {
-    if (!t || !t->value || isConstTypeArg(t) || isRawPtrName(t)) return false;   // a raw pointer is KR-543's
+    if (!t || !t->value || isConstTypeArg(t)) return false;
+    // KR-543's general half: a type copied bit for bit (a `value`, an enum) shares what a typed, writable pointer of its
+    // own points at, as one that holds a `Shared` does, so it has a read-only form too. A `resource` says what its copy
+    // shares in its copy constructor, which is checked as a `const` caller's copy sees it; an `extern` struct is C's; a
+    // pointer whose type parameter the owner's `@handleFor` names is read-only by the form's argument; and one declared
+    // `UnsafePtr<const T>` shares by its own type, with no form (std's arena handle).
+    if (isRawPtrName(t)) {
+        if (isConstRawPtrName(t) || !t->genericArg) return false;
+        auto c = _classes.find(owner); auto g = _genericTypes.find(owner);
+        const ClassInfo* ci = c != _classes.end() ? &c->second : g != _genericTypes.end() ? &g->second : nullptr;
+        if (!ci || !(ci->kind == TypeKind::Value || !ci->variants.empty()) || ci->isExternStruct) return false;
+        const SharedIdentifier& p = t->genericArg;
+        for (size_t i = 0; i < own.size(); ++i) if (p->value && *p->value == own[i] && handleParam(owner, i)) return false;
+        return true;
+    }
     auto param = [&](const SharedIdentifier& a) -> int {
         if (!a || !a->value || a->genericArg || (a->qualifier && !a->qualifier->empty())) return -1;
         auto it = std::find(own.begin(), own.end(), *a->value);
@@ -23847,6 +23862,25 @@ void CEmitter::fileOwnForm(const std::string& cls)
     _constInstOf[f] = eraseConstMark(f);
     _constFormOf[cls] = f;
     _ownForms.insert(f);
+}
+
+// A type copied bit for bit has its own form where it holds a typed writable pointer (writtenHolds). The program that meets
+// that form at an allocator bound, or handing its handle on, did not write `const` anywhere near it: say which field made
+// the type read-only there, and the spelling of a handle that means to share what its pointer leads to.
+std::string CEmitter::rawPtrFormHint(const std::string& form)
+{
+    if (!_ownForms.count(form)) return "";
+    auto c = _classes.find(eraseConstMark(form));
+    if (c == _classes.end() || !(c->second.kind == TypeKind::Value || !c->second.variants.empty())) return "";
+    auto raw = [&](const SharedIdentifier& t) { return t && isRawPtrName(t) && !isConstRawPtrName(t) && t->genericArg; };
+    const FieldInfo* at = nullptr;
+    for (auto& f : c->second.fields) if (!at && raw(f.type)) at = &f;
+    for (auto& v : c->second.variants) for (auto& f : v.payload) if (!at && raw(f.type)) at = &f;
+    if (!at) return "";
+    return ". A `" + demangleForDisplay(c->first) + "` read through `const` is read-only because its `" + at->name
+         + "` is a writable `UnsafePtr<" + typeArgDisplay(at->type->genericArg) + ">`, which a copy would share. A handle that "
+           "means to share what its pointer leads to declares it `UnsafePtr<const …>` and writes through a `cast` in its own "
+           "`unsafe` members";
 }
 
 std::string CEmitter::stripOwnForms(const std::string& name) const
@@ -40052,7 +40086,7 @@ bool CEmitter::checkBounds(const std::string& paramName, SharedIdentifier concre
                                   : !roWriter.empty() ? "it is read-only, and `" + roWriter + "`, a member of `"
                                       + demangleForDisplay(contract) + "`, is not a `const fn`: a body bound by it may "
                                         "call that member, which writes the object. Take the writable handle, or a "
-                                        "contract whose members are all `const fn`s"
+                                        "contract whose members are all `const fn`s" + rawPtrFormHint(cls)
                                   : std::string();
             if (_silentBounds == 0) {  // a consequence of an already-refused outer instance says nothing (see registerGenericTypeInst)
                 // …and a failed bound on a `@generate`d generic INSTANCE says which field lost it the

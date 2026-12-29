@@ -15,20 +15,23 @@ type value Tally {
 }
 // Counts blocks over an arena's handle, which a region may grow through (it touches no heap).
 type value Counting implements Allocator {
-    UnsafePtr<Tally> t; BumpAllocator inner;
+    UnsafePtr<const Tally> t; BumpAllocator inner;
     public unsafe ctor make(UnsafePtr<Tally> t, BumpAllocator inner) { this.t = t; this.inner = inner; }
     public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
-        this.t[0].asks = this.t[0].asks + 1;
+        UnsafePtr<Tally> c = cast<UnsafePtr<Tally>>(this.t);
+        c[0].asks = c[0].asks + 1;
         Optional<UnsafePtr> p = this.inner.allocate(bytes: bytes, align: align);
-        if (p.isSome()) { this.t[0].blocks = this.t[0].blocks + 1; }
+        if (p.isSome()) { c[0].blocks = c[0].blocks + 1; }
         return p;
     }
     public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
-        this.t[0].asks = this.t[0].asks + 1;
+        UnsafePtr<Tally> c = cast<UnsafePtr<Tally>>(this.t);
+        c[0].asks = c[0].asks + 1;
         return this.inner.reallocate(pointer: pointer, bytes: bytes, newBytes: newBytes, align: align);
     }
     public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
-        this.t[0].blocks = this.t[0].blocks - 1;
+        UnsafePtr<Tally> c = cast<UnsafePtr<Tally>>(this.t);
+        c[0].blocks = c[0].blocks - 1;
         this.inner.deallocate(pointer: pointer, bytes: bytes, align: align);
     }
 }

@@ -64,6 +64,7 @@ alias_write_moves_place	alias_write_moves_place.kama:22:28 alias_write_moves_pla
 align_no_argument	align_no_argument.kama:4:0
 align_not_power_of_two	align_not_power_of_two.kama:5:0
 alignof_label	alignof_label.kama:2:53
+allocator_value_raw_ptr	allocator_value_raw_ptr.kama:22:0
 archive_tar_end_marker_required	archive_tar_end_marker_required.kama:4:31
 archive_tar_finish_consumes	archive_tar_finish_consumes.kama:6:21
 archive_tar_kind_open	archive_tar_kind_open.kama:6:11
@@ -2639,6 +2640,7 @@ value_holds_move_only	value_holds_move_only.kama:5:0
 value_holds_move_only_enum	value_holds_move_only_enum.kama:4:0
 value_holds_move_only_generic	value_holds_move_only_generic.kama:3:0
 value_owns_resource	value_owns_resource.kama:3:0
+value_raw_ptr_const_copy	value_raw_ptr_const_copy.kama:18:4 value_raw_ptr_const_copy.kama:19:14 value_raw_ptr_const_copy.kama:20:4 value_raw_ptr_const_copy.kama:21:39 value_raw_ptr_const_copy.kama:22:4
 variant_untyped	variant_untyped.kama:4:23 variant_untyped.kama:4:41
 variant_view_payload_alias	variant_view_payload_alias.kama:101:26 variant_view_payload_alias.kama:107:25 variant_view_payload_alias.kama:114:52 variant_view_payload_alias.kama:116:0 variant_view_payload_alias.kama:118:58 variant_view_payload_alias.kama:118:69 variant_view_payload_alias.kama:120:75 variant_view_payload_alias.kama:25:66 variant_view_payload_alias.kama:26:66 variant_view_payload_alias.kama:28:23 variant_view_payload_alias.kama:30:76 variant_view_payload_alias.kama:32:49 variant_view_payload_alias.kama:35:69 variant_view_payload_alias.kama:35:80 variant_view_payload_alias.kama:38:22 variant_view_payload_alias.kama:41:96 variant_view_payload_alias.kama:50:50 variant_view_payload_alias.kama:54:53 variant_view_payload_alias.kama:70:51 variant_view_payload_alias.kama:76:51 variant_view_payload_alias.kama:77:54 variant_view_payload_alias.kama:82:46 variant_view_payload_alias.kama:82:57 variant_view_payload_alias.kama:88:59 variant_view_payload_alias.kama:97:77
 variant_view_payload_written	variant_view_payload_written.kama:24:99 variant_view_payload_written.kama:25:98 variant_view_payload_written.kama:26:58 variant_view_payload_written.kama:34:60 variant_view_payload_written.kama:37:20 variant_view_payload_written.kama:41:20 variant_view_payload_written.kama:46:20 variant_view_payload_written.kama:56:49

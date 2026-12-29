@@ -7680,6 +7680,19 @@ type, since `const` is a type argument for a handle and a raw pointer only: a `c
 hold it, and a `const fn Frame get()` hands a `Frame` to a caller that holds its object writable and a `const Frame` to one
 that reads it through `const`. A type that cannot be copied has no such form, as an `Owned` has none.
 
+**So has a type copied bit for bit that holds a typed writable pointer.** A `type value` or an enum with an
+`UnsafePtr<Pt>` in a field or a payload is copied with no code, so nothing says what a copy shares: read through `const`
+it is its read-only form, a plain copy of it is refused where a writable one is wanted, and its pointer read through <!-- xfail: value_raw_ptr_const_copy -->
+the form is an `UnsafePtr<const Pt>`. A `resource` has no form for its pointer: its copy constructor says what is shared,
+and is checked as a `const` caller's copy sees it (*Copyable*). An `extern` struct has none either, and neither has a
+pointer whose type parameter the type's `@handleFor` names, which the form's argument answers for. **A handle that means
+to share what its pointer leads to says so in its type:** it declares the pointer `UnsafePtr<const T>`, and its own
+`unsafe` members write through a `cast`. It then has no form, and a copy of a `const` one is a handle like any other.
+std's arena handle is spelled so: a `const` list backed by an arena is copied, and the copy draws from the same arena. <!-- test: const_arena_copy -->
+An allocator a program writes that keeps its state behind a pointer is spelled the same way; with a writable pointer it
+is refused at the container over it, whose `const fn`s read their allocator as its read-only form. Through 0.9.1487 a <!-- xfail: allocator_value_raw_ptr -->
+plain copy of such a `const` value was writable, and safe code handed one wrote what its caller read.
+
 **What no read-only form says is held `const`.** A borrow type that writes the caller's storage without being marked, as a
 `type view` with a `View<int32>` in a field is, has no such form. A copy of one out of a `const` place goes into a `const`
 local or parameter alone, and what a `const fn` hands back of its own is held as its receiver is. <!-- test: const_view_holder_ok --> <!-- xfail: const_view_holder_copy -->

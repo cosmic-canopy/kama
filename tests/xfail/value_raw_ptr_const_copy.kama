@@ -1,0 +1,31 @@
+// A type copied bit for bit that holds a typed writable pointer has a read-only form, as one that holds a `Shared` has
+// (SPEC, *Immutability*): a copy has no code to say what it shares, so a copy of a `const` one is read-only too. Through
+// 0.9.1487 each line below built, and `reader`, which is safe code handed its handle `const`, wrote the caller's `Pt`
+// through a plain copy of it (the caller read 1 where it had 0).
+// The handle that means to share what its pointer leads to is tests/const_arena_copy.kama.
+type value Pt { public int32 x; public ctor make() { this.x = 0; } public fn int32 bump() { this.x = this.x + 1; return this.x; } }
+type value Rc {
+    UnsafePtr<Pt> p;
+    public unsafe ctor over(UnsafePtr<Pt> p) { this.p = p; }
+    public unsafe fn int32 poke() { return this.p[0].bump(); }
+    public unsafe const fn int32 get() { return this.p[0].x; }
+}
+type enum Slot { At(UnsafePtr<Pt> p), Off }
+unsafe fn int32 hit(Slot e) { match (e) { case At(p: q): { q[0].bump(); } case Off: { } }; return 0; }
+type value Wrap { public Rc r; public unsafe ctor make(Rc r) { this.r = r; } }
+unsafe fn int32 take(Rc q) { return q.poke(); }
+unsafe fn int32 reader(const Rc c, const Wrap w, const Optional<Rc> o, const Slot s) {
+    Rc q = c;                                                               // -> REJECT  a plain copy of a `const` handle
+    int32 a = take(q: c);                                                   // -> REJECT  ...handed to a parameter
+    Rc inner = w.r;                                                         // -> REJECT  ...read out of a value that holds one
+    match (o) { case Some(value: v): { v.poke(); } case None: { } };        // -> REJECT  ...out of an `Optional`
+    Slot t = s;                                                             // -> REJECT  ...an enum whose payload is the pointer
+    return c.get() + hit(e: t);
+}
+unsafe fn uint8 go() {
+    Pt x = Pt.make();
+    Rc r = Rc.over(p: addr(of: x));
+    int32 z = reader(c: r, w: Wrap.make(r: r), o: Optional::Some(value: r), s: Slot::At(p: addr(of: x)));
+    return cast<uint8>(x.x);
+}
+fn uint8 main() { return go(); }

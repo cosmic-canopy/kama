@@ -2425,7 +2425,7 @@ copy's field, or added to its list). Two fixtures hold the good programs: `tests
      gain a refused line each (`this.c = source.c`): read it, then `KAMA_UPDATE_DIAG_LINES=1`.
    - *Instruments.* 48 lines leave `expected.txt` (17 `copysrc.*`, 31 `copythis.*`). `pointh.copy.taker` and the generator's `tsend` template hand the copy to another constructor: write the store. `copy_ctor_shapes` still returns 42.
    - *Then file 1a* as a feature row (ruled): a member or constructor of the same type called from the copy constructor, checked as the copy sees it.
-3. **A value that holds a typed writable raw pointer has a read-only form** (KR-543's general half; the row stays open for decision 3).
+3. **A value that holds a typed writable raw pointer has a read-only form. Built, `0.9.1488`** (*Done in a thirtieth session*; KR-543's general half, and the row stays open for decision 3).
    - `writtenHolds` gains the arm the prototype has: a `value` or an enum, not an `extern` struct, holding `UnsafePtr<T>` by value, `T` not a handle parameter its mark names.
    - `BumpAllocator` declares `UnsafePtr<const uint8> buffer; UnsafePtr<const isize> offset;` and casts in `allocate`, `reallocate` and `deallocate`, which stay plain `fn`. **`Allocator`, `GlobalAllocator`, the secure heap and the wipe allocator do not change.**
    - Six fixtures' own allocators do the same (`collections_no_room_arrays`, `_fixed`, `_hashes`, `_sorted`, `map_one_table`, `new_value_allocator`), and the bound's refusal (`const Budget` does not satisfy `Allocator`) says to.
@@ -5083,6 +5083,23 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     cells, 2,816 in all: 1,968 writes refused, 717 reads accepted. Against the compiler before the change 59 writes are accepted. `pointh.copy.taker` and the
     generator's `tsend` write the store. Bodies first reached from inside the second walk (another member, another constructor, a static of the same type) do not
     inherit its view: three programs.
+  - **Run on it:** native 4,849 with no failure. Against the head before it no verdict (5,296), package (12) or chain (27,433) moved, and the C of 196 programs
+    differs, each by std's four casts. On `0.9.1486` before it: native 4,846, nothing moved, and five programs' C in another order.
+- **`0.9.1488`: a type copied bit for bit that holds a typed writable pointer has a read-only form,** the third step (the brief's decision 2). KR-543 stays open for
+  decision 3 and the explicit `cast`. `writtenHolds` gains the prototype's arm, as prepared: a `value` or an enum, not an `extern` struct, the pointer's type not a
+  parameter the type's mark names. std's arena handle declares its two pointers read-only and casts in its three members, which stay plain `fn`; `Allocator`,
+  `GlobalAllocator`, the secure heap and the wipe allocator do not change. Six fixtures' own allocators are spelled the same way.
+  - **Against the prototype with its switch on:** its verdict on each of the rule's 57 programs, 57 of 57.
+  - **The refusal says what to write,** which the prototype's did not: both messages a program's own allocator meets name the pointer and the spelling
+    (`UnsafePtr<const …>`, written through a `cast` in the type's own `unsafe` members).
+  - **A cost to know before the push.** A container over an allocator that keeps a writable pointer is refused where it is made, whether or not the program reads it
+    through `const`: std's own `const fn`s are checked as a read-only caller sees them, and there the allocator is its form. So every program with such an allocator
+    respells it once (the six fixtures: one word and a `cast` per member). The brief said "once a container over it is read through `const`", which undersold it.
+  - **Instruments.** 13 lines leave the matrix's listed answers (`userhandle.*`): 1,981 writes refused of 2,816 cells, 13 listed as accepted, and the compiler
+    before the change accepts 13 more. The four fixtures that recover a user panic inside an arena-backed container were built and run, not checked, and pass
+    (`map_one_table`, `onpanic_map_user_panic`, `onpanic_ordered_user_panic`, `onpanic_std_copies`), with `const_arena_copy` (42). All 1,726 accepted fixtures check,
+    and every program the matrix expects to check clean builds, but the pair with origin's `new` of a fallible constructor. Two refusal fixtures
+    (`value_raw_ptr_const_copy`, five lines; `allocator_value_raw_ptr`), each of which the compiler before the change checks clean.
 - **`check-test-wasm`, origin's new guard, fails on this box under origin's own compiler as under the arc's.** Its last step stops a run once the run's first report
   appears under `$TMPDIR`, and the snap Firefox kama picks here keeps a run's folder under its own directory, so the guard waits a minute, the run has ended by itself
   ("stopped after 2 seconds") and the `kill` finds no process. It is not `const`, so it is put to the maintainer before it is filed.

@@ -11,23 +11,10 @@
 # A line whose row has left ROADMAP.md fails the guard, so no hole is listed here that is not filed there.
 
 # ==== writes accepted
-# KR-543: what KR-532's step 1 leaves (a raw pointer read through a `const` place is read-only since `0.9.1423`): the
-#   explicit `cast`, and a handle a program writes over a raw pointer, copied plain (its general half, step 5)
+# KR-543: what is left of it (a raw pointer read through a `const` place is read-only since `0.9.1423`, and a value
+#   that holds one has a read-only form since `0.9.1488`): the explicit `cast`, and a pointer held as a type argument
 ptr.arg.cast accepted KR-543
-userhandle.copy accepted KR-543
-userhandle.field accepted KR-543
-userhandle.arg accepted KR-543
-userhandle.ret accepted KR-543
-userhandle.elem accepted KR-543
-userhandle.foreach accepted KR-543
-userhandle.copylist accepted KR-543
-userhandle.nested accepted KR-543
-userhandle.inresource accepted KR-543
-userhandle.opt accepted KR-543
-userhandle.enum accepted KR-543
-userhandle.inline accepted KR-543
-userhandle.generic accepted KR-543
-ptr.tparam.list.next accepted KR-543 a value that holds a raw pointer, copied whole out of a `const` place
+ptr.tparam.list.next accepted KR-543 a raw pointer held as a type argument, handed out by value of a `const` list's iterator (its decision 3)
 # KR-532 step 4: a shallow form (`Mk<const T>` over a bound handle) is made only by narrowing a writable one
 # ...and any type that holds one its type arguments do not name (found 2026-12-26)
 # right as it is

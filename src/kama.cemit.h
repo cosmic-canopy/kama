@@ -4935,6 +4935,7 @@ private:
     void boxOwnForm(std::string& octy, const std::string& owner, bool held, int line);
     bool rejectOwnFormAs(const std::string& itf, const std::string& form, const std::string& what, int line);
     std::string stripOwnForms(const std::string& name) const;   // `name` with every own form in it named as its type
+    std::string rawPtrFormHint(const std::string& form);         // what to write where a form is owed to a raw pointer its type holds
     bool ownFormsOnly(const std::string& form, const std::string& cls) const { return form != cls && stripOwnForms(form) == cls; }
     std::set<const ASTNode*> _constHandOff;   // a hand-off that may take a type's own form as the type (checkConstCopy)
     void registerReadOnlyForm(const std::string& tmpl, const std::string& mangled, const std::vector<SharedIdentifier>& concrete);

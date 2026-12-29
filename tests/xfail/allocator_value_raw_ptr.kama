@@ -1,0 +1,26 @@
+// An allocator that keeps its state behind a writable pointer, in a type copied bit for bit, has a read-only form (SPEC,
+// *Immutability*), and a `const fn` of a container over it reads its allocator as that form, which cannot allocate. The
+// refusal names the field and says what to declare: the pointer `UnsafePtr<const …>`, written through a `cast` in the
+// allocator's own `unsafe` members, as std's arena handle is and as tests/collections_no_room_arrays.kama spells its own.
+import { std::collections::DynamicArray };
+type value Budget implements Allocator {
+    UnsafePtr<int64> left;
+    public unsafe ctor make(UnsafePtr<int64> left) { this.left = left; }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        if (this.left[0] < cast<int64>(bytes)) { return Optional::None; }
+        this.left[0] = this.left[0] - cast<int64>(bytes);
+        return GlobalAllocator.make().allocate(bytes: bytes, align: align);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) { return Optional::None; }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        this.left[0] = this.left[0] + cast<int64>(bytes);
+        GlobalAllocator.make().deallocate(pointer: pointer, bytes: bytes, align: align);
+    }
+}
+unsafe fn uint8 go() {
+    int64 left = 4096;
+    DynamicArray<int32, Budget> a = DynamicArray.withAllocator(allocator: Budget.make(left: addr(of: left)));   // -> REJECT
+    a.add(item: 1);
+    return cast<uint8>(a.length());
+}
+fn uint8 main() { return go(); }

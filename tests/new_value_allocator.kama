@@ -17,20 +17,22 @@ type resource Native implements Device {
 
 // [0] blocks out, [1] bytes out, [3] a cap on bytes out (-1: none).
 type value Counted implements Allocator {
-    UnsafePtr<int64> cells;
+    UnsafePtr<const int64> cells;
     public unsafe ctor make(UnsafePtr<int64> cells) { this.cells = cells; }
     public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
-        if (this.cells[3] >= 0 && this.cells[1] + cast<int64>(bytes) > this.cells[3]) { return Optional::None; }
-        this.cells[0] = this.cells[0] + 1;
-        this.cells[1] = this.cells[1] + cast<int64>(bytes);
+        UnsafePtr<int64> c = cast<UnsafePtr<int64>>(this.cells);
+        if (c[3] >= 0 && c[1] + cast<int64>(bytes) > c[3]) { return Optional::None; }
+        c[0] = c[0] + 1;
+        c[1] = c[1] + cast<int64>(bytes);
         return GlobalAllocator.make().allocate(bytes: bytes, align: align);
     }
     public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
         return Optional::None;
     }
     public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
-        this.cells[0] = this.cells[0] - 1;
-        this.cells[1] = this.cells[1] - cast<int64>(bytes);
+        UnsafePtr<int64> c = cast<UnsafePtr<int64>>(this.cells);
+        c[0] = c[0] - 1;
+        c[1] = c[1] - cast<int64>(bytes);
         GlobalAllocator.make().deallocate(pointer: pointer, bytes: bytes, align: align);
     }
 }

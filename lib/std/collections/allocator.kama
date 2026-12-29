@@ -73,7 +73,9 @@ type resource Arena {
 // program owns: it takes raw pointers, so only an `unsafe fn` can call it, and that storage has no Arena to reset or
 // drop, so it is neither counted nor checked (generation 0, which no record has).
 type value BumpAllocator implements Allocator {
-    UnsafePtr<uint8> buffer; UnsafePtr<isize> offset; isize capacity; int64 generation = 0;
+    // Read-only in the type: a handle writes its region only through the casts in its three members, so a copy of a
+    // `const` handle is a handle like any other, and a `const` container's allocator is the one it was built with.
+    UnsafePtr<const uint8> buffer; UnsafePtr<const isize> offset; isize capacity; int64 generation = 0;
     friend Arena[counted];
 
     public unsafe ctor make(UnsafePtr<uint8> buffer, UnsafePtr<isize> offset, isize capacity) {
@@ -92,16 +94,17 @@ type value BumpAllocator implements Allocator {
 
     public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
         this.alive();
+        UnsafePtr<isize> cell = cast<UnsafePtr<isize>>(this.offset);
         usize start = cast<usize>(this.buffer);
         usize end = start + cast<usize>(this.capacity);
-        usize at = (start + cast<usize>(this.offset[0]) + align - 1) & ~(align - 1);   // `align` is a power of two
+        usize at = (start + cast<usize>(cell[0]) + align - 1) & ~(align - 1);   // `align` is a power of two
         // Exhausted: `None`, never a panic. Compared as the room left, so no sum wraps whatever `bytes` asks for: up to
         // `0.9.1106` this was `offset + bytes > capacity`, which a size near `isize`'s largest wrapped in a `--release`
         // build, granting a block past the buffer's end.
         if (at > end || bytes > end - at) { return Optional::None; }
         isize o = cast<isize>(at - start);
-        this.offset[0] = o + cast<isize>(bytes);
-        if (this.generation != 0) { this.offset[1] = this.offset[1] + 1; }
+        cell[0] = o + cast<isize>(bytes);
+        if (this.generation != 0) { cell[1] = cell[1] + 1; }
         return Optional::Some(value: cast<UnsafePtr>(addr(of: this.buffer[o])));
     }
 
@@ -111,10 +114,11 @@ type value BumpAllocator implements Allocator {
     // everything else at `reset()`. `None` only when the arena is exhausted, the block then untouched.
     public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
         this.alive();
+        UnsafePtr<isize> cell = cast<UnsafePtr<isize>>(this.offset);
         isize o = cast<isize>(cast<usize>(pointer) - cast<usize>(this.buffer));
-        if (o + cast<isize>(bytes) == this.offset[0]) {
+        if (o + cast<isize>(bytes) == cell[0]) {
             if (newBytes > cast<usize>(this.capacity - o)) { return Optional::None; }   // the room left, as `allocate`
-            this.offset[0] = o + cast<isize>(newBytes);
+            cell[0] = o + cast<isize>(newBytes);
             return Optional::Some(value: pointer);
         }
         Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
@@ -123,7 +127,7 @@ type value BumpAllocator implements Allocator {
                 UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q);
                 UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer);
                 copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes));
-                if (this.generation != 0) { this.offset[1] = this.offset[1] - 1; }
+                if (this.generation != 0) { cell[1] = cell[1] - 1; }
             }
             case None: { }
         };
@@ -133,6 +137,7 @@ type value BumpAllocator implements Allocator {
     // The bytes stay until the Arena's `reset()`; the block leaves the count.
     public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
         this.alive();
-        if (this.generation != 0) { this.offset[1] = this.offset[1] - 1; }
+        UnsafePtr<isize> cell = cast<UnsafePtr<isize>>(this.offset);
+        if (this.generation != 0) { cell[1] = cell[1] - 1; }
     }
 }

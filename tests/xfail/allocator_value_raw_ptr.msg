@@ -1,0 +1,1 @@
+declares it `UnsafePtr<const …>` and writes through a `cast`
