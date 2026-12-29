@@ -5664,6 +5664,45 @@ merges its members concrete.
 **Fix:** in `linkContracts`, mint the parent instance (`It<int32>`) and merge its members, as the generic route does. A
 fixture for each row above, the first two as they should answer. **Size:** S?.
 
+<a id="s2-new-fallible-ctor-this"></a>
+### `new` over a fallible constructor whose result is not a plain type's own name (KR-794)
+
+**Found 2026-12-28 on `0.9.1386`, reproduced on `0.9.1390`,** by building a program that boxes what a generic type's
+fallible constructor makes. Each program below passes `kama check`.
+
+    type enum Bad implements Error { No; public const fn string message() { return "no"; } }
+    type resource Nd<K> {
+        Optional<K> k;
+        public ctor make() { this.k = Optional::None; }
+        public ctor Result<This, Bad> may(bool ok) {
+            if (!ok) { return Result::Err(error: Bad::No); }
+            return Result::Ok(value: Nd::<K>.make());
+        }
+        public const fn int32 one() { return 42; }
+    }
+    fn uint8 main() {
+        Result<Owned<Nd<int32>>, Bad> n = new Nd<int32>.may(ok: true);
+        return cast<uint8>(match (n) { case Ok(value: b): b.one(); case Err(error: e): 0; });
+    }
+
+| the constructor's result | declared on | `new T.may(ok: true)` | `T.may(ok: true)`, no `new` |
+|---|---|---|---|
+| `Result<This, Bad>` | a generic `Nd<K>` | clang refuses the C: "use of undeclared identifier 'kama__Result__kama_of__This__…'" | runs, answers 42 |
+| `Result<Nd<K>, Bad>` | a generic `Nd<K>` | clang refuses the C: "unknown type name '…Result__kama_of__…Nd__kama_of__K__…'" | runs, answers 42 |
+| `Result<This, Bad>` | a plain `Pl` | clang refuses the C: "unknown type name 'kama__Result__kama_of__This__…'" | runs, answers 42 |
+| `Result<Pl, Bad>` | a plain `Pl` | runs, answers 42 | runs, answers 42 |
+
+So `new` boxes a fallible constructor only where a type that is not generic names itself by name. That is the spelling
+of SPEC's example (*Fallible construction*) and of every fixture that boxes one, which is why nothing said so. SPEC lets
+a type name itself `This` in its own signatures, and says that in a generic type `This` is the instance.
+
+**Why.** `emitFallibleNewBox` names the constructor's own result by `cType(mi->returnType)`, the type as the
+constructor declares it, so `This` is not bound to the type and `K` is not bound to the instance's argument. A call with
+no `new` goes the way every call does, which binds both.
+
+**Fix:** name that result under the instance's substitution with `This` bound, as the same function already reads the
+box's payload (`fieldCType(target, …)`). A fixture for each row above, all four answering 42. **Size:** S?.
+
 <a id="s2-derived-ctor-base-const"></a>
 
 ### A derived constructor writes its base's `const` field (KR-662)
