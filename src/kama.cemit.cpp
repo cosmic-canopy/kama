@@ -54221,9 +54221,11 @@ void CEmitter::noteNamed(const std::string& cName)
     auto it = _heldBodies.find(cName);
     if (it == _heldBodies.end()) {
         // A body can define more than the function it is held for: a constructor its in-place form, a method its checked
-        // twin, and a derived `mergeFrom`, or a box's `deserialize`, the step a holder's merge calls.
+        // and frame-local twins, and a derived `mergeFrom`, or a box's `deserialize`, the step a holder's merge calls. A
+        // name missing here is a function called and never written, where nothing else names its body.
         static const struct { const char *form, *with, *orWith; } kForms[] = {
-            { "__into", "", "" }, { "__kama_checked", "", "" }, { "____mergeStep", "__mergeFrom", "__deserialize" } };
+            { "__into", "", "" }, { "__kama_checked", "", "" }, { "__kama_local", "", "" },
+            { "____mergeStep", "__mergeFrom", "__deserialize" } };
         for (auto& k : kForms) {
             const size_t n = strlen(k.form);
             if (cName.size() <= n || cName.compare(cName.size() - n, n, k.form) != 0) continue;

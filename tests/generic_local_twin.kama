@@ -1,0 +1,24 @@
+// A method of a generic type that is only ever called on a box the frame holds: the call names the method's frame-local
+// twin (`grow__kama_local`) and nothing names `grow` itself, so the body has to be written for the twin's name too. From
+// 0.9.1377, which writes a generic's body once something names it, to 0.9.1395 it was left out, and this did not link.
+import { std::memory::Owned, std::memory::Shared, std::collections::DynamicArray };
+
+type resource Mesh<T> {
+    DynamicArray<T> verts;
+    public ctor make() { this.verts = DynamicArray.empty(); }
+    public fn void grow(T v) { this.verts.add(item: v); }
+    public fn isize size() { return this.verts.length(); }
+}
+// The same from a generic's own body.
+fn isize filled<T>(T a, T b) {
+    Owned<Mesh<T>> m = new Mesh::<T>.make();
+    m.grow(v: a); m.grow(v: b);
+    Shared<Mesh<T>> s = Shared.from(owned: give m);
+    return s.size();
+}
+fn uint8 main() {
+    Owned<Mesh<int32>> m = new Mesh::<int32>.make();
+    m.grow(v: 5);
+    Shared<Mesh<int32>> s = Shared.from(owned: give m);
+    return cast<uint8>(39 + s.size() + filled::<int64>(a: 1, b: 2));   // 42
+}
