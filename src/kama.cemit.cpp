@@ -575,8 +575,13 @@ bool CEmitter::isForeignFile(const std::string& path) const
 // A prelude declaration has no file.
 bool CEmitter::walkedAsWritten(const std::string& declFile) const
 {
-    if (_stdAsWritten) return true;
+    if (_foreignWhole) return true;
     return !declFile.empty() && declFile[0] != '<' && ownerOf(declFile) != FileOwner::Std;
+}
+
+bool CEmitter::writtenWhenNamed(const std::string& declFile) const
+{
+    return !_foreignWhole && !declFile.empty() && declFile[0] != '<' && ownerOf(declFile) != FileOwner::Author;
 }
 
 // The site that instantiated `mangled`, recorded once, when it is registered: the use site's file and line —
@@ -35952,11 +35957,14 @@ void CEmitter::emitEnumMemberBodies(ClassInfo& eci, EnumDeclarationNode* ed)
         // The return type off the method table, not the node: an infallible ctor's is synthesized there.
         auto mit = eci.methods.find(*md->name->value);
         SharedIdentifier rtype = (mit != eci.methods.end()) ? mit->second.returnType : md->returnType;
+        const std::string bodyName = eci.name + "__" + *md->name->value;
+        HeldBody held(*this, bodyName, isRootBody(md->attributes));
+        if (!held) continue;
         std::string ret = cType(rtype) + placeRetSuffix(md->isRef, md->isConstRef);
         line(md->line);
         _returnIsPlace = md->isRef;
         _returnIsConstPlace = md->isConstRef;
-        emitMethodOrCtorBody(eci.name + "__" + *md->name->value, ret.c_str(),
+        emitMethodOrCtorBody(bodyName, ret.c_str(),
                              md->params, md->body, eci, md->isConst,
                              modHas(md->modifiers, "static") || md->isCtor,   // a `ctor` is static (no `self`)
                              modHas(md->modifiers, "unsafe"), md->name->value->c_str(), md->attributes);
@@ -36783,6 +36791,8 @@ void CEmitter::emitAdapterOperatorBody(ClassInfo& tci, ClassOperatorDeclarationN
 {
     MethodInfo* mi = adapterOperatorOf(tci, od);
     if (!mi) return;
+    HeldBody held(*this, mi->cName, isRootBody(od->attributes));
+    if (!held) return;
     auto* d = od->operatorDeclarator.get();
     const std::string ret = cType(d->returnType) + placeRetSuffix(mi->isPlaceReturn, mi->isConstPlace);
     line(od->line);
@@ -54221,11 +54231,13 @@ void CEmitter::noteNamed(const std::string& cName)
     auto it = _heldBodies.find(cName);
     if (it == _heldBodies.end()) {
         // A body can define more than the function it is held for: a constructor its in-place form, a method its checked
-        // and frame-local twins, and a derived `mergeFrom`, or a box's `deserialize`, the step a holder's merge calls. A
-        // name missing here is a function called and never written, where nothing else names its body.
+        // and frame-local twins, a derived `mergeFrom`, or a box's `deserialize`, the step a holder's merge calls, and an
+        // extended hierarchy's class what its frame's reader and merge step call. A name missing here is a function
+        // called and never written, where nothing else names its body.
         static const struct { const char *form, *with, *orWith; } kForms[] = {
             { "__into", "", "" }, { "__kama_checked", "", "" }, { "__kama_local", "", "" },
-            { "____mergeStep", "__mergeFrom", "__deserialize" } };
+            { "____mergeStep", "__mergeFrom", "__deserialize" }, { "__kama_deBody", "__deserialize", "" },
+            { "__kama_mergeBody", "__mergeFrom", "__deserialize" } };
         for (auto& k : kForms) {
             const size_t n = strlen(k.form);
             if (cName.size() <= n || cName.compare(cName.size() - n, n, k.form) != 0) continue;
@@ -54285,10 +54297,10 @@ CEmitter::HeldBody::~HeldBody()
     if (!text) return;
     e._out = savedOut;
     e._held = inst;
-    if (inst->bodies.size() <= slot) inst->bodies.resize(slot + 1);
-    inst->bodies[slot] = text->str();
-    if (e._pendingFacts.size() > facts) e.resolvePendingFacts(text.get(), inst->bodies[slot], /*last=*/false);
-    e.readNames(inst->bodies[slot]);
+    if (inst->texts.size() <= slot) inst->texts.resize(slot + 1);
+    inst->texts[slot] = text->str();
+    if (e._pendingFacts.size() > facts) e.resolvePendingFacts(text.get(), inst->texts[slot], /*last=*/false);
+    e.readNames(inst->texts[slot]);
 }
 
 // Declares an instance's bodies and tables, or the tables of a type that is none, where its text would have had them.
@@ -54299,23 +54311,53 @@ void CEmitter::holdInst(const GenericInst* fn, const GenericTypeInst* type, Clas
         if (interfaceTablesOf(*tables).empty()) return;
     }
     HeldInst h;
-    h.fn = fn; h.type = type; h.tables = tables; h.homed = _emitHomed; h.inHeader = _emitStaticClass; h.unit = _heldUnit;
-    _heldInsts.push_back(h);
-    ScopedPtr<HeldInst> _h(_held, &_heldInsts.back());
-    _heldAt = 0;
-    if (fn) emitGenericInst(*fn, /*prototypeOnly=*/false);
-    else if (type) emitGenericTypeInst(*type, /*phase=*/2);
-    else emitClassInterfaceVtables(*tables);
-    _heldInsts.back().at = (size_t)_out->tellp();
+    h.fn = fn; h.type = type; h.tables = tables;
+    hold(std::move(h));
 }
 
-void CEmitter::walkHeld(HeldInst& h)
+// Walked once as it is declared, which writes no body and learns what each is called.
+void CEmitter::hold(HeldInst inst)
+{
+    inst.homed = _emitHomed; inst.inHeader = _emitStaticClass; inst.unit = _heldUnit;
+    _heldInsts.push_back(std::move(inst));
+    HeldInst& h = _heldInsts.back();
+    ScopedPtr<HeldInst> _h(_held, &h);
+    _heldAt = 0;
+    if (h.fn) emitGenericInst(*h.fn, /*prototypeOnly=*/false);
+    else if (h.type) emitGenericTypeInst(*h.type, /*phase=*/2);
+    else if (h.tables) emitClassInterfaceVtables(*h.tables);
+    else h.bodies();
+    h.at = (size_t)_out->tellp();
+}
+
+void CEmitter::walkHeld(HeldInst& h, std::vector<ModuleText>& mods)
 {
     ScopedPtr<HeldInst> _h(_held, &h);
     ScopedBool _homed(_emitHomed, h.homed), _home(_emittingHome, h.homed);
     _heldAt = 0;
     if (h.fn) { emitGenericInst(*h.fn, /*prototypeOnly=*/false); return; }
     if (h.type) { emitGenericTypeInst(*h.type, /*phase=*/3); return; }
+    if (h.source) {   // written as its unit's text was: in that unit's scope, and with the helpers it needs in that unit
+        ModuleText& m = mods[h.unit];
+        const NsCtx saved = _nsCtx;
+        _nsCtx = _unitCtx[h.source];
+        std::vector<FileHelper> others;
+        others.swap(_fileScopeHelpers);
+        _moduleHelperKeys.swap(m.helperKeys);
+        _intrinsicVtblsModule.swap(m.intrinsicVtbls);
+        {
+            RefUnitScope _ru(this, h.source);
+            ScopedStr _sp(_sourcePath, h.sourcePath);
+            ScopedBool _hp(_inHeaderPass, false), _st(_emitStaticClass, h.inHeader);
+            h.bodies();
+        }
+        for (FileHelper& f : _fileScopeHelpers) { readNames(f.text); m.helpers.push_back(std::move(f)); }
+        _fileScopeHelpers.swap(others);
+        _moduleHelperKeys.swap(m.helperKeys);
+        _intrinsicVtblsModule.swap(m.intrinsicVtbls);
+        _nsCtx = saved;
+        return;
+    }
     const ClassInfo& ci = *h.tables;
     const NsCtx saved = _nsCtx;
     _nsCtx = NsCtx{}; _nsCtx.scope = ci.scope; _nsCtx.usings = ci.usings; _nsCtx.symbolAliases = ci.symbolAliases;
@@ -54349,7 +54391,7 @@ void CEmitter::writeReachedBodies(const std::string& headerAhead, const std::str
         std::vector<size_t> due;
         due.swap(_dueInsts);
         std::sort(due.begin(), due.end());
-        for (size_t i : due) { _heldInsts[i].due = false; walkHeld(_heldInsts[i]); }
+        for (size_t i : due) { _heldInsts[i].due = false; walkHeld(_heldInsts[i], mods); }
     }
     if (!mods.empty())   // a layout one of them folded is checked in the first unit, as the header's are
         for (FileHelper& h : _fileScopeHelpers) mods[0].helpers.push_back(std::move(h));
@@ -54364,7 +54406,7 @@ std::string CEmitter::withHeldBodies(const std::string& text, int unit) const
         if (h.unit != unit) continue;
         out.append(text, at, h.at - at);
         at = h.at;
-        for (const std::string& b : h.bodies) out += b;
+        for (const std::string& b : h.texts) out += b;
     }
     return out.append(text, at, std::string::npos);
 }
@@ -57859,6 +57901,8 @@ void CEmitter::emitVtableInstance(ClassInfo& ci)
     if (!ci.hasVtable) return;
     auto it = _rootVtables.find(ci.vtableRoot);
     if (it == _rootVtables.end()) return;
+    HeldBody held(*this, kamaMember(ci.name, "vtable"));
+    if (!held) return;
     // This class's own body for each derive that answers per class (KR-408), which only its vtable names.
     ClassInfo& root = _classes[ci.vtableRoot];
     const std::vector<std::string> derived = derivedSlotsOf(root);
@@ -61616,8 +61660,9 @@ void CEmitter::emitVariantSynthBodies(ClassInfo& ci)
         auto it = ci.methods.find(name);
         if (it == ci.methods.end() || it->second.isAbstract) continue;
         MethodInfo& mi = it->second;
-        if (mi.isSynthSer || mi.isSynthDe || mi.isSynthFormat || mi.isSynthCmp)
-            emitSynthBody(ci, it->first, mi);
+        if (!mi.isSynthSer && !mi.isSynthDe && !mi.isSynthFormat && !mi.isSynthCmp) continue;
+        HeldBody held(*this, mi.cName, mi.cName.empty() || ((mi.isSynthSer || mi.isSynthDe) && ci.reachesPointer));   // as emitClassDefinitions'
+        if (held) emitSynthBody(ci, it->first, mi);
     }
 }
 
@@ -70982,7 +71027,9 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
     for (ClassInfo* ci : classes) {
         if (ci->isIntrinsicColl || ci->isExternStruct || ci->isGenericInst) continue;
         if (!ci->hasVtable || !_rootVtables.count(ci->vtableRoot)) continue;   // mirrors emitVtableInstance
-        *_out << "extern const " << kamaMember(ci->vtableRoot, "vtbl") << " " << kamaMember(ci->name, "vtable") << ";\n";
+        const std::string name = kamaMember(ci->name, "vtable"), decl = "extern const " + kamaMember(ci->vtableRoot, "vtbl") + " " + name + ";\n";
+        if (writtenWhenNamed(ci->declFile)) _tableDecls.push_back({ name, decl });   // declared if written, as those above are
+        else *_out << decl;
     }
 #endif
 
@@ -71708,9 +71755,14 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
     std::ostringstream moduleBody;
     FactSink bodySink(*this, &moduleBody);
     std::ostream* savedModuleOut = _out; _out = &moduleBody;
-    // A module's intrinsic vtbls are its own `static`s (intrinsicContractVtbl), one copy per translation unit —
-    // so when every module folds into ONE unit, the first module's copy serves the rest.
-    if (!_oneTranslationUnit) _intrinsicVtblsModule.clear();
+    // In a unit of std's or of a package's, a declaration's bodies wait to be named, each declaration on its own.
+    const bool waits = writtenWhenNamed(unit->name ? *unit->name : std::string());
+    auto written = [&](std::function<void()> bodies) {
+        if (!waits) { bodies(); return; }
+        HeldInst h;
+        h.bodies = std::move(bodies); h.source = unit.get(); h.sourcePath = _sourcePath;
+        hold(std::move(h));
+    };
     // MCU step 1: module-level `static`s into their own buffer — flushed to _out BEFORE bodies, since C
     // requires a file-scope definition to precede its use.
     std::ostringstream moduleStatics;
@@ -71733,7 +71785,7 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
     // vtable instances + interface vtables first (referenced by ctor bodies).
 #if KAMA_INHERITANCE
     for (auto& decl : *unit->codeDeclarationList)
-        if (ClassInfo* ci = classOf(decl.get())) emitVtableInstance(*ci);
+        if (ClassInfo* ci = classOf(decl.get())) written([=] { emitVtableInstance(*ci); });
 #endif
 
     for (auto& decl : *unit->codeDeclarationList)
@@ -71757,11 +71809,11 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
     }
     // class definitions, then free-function definitions.
     for (auto& decl : *unit->codeDeclarationList)
-        if (ClassInfo* ci = classOf(decl.get())) emitClassDefinitions(*ci);
+        if (ClassInfo* ci = classOf(decl.get())) written([=] { emitClassDefinitions(*ci); });
     // Impl-block method BODIES for a collection/primitive target (`string` → `kama_string`): the
     // normal class machinery early-outs for a collection, so the body lands here, non-static (its prototype
     // is in the shared header). A user-type target already emitted through emitClassDefinitions above.
-    for (auto& e : implEmitsOf(unit)) {
+    for (auto& e : implEmitsOf(unit)) written([this, e] {
         ScopedStr _ts(_thisType, e.target->name);
                 ScopedSubst _es(_typeSubst, e.subst);
                 ScopedThis _et(_typeSubst, e.targetNode ? e.targetNode
@@ -71776,22 +71828,31 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
             }
             auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m.get());
             if (!md || !md->name || !md->name->value) continue;
+            const std::string bodyName = implMethodCName(*e.target, md);
+            HeldBody held(*this, bodyName, isRootBody(md->attributes));
+            if (!held) continue;
             std::string ret = cType(md->returnType) + placeRetSuffix(md->isRef, md->isConstRef);
             line(md->line);
             _returnIsPlace = md->isRef;
             _returnIsConstPlace = md->isConstRef;
-            emitMethodOrCtorBody(implMethodCName(*e.target, md), ret.c_str(),
+            emitMethodOrCtorBody(bodyName, ret.c_str(),
                                  md->params, md->body, *e.target, md->isConst,
                                  modHas(md->modifiers, "static") || md->isCtor,   // a `ctor` is static (no `self`)
                                  modHas(md->modifiers, "unsafe"), md->name->value->c_str(), md->attributes);
             _returnIsPlace = false;
         }
-    }
+    });
     for (auto& decl : *unit->codeDeclarationList) {
         if (auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get())) {
             if (fn->typeParams && !fn->typeParams->empty()) continue;   // template — instantiations live in the header
             if (fn->isComptime) continue;   // 6b-3: a comptime fn is compile-time-only — never emitted as C
-            if (!isExtern(fn) && fn->block) emitFunction(fn);   // skip signature types (no body)
+            if (!isExtern(fn) && fn->block) written([=] {   // skip signature types (no body)
+                bool isEntry = false;
+                const std::string name = mangledFunctionName(fn, isEntry);
+                // The host calls an exposed one, and the runtime the panic handler.
+                HeldBody held(*this, name, isExposed(fn) || isRootBody(fn->attributes) || name == _panicHandler);
+                if (held) emitFunction(fn);
+            });
         } else if (dynamic_cast<ClassDeclarationNode*>(decl.get())) {
             // emitted above
         } else if (auto* ed = dynamic_cast<EnumDeclarationNode*>(decl.get())) {
@@ -71801,8 +71862,10 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
                 auto it = _classes.find(enumKey(ed));
                 if (it != _classes.end() && (it->second.isVariant || it->second.isScalarEnum())) {
                     ClassInfo& eci = it->second;
-                    if (eci.destructible) emitDtorDefinition(eci);
-                    if (variantNeedsCopyFn(eci)) emitVariantCopy(eci);
+                    written([this, &eci] {
+                        if (eci.destructible) if (HeldBody held{ *this, kamaMember(eci.name, "dtor") }) emitDtorDefinition(eci);
+                        if (variantNeedsCopyFn(eci)) if (HeldBody held{ *this, copyFn(eci.name) }) emitVariantCopy(eci);
+                    });
                     // Model C: emit the `<Enum>__kama_as_<C>` vtbl DEFINITION for any poly-dispatch contract the
                     // enum implements (classOf skips enums, so the class-vtbl loop above missed it). The
                     // header carries the matching `extern` decl. Enables dynamic dispatch + (P2) boxing.
@@ -71810,13 +71873,17 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
                     // The bodies of the methods this enum declares in its own body (`type enum E
                     // implements C { A, B; … }`). Same reason as the serde bodies below: classOf skips
                     // enums, so the per-class definition loop never reaches them.
-                    emitEnumMemberBodies(eci, ed);
-                    // The `@generate` bodies — bodies land in the home module (protos are in the header via
-                    // emitClassPrototypes; classOf skips enums, so emit here alongside the dtor). The unit's
-                    // scope is already active (_nsCtx = _unitCtx above), so payload types resolve.
-                    emitVariantSynthBodies(eci);
-                    // ...and a graph node's walk helpers, which emitClassDefinitions gives a type.
-                    if (eci.isGraphNode) { emitGraphNodeHelpers(eci); emitGraphReadInto(eci); }
+                    written([this, &eci, ed] {
+                        emitEnumMemberBodies(eci, ed);
+                        // The `@generate` bodies — bodies land in the home module (protos are in the header via
+                        // emitClassPrototypes; classOf skips enums, so emit here alongside the dtor). The unit's
+                        // scope is already active (_nsCtx = _unitCtx above), so payload types resolve.
+                        emitVariantSynthBodies(eci);
+                        // ...and a graph node's walk helpers, which emitClassDefinitions gives a type.
+                        if (eci.isGraphNode) if (HeldBody held{ *this, kamaMember(eci.name, "graph_node"), /*root=*/true }) {
+                            emitGraphNodeHelpers(eci); emitGraphReadInto(eci);
+                        }
+                    });
                 }
             }
         } else if (dynamic_cast<IncludeNode*>(decl.get()) || dynamic_cast<ExternConstNode*>(decl.get())) {
@@ -71847,10 +71914,9 @@ CEmitter::ModuleText CEmitter::emitModuleContent(SharedCompilationUnit unit, boo
     resolvePendingFacts(&moduleStatics, held.statics, /*last=*/false);
     resolvePendingFacts(&moduleBody, held.body, /*last=*/false);
     held.helpers.swap(_fileScopeHelpers);
-    // Every helper is `static`: the next module's TU needs its own definitions — unless it is the SAME unit.
-    // A native release build concatenates the modules' C in this order, so a helper an earlier module defined
-    // precedes every later use, and defining it again was "redefinition of '__kama_iso_…'" in clang.
-    if (!_oneTranslationUnit) _moduleHelperKeys.clear();
+    // Every helper, and every intrinsic vtbl (intrinsicContractVtbl), is `static`: the next module's TU needs its own.
+    held.helperKeys.swap(_moduleHelperKeys);
+    held.intrinsicVtbls.swap(_intrinsicVtblsModule);
     _heldUnit = -1;
     return held;
 }
@@ -71864,8 +71930,11 @@ void CEmitter::flushModuleContent(ModuleText& m)
     for (size_t i = m.constants.size(); i-- > 0; )
         if (_headerConstDecls.count(m.constants[i].decl))
             m.statics.erase(m.constants[i].from, m.constants[i].to - m.constants[i].from);
+    // ...and, in a native release build, which concatenates the modules' C in this order, what an earlier module defined:
+    // it precedes every later use, and defining it again was "redefinition of '__kama_iso_…'" in clang.
     m.helpers.erase(std::remove_if(m.helpers.begin(), m.helpers.end(), [&](const FileHelper& h) {
-        return !h.key.empty() && (_intrinsicVtblsHeader.count(h.key) || _headerHelperKeys.count(h.key)); }), m.helpers.end());
+        return !h.key.empty() && (_intrinsicVtblsHeader.count(h.key) || _headerHelperKeys.count(h.key)
+                                  || (_oneTranslationUnit && !_foldedHelpers.insert(h.key).second)); }), m.helpers.end());
     m.body = withHeldBodies(m.body, m.unit);
     // The FFI headers this TU needs, derived from the text about to be written (KR-77). Emitted BEFORE any of
     // it, and after the `#include "<name>.gen.h"` the caller already wrote, so a declaration this module calls

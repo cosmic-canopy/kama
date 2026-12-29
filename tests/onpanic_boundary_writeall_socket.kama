@@ -1,0 +1,19 @@
+// A boundary's fiber may write to a socket through `writeAll` where the program hands no `File` over as a `Writer`: a contract call is judged
+// over the types the program converts, and std's own conversions count once something reaches them (through 0.9.1396 they always did).
+// xfail/onpanic_boundary_fiber_writeall is the same program with a `File` handed over.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::net::TcpStream,
+         std::io::IoError, std::io::writeAll, std::collections::FixedArray };
+fn int32 child(int32 n) { return n; }
+unsafe fn void send(TcpStream s) { FixedArray<uint8> b = FixedArray.make(size: 8); _ = writeAll(w: s, bytes: b.view()); }
+@onPanic
+unsafe fn void worker(TcpStream s) {
+    scope { spawn fiber send(s: give s); }
+}
+fn uint8 main() {
+    Fiber<int32> c = spawn fiber child(n: 1);               // this program runs fibers
+    match (TcpStream.connect(host: "127.0.0.1", port: 9)) {
+        case Ok(value: s): { Isolate h = spawn worker(s: give s); Result<Unit, Panicked> r = give h.joinResult(); }
+        case Err(error: e): { }
+    };
+    return 0;
+}

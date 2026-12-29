@@ -1110,6 +1110,85 @@ grep -q "gn/src/gn\.kama:3:.*small() takes at most 4 bytes" "$tmp/ga.out" \
     || kfail "a mistake in a \`path\` dependency's generic is not reported in it" "$tmp/ga.out"
 if grep -q "instantiated here" "$tmp/ga.out"; then kfail "a \`path\` dependency was taken for a fetched package" "$tmp/ga.out"; fi
 
+# 26q. a fetched package's function is written, and judged, once the program reaches it: called through another, held in a
+# table, and not otherwise. From git, since publish refuses this package. A `path` dependency is judged whole.
+fb="$tmp/kr-fetched"; kpkg "$fb" fb 1.0.0
+cat > "$fb/src/fb.kama" <<'KREOF'
+import { std::collections::DynamicArray };
+export { good, viaBad, Speaks, Quiet, Loud, Shape, Circle, Tally };
+fn int32 bad() { return "text"; } fn int32 viaBad() { return bad(); }
+fn int32 good() { return helper() + 1; }
+fn int32 helper() { return 41; }
+type contract Speaks for value { const fn int32 say(); }
+type value Quiet implements Speaks { public ctor of() {} public const fn int32 say() { return good(); } }
+type value Loud implements Speaks { public ctor of() {} public const fn int32 say() { return missing(); } }
+@generate(Serializable, Deserializable)
+type virtual(maxDepth: 1) resource Shape {
+    @field int32 side;
+    public ctor make(int32 side) { this.side = side; }
+    public const fn int32 area() { return this.extra(); }
+    protected virtual const fn int32 extra() { return this.side; }
+}
+type final resource Circle extends Shape {
+    @field int32 r;
+    public ctor make(int32 r) { this.base = Shape.make(side: 1); this.r = r; }
+    protected override const fn int32 extra() { return this.r; }
+}
+type resource Tally {
+    DynamicArray<int32> all;
+    public ctor make() { this.all = DynamicArray.empty(); }
+    public fn void add(int32 by) { this.all.add(item: by); }
+    public const fn int32 total() { return this.all[0]; }
+}
+KREOF
+commit_all "$fb"; fbrev=$(git -C "$fb" rev-parse HEAD)
+fa="$tmp/kr-fetched-app"; mkdir -p "$fa/src"
+fapp() { printf 'import { fb::good, fb::viaBad, fb::Speaks, fb::Quiet, fb::Loud };\nfn int32 heard(const Speaks s) { return s.say(); }\nfn uint8 main() { %s }\n' "$1" > "$fa/src/main.kama"; }
+fdep() { printf '{ "name": "fa", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "modules": { ".": { "visibility": "internal" } }, "dependencies": { "fb": %s } }\n' "$1" > "$fa/kama.json"
+    "$KAMA" pkg install "$fa/kama.json" >"$tmp/fa.out" 2>&1 || kfail "installing the package errored" "$tmp/fa.out"; }
+fdep "{ \"git\": \"file://$fb\", \"rev\": \"$fbrev\" }"
+fapp 'Quiet q = Quiet.of(); return cast<uint8>(good() + heard(s: q) - 42);'
+"$KAMA" check "$fa/kama.json" >"$tmp/fa.out" 2>&1 || kfail "a function of a fetched package's that nothing reaches was judged" "$tmp/fa.out"
+for mode in "" --release; do
+    "$KAMA" build "$fa/kama.json" $mode -o "$tmp/fa-bin" >"$tmp/fa.out" 2>&1 || kfail "the program that reaches none of it does not build ${mode:-in debug}" "$tmp/fa.out"
+    "$tmp/fa-bin" && frc=0 || frc=$?; [ "$frc" = 42 ] || kfail "the program answered $frc, not 42 (${mode:-debug})"
+done
+# ...and so is a body whose C the program calls by a name of the compiler's own: a hierarchy's reader and its merge, through
+# the frame that names the class, and a method's twin for a box the frame holds (`add`, called on nothing else).
+cat > "$fa/src/main.kama" <<'KREOF'
+import { fb::Shape, fb::Circle, fb::Tally, std::serialization::text::json::deserializeJsonBuffer, std::serialization::text::json::mergeJsonBuffer };
+@generate(Serializable, Deserializable)
+type resource Holder {
+    @field Owned<Shape> one;
+    public ctor make(Owned<Shape> one) { this.one = give one; }
+    public const fn int32 area() { return this.one.area(); }
+}
+fn uint8 main() {
+    Owned<Tally> t = new Tally.make();
+    t.add(by: 2);
+    Shared<Tally> held = Shared.from(owned: give t);
+    match (deserializeJsonBuffer::<Holder>(src: "{\"one\":{\"type\":\"Circle\",\"value\":{\"side\":1,\"r\":7}}}", strict: true)) {
+        case Ok(value: h): {
+            int32 read = h.area();
+            Holder into = give h;
+            if (!mergeJsonBuffer(src: "{\"one\":{\"type\":\"Circle\",\"value\":{\"r\":33}}}", into: into, strict: true).isOk()) { return 1; }
+            return cast<uint8>(read + into.area() + held.total());
+        }
+        case Err(error: e): { return 2; }
+    };
+}
+KREOF
+"$KAMA" build "$fa/kama.json" -o "$tmp/fa-bin" >"$tmp/fa.out" 2>&1 || kfail "a body reached under a name of the compiler's own was left out" "$tmp/fa.out"
+"$tmp/fa-bin" && frc=0 || frc=$?; [ "$frc" = 42 ] || kfail "the program that reads and merges the package's hierarchy answered $frc, not 42"
+fapp 'return cast<uint8>(viaBad());'
+if "$KAMA" check "$fa/kama.json" >"$tmp/fa.out" 2>&1; then kfail "a broken function reached through another was not judged" "$tmp/fa.out"; fi
+grep -q "fb/src/fb\.kama:3:" "$tmp/fa.out" || kfail "the mistake is not reported where it is" "$tmp/fa.out"
+fapp 'Loud l = Loud.of(); return cast<uint8>(heard(s: l));'
+if "$KAMA" check "$fa/kama.json" >"$tmp/fa.out" 2>&1; then kfail "a broken method a table holds was not judged" "$tmp/fa.out"; fi
+grep -q "fb/src/fb\.kama:8:" "$tmp/fa.out" || kfail "the table's mistake is not reported where it is" "$tmp/fa.out"
+fdep '{ "path": "../kr-fetched" }'; fapp 'return cast<uint8>(good());'
+if "$KAMA" check "$fa/kama.json" >"$tmp/fa.out" 2>&1; then kfail "a \`path\` dependency was not judged whole" "$tmp/fa.out"; fi
+
 # 24b. THE HOSTED REGISTRY'S SHAPE, over HTTP. Every registry case above uses a `file://` base, so the fetch the
 # live registry depends on never ran here. Production is two origins: registry.kama-lang.org (Pages) serves each
 # `index.json`, and its `_redirects` 302s every other path to dl.kama-lang.org (R2), so an index's `tarball` stays

@@ -8894,8 +8894,15 @@ fn uint8 main() {
   `comptime assert`s, its bounds and its conformances are judged for every instance.
 
   A conformance's vtable, of a generic instance or of any other type, is written the same way, where something converts to
-  the contract, so a type pays for no contract it is never held as. What it owes the contract is judged either way: a
-  missing member, or one that breaks a promise the contract makes, is refused with no conversion in the program. <!-- xfail: enum_missing_contract_method, noheap_contract_impl -->
+  the contract, so a type pays for no contract it is never held as (a graph with an edge to a contract holds every
+  implementer, since its data may name any of them). What it owes the contract is judged either way: a missing member, or
+  one that breaks a promise the contract makes, is refused with no conversion in the program. <!-- xfail: enum_missing_contract_method, noheap_contract_impl -->
+
+  So is every function and method of std's and of a **fetched** package's, generic or not: importing a module costs its
+  declarations and what the program reaches in it. A mistake in a package's function is then reported to the program that
+  reaches it, and to its publisher first: `kama publish` refuses a package that does not pass its own `kama check`
+  ([packages.md](packages.md), *Publishing*). What nobody else has judged is judged whole, called or not: the program's
+  own files, its workspace's members and a `path` dependency's.
 
   A conversion through a parameter is judged where it is written too: `cast<T>(…)` and `try cast<T>(…)` need
   `T: Castable<T>`, and `truncate<T>(…)` needs `T: Truncatable<T>` (see *The three conversion verbs*), so the walk <!-- test: cast_bound -->
@@ -9785,7 +9792,7 @@ stream's is one, and so is each wait whose Windows arm parks on a handle it hold
 captured output), a `File`'s (a pipe, a FIFO, a terminal opened by path), a name's lookup (`resolve`, <!-- xfail: onpanic_boundary_fiber_file, onpanic_boundary_fiber_resolve -->
 `connectHost`) and `sendFile`'s. The refusal reads every target's arm of the C runtime at once, so it holds on each <!-- xfail: onpanic_boundary_fiber_sendfile -->
 target until the last arm can leave the wait, and it follows a call through a contract to every type the program converts
-to it: `writeAll` takes any `Writer`, and `std::fs` hands it a `File`, so it is refused too, where a socket's own `write` is not. <!-- xfail: onpanic_boundary_fiber_writeall -->
+to it: `writeAll` takes any `Writer`, so in a program that hands it a `File` anywhere it is refused too, where a socket's own `write` is not. <!-- xfail: onpanic_boundary_fiber_writeall -->
 
 #### The stack ✅
 

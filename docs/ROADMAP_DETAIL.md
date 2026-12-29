@@ -1967,6 +1967,10 @@ language-completeness residual is **closed**; what remains here is genuinely lat
   greppable at declarations (GOALS §3a). The need is a safe type whose methods all reach one raw field. The answer:
   put the C-touching code in private `unsafe fn` helpers and make the public methods safe callers of them. Calling
   an `unsafe fn` from safe code is unrestricted.
+- **One body shared by several instances of a generic, as Go and Swift have, is a NON-GOAL** (ruled 2026-12-27). Go writes one body
+  for every type argument of one memory shape, so each operation on a `T` goes through a table, and GOALS promises generics that
+  cost nothing at run time. What it would save in analysis and in C is answered another way: an instance's body is written once the
+  program reaches it (`0.9.1377`, SPEC's *Generics*).
 - **Per-function optimization (`@optimize`) is a NON-GOAL.** C has no portable spelling: `optimize` is GCC-only, and
   clang can only lower a function's level (`optnone`, `minsize`), never raise it. `debug.optimize` (docs/targets.md,
   `0.9.564`) and `release.speed`/`release.size` (`0.9.965`) give the package granularity instead; the latter marks a
@@ -3501,6 +3505,55 @@ template is, which is against how kama checks a generic (every member, called or
 **Against the exit criteria, now:** also shown are the sanitizer and wasm legs and gcc. Still not shown: findings 4,
 5, 6 (beyond a local and a parameter) and 8, KR-544's derived rule, the audit's matrix over the new positions,
 messages that print `const X`, and point h.
+
+#### What the arc needs of a body written only once it is reached
+
+Since `0.9.1377` a generic instance's body is written when a finished text names it, a conformance's table since `0.9.1388`, and
+every body of std's and of a fetched package's since `0.9.1397`. The arc needs that more than this tree does, with two conditions
+(Linux box, 2026-12-27, where the arc is held as `0.9.1421` over `56a34fc64`).
+
+The arc checks bodies it does not write. A `Shared<const Leaf>` has the struct and the C of a `Shared<Leaf>`, so its bodies are walked
+for what they refuse and the text is dropped, and a call through one names the plain function. A generic's `const fn` is walked a
+second time, as a writable caller sees it, and that text is dropped too. So the finished C never names a read-only instance's body.
+Found by reading the C alone it is never walked, and a write through `const` that its walk refuses is accepted. The conditions:
+
+- **(a) A read-only instance's body is walked when its plain one's is written.**
+- **(b) Text that is checked and dropped is read for names first.** A read-only instance's method may call a generic function whose
+  `const` instance has a C name of its own, and nothing but the dropped text names it.
+
+Measured on the arc with a throwaway build, for methods, constructors and generic functions; destructors and derived members were
+always written:
+
+| instances' bodies once reached | refusal programs accepted, of 2,387 | `const` matrix cells that become holes, of 2,357 |
+|---|---|---|
+| as this tree has it | 2 | 6 |
+| with (a) | 0 | 1 |
+| with (a) and (b) | 0 | 0, every other cell as today |
+
+With both, the 383 accepted fixtures tried are still accepted. The arc's generator of `const` chains was not run on it, nor were the
+tables, std's and packages' ordinary bodies, or std's generics no longer being checked as written in every program (`0.9.1389`).
+
+- **What there is for it:** `bodyReached(cName, root)` says whether a body has been reached, and `readNames(text)` reads a finished
+  text. (a) goes in `noteNamed`, which marks a body as named: mark the read-only twin with the plain one. (b) is `readNames` on a
+  text before it is dropped. The question is asked through `HeldBody`, one body's own stream, at the head of `emitGenericInst`, for a type's
+  members in `emitClassDefinitions` ahead of each one's set-up, and in `emitModuleContent` for a unit that is not the author's. It is
+  not at the head of `emitMethodOrCtorBody`, as was asked: a derived member, a destructor and an enum's copy are bodies too, and none
+  of them passes there. A body's temporaries are numbered from 0, so its text does not depend on what was written before it.
+- **Nothing is checked and dropped in this tree today,** so its own gate cannot see either condition missing; the arc's matrix does.
+- **What it is worth to the arc.** `kama check`, CPU ms, minimum of 7, the Linux box; the last column is one pass over the bodies
+  the rounds settled on (some 1,820, in four rounds), without the cost of finding them:
+
+  | 100 types, each in a `DynamicArray` of its own | `0.9.1369` | the arc | the arc, bodies only when reached |
+  |---|---|---|---|
+  | each an `int32` | 2,596 | 2,877 | 1,121 |
+  | each holding a `Shared` | 2,727 | 7,124 | 2,550 |
+
+- **A table:** a read-only handle converted to a contract names the plain type's table. Reading the text finds it; a hook at the
+  conversion has to ask by the plain type.
+- **What only a type argument decides** is refused where the member is called, and that opens nothing: whoever calls a member, both walks
+  of it are made, so what `const` refuses for one argument is still refused wherever the member is called at all.
+- **A read-only instance sharing its plain one's C** is not the shared body that is a non-goal above: one struct, no table, no cost
+  at run time.
 
 <a id="s2-const-where-it-stands"></a>
 
@@ -13900,47 +13953,6 @@ is one kama ships or one of C's own (emitIncludes). Measured with zig's mingw-w6
 interleaved): about 3 ms per seam TU. A program with any C header of its own keeps the full `<windows.h>`.
 `tools/check-header-scan.sh` stays: the no-heap verdict reads these bodies where they are.
 
-<a id="s9-analysis-loaded"></a>
-
-### Analysis costs what an import loads, not what the program uses (KR-501)
-
-Found 2026-12-10 building `std::math`'s `float64` and integer types, on `0.9.1112`. They are ten generated files, and
-each vector type has a conversion ctor from every other element type at its size (`F64Vec3.fromI32Vec3(v:)`), so each
-vector file imports the other five. A program that names `F32Vec3` therefore loads all six, and every member of every
-one is analysed, though the program reaches one type. Measured on the Windows box with one compiler binary and three
-std layouts, `kama check` and a debug `kama build` of `tests/math_vec.kama` (which uses `F32Vec2/3/4`), steady state of
-four runs:
-
-| `std::math` as loaded | `kama check` | `kama build` |
-|---|---|---|
-| the new types without the conversions (one vector file reached) | ~155 ms | ~295 ms |
-| the conversions, without serde on the five other vector files | ~230 ms | ~385 ms |
-| as shipped | ~260 ms | ~415 ms |
-
-`0.9.1111`'s std (three files, `float32` only) measured within 20–35 ms of the first row. An import of `sqrt` alone,
-which reaches only `scalar.kama`, costs the same as before. So the cost is analysis of code no program asked for: the
-build's extra time matches the check's. It grows with std, and the language server pays it on every pass.
-
-The question for the design pass is the general one: analyse only what a program reaches from its imports, or cache
-the analysis of a module nothing in the program changes. The vectors' conversions are the first case that made it
-visible, not its cause; `std::collections`' fourteen files are another.
-
-**The trend, measured 2026-12-26 on an M-series host.** `kama check` of four bench programs, minimum of five interleaved
-runs, and the release build of all ten (minimum of four):
-
-| | `0.9.577` | `0.9.841` | `0.9.1073` | `0.9.1344` |
-|---|---|---|---|---|
-| `kama check`, `fib` (imports nothing) | 28 ms | | 48 ms | 58 ms |
-| `kama check`, `alloc` | 66 ms | | 115 ms | 155 ms |
-| `kama check`, `map` | 63 ms | | 173 ms | 233 ms |
-| `kama check`, `math` | 85 ms | | 119 ms | 338 ms |
-| release build, all ten | 1,405 ms | 1,862 ms | | 3,175 ms |
-| lines of C emitted, all ten | 35,307 | 52,700 | | 90,812 |
-
-So a release build takes 2.3 times what it did, and outside `math` most of the growth is analysis: clang's share of `map` went from 58 ms
-to 88 while kama's went from 63 to 233. `fib` imports nothing and doubled too, so the floor itself has grown, which no import explains.
-Clang's share of `math` was tables nothing used, and went with KR-767's decision 2 (`0.9.1388`).
-
 <a id="s9-set-unit-slot"></a>
 
 ### A `Set` pays 4 bytes a slot for values that carry nothing (KR-503)
@@ -14084,220 +14096,19 @@ are never checked, so a signed-heavy program has to be measured before the check
 is, with only the checks kept: a third build beside debug and release, or a key under `release`. `debug.optimize` stays what it is, a debug
 build one can step through. SPEC's `usize` paragraph says "kama traps signed overflow in every build", which a release build does not do; correct it with this row.
 
-<a id="s9-instance-cost"></a>
-
-### A program pays for std's own bodies (KR-767)
-
-**Briefed 2026-12-27, and all 8 decisions ruled as recommended the same day.** KR-501 (what an import loads) is the same question asked
-of a dependency's code, and the functions a release build handed clang unused were the same question asked of the C compiler, so
-the decisions below cover all three.
-
-**Shipped in `0.9.1377`: decisions 1, 3 and 4.** An instance's body is written once something reaches it. `kama check` against
-`0.9.1370`, minimum of 7, interleaved, on a Windows box that was also building something else, so only the ratios say anything:
-42% of the time at 100 instances, 49% at 30, `alloc` 85%, `map` 92%, `math` 95%. The C of 1,644 programs, compared
-function by function, is the old C less whole functions, tables and declarations that nothing left in it names: 28.5% of the
-text, instances in a header several files share among them, which the old cut did not reach. Of 2,546 refusal fixtures 2,545
-are still refused, and the other is of the second kind named below. **What is left:** 5.
-
-**Shipped in `0.9.1388`: decision 2.** A conformance's table waits as a body does, and is written when a finished text names it.
-The conformance itself is judged for every type, converted or not. A build then follows a table from the bodies that name it
-instead of counting it as reached, no longer counts a contract call as reaching every method in that slot, and cuts the header several
-files share as it cuts each module, so what it compiles is what `main` reaches. Against `0.9.1377`, interleaved, on an idle Windows
-box, minimum of 7 for the check and of 5 for the build:
-
-| | `kama check` | functions handed to clang (external) | `--release` build |
-|---|---|---|---|
-| 30 instances | 368 to 317 ms | | |
-| 100 instances | 961 to 766 ms | | |
-| `map` | 270 to 254 ms | 297 (13) to 42 (13) | 593 to 567 ms |
-| `alloc` | 164 to 156 ms | 249 (2) to 19 (2) | 437 to 415 ms |
-| `math` | 341 to 342 ms | 335 (141) to 12 (12) | 1,514 to 590 ms |
-
-Over 1,665 programs the C a build compiles is the old C less whole functions and tables that nothing left in it names: 83% of the
-functions and tables, 38% of the text. `math`'s check does not move, since its time goes to ordinary functions (decision 5).
-
-**Ruled 2026-12-28: a contract call is judged over the implementers the program converts.** `@noheap`, the lock window, a `scope`'s
-lends and `@onPanic` read their targets from the tables in the C, so one that is not written is no target, and those walks
-refuse less, never more. The other answer was to go on judging every type that implements the contract. A contract value comes only from a
-conversion, so that refused a call for code it could not run. One fixture changed sides
-(`xfail/noheap_flag_reached_dispatch`, whose allocating type nothing converted; now something does).
-
-**Shipped in `0.9.1389`: decision 6.** Only std's own check, `kama check lib/kama.json`, checks std's generics as written, with the
-queries and the editor's index, which read the references inside them, and the editor's pass over an open std file. `kama check`
-against `0.9.1388`, minimum of 7, interleaved, on an idle Windows box: `map` 264 to 176 ms, `alloc` 157 to 132, 30 instances 334 to
-285, 100 instances 847 to 747, `math` 351 to 339. The C of 1,665 programs is byte-identical and every refusal fixture is still
-refused. `check-self-import.sh` plants a mistake in a std generic nobody instantiates and holds both halves: std's own check finds
-it, and a program importing that file does not look.
-
-**What still writes a table nothing converts to:** a graph's resolvers and a boxed contract's serde, which list every implementor
-of a contract that is on an edge, since the data may name any of them.
-
-The rest of this section is the brief as it was ruled on.
-
-**Where it stands, `0.9.1369`, Windows box.** `kama check` of a generated project of `n` value types, each held by a
-`DynamicArray` of its own: 0.26 s at 5 instances, 0.76 s at 30, 2.3 s at 100, 4.8 s at 200. That is after two fixes that
-took a fifth off and changed nothing else (see `0.9.1369`'s commit). What is left is not a hot spot. It is the work: 63% of
-the instructions, at 30 instances, go to writing instances.
-
-**Nearly all of it is thrown away.** kama writes every member of every instance, then reads the finished C for what `main`
-reaches and cuts the rest before clang sees it (`computeUnreached`, since `0.9.561`). A second share is written, kept and dropped by
-the linker, because a conformance's table counts as reached whether or not anything converts to that contract.
-
-| program | bodies written | reached today, share of the C | reached if a table is followed only where something converts to it |
-|---|---|---|---|
-| 30 instances | 3,408 | 732, 22% | 341, 13% |
-| 100 instances | 10,478 | 2,272, 22% | 1,111, 14% |
-| `bench` `map` | 596 | 158, 31% | 44, 12% |
-| `bench` `alloc` | 492 | 108, 24% | 21, 6% |
-| `bench` `math` | 475 | 180, 67% | 14, 3% |
-
-**What not writing it is worth.** `kama check` on a throwaway build that skips the bodies on a given list; Linux in the Windows
-box's VM, minimum of 7, interleaved, ms:
-
-| program | today | instances' bodies only when reached | and std's own bodies | and tables by use | no such body at all |
-|---|---|---|---|---|---|
-| 30 instances | 692 | 322 | 321 | 281 | 229 |
-| 100 instances | 2,241 | 923 | 918 | 791 | 600 |
-| `map` | 252 | 215 | 213 | 204 | 196 |
-| `alloc` | 153 | 128 | 128 | 122 | 121 |
-| `math` | 291 | 286 | 146 | 138 | 286 |
-| `tests/math_vec.kama` | 181 | 177 | 129 | 120 | 177 |
-
-**What it would stop refusing.** Nothing in the corpus. The throwaway build ran each of the 2,283 single-file programs in
-`tests/xfail/` as decision 1 would: no instance's body at first, then each one the C names, until no new name appears. **All 2,283 are
-still refused,** one of them with a follow-on error fewer. (With no instance's body at all, 33 are accepted.) The as-written walk, which checks each
-generic once with its parameters opaque, settles 1,713 of the 1,722 uses in std that depend on a parameter, and the 9 it
-leaves are in the derived members of `Optional` and `Result`. That count left out a call
-whose type arguments are inferred, which the walk did not solve through `0.9.1369`. It solves every one in std since
-`0.9.1370`, so what it leaves is still those 9. Two kinds of program do change, both by decision 3 (the second was found when
-it was built, by the one fixture of 2,546 that it accepted):
-- `Holder<int64>`, where a method nobody calls holds `comptime assert(cond: sizeof(T) <= 4, …)`: refused before, built now.
-- `Box<Handle>`, whose derived `deserialize` cannot be written because its `@skip T` field has no default for a `Handle`: refused
-  before, and now only where something reads one. Rust's derive refuses it in the same place.
-
-**What others do** (read 2026-12-27).
-- **C++** instantiates a member of a class template only when it is used: "unless the member is used in the program, it is
-  not instantiated, and does not require a definition" (cppreference, *Class template*).
-- **Rust** collects what is reached before writing code: for a `main` that uses two functions, "the monomorphization
-  collector will give you a list of `[main, banana, peach::<u64>]`. These are the functions that will have machine code
-  generated for them" (rustc-dev-guide, *Monomorphization*).
-- **Go** writes one body for every type argument of one memory shape, and **Swift** writes specialised copies when it optimises.
-
-**Decisions.**
-
-1. **An instance's body is written when something reaches it.** *Shipped `0.9.1377`, with 3 and 4.* The program's own bodies are written first, and
-   each finished text is read for the names of bodies not yet written, the way `computeUnreached` reads the whole today.
-   Text cannot miss a way of naming a function, where a hook at each call site can. Bodies go to buffers and come out in
-   today's order, so for this decision alone **the gate is exact: the C clang receives stays byte-identical**, less the
-   numbering of temporaries. *Sacrifice:* emission in two steps, and instances are still all declared.
-2. **A conformance's table is written where something converts to that contract.** *Shipped `0.9.1388`,* as a second step, since here the C
-   does change. The 144 functions `math` handed clang were mostly held by tables nobody used. *Sacrifice:*
-   each way a table is reached must be found (a conversion, a boxed error, a serde sink); one missed is C that does not
-   build, not a wrong program. The alternative, declaring the folded file's functions `static`, helps clang and not `kama check`.
-3. **What only a type argument decides is refused where the member is called.** *Shipped `0.9.1377`,* as in C++ and Rust. What an
-   uncalled member hides is then only what the argument decides, never a plain mistake: the as-written walk reports those
-   since `0.9.1370`. The other answer, `kama check` walking everything while `kama build` does not, keeps the wait in the editor and lets the two
-   disagree.
-4. **A `comptime assert` in a member's body is judged for each instance that reaches it; the type's own, for every instance, as
-   now.** *Shipped `0.9.1377`.* Rust leaves the first open ("If the const block expression is not executed at runtime, it may or may
-   not be evaluated", the Reference, *const blocks*); kama's rule is definite, and SPEC's *Generics* says it.
-5. **A fetched package's and std's ordinary bodies are written when reached too (KR-501).** *Recommended:* `math` 291 ms to 146. The project's own files,
-   its workspace members and its `path` dependencies are still judged whole, since nobody else has judged them.
-   *It needs one thing first:* `kama publish` does not run `kama check`, so a package can be published with a body that does not
-   compile. It should refuse one, as `cargo publish` does by building the package. A git dependency never passes through
-   `publish`, so a broken body in one is reported when a program first reaches it, not when it is imported.
-6. **std's generics are not checked as written again in every program.** *Shipped `0.9.1389`.* That walk is a third of the
-   instructions `map` still costs with no instance body at all, its answer depends on std and the target alone, and kama's own gate already asks it
-   (`check-self-import.sh` runs `kama check` over `lib/`). *Sacrifice:* the language server's index of references inside std's
-   generics comes from that walk, so a query still runs it.
-7. **One body shared by several instances, as Go and Swift have: a non-goal.** Each operation on a `T` would go through a table, and
-   GOALS promises generics that cost nothing at run time.
-8. **Analysis kept between builds: not now.** The whole-program walks (heap use, locks, re-entry) need facts from every body, so a
-   cache would have to hold those too. What 1 to 6 leave is measured first. KR-768's unchanged build needs only a stamp.
-
-**What KR-532's arc needs of decision 1** (Linux box, 2026-12-27, where it is held as `0.9.1421` over `56a34fc64`). No objection:
-the arc needs decision 1 more than this tree does, with two conditions.
-
-The arc checks bodies it does not write. A `Shared<const Leaf>` has the struct and the C of a `Shared<Leaf>`, so its bodies are walked
-for what they refuse and the text is dropped, and a call through one names the plain function. A generic's `const fn` is walked a
-second time, as a writable caller sees it, and that text is dropped too. So the finished C never names a read-only instance's body.
-Found by reading the C alone it is never walked, and a write through `const` that its walk refuses is accepted. The conditions:
-
-- **(a) A read-only instance's body is walked when its plain one's is written.**
-- **(b) Text that is checked and dropped is read for names first.** A read-only instance's method may call a generic function whose
-  `const` instance has a C name of its own, and nothing but the dropped text names it.
-
-Measured on the arc with a throwaway build like the brief's, for methods, constructors and generic functions; destructors and
-derived members were always written:
-
-| decision 1 | refusal programs accepted, of 2,387 | `const` matrix cells that become holes, of 2,357 |
-|---|---|---|
-| as written above | 2 | 6 |
-| with (a) | 0 | 1 |
-| with (a) and (b) | 0 | 0, every other cell as today |
-
-With both, the 383 accepted fixtures tried are still accepted. The arc's generator of `const` chains was not run on it, nor were decisions 2, 5 and 6.
-
-- **What was asked for:** one function that says whether a body has been reached, by its C name, and one that reads a finished
-  text for names. The arc then adds (a) and (b) in its replay. Nothing is checked and dropped in this tree today, so its own gate
-  cannot see either one missing; the arc's matrix does.
-- **What `0.9.1377` has for it:** `bodyReached(cName, root)` answers the first and `readNames(text)` is the second. (a) goes in
-  `noteNamed`, which marks a body as named: mark the read-only twin with the plain one. (b) is `readNames` on a text before it is
-  dropped. The question is asked through `HeldBody`, one body's own stream, at the head of `emitGenericInst` and, for a type's
-  members, in `emitClassDefinitions` ahead of each one's set-up. It is not at the head of `emitMethodOrCtorBody`, as was asked:
-  a derived member, a destructor and an enum's copy are bodies too, and none of them passes there. A body's temporaries are
-  numbered from 0, so its text does not depend on what was written before it.
-- **What it is worth to the arc.** `kama check`, CPU ms, minimum of 7, the Linux box; the last column is one pass over the bodies
-  the rounds settled on (some 1,820, in four rounds), without the cost of finding them:
-
-  | 100 types, each in a `DynamicArray` of its own | `0.9.1369` | the arc | the arc, bodies only when reached |
-  |---|---|---|---|
-  | each an `int32` | 2,596 | 2,877 | 1,121 |
-  | each holding a `Shared` | 2,727 | 7,124 | 2,550 |
-
-- **Decision 2:** a read-only handle converted to a contract names the plain type's table. Reading the text finds it; a hook at the
-  conversion has to ask by the plain type.
-- **Decision 3:** opens nothing. Whoever calls a member, both walks of it are made, so what `const` refuses for one argument
-  is still refused wherever the member is called at all.
-- **Decision 7:** a read-only instance sharing its plain one's C is not the sharing refused there: one struct, no table, no cost
-  at run time.
-- **Which first:** KR-767. The arc is some sessions from being pushed and replays over it; waiting would only cost both.
-
-**Order, as ruled:** 1 with 3 and 4 (L), then 2 (M), 6 (S), 5 with `publish`'s check (M). KR-501 closes with 5.
-
-**Where decision 5 starts** (read in the code and probed on `0.9.1389`, 2026-12-28; nothing built). `math` transpiled is 1,065 functions, and
-882 of them, 931 KB of 1,376, are ordinary bodies of std's files, of which `main` reaches 11. `map` has 36 and `alloc` 2, so this decision is
-for `math` and for programs like it.
-
-*First, `kama publish`*, which refuses a package that does not pass `kama check` since `0.9.1394` (packages.md, *Publishing*).
-
-*Then the bodies.*
-- **Whose a file is, the driver says** (`CEmitter::setFileOwner`, since `0.9.1393`): std's, a fetched package's or the author's, by the real
-  path. A `path` dependency is named as a fetched one is (`.kama/deps/<name>/src/…`) and is the author's.
-- **Five places in `emitModuleContent` write ordinary bodies:** a class's (`emitClassDefinitions`, whose members already ask
-  `HeldBody` and are written because nothing is held), an adapter's, a free function's, an enum's (drop, copy, own methods, derived
-  members, graph helpers) and a class hierarchy's table, which names every override and has to wait as a contract's does.
-- **The rounds run as the header's.** `writeReachedBodies` sets `_inHeaderPass` and no unit, which is right for an instance. An ordinary body
-  belongs to its module: its trampolines, `bind` helpers and primitive tables (`addFileScopeHelper`, `intrinsicContractVtbl`) go to that module's
-  C, and the sets that keep them single (`_moduleHelperKeys`, `_intrinsicVtblsModule`) are cleared after each module, so they have to
-  be kept with its `ModuleText`. This is the part to get right; `check-release-fold.sh` and `check-module-emit-parity.sh` hold it.
-- **Roots.** `isRootBody` knows `@foreignEntry` and `@section`. An `expose fn` in a package is entered by symbol and has to join them.
-- **A query and the editor's index write every body,** since the references inside come from writing them: the switch decision 6 added
-  (`configureEmitter`'s `stdAsWritten`) is the same question. std's own check writes them all too, as the project's own files.
-- **What refuses less:** a whole-program walk that reads a fact out of a std or package function nothing reaches, such as a `static`
-  assigned there. The same ruling as decision 2's covers it; look at what stops being refused.
-- **The gate is exact again.** A build already cuts what `main` does not reach, so the C it compiles should not change by a function. Compare
-  with the pruning copy of `0.9.1389` (`c-sub.mjs`), and link the fixtures too: a comparison of C alone passed a missing function once.
-
 <a id="s9-unchanged-build"></a>
 
 ### A build does again what nothing changed (KR-768)
 
 Reported 2026-12-27 and measured the same day on the Windows box, `0.9.1366`:
 
-- **An unchanged project is analysed, emitted and linked again.** The project of 100 instances above takes 5.5 s to build
-  the first time and 3.3 s the second with nothing touched, of which the analysis is 3.1: the cache spares clang and
-  nothing else. So the wait is KR-767's, and this row is what is left once an instance is cheap.
+- **An unchanged project is analysed, emitted and linked again.** A generated project of 100 value types, each held by a
+  `DynamicArray` of its own, took 5.5 s to build the first time and 3.3 s the second with nothing touched, of which the analysis was
+  3.1: the cache spares clang and nothing else. What an analysis still costs since a body is written only once it is reached
+  (`0.9.1397`, the same box with its clock held at 2 GHz, minimum of 20, `kama check`): 93 ms for `fib`, which imports nothing, 172 for
+  the bench's `alloc`, 206 for its `math` and 212 for its `map`, 408 for 30 value types in a `DynamicArray` each and 1,090 for 100. The first
+  is a floor under every build, and it has grown: on an M-series host `fib` took 28 ms at `0.9.577` and 58 at `0.9.1344`, which no
+  import explains and nobody has looked into.
 - **A web page cannot be run again without a build.** `kama run --target WASM` links the page into a directory of its own each
   time, since the page carries a script that reports to the runner (1.7 s for one `println`), and no form of `run` opens
   a page `kama build` wrote: `kama run out/app.html` reads it as kama source.
@@ -14308,8 +14119,9 @@ Reported 2026-12-27 and measured the same day on the Windows box, `0.9.1366`:
 Go's build cache belongs to the user, so a dependency's C is compiled once per machine; Cargo's `target/` belongs to the
 workspace, so once per project.
 
-**A brief is owed,** after KR-767's: what a build must compare to do nothing at all, where a shared object cache lives and
-what clears it, and what `run` of a built page would serve.
+**A brief is owed:** what a build must compare to do nothing at all, where a shared object cache lives and what clears it, and
+what `run` of a built page would serve. Analysis kept between builds is a further step, put off on 2026-12-27: the whole-program walks
+(heap use, locks, re-entry) need facts from every body, so a cache would have to hold those too. A build of nothing changed needs only a stamp.
 
 <a id="s9-web-objects"></a>
 

@@ -1094,9 +1094,11 @@ public:
     // attributeToInstSite.
     enum class FileOwner : char { Author, Std, Package };
     void setFileOwner(std::function<FileOwner(const std::string&)> f) { _fileOwner = std::move(f); }
-    // Whether std's own generics are checked as written too (checkTemplatesAsWritten). What that finds depends on std and
-    // the target alone, so a program that only uses std leaves it to std's own check, `kama check lib/kama.json`.
-    void setStdAsWritten(bool on) { _stdAsWritten = on; }
+    // Whether the code of std and of fetched packages is judged whole, as the author's own always is. A program is given what
+    // it reaches of theirs: an ordinary body nothing names is not written (writtenWhenNamed), and std's generics are not
+    // checked as written (checkTemplatesAsWritten). Whole is for whoever checks std or a package itself, `kama check
+    // lib/kama.json` and `kama publish`, and for an index, which answers about every line.
+    void setForeignWhole(bool on) { _foreignWhole = on; }
     // Maps a unit's source path to the manifest of the package that owns it ("" when nothing does, and
     // for the synthetic prelude units). Supplied by the driver — resolving it is filesystem work, and it
     // is consulted only when a diagnostic has to say which package a conformance came from.
@@ -1617,9 +1619,10 @@ private:
     struct FileHelper { std::string key, text; };
     std::vector<FileHelper> _fileScopeHelpers;
     // What `_fileScopeHelpers` already holds for THIS module — an isolate trampoline (`iso:<entry>`), a bindable
-    // release thunk (`bind:<owner>`). Every helper is `static`, so it is deduped PER MODULE and cleared with the
+    // release thunk (`bind:<owner>`). Every helper is `static`, so it is deduped PER MODULE and goes with the
     // drain: a program-wide set once left the second module that spawned a worker without its trampoline.
     std::set<std::string>    _moduleHelperKeys;
+    std::set<std::string>    _foldedHelpers;   // the helpers written so far, where every module folds into one TU
     // The helpers a GENERIC's body needs, which live in the shared header with that body (addFileScopeHelper).
     std::set<std::string>    _headerHelperKeys;
     std::string              _headerHelpersAhead, _headerHelpersAfter;
@@ -3947,7 +3950,8 @@ private:
                              const std::vector<SharedIdentifier>& bound, int line);
     void emitGenericTypeInst(const GenericTypeInst& gi, int phase);   // 0=struct typedef, 1=protos, 2=vtables + bodies, 3=bodies
 
-    // KR-767 — a generic instance's body, and any type's table for a contract, is written once something names it. An
+    // KR-767 — a generic instance's body, any type's table for a contract, and every body of a unit of std's or of a fetched
+    // package's, is written once something names it. An
     // instance is declared whole and its bodies wait (holdInst) while the program's own are written. Each finished text is
     // then read for the names still waiting (readNames), and what it names is written and read in turn (writeReachedBodies).
     // Reading the C misses no way of naming a function, where a hook at each call site could. A body goes to a text of its
@@ -3955,13 +3959,16 @@ private:
     struct HeldInst {
         const GenericInst*       fn = nullptr;     // a generic function's instance, or
         const GenericTypeInst*   type = nullptr;   // a generic type's, or
-        ClassInfo*               tables = nullptr; // a type that is no instance, whose tables alone wait
+        ClassInfo*               tables = nullptr; // a type that is no instance, whose tables alone wait, or
+        std::function<void()>    bodies;           // one declaration's bodies in `source`, a unit writtenWhenNamed takes
+        const CompilationUnit*   source = nullptr;
+        std::string              sourcePath;       // ...and what `#line` calls it
         bool                     homed = false;    // the home unit holds it (KR-420), not the header
         bool                     inHeader = false; // `static`, as what the header copies into every unit is
         int                      unit = -1;        // the unit whose text it stands in, -1 the header
         size_t                   at = 0;           // where in that text its bodies go
         bool                     due = false;      // a body of it was named since it was last walked
-        std::vector<std::string> bodies;           // in the order its members are walked
+        std::vector<std::string> texts;            // of its bodies, in the order they are walked
     };
     enum class BodyState : char { Waiting, Named, Written };
     struct HeldBodyInfo { size_t inst = 0; BodyState state = BodyState::Waiting; };
@@ -3988,8 +3995,11 @@ private:
     };
     bool isRootBody(const SharedAttributeList& attrs) const;   // reached by something no C text shows
     void holdInst(const GenericInst* fn, const GenericTypeInst* type, ClassInfo* tables = nullptr);
-    void walkHeld(HeldInst& h);
+    void hold(HeldInst h);
     struct ModuleText;
+    void walkHeld(HeldInst& h, std::vector<ModuleText>& mods);
+    // Is a body declared in `declFile` written only once something names it, though it is no generic's?
+    bool writtenWhenNamed(const std::string& declFile) const;
     void writeReachedBodies(const std::string& headerAhead, const std::string& headerBodies, std::vector<ModuleText>& mods);
     std::string withHeldBodies(const std::string& text, int unit) const;
     int _heldUnit = -1, _unitsHeld = 0;                            // the unit being written, -1 the header; how many so far
@@ -4834,7 +4844,7 @@ private:
     // Runs LAST, after every real emission: instantiation discovery is finished by then, so the walk
     // cannot register work the program does not use, and nothing downstream reads what it touches.
     void checkTemplatesAsWritten();
-    bool _stdAsWritten = true;                           // see setStdAsWritten
+    bool _foreignWhole = true;                           // see setForeignWhole
     bool walkedAsWritten(const std::string& declFile) const;   // is a generic declared there one this walk takes?
     // The same walk for a generic TYPE or `enum` nobody instantiates. It could not exist before opaque
     // parameters: a `_genericTypes` entry is a SHAPE AWAITING SPECIALIZATION, not a class — its `when`
@@ -6605,6 +6615,7 @@ private:
         struct Constant { ModuleVariableDeclaration* decl; size_t from, to; };
         std::vector<Constant> constants;       // the file's private `comptime`s, as ranges of `statics`
         std::vector<FileHelper> helpers;
+        std::set<std::string> helperKeys, intrinsicVtbls;   // what `helpers` holds, for a body written after the rest
         std::string body;
         bool entry = false;                    // it holds `main`, whose pool call is defined at its end (emitPoolBeforeMain)
         int unit = -1;                         // which one, as HeldInst says it

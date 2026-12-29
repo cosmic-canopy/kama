@@ -544,7 +544,7 @@ static std::function<CEmitter::FileOwner(const std::string&)> fileOwners()
     };
 }
 
-static bool isStdSource(const std::string& path) { return fileOwners()(path) == CEmitter::FileOwner::Std; }
+static bool g_foreignOperand = false;   // the program being loaded is std's or a fetched package's own (loadProgramUnits)
 
 // The text the BINARY compiled for a compiler-owned unit, or null when it carries none. `<prelude>` and
 // the triad are embedded (tools/embed_prelude.sh); `<builtin>` is a documentation file read off disk, so
@@ -1892,6 +1892,11 @@ bool loadProgramUnits(const std::vector<std::string>& cliInputs, const char* arg
     // each one's root is its own operands' — which is what makes `--each` mean N loose builds and not one
     // wide one. It is also why this is not read off `main`'s argv, which knows nothing of `--each`.
     setLooseRoot(cliInputs);
+    {
+        const auto ownerOf = fileOwners();
+        g_foreignOperand = std::any_of(cliInputs.begin(), cliInputs.end(),
+                                       [&](const std::string& f) { return ownerOf(f) != CEmitter::FileOwner::Author; });
+    }
     g_namesLeftOut.clear();
     g_namesGatedOut.clear();
     g_reachedPackages.clear();
@@ -3601,11 +3606,11 @@ static std::vector<std::string> g_assetFrom;
 // nobody was building (LSP M6 A1). Collapsing the block makes a missing setter impossible rather than
 // merely unlikely: the next construction site cannot forget what it never spells out.
 //
-// `stdAsWritten`: check std's own generics as written too (CEmitter::setStdAsWritten). For whoever checks std itself, and for
-// an index, whose references inside those generics come from that walk.
-static void configureEmitter(CEmitter& e, bool stdAsWritten = false)
+// `foreignWhole`: judge the code of std and of fetched packages whole, not what this program reaches of it
+// (CEmitter::setForeignWhole). For an index, which answers about every line; a program rooted at such a file has it anyway.
+static void configureEmitter(CEmitter& e, bool foreignWhole = false)
 {
-    e.setStdAsWritten(stdAsWritten || g_probeTemplates);
+    e.setForeignWhole(foreignWhole || g_foreignOperand || g_probeTemplates);
     // ...and where that source lives on disk, so go-to-definition on `Optional` opens the declaration
     // instead of landing nowhere. The unit keeps its synthetic `<prelude>` NAME — see builtinSourcePath.
     e.setPrelude(preludeUnit(), builtinSourcePath("<prelude>"));   // Optional/Result available implicitly
@@ -14338,7 +14343,7 @@ SharedLspIndex lspAnalyze(const std::string& path, const std::string& text,
     }
 
     auto emitter = std::make_shared<CEmitter>(path);   // analysis mode: no C emitted
-    configureEmitter(*emitter, isStdSource(path));   // M6 A1: the SAME configuration a build uses, not a subset of it
+    configureEmitter(*emitter);   // M6 A1: the SAME configuration a build uses, not a subset of it
     { Stopwatch sw(&timing().analyze); emitter->analyze(units); }
     // Only the OPEN file's diagnostics go back to the editor (the server publishes to one URI); imported
     // modules are analyzed for context, not surfaced. Their diagnostics carry a different `file`.
@@ -14656,7 +14661,7 @@ SharedLspIndex lspAnalyzeWorkspace(const std::vector<std::string>& files,
     }
 
     auto emitter = std::make_shared<CEmitter>(files.front());
-    configureEmitter(*emitter, /*stdAsWritten*/ true);   // M6 A1: refs/rename must span the same decls the build compiles
+    configureEmitter(*emitter, /*foreignWhole*/ true);   // M6 A1: refs/rename must span the same decls the build compiles
     { Stopwatch sw(&timing().analyze); emitter->analyze(units); }
     auto h = std::make_shared<LspIndex>();
     h->idx  = emitter;
@@ -19252,7 +19257,7 @@ static int kamaMain(int argc, char** argv)
                     return false;
                 }
                 CEmitter idx(src);                   // analysis mode: no output stream
-                configureEmitter(idx, std::any_of(roots.begin(), roots.end(), isStdSource));
+                configureEmitter(idx);
                 { Stopwatch sw(&timing().analyze); idx.analyze(units); }
                 ++configs;
                 for (const auto& p : unitPaths) unitNames.insert(p);
@@ -19505,7 +19510,7 @@ static int kamaMain(int argc, char** argv)
                 if (u && u->name && absolutePath(*u->name) == queryUri) { queryUri = *u->name; break; }
 
         CEmitter idx(input);
-        configureEmitter(idx, /*stdAsWritten*/ true);
+        configureEmitter(idx, /*foreignWhole*/ true);
         { Stopwatch sw(&timing().analyze); idx.analyze(units); }
 
         // `kama query <f> --symbols` is a faithful proxy for one lspAnalyze, so timing it here is what
