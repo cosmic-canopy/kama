@@ -133,9 +133,12 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
         UnsafePtr<T> d = this.unpublish();
         FixedFill<T, A> g = FixedFill.make(data: d, size: n, alloc: this.alloc);
         isize i = 0;
-        // `copyElements` places a copy as `addAll` does: a `Shared` element is one more reference to the caller's object,
-        // which `T v = copy value` refused out of a `const` place once `T` was a handle.
-        while (i < n) { copyElements(ptr: addr(of: d[i]), from: addr(of: value), count: 1); i = i + 1; g.placed(n: i); }
+        // One plain store per element, which C lowers to `memset`, or to `calloc` for zeros. `copyElements(count: 1)` stood
+        // here from 0.9.1311 through 0.9.1390, and its overlap check, run per element, held every fill to a byte at a time.
+        // The value is read through a raw pointer because `copy value` out of a `const` place is refused once `T` is a
+        // handle; each copy is one more reference to the caller's object, as `addAll`'s is.
+        UnsafePtr<T> from = cast<UnsafePtr<T>>(addr(of: value));
+        while (i < n) { T v = copy from[0]; d[i] = give v; i = i + 1; g.placed(n: i); }
         g.taken();
         this.data = d; this.size = n;
     }
