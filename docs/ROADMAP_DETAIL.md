@@ -5568,6 +5568,40 @@ all and no rule sees it.
 **Fix:** `addr(of: this)` is a pointer to its type, read-only where `this` is `const`: one line there. std takes it in
 eleven places, each to be built again with the fix. An `xfail` for the program above. **Size:** S.
 
+<a id="s2-addr-match-binding"></a>
+### The address of a `match` binding has no type (KR-792)
+
+**Found 2026-12-28 on `0.9.1386`,** reading the code for KR-727's rule: KR-790's cause, at another place.
+
+    type resource Pane { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; }
+        public fn void set(int32 v) { this.n = v; } }
+    type resource Keep {
+        Optional<Shared<Pane>> o;
+        public ctor make(int32 n) { Shared<Pane> p = new Pane.make(n: n); this.o = Optional::Some(value: give p); }
+        public const fn int32 get() { int32 r = 0; match (this.o) { case Some(value: v): { r = v.get(); } case None: { } }; return r; }
+        public unsafe const fn void sneak() {
+            match (this.o) {
+                case Some(value: v): { UnsafePtr<Shared<Pane>> q = addr(of: v); q[0].set(v: 90); }
+                case None: { }
+            };
+        }
+    }
+    unsafe fn void look(const ref Keep c) { c.sneak(); }
+    unsafe fn uint8 go() { Keep a = Keep.make(n: 1); look(c: a); return cast<uint8>(a.get()); }
+    fn uint8 main() { return go(); }
+
+Answers 90: `look` holds the `Keep` by `const ref`, and a `const fn` wrote its pane with no `cast`. `v.set(v: 90)` in
+the same arm is refused, the payload being read through `const`. A second face has no `const` in it:
+`UnsafePtr<int64> p = addr(of: v);` over the payload of an `Optional<int32>` passes `kama check`, and clang refuses the
+C ("incompatible pointer types"), in a plain `fn` as in a `const fn`.
+
+**Why.** The call's type is the place's type and a star, `const` where the place is (`callReturnTypeRaw`'s `addr`
+arm). The place is typed by `lvalueCType`, which answers for a declared local and a field. A `match` binding is
+neither, so the result has no type and no rule sees it, as `addr(of: this)` had none.
+
+**Fix:** the address of a `match` binding is a pointer to the binding's type, read-only where the payload is read
+through `const`. An `xfail` for each face above. **Size:** S.
+
 <a id="s2-copy-ctor-hands-on"></a>
 ### A copy constructor cannot hand what its source holds to another constructor or member (KR-791)
 
