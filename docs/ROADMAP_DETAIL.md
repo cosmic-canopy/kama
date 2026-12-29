@@ -5044,6 +5044,14 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   of a pointer whose pointee differs by the read-only form alone says so, where it said the two types were unrelated. Twenty-eight programs attacked it (twenty
   carriers of the value, eight of the address); twelve cells (`ownbind.*`, `constptr.addr.elem`, 2,798 in all: against the compiler before the fix eight writes
   are accepted), two refusal fixtures and one accepted (`own_form_binding_raw`, `addr_binding_other_type`, `own_form_binding_read`). SPEC says both rules.
+- **`0.9.1486`: an instance first met over a type's own read-only form has its plain instance made.** The arc's own regression, and one the matrix could not see: it
+  checks its programs and builds none. `fn Optional<Shared<T>> tg<T>(T x)` called with what `dupv(v: v)` hands back out of a `View<const Fr>` has `Fr`'s own form for
+  its `T`, and nothing else in the program names `Optional<Shared<Fr>>`, whose C the form uses. `kama check` passed and clang met a struct nobody had written
+  (the cell `plain.made.trybox.read`). One line: `plainTypeOf` left a leaf that names an own form as it stood, so the registration that makes the plain
+  instance first made none. **Every program the matrix expects to check clean was then built, 106 shared programs holding its 710 accepted reads and every control**
+  (`KAMA_CONST_MATRIX_KEEP=<dir>` keeps them; each is built with a `main` added). All build but one pair, and that is origin's and not `const`: `new Nd<int32>.may(ok: true)`,
+  a fallible constructor of a generic type under `new`, passes `kama check` on origin's `0.9.1386` and names `Result<This, Bad>` in its C (the cells
+  `plain.made.failnode*`; put to the maintainer before it is filed). Fixture `own_form_instance_first`, which the compiler before the fix checks clean and cannot build.
 - **`check-test-wasm`, origin's new guard, fails on this box under origin's own compiler as under the arc's.** Its last step stops a run once the run's first report
   appears under `$TMPDIR`, and the snap Firefox kama picks here keeps a run's folder under its own directory, so the guard waits a minute, the run has ended by itself
   ("stopped after 2 seconds") and the `kill` finds no process. It is not `const`, so it is put to the maintainer before it is filed.

@@ -22969,7 +22969,10 @@ SharedIdentifier CEmitter::plainTypeOf(SharedIdentifier t)
         return c;
     }
     if (!t->genericArgs || t->genericArgs->empty()) {
-        if (!t->genericArg) return t;
+        // A type's own form is named by a leaf (constFormType), and its plain type is the name without the mark. Through
+        // 0.9.1485 it was left as it stood, so an instance first met over an own form (`tg(x: dupv(v: v))`, whose `T` a
+        // `View<const Fr>` gave) had no plain instance made for it: `kama check` passed and the C named a struct nobody wrote.
+        if (!t->genericArg) return t->value && _ownForms.count(*t->value) ? synthId(eraseConstMark(*t->value)) : t;
         SharedIdentifier pa = plainTypeOf(t->genericArg);
         if (pa == t->genericArg) return t;
         auto c = std::make_shared<IdentifierNode>(*t);

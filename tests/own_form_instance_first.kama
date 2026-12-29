@@ -1,0 +1,28 @@
+// An instance first met over a type's own read-only form has its plain instance made, whose C the form uses. `dupv`'s `T`
+// is `Fr`'s own form here, since a `View<const Fr>` gave it, so `tg` makes an `Optional<Shared<T>>` over that form and
+// nothing in the program names the plain `Optional<Shared<Fr>>`. Through 0.9.1485 `kama check` passed this and the C
+// named a struct nobody had written.
+import { std::collections::View, std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } }
+type resource Fr implements Copyable<This>(bare: copy) {
+    Shared<Leaf> s;
+    public ctor make(Shared<Leaf> s) { this.s = give s; }
+    public ctor copy(ref This source) { this.s = copy source.s; }
+    public const fn int32 rd() { return this.s.get(); }
+}
+fn T dupv<T: Copyable<T>>(View<const T> v) { foreach (T x in v) { return give x; } panic(msg: "empty"); }
+fn Optional<Shared<T>> tg<T>(T x) { Optional<Shared<T>> h = try new give x; return h; }
+fn Shared<T> hg<T>(T x) { Shared<T> h = new give x; return h; }
+fn int32 f(View<const Fr> v) {
+    int32 r = hg(x: dupv(v: v)).rd();
+    match (tg(x: dupv(v: v))) { case Some(value: b): { r = r + b.rd(); } case None: { } };
+    return r;
+}
+fn uint8 main() {
+    DynamicArray<Fr> a = DynamicArray.empty();
+    Shared<Leaf> l = new Leaf.make(n: 21);
+    a.add(item: Fr.make(s: give l));
+    int32 r = 0;
+    borrow a.view() as v { r = f(v: v); }
+    return cast<uint8>(r);
+}

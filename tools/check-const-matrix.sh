@@ -60,6 +60,9 @@
 #     KAMA_CONST_MATRIX_DUMP=/tmp/answers sh tools/check-const-matrix.sh     # every cell's answer, one to a line:
 #                                                                            # what the new cells' lines are written from
 #     KAMA_CONST_MATRIX_JOBS=12 …                                          # programs at once (default 4, and 1 in ./dev check)
+#     KAMA_CONST_MATRIX_KEEP=/tmp/progs …                                  # the shared programs, kept. This guard only
+#                                                                            # CHECKS them: build each `*.clean.kama` (with a
+#                                                                            # `main` added) to see that what checks, builds
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -74,7 +77,7 @@ DUMP="${KAMA_CONST_MATRIX_DUMP:-}"
 JOBS="${KAMA_CONST_MATRIX_JOBS:-${KAMA_BUILD_JOBS:-4}}"   # tools/run-checks.sh sets KAMA_BUILD_JOBS=1: its pool is already wide
 [ -z "$DUMP" ] || : >"$DUMP"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap '[ -z "${KAMA_CONST_MATRIX_KEEP:-}" ] || cp -r "$tmp/grp" "$KAMA_CONST_MATRIX_KEEP"; rm -rf "$tmp"' EXIT
 mkdir "$tmp/grp" "$tmp/solo"
 
 # ---- 1. write the programs ------------------------------------------------------------------------------------
