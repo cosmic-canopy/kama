@@ -9212,14 +9212,14 @@ void CEmitter::emitOnPanicPrologue(int depth)
 // restore the prologue already does: a fault inside finds no region and ends the process, its message written, as it
 // would with no region (C++'s `noexcept` destructors, Rust's abort at a panic in a drop while unwinding and at an
 // `extern "C"` frame, PostgreSQL's critical section). Which bodies is a fact of the call graph, read after every body is
-// written, so each one in a program that declares a region carries a guard: a tentative `static unsigned char`, written
-// at file scope right before the body, which emitDisarmGuards defines 1 at its unit's end when the body needs it. One
-// never defined stays 0, a constant the C compiler folds away. A region root arms instead, and a constructor is no
+// written, so each one in a program that declares a region carries a guard: a tentative `static const char* const`, written
+// at file scope right before the body, which emitDisarmGuards defines at its unit's end when the body needs it, as what a
+// panic it keeps from recovery says. One never defined stays null, a constant the C compiler folds away. A region root arms instead, and a constructor is no
 // destructor and never bound.
 bool CEmitter::openDisarm(const std::string& bodyC, bool isDtor)
 {
     if (!_usesOnPanic || bodyC.empty()) return false;
-    *_out << "static KAMA_UNUSED unsigned char kama__dg_" << bodyC << ";\n";
+    *_out << "static KAMA_UNUSED const char* const kama__dg_" << bodyC << ";\n";
     if (_probingTemplate) return true;
     _disarmGuards.insert(bodyC);
     if (isDtor) _disarmDtors.insert(bodyC);
@@ -9233,7 +9233,7 @@ void CEmitter::emitDisarmPrologue(const std::string& bodyC, int depth)
     // A destructor empties the slot, and a body that writes through cells in two steps (KR-734) marks it, since a waiting
     // fiber of a landing isolate is told apart by it (kama__park_ending).
     *_out << "kama_recover_t* kama__held = 0; if (kama__dg_" << bodyC << ") { kama__held = kama_recover_top; kama_recover_top = "
-          << (_disarmDtors.count(bodyC) ? "0" : "KAMA_RECOVER_DISARMED") << "; }\n";
+          << (_disarmDtors.count(bodyC) ? "0" : "kama__disarm(&kama__dg_" + bodyC + ")") << "; }\n";
 }
 
 void CEmitter::emitDisarmEpilogue(const std::string& bodyC, int depth)
@@ -9846,8 +9846,23 @@ std::set<std::string> CEmitter::disarmedBodies()
     for (const std::string& r : reach) reachKeys.insert(cellBodyKey(r));
     for (const std::string& b : _disarmGuards) {
         if (_onPanicFns.count(b)) continue;
-        if (_disarmDtors.count(b) ? reach.count(b) > 0 : (_cCallableFns.count(b) || _foreignEntryFns.count(b))) on.insert(b);
-        else if (reachKeys.count(cellBodyKey(b)) && cells.count(cellBodyKey(b))) on.insert(b);
+        if (_disarmDtors.count(b)) { if (reach.count(b)) on.insert(b); continue; }
+        if (_cCallableFns.count(b) || _foreignEntryFns.count(b)) {
+            on.insert(b);
+            _disarmWhy[b] = "C can call `" + displayBody(b) + "`, and a recovery cannot cross C's frames";
+            continue;
+        }
+        auto c = cells.find(cellBodyKey(b));
+        if (c == cells.end() || !reachKeys.count(cellBodyKey(b))) continue;
+        on.insert(b);
+        const CellWrite& w = c->second;
+        const std::string at = w.first && w.first->line ? "line " + std::to_string(w.first->line) : std::string();
+        _disarmWhy[b] = "`" + displayBody(cellBodyKey(b)) + "` writes a value in two steps"
+                      + (at.empty() ? std::string()
+                         : !w.second ? " (" + at + (w.first->loop ? ", in a loop)" : ", a call that takes two)")
+                         : !w.second->line || w.second->line == w.first->line ? " (both on " + at + ")"
+                         : " (lines " + std::to_string(w.first->line) + " and " + std::to_string(w.second->line) + ")")
+                      + ", and the panic may have come between them";
     }
     return on;
 }
@@ -10799,7 +10814,9 @@ void CEmitter::emitDisarmGuards(const std::set<std::string>& on)
         bool kept = !_unreached.count(g);
         auto rd = _guardReaders.find(g);
         if (rd != _guardReaders.end()) for (const std::string& r : rd->second) kept = kept || !_unreached.count(r);
-        if (kept) *_out << "static KAMA_UNUSED unsigned char kama__dg_" << g << " = 1;\n";
+        auto why = _disarmWhy.find(g);
+        if (kept) *_out << "static KAMA_UNUSED const char* const kama__dg_" << g << " = "
+                        << (why == _disarmWhy.end() ? "\"\"" : "KAMA_DISARM_WHY(\"" + cEscapeStringBody(why->second) + "\")") << ";\n";
     }
 }
 

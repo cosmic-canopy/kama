@@ -1,1 +1,1 @@
-division by zero
+kama: not recovered: `Pair::set` writes a value in two steps (both on line 9), and

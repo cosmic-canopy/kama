@@ -1,1 +1,1 @@
-division by zero
+kama: not recovered: `Cell::set` writes a value in two steps (line 22, a call that takes two), and

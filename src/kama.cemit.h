@@ -2635,6 +2635,7 @@ private:
     std::set<std::string>                        _cellIntoBodies; // a constructor's in-place body (`<factory>__into`)
     std::set<std::string>                        _cellGivenBack;  // std's copies and hand-outs: a count a drop gives back
     std::map<std::string, std::set<std::string>> _guardReaders;   // a disarm guard -> the C bodies whose prologue reads it
+    std::map<std::string, std::string> _disarmWhy;   // a guard set other than a destructor's -> what a panic it kept from recovery says
     bool cellGivenBack() const { const std::string o = factOwner(); return _cellGivenBack.count(o) || _cellGivenBack.count(cellBodyKey(o)); }
     // (body, local): a pointer into a read-only place, and the `addr(of:)` it was cast from; null: read out of a field
     std::map<std::pair<std::string, std::string>, const void*> _cellPtrLocals;

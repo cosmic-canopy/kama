@@ -1,1 +1,1 @@
-division by zero
+kama: not recovered: `Cell::work` writes a value in two steps (lines 15 and 17), and

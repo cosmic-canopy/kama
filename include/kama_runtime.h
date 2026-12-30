@@ -557,7 +557,29 @@ extern KAMA_ISOLATE_LOCAL kama_recover_t* kama_recover_top;   /* defined in the 
 // KR-734: recovery is off, in a body that writes through cells in two steps or one C called, which its prologue marks so:
 // a panic is no more recovered there than in a destructor, whose slot is empty, but a fiber of a landing isolate waiting
 // there cannot end once the body returns, as a destructor's does (kama_sched.h's kama__park_ending). Never landed on.
+// Where a region would have recovered it, the panic says why it did not (KR-763): the mark then carries the body's guard,
+// whose text says so, and which a fiber's switch keeps with the slot. Inside no region there is nothing to say.
 #define KAMA_RECOVER_DISARMED ((kama_recover_t*)2)
+#if defined(KAMA_TARGET_EMBEDDED)
+#define KAMA_DISARM_WHY(text) ""
+#else
+#define KAMA_DISARM_WHY(text) text
+#endif
+static inline int kama__is_disarmed(const kama_recover_t* r) {
+#if defined(KAMA_TARGET_EMBEDDED)
+    return r == KAMA_RECOVER_DISARMED;   // no mark carries a guard there, and a pointer may be aligned to one byte
+#else
+    return ((uintptr_t)r & 2) != 0;
+#endif
+}
+static inline kama_recover_t* kama__disarm(const char* const* why) {
+#if !defined(KAMA_TARGET_EMBEDDED)
+    if ((uintptr_t)kama_recover_top > 2) return (kama_recover_t*)((uintptr_t)why | 2);
+#else
+    (void)why;
+#endif
+    return KAMA_RECOVER_DISARMED;
+}
 // What the boundary keeps, in the isolate's own record (kama_isolate.h): the message and the place, copied out of the
 // panicking thread's buffer as the boundary lands, since that buffer is gone once it has. A fixed block, so recording a
 // panic allocates nothing (the panic may be the heap's). It holds the longest message the fault leaf writes (its
@@ -630,7 +652,20 @@ static inline KAMA_NORETURN void kama__land(kama_recover_t* r) {
 // metal, which starts no isolate).
 static inline void kama__recover(const kama_panic_info* info) {
     kama_recover_t* r = kama_recover_top;
-    if (!r || r == KAMA_RECOVER_BOUNDARY || r == KAMA_RECOVER_DISARMED) return;
+    if (!r || r == KAMA_RECOVER_BOUNDARY) return;
+    if (kama__is_disarmed(r)) {
+#if !defined(KAMA_TARGET_EMBEDDED)
+        if (r != KAMA_RECOVER_DISARMED) {
+            const char* why = *(const char* const*)((uintptr_t)r & ~(uintptr_t)2);
+            size_t n = 0;
+            while (why[n]) ++n;
+            (void)kama_raw_write(2, "kama: not recovered: ", 21);
+            (void)kama_raw_write(2, why, n);
+            (void)kama_raw_write(2, "\n", 1);
+        }
+#endif
+        return;
+    }
     if (kama_locks.exclusive > 0) {
 #if !defined(KAMA_TARGET_EMBEDDED)
         static const char note[] = "kama: not recovered: this thread holds a lock whose value the panic may have left "
@@ -655,7 +690,7 @@ static inline void kama_try_recover(void) { kama__recover(0); }
 // Would a panic raised now be recovered? Runtime code that holds a value nobody else does drops it before such a panic
 // (KR-502), and only then: before a panic that ends the process, a destructor's effects would be seen.
 static inline int kama_recovering(void) {
-    return kama_recover_top && kama_recover_top != KAMA_RECOVER_BOUNDARY && kama_recover_top != KAMA_RECOVER_DISARMED
+    return kama_recover_top && kama_recover_top != KAMA_RECOVER_BOUNDARY && !kama__is_disarmed(kama_recover_top)
         && kama_locks.exclusive <= 0;
 }
 // KR-502 step 2 item 3, F5: the end of a statement, in safe code, whose drop may have waited; the emitter writes it there
@@ -669,7 +704,7 @@ static inline int kama_recovering(void) {
 // region returns as it would. Nor while a lock that may write its value is held (D6): the fiber ends past the window.
 static inline int kama__land_pending(void) {
     return kama_isolate_end && kama_isolate_end->seq && kama_recover_top && kama_recover_top != KAMA_RECOVER_BOUNDARY
-        && kama_recover_top != KAMA_RECOVER_DISARMED && kama_recover_top->prev == KAMA_RECOVER_BOUNDARY
+        && !kama__is_disarmed(kama_recover_top) && kama_recover_top->prev == KAMA_RECOVER_BOUNDARY
         && kama_locks.exclusive <= 0;
 }
 static inline void kama_land_check(void) {

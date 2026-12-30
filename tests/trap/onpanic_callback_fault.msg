@@ -1,1 +1,1 @@
-division by zero
+kama: not recovered: C can call `cmp`, and a recovery cannot cross C's frames

@@ -1,1 +1,1 @@
-division by zero
+kama: not recovered: `Outbox::post` writes a value in two steps (lines 9 and 11), and

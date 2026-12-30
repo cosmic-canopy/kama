@@ -359,7 +359,7 @@ static inline void kama__sched_parkClean(void) {
         if (!(a->modify & KAMA_ACC_CHILD)) kama_panic(kama_string_lit(acc, sizeof acc - 1));
 #if defined(KAMA_ONPANIC)
     static const char rec[] = "fiber scheduler: a park inside an `@onPanic` region (the park rule missed it)";
-    if (kama_recover_top && kama_recover_top != KAMA_RECOVER_DISARMED && kama_recover_top->prev != KAMA_RECOVER_BOUNDARY)
+    if (kama_recover_top && !kama__is_disarmed(kama_recover_top) && kama_recover_top->prev != KAMA_RECOVER_BOUNDARY)
         kama_panic(kama_string_lit(rec, sizeof rec - 1));
 #endif
 #endif
@@ -377,7 +377,7 @@ static inline void kama__sched_parkClean(void) {
 // in two steps, or one C called), can neither end there, which would leave its value half-written or unwind C frames, nor
 // wait on, since what it waits for may be what the landing ended. So the process ends, as at a panic inside that body.
 static inline int kama__park_ending(void) {
-    if (kama__fibers.landing && kama_recover_top == KAMA_RECOVER_DISARMED) {
+    if (kama__fibers.landing && kama__is_disarmed(kama_recover_top)) {
         static const char why[] = "not recovered: this isolate is ending, and one of its fibers waits inside a body that "
                                   "runs with recovery off, where it cannot end";
         kama_panic(kama_string_lit(why, sizeof why - 1));

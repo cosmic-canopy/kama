@@ -1645,9 +1645,12 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   instant, so `stats.hit()` (one `fetchAdd`) and `ConcurrentMap.get` (one window) recover from a fault before or after <!-- test: onpanic_cell_whole, onpanic_cell_cast_one -->
   it, and so does a region that is `Stats`' own method calling it once, and so do one send, a loop that only reads, a <!-- test: onpanic_cell_one_step -->
   copied handle, a shared window beside one write, and two writes on exits that exclude each other. A fault in a <!-- test: onpanic_cell_twin_exits -->
-  two-step body ends the process, so neither a region nor an isolate's boundary recovers into a half-written value, and <!-- test: trap/onpanic_boundary_pool_cell -->
-  nor does a landing: a fiber running such a body when its isolate lands finishes the body and ends after it, and one <!-- test: onpanic_cell_landing_finishes -->
-  that waits inside it, or joins a fiber that waits, can neither end there nor wait on, so the process ends with <!-- test: trap/onpanic_cell_fiber_wait, trap/onpanic_cell_fiber_nested -->
+  two-step body ends the process, so neither a region nor an isolate's boundary recovers into a half-written value. <!-- test: trap/onpanic_boundary_pool_cell -->
+  Where one would have, a line after the panic's own names the body and the writes: <!-- test: trap/onpanic_kept_methods, trap/onpanic_boundary_channel, trap/onpanic_kept_stored, trap/onpanic_cell_window -->
+  ``kama: not recovered: `Cell::set` writes a value in two steps (lines 12 and 14), and the panic may have come …``.
+  In a body C can call it says so instead, and an embedded target, which carries no such text, prints neither. A <!-- test: trap/onpanic_callback_fault -->
+  landing recovers into none either: a fiber running such a body when its isolate lands finishes it and then ends, and <!-- test: onpanic_cell_landing_finishes -->
+  one that waits inside it, or joins a fiber that waits, can neither end there nor wait on, so the process ends with <!-- test: trap/onpanic_cell_fiber_wait, trap/onpanic_cell_fiber_nested -->
   `kama: panic: not recovered: this isolate is ending, …`. A function no type owns and no grant names
   never runs with recovery off: it writes only through the types' own bodies, each of which leaves its value whole, so
   a region that stores two `Atomic` inputs, or calls two of a value's methods, recovers as before, and how the two

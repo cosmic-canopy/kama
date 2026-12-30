@@ -11,7 +11,13 @@ type resource Holder {
 type resource Cell {
     Two p;
     public ctor make() { this.p = Two.make(); }
-    public unsafe const fn int32 set(int32 d) { Holder h = Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p))); h.setA(v: 1); int32 x = 10 / d; h.setB(v: 1); return x; }
+    public unsafe const fn int32 set(int32 d) {
+        Holder h = Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        h.setA(v: 1);
+        int32 x = 10 / d;
+        h.setB(v: 1);
+        return x;
+    }
     public const fn int32 torn() { return this.p.a - this.p.b; }
 }
 @onPanic(recover: -1)

@@ -1,1 +1,1 @@
-division by zero
+kama: not recovered: `Row::set` writes a value in two steps (line 10, in a loop), and

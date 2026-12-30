@@ -12,7 +12,9 @@ type resource Cell {
     public ctor make() { this.p = Two.make(); }
     public unsafe const fn int32 work(int32 d) {
         UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p));
-        q[0].busy = 1; int32 x = 10 / d; Guard g = Guard.over(p: q);
+        q[0].busy = 1;
+        int32 x = 10 / d;
+        Guard g = Guard.over(p: q);
         return x;
     }
     public const fn int32 state() { return this.p.a * 100 + this.p.b * 10 + this.p.busy; }
