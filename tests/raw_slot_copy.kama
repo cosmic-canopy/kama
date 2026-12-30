@@ -1,0 +1,55 @@
+// A store through a raw pointer marked `copy` copies, as one into a list's element does (KR-659): a `Shared` or a `Weak`
+// takes a count, over a class or a contract, and an owner that declares `Copyable` runs its copy, an enum that holds one
+// too. Through 0.9.1500 only a `string` or a built-in collection was copied; any other owner went in bitwise, so two held
+// one object and both dropped it (AddressSanitizer: heap-use-after-free). The slot's old value is not dropped, which a raw
+// store never does, so each slot is emptied first. `alive` counts the objects. Returns 42.
+import { std::collections::DynamicArray, std::memory::Shared, std::memory::Weak };
+
+static int32 alive = 0;
+type contract Src for resource { const fn int32 get(); }
+type resource HS implements Src {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; alive += 1; }
+    ~HS() { alive -= 1; }
+    public const fn int32 get() { return this.n; }
+}
+
+unsafe fn void put<T: Copyable<T>>(UnsafePtr<T> q, T v) { q[0] = copy v; }
+unsafe fn void across<T: Copyable<T>>(UnsafePtr<T> q) { drop(ptr: q); q[0] = copy q[1]; }
+
+unsafe fn int32 classes() {
+    Shared<HS> h = new HS.make(n: 7);
+    DynamicArray<Shared<HS>> d = DynamicArray.empty(); d.add(item: new HS.make(n: 9)); d.add(item: copy h);
+    drop(ptr: d.dataPtrMut()); put(q: d.dataPtrMut(), v: copy h);
+    if (alive != 1 || d[0].get() != 7) { return 100; }
+    across(q: d.dataPtrMut());
+    return alive == 1 ? d[0].get() + h.get() : 101;                             // 14
+}
+unsafe fn int32 contracts() {
+    Shared<Src> h = new HS.make(n: 3);
+    DynamicArray<Shared<Src>> d = DynamicArray.empty(); d.add(item: new HS.make(n: 9)); d.add(item: copy h);
+    drop(ptr: d.dataPtrMut()); put(q: d.dataPtrMut(), v: copy h);
+    if (alive != 1 || d[0].get() != 3) { return 102; }
+    across(q: d.dataPtrMut());
+    Weak<Src> k = h.downgrade();
+    DynamicArray<Weak<Src>> w = DynamicArray.empty(); w.add(item: copy k); w.add(item: copy k);
+    drop(ptr: w.dataPtrMut()); put(q: w.dataPtrMut(), v: copy k); across(q: w.dataPtrMut());
+    int32 up = match (w[0].tryUpgrade()) { case Some(value: u): u.get(); case None: 100; };
+    return alive == 1 ? d[0].get() + h.get() + up : 103;                        // 9
+}
+unsafe fn int32 owners() {
+    DynamicArray<int32> xs = DynamicArray.empty(); xs.add(item: 5);
+    DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: DynamicArray.empty());
+    drop(ptr: d.dataPtrMut()); put(q: d.dataPtrMut(), v: copy xs);
+    d[0][0] = 6;                                                                // its own buffer
+    Shared<Src> h = new HS.make(n: 4); Optional<Shared<Src>> o = Optional::Some(value: copy h);
+    DynamicArray<Optional<Shared<Src>>> e = DynamicArray.empty(); e.add(item: Optional::None);
+    put(q: e.dataPtrMut(), v: copy o);
+    int32 held = match (e[0]) { case Some(value: s): s.get(); case None: 100; };
+    return alive == 1 ? xs[0] + d[0][0] + held + h.get() : 104;                 // 19
+}
+
+fn uint8 main() {
+    int32 r = classes() + contracts() + owners();
+    return cast<uint8>(alive == 0 ? r : 105);
+}

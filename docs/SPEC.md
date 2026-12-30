@@ -5569,7 +5569,8 @@ success.
 
 Moving an **owned** value into a raw slot uses `give`: `buf[i] = give w;` (inside an `unsafe fn`) stores the bytes and
 **consumes** `w` (its scope-drop is skipped — a use-after-move is a compile error), the one marker that <!-- xfail: use_after_move -->
-carries ownership across into unsafe manual storage. An *unmarked* `slot[i] = x` is a plain bitwise store
+carries ownership across into unsafe manual storage. `buf[i] = copy w;` stores a copy as an element's store does: a handle <!-- test: raw_slot_copy -->
+takes a count, an owner runs its copy, and a type that has none is refused. An *unmarked* `slot[i] = x` is a plain bitwise store <!-- xfail: raw_slot_copy_refused -->
 (the untracked raw-relocate a container uses internally, e.g. moving elements between buffers). A value is
 never moved back *out* implicitly: `R y = p[i];`, `return p[i];` and `give p[i]` of a value that owns something are
 refused whatever names the pointer, since the slot would still hold what is then dropped twice; `copy p[i]` copies <!-- xfail: raw_elem_move_out -->

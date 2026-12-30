@@ -1,0 +1,10 @@
+// What does not copy is not stored by a `copy` through a raw pointer either (KR-659): an `Owned` over a contract or a class,
+// and a `resource` that declares no `Copyable`. Through 0.9.1500 each was accepted and stored bitwise, so the slot and
+// `h` held one object and both dropped it (AddressSanitizer: double-free).
+import { std::memory::Owned };
+type contract Src for resource { const fn int32 get(); }
+type resource HS implements Src { int32 n; public ctor make(int32 n) { this.n = n; } ~HS() { } public const fn int32 get() { return this.n; } }
+unsafe fn void boxed(UnsafePtr<Owned<Src>> q, Owned<Src> h) { q[0] = copy h; }
+unsafe fn void owned(UnsafePtr<Owned<HS>> q, Owned<HS> h) { q[0] = copy h; }
+unsafe fn void object(UnsafePtr<HS> q, HS h) { q[0] = copy h; }
+fn uint8 main() { return 0; }

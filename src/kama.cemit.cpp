@@ -16757,13 +16757,25 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             if (ownedRhs) {
                 // The one write path that skipped this through 0.9.1354: `this.d[0] = give v` stored from a `const fn`.
                 checkConstWrite(as->unaryExpression, n->line);
+                // A marked `copy` is one whatever takes it, as into a list's element: a handle counts, an owner runs its copy,
+                // and a type that has none is refused. Through 0.9.1500 only a `string` or a built-in collection was copied;
+                // any other owner was stored bitwise, two holders of one object, and both dropped it (KR-659).
+                const bool copies = marked && !give, handle = isSmartPtrClass(rc);
+                if (copies && !payloadCopyable(rc)) {
+                    unsupported(handle ? "an `Owned` is unique — it can't be `copy`'d; use `give` to move it"
+                                       : notCopyableMessage(rc, "use `give` to move it").c_str(), n);
+                    return;
+                }
                 bool ph = _hoistOK; _hoistOK = true;                    // the source's own temporaries (KR-152)
-                std::string src = (marked && !give) ? emitPlace(rhs) : emitExpression(rhs);   // a `copy` reads a place
-                // `copy` of an owning collection/`string` into the raw slot deep-copies (`__copy`), so the
-                // slot and the source own separate buffers (the source survives). Otherwise blit.
-                const bool dup = marked && !give && ownsByValue(rc) && !isMoveOnlyValue(rc);
-                if (dup) src = copyCall(rc, src);
-                if (dup || operandMayAct(rhs)) src = holdStoreValue(src, rc).read;   // before the slot is reached (KR-676)
+                std::string src = copies ? emitPlace(rhs) : emitExpression(rhs);   // a `copy` reads a place
+                const bool dup = copies && (handle || ownsByValue(rc));
+                if (dup && !handle) src = copyCall(rc, src);
+                if (dup || operandMayAct(rhs)) {                        // before the slot is reached (KR-676)
+                    const HeldValue hv = holdStoreValue(src, rc);
+                    if (dup && handle)
+                        _hoisted.push_back(hv.t + ".kama_ctrl->" + (smartKind(rc) == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;");
+                    src = hv.read;
+                }
                 std::string b = emitExpression(as->unaryExpression);
                 _hoistOK = ph;
                 line(n->line);

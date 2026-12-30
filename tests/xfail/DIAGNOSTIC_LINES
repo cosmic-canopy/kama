@@ -1997,6 +1997,7 @@ raw_ptr_element_contract_method	raw_ptr_element_contract_method.kama:6:11
 raw_ptr_field_access	raw_ptr_field_access.kama:6:51
 raw_ptr_method	raw_ptr_method.kama:10:61 raw_ptr_method.kama:9:50
 raw_ptr_other_pointee	raw_ptr_other_pointee.kama:10:4 raw_ptr_other_pointee.kama:6:51 raw_ptr_other_pointee.kama:8:4 raw_ptr_other_pointee.kama:9:4
+raw_slot_copy_refused	raw_slot_copy_refused.kama:7:62 raw_slot_copy_refused.kama:8:60 raw_slot_copy_refused.kama:9:47
 rc_bare_handoff	rc_bare_handoff.kama:6:0
 reach_as_downcast_private	main.kama:2:175
 reach_as_downcast_unimported	main.kama:2:175
