@@ -7590,20 +7590,18 @@ each copy of it wherever it goes next: a local, an argument, a result, a field, 
 has no spelling that undoes it, and an `unsafe` body writes `cast<UnsafePtr<T>>(…)`, which says so where it happens. <!-- test: const_given_up -->
 Who makes a copy says who answers for it:
 
-- **The compiler,** bit for bit or by the type's own handle: a `Shared`, a `type value`, an enum, a view. The type answers.
+- **The compiler,** bit for bit or by the type's own handle: a `Shared`, a `type value`, C's or kama's, an enum, a view. The type answers.
   Read through `const` it is its read-only form, which is what `const T` names (*`const fn`*, below). <!-- xfail: const_copy_local, value_raw_ptr_const_copy, const_view_raw_ptr_copy, const_enum_payload_raw_ptr -->
 - **Its copy constructor:** a `Copyable` `resource`. The constructor answers. It is checked a second time as the copy a
   `const` caller makes sees it, and stores what it shares as it reads it, read-only, or casts it (*Copyable*). <!-- xfail: copy_ctor_const_caller, copy_ctor_const_caller_raw -->
 - **Nobody:** an `Owned`, a `resource` that is not `Copyable`, a view that closes its window. It is read where it is, and
   `give` does not take it out of a `const` place. <!-- xfail: const_give, const_ref_give -->
 
-`const` holds what a type names, and three things are outside that:
+`const` holds what a type names, and two things are outside that:
 
 - **An opaque `UnsafePtr`** (C's `void*`) names nothing to protect, so it is copied and handed on as it is. The `unsafe`
   code that makes a typed pointer of it answers for what is written, and a type over one is a C object's handle. As a <!-- test: const_given_up -->
   parameter, `const UnsafePtr p` is C's `const void*`, and is read as the `UnsafePtr<const void>` that is. <!-- xfail: const_ptr_opaque_param -->
-- **A `type extern value`** is C's struct: a copy of a `const` one is writable, its typed pointers with it, and so is a copy
-  of a value that holds one.
 - **Bytes.** C's `memcpy` over a handle's address copies the handle as it is. <!-- test: const_given_up -->
 
 One case is open: a copy of a whole `const DynamicArray<UnsafePtr<Leaf>>`, or of an `Optional` or an `InlineArray` of
@@ -7712,8 +7710,10 @@ that reads it through `const`. A type that cannot be copied has no such form, as
 `UnsafePtr<Pt>` in a field or a payload is copied with no code, so nothing says what a copy shares: read through `const`
 it is its read-only form, a plain copy of it is refused where a writable one is wanted, and its pointer read through <!-- xfail: value_raw_ptr_const_copy -->
 the form is an `UnsafePtr<const Pt>`. A `resource` has no form for its pointer: its copy constructor says what is shared,
-and is checked as a `const` caller's copy sees it (*Copyable*). An `extern` struct has none either, and neither has a
-pointer whose type parameter the type's `@handleFor` names, which the form's argument answers for. **A handle that means
+and is checked as a `const` caller's copy sees it (*Copyable*). Nor has a pointer whose type parameter the type's
+`@handleFor` names, which the form's argument answers for. C's own struct, a `type extern value`, is copied bit for bit <!-- test: const_extern_raw_ptr -->
+and has one: a C function that only reads such a struct is bound `extern fn int32 cellRead(const CellC c);`, and one bound <!-- xfail: const_extern_raw_ptr_copy -->
+without the `const` is not handed a `const` one. **A handle that means
 to share what its pointer leads to says so in its type:** it declares the pointer `UnsafePtr<const T>`, and its own
 `unsafe` members write through a `cast`. It then has no form, and a copy of a `const` one is a handle like any other.
 std's arena handle is spelled so: a `const` list backed by an arena is copied, and the copy draws from the same arena. <!-- test: const_arena_copy -->

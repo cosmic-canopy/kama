@@ -1,0 +1,26 @@
+// A `type extern value` is copied bit for bit, so one with a typed writable pointer has a read-only form as any value has
+// (KR-532): read through `const` it goes to no writable copy, and neither does a value, a list or another C struct that
+// holds one. Through 0.9.1494 each of these wrote what the caller lent read-only, `boxed` in safe code. Must fail.
+import { std::collections::DynamicArray };
+extern "cell.h";
+@generate(of) type extern value CellC { public UnsafePtr<int32> p; public int32 n; }
+@generate(of) type extern value PairC { public CellC c; public int32 k; }
+extern fn void cellPut(CellC c);
+type value Box {
+    CellC c;
+    public ctor over(CellC c) { this.c = c; }
+    public unsafe fn void put(int32 x) { this.c.p[0] = x; }
+}
+unsafe fn void local(const CellC c) { CellC q = c; q.p[0] = 9; }                          // ERROR: a writable local
+unsafe fn void toC(const CellC c) { cellPut(c: c); }                                      // ERROR: a C function that may write
+unsafe fn void nested(const PairC c) { CellC q = c.c; q.p[0] = 9; }                       // ERROR: out of another C struct
+unsafe fn void each(const ref DynamicArray<CellC> v) { foreach (CellC q in v) { q.p[0] = 9; } }   // ERROR: a loop's copy
+fn void boxed(const Box b) { Box q = b; q.put(x: 9); }                                    // ERROR: a value that holds one
+unsafe fn int32 go() {
+    int32 n = 1;
+    CellC c = CellC.of(p: addr(of: n), n: 1);
+    DynamicArray<CellC> v = DynamicArray.empty(); v.add(item: c);
+    local(c: c); toC(c: c); nested(c: PairC.of(c: c, k: 2)); each(v: ref v); boxed(b: Box.over(c: c));
+    return n;
+}
+fn uint8 main() { return cast<uint8>(go()); }

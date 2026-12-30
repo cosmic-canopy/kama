@@ -1,0 +1,26 @@
+// A `type extern value` has a read-only form where it holds a typed writable pointer (KR-532), as any value copied bit for
+// bit has. Read through `const` it is read, copied into a `const` local, handed to a C function whose binding says `const
+// CellC c`, and lent to one that takes a `const CellC*`. Held writable, it writes. One whose pointer is declared read-only,
+// or is C's own handle (`void*`), is copied as it is. Exit 42.
+extern "cell.h";
+@generate(of) type extern value CellC { public UnsafePtr<int32> p; public int32 n; }
+@generate(of) type extern value RoC { public UnsafePtr<const int32> p; public int32 n; }
+@generate(of) type extern value HndC { public UnsafePtr h; public int32 n; }
+extern fn void cellPut(CellC c);
+extern fn int32 cellRead(const CellC c);
+extern fn int32 cellAt(UnsafePtr<const CellC> c);
+extern fn int32 hndRead(HndC c);
+unsafe fn int32 reads(const ref CellC c) { const CellC k = c; return k.p[0] + cellRead(c: c) + cellAt(c: addr(of: c)); }
+unsafe fn int32 readOnly(const RoC c) { RoC q = c; return q.p[0]; }
+unsafe fn int32 handle(const HndC c) { HndC q = c; return hndRead(c: q); }
+unsafe fn int32 go() {
+    int32 n = 7;
+    CellC c = CellC.of(p: addr(of: n), n: 1);
+    CellC d = c;
+    d.p[0] = 8;
+    cellPut(c: d);                                             // 9
+    return reads(c: ref c)                                     // 27
+         + readOnly(c: RoC.of(p: addr(of: n), n: 1))           // 9
+         + handle(c: HndC.of(h: addr(of: n), n: 1)) - 3;       // 9
+}
+fn uint8 main() { return cast<uint8>(go()); }

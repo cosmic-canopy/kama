@@ -458,6 +458,7 @@ const_copy_weak	const_copy_weak.kama:13:8
 const_enum_payload_raw_ptr	const_enum_payload_raw_ptr.kama:16:105 const_enum_payload_raw_ptr.kama:16:69 const_enum_payload_raw_ptr.kama:18:63 const_enum_payload_raw_ptr.kama:18:99 const_enum_payload_raw_ptr.kama:19:106 const_enum_payload_raw_ptr.kama:19:60
 const_escape_obj	const_escape_obj.kama:4:44
 const_escape_ref	const_escape_ref.kama:3:37
+const_extern_raw_ptr_copy	const_extern_raw_ptr_copy.kama:14:38 const_extern_raw_ptr_copy.kama:15:36 const_extern_raw_ptr_copy.kama:16:39 const_extern_raw_ptr_copy.kama:17:55 const_extern_raw_ptr_copy.kama:18:29
 const_field_assign_in_dtor	const_field_assign_in_dtor.kama:29:16
 const_field_bare	const_field_bare.kama:29:36
 const_field_base_bare	const_field_base_bare.kama:14:40

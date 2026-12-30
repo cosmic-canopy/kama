@@ -23739,15 +23739,15 @@ bool CEmitter::writtenHolds(const SharedIdentifier& t, const std::string& owner,
 {
     if (!t || !t->value || isConstTypeArg(t)) return false;
     // KR-543's general half: a type copied bit for bit (a `value`, an enum) shares what a typed, writable pointer of its
-    // own points at, as one that holds a `Shared` does, so it has a read-only form too. A `resource` says what its copy
-    // shares in its copy constructor, which is checked as a `const` caller's copy sees it; an `extern` struct is C's; a
+    // own points at, as one that holds a `Shared` does, so it has a read-only form too, C's own structs with it. A
+    // `resource` says what its copy shares in its copy constructor, which is checked as a `const` caller's copy sees it; a
     // pointer whose type parameter the owner's `@handleFor` names is read-only by the form's argument; and one declared
     // `UnsafePtr<const T>` shares by its own type, with no form (std's arena handle).
     if (isRawPtrName(t)) {
         if (isConstRawPtrName(t) || !t->genericArg) return false;
         auto c = _classes.find(owner); auto g = _genericTypes.find(owner);
         const ClassInfo* ci = c != _classes.end() ? &c->second : g != _genericTypes.end() ? &g->second : nullptr;
-        if (!ci || !(ci->isBorrow || ci->kind == TypeKind::Value || !ci->variants.empty()) || ci->isExternStruct) return false;
+        if (!ci || !(ci->isBorrow || ci->kind == TypeKind::Value || !ci->variants.empty())) return false;
         const SharedIdentifier& p = t->genericArg;
         for (size_t i = 0; i < own.size(); ++i) if (p->value && *p->value == own[i] && handleParam(owner, i)) return false;
         return true;
@@ -23807,7 +23807,7 @@ void CEmitter::registerPlainForms()
         grew = false;
         for (auto& kv : _classes) {
             const ClassInfo& ci = kv.second;
-            if (_holders.count(kv.first) || ci.isGenericInst || ci.isIntrinsicColl || ci.isExternStruct) continue;
+            if (_holders.count(kv.first) || ci.isGenericInst || ci.isIntrinsicColl) continue;
             ScopedClassHome home(*this, kv.first);
             if (anyFieldHolds(kv.first, ci, {}, nullptr)) { _holders.insert(kv.first); grew = true; }
         }
