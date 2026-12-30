@@ -3279,6 +3279,7 @@ private:
                    // A loop's condition or a `for`'s update is being emitted here, and this is what it is: a `break` or
                    // `continue` there landing on a loop at or below this scope is refused (LoopHead, KR-628).
                    const char* loopHead = nullptr;
+                   const ASTNode* loopHeadNode = nullptr;   // ...and the loop it is of
                    bool frameRoot = false;   // the root its body's frame unlinks at (KR-502), not an inner root a fill opens
                    int landSpan = -1;        // a loop body's land span, which its end and each `continue` check (F5)
                    // A loop body's `break` lands just past the C loop — unless a `match` arm's C `switch`
@@ -3309,9 +3310,9 @@ private:
                    std::set<std::string> fillFirst;
                    std::set<std::string> condMoved;   // rearm keys the loop's CONDITION moves: its normal exit, a failed test, leaves them moved
                    std::vector<std::map<std::string, MoveState>> breakStates;
-                   // Views declared outside this loop that a write inside it ends (endInsideViews, KR-704): after the
-                   // loop each is ended on some paths at least, whichever pass wrote and however it left.
-                   std::set<std::string> viewEnds;
+                   // Names that own nothing and whose storage was gone at a `break` or a `continue` of this loop
+                   // (endsWithItsPlace): each is over after the loop, on some paths at least.
+                   std::set<std::string> loopEnds;
                    bool exitsNormally = true, bodyDiverges = false;
                    const ASTNode* loopNode = nullptr;   // the `while`/`do`/`for`/`foreach` this body belongs to (see _loopsBroken)
                    // A `for` whose update clause is lowered as statements after the body (emitForUpdate): a `continue`
@@ -3407,7 +3408,10 @@ private:
                    // into, so it marks the alias moved for the rest of the arm (KR-181).
                    // `exact`: the subject is that place itself, not a call's roots (KR-657).
                    struct PayloadAlias { std::vector<std::string> subject; std::string alias; bool exact = true;
-                                         std::set<std::string> loops; };   // the `foreach (ref …)` bindings it is reached through
+                                         std::set<std::string> loops;   // the `foreach (ref …)` bindings it is reached through
+                                         std::string field;       // `Case.field`, where the subject itself is that place
+                                         bool reached = false;    // ...or it is one that such a place leads to in turn
+                                         int match = 0; };        // which `match` read the subject
                    std::vector<PayloadAlias> payloadAliases;
                    // The places this task scope's children borrow by `ref`, with the line of the `spawn`. The
                    // scope body may not USE an overlapping place after it — read or write — until the scope
@@ -3487,6 +3491,7 @@ private:
     std::map<std::string, SharedIdentifier> _scanLocalTys;
     std::map<MatchNode*, std::string>       _matchSubjInst;
     int                _tempCounter = 0;
+    int                _matchCount = 0;   // Scope::PayloadAlias::match
     int                _parforSeq  = 0;   // monotonic id for parallel_for worker/arg/trampoline helper names (M6.3)
     // Temp-hoist buffer. An inline constructor in argument position materializes into an
     // ordinary local ("Cls __tmp; Cls__ctor(&__tmp, …);") pushed here and flushed by the enclosing
@@ -6397,10 +6402,10 @@ private:
     static std::string ctFlowLeavesInit(const char* keyword);   // one refusal, from the check walk and the interpreter
     int _ctInitFloor = -1;   // the check walk is in a compile-time initializer: `_scopes`' size where it began, else -1
     struct LoopHead {   // marks the current scope as holding a loop's condition, or a `for`'s update, while it is emitted
-        CEmitter& m; size_t at; const char* prev;
-        LoopHead(CEmitter& e, const char* what) : m(e), at(e._scopes.size()), prev(nullptr)
-        { if (at) { prev = e._scopes[at - 1].loopHead; e._scopes[at - 1].loopHead = what; } }
-        ~LoopHead() { if (at && at <= m._scopes.size()) m._scopes[at - 1].loopHead = prev; }
+        CEmitter& m; size_t at; const char* prev; const ASTNode* prevNode;
+        LoopHead(CEmitter& e, const char* what, const ASTNode* loop) : m(e), at(e._scopes.size()), prev(nullptr), prevNode(nullptr)
+        { if (at) { Scope& s = e._scopes[at - 1]; prev = s.loopHead; prevNode = s.loopHeadNode; s.loopHead = what; s.loopHeadNode = loop; } }
+        ~LoopHead() { if (at && at <= m._scopes.size()) { m._scopes[at - 1].loopHead = prev; m._scopes[at - 1].loopHeadNode = prevNode; } }
     };
     bool ctEnumProto(const std::string& ct, CTValue& proto);   // a payload-less enum: its declared width, and its type
     bool ctResolveConst(SharedIdentifier id, CTValue& out);                       // module/type comptime const -> CTValue
@@ -6460,6 +6465,7 @@ private:
     // name to `this.<name>` needs `findFieldOwner`.
     std::vector<std::string> placePath(SharedExpression e);
     static bool placesConflict(const std::vector<std::string>& a, const std::vector<std::string>& b);
+    static bool deepConflict(const std::vector<std::string>& a, const std::vector<std::string>& b);
     static std::string placeText(const std::vector<std::string>& p);   // "this.inner.buf", for diagnostics
     // Decision 17: the storage a view NAME stands for — a `borrow` alias's host, a view parameter's own name, a payload of
     // a call on places or of a `@disjoint` parameter (each place, narrowed by its split step for a `@disjoint` `View`) —
@@ -6600,7 +6606,7 @@ private:
     // it was reached through, whose loops a write through them never hits; and the root of the place it was reached from.
     struct AliasSubject { std::vector<std::string> place; std::string how; bool exact; std::set<std::string> loops;
                           std::string from; std::set<std::string> via;   // `via`: every binding it was reached through
-                          std::vector<std::string> deep;   // `place` with `#p` after each payload a step entered
+                          std::vector<std::string> deep;   // `place` with each payload a step entered, and each call's object
                           bool inside = false; };   // somewhere strictly inside `place`, never its own storage
                                                     // (what a view a call made covers there)
     // The places a place stands at through `match` payload bindings (KR-645) and `foreach (ref …)` bindings, transitively,
@@ -6718,8 +6724,8 @@ private:
     void forEachPlaceUse(SharedStatement s, const std::function<void(const std::vector<std::string>&, int)>& fn,
                          bool writesOnly = false, SharedExpression alsoExpr = nullptr, const ASTNode* after = nullptr,
                          const std::function<void(AssignmentNode*)>* onAssign = nullptr);
-    void rejectSubjectWriteInLoop(SharedStatement armBody, const std::vector<std::string>& subject,
-                                  const std::string& alias);
+    int usedInLoop(const std::string& nm, int at);
+    bool endsWithItsPlace(const std::string& nm) const;
     // View-return escape check (B4): the root a returned view ultimately BORROWS. `viewReturnRoot`
     // dispatches on the return form (view ctor / chained call / bare place); `borrowArgRoot` traces a
     // view-ctor's borrowed-pointer argument through `addr(of: …)` and a `recv.dataPtr()` call.

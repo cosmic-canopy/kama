@@ -1,0 +1,114 @@
+// What a write leaves readable. One to a payload of a case ends nothing a nested `match` bound from another payload of it
+// (KR-819): `x` and `y` of `case In(v: x, b: y)` are two places, as two fields of one type are, however the subject is
+// reached and through a second binding of it as well. And a loop ends a name for the code after it only where a pass that
+// wrote reaches that code: not by a `return`, nor by a write in the loop's own condition where nothing reads the name.
+// Returns 42.
+import { std::collections::DynamicArray, std::collections::View };
+type enum V { S(string a, string t), N, M(int64 p, int64 q) }
+type enum W { In(V v, string b, int32 k, V v2), Not }
+type enum X { K(W w, string t), O }
+type contract Src for resource { const fn isize get(); }
+type resource Rs implements Src { string a; public ctor make(int32 v) { this.a = text(k: v); } public const fn isize get() { return this.a.length(); } }
+
+fn string text(int32 k) { return "a string too long to be kept beside its length ${k}"; }
+fn W mk(int32 k) { return W::In(v: V::S(a: text(k: k), t: text(k: k)), b: text(k: k), k: k, v2: V::S(a: text(k: k), t: text(k: k))); }
+fn int32 good(const ref string z, int32 k) { return z == text(k: k) ? 1 : 0; }
+fn void put(ref string s, int32 k) { s = text(k: k); }
+fn ref W same(ref W w) { return w; }
+fn bool wipe(ref V v) { v = V::M(p: 4096, q: 4096); return true; }
+fn bool eat(Rs r) { return true; }
+fn isize one(Src s) { return s.get(); }
+fn DynamicArray<int32> row(int32 k) { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i += 1) { d.add(item: k); } return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn int32 zap(View<DynamicArray<int32>> p) { p[0] = row(k: 9); return 1; }
+
+fn int32 siblings(ref W w) {
+    match (w) {
+        case In(v: x, b: y, k: _, v2: x2): {
+            match (x) {
+                case S(a: z, t: t): {
+                    y = text(k: 8); int32 n = good(z: z, k: 7);
+                    put(s: ref y, k: 9); n += good(z: z, k: 7);
+                    x2 = V::M(p: 4096, q: 4096); n += good(z: z, k: 7);
+                    t = text(k: 5); n += good(z: z, k: 7);
+                    match (w) { case In(v: _, b: b, k: _, v2: s): { b = text(k: 3); s = V::N; } case Not: { } };
+                    return n + good(z: z, k: 7);
+                }
+                case N: { return 0; }
+                case M(p: _, q: _): { return 0; }
+            };
+        }
+        case Not: { return 0; }
+    };
+}
+fn int32 deeper(ref X q) {
+    match (q) {
+        case K(w: w, t: t): {
+            match (w) {
+                case In(v: x, b: y, k: _, v2: _): {
+                    match (x) {
+                        case S(a: z, t: _): { t = text(k: 1); y = text(k: 2); return good(z: z, k: 7); }
+                        case N: { return 0; }
+                        case M(p: _, q: _): { return 0; }
+                    };
+                }
+                case Not: { return 0; }
+            };
+        }
+        case O: { return 0; }
+    };
+}
+fn int32 reached(ref DynamicArray<W> ws) {
+    int32 n = 0;
+    foreach (ref W w in ws) {
+        match (w) { case In(v: x, b: y, k: _, v2: _): { match (x) { case S(a: z, t: _): { y = text(k: 1); n += good(z: z, k: 7); } case N: { } case M(p: _, q: _): { } }; } case Not: { } };
+    }
+    match (ws[0]) { case In(v: x, b: y, k: _, v2: _): { match (x) { case S(a: z, t: _): { y = text(k: 2); n += good(z: z, k: 7); } case N: { } case M(p: _, q: _): { } }; } case Not: { } };
+    match (same(w: ref ws[0])) { case In(v: x, b: y, k: _, v2: _): { match (x) { case S(a: z, t: _): { y = text(k: 3); n += good(z: z, k: 7); } case N: { } case M(p: _, q: _): { } }; } case Not: { } };
+    return n;
+}
+fn int32 leavesTheFunction(ref V x, int32 stop) {
+    match (x) {
+        case S(a: z, t: _): {
+            for (int32 i = 0; i < 3; i += 1) { if (i == stop) { wipe(v: ref x); return 0; } }
+            return good(z: z, k: 7);
+        }
+        case N: { return 0; }
+        case M(p: _, q: _): { return 0; }
+    };
+}
+fn int32 writtenInHeads(ref V x) {
+    int32 n = 0; int32 i = 0;
+    match (x) { case S(a: z, t: _): { n += good(z: z, k: 7); while (i < 2 && wipe(v: ref x)) { i += 1; } } case N: { } case M(p: _, q: _): { } };
+    x = V::S(a: text(k: 7), t: text(k: 7));
+    match (x) { case S(a: z, t: _): { n += good(z: z, k: 7); do { i += 1; } while (i < 4 && wipe(v: ref x)); } case N: { } case M(p: _, q: _): { } };
+    return n + (i == 4 ? 1 : 0);
+}
+fn int32 viewLeft(View<DynamicArray<int32>> p, int32 stop) {
+    View<int32> q = firstOf(v: p);
+    for (int32 i = 0; i < 3; i += 1) { if (i == stop) { zap(p: p); return 0; } }
+    int32 r = q[2];
+    int32 j = 0;
+    while (j < 2 && zap(p: p) == 1) { j += 1; }
+    return r;
+}
+fn int32 contractLeft(int32 stop) {
+    Rs r = Rs.make(v: 7);
+    Src s = r;
+    for (int32 i = 0; i < 3; i += 1) { if (i == stop) { eat(r: give r); return 0; } }
+    return s.get() == one(s: r) ? 1 : 0;
+}
+
+fn uint8 main() {
+    W w = mk(k: 7);
+    int32 n = siblings(w: ref w);                                     // 5
+    X x = X::K(w: mk(k: 7), t: text(k: 7));
+    n += deeper(q: ref x);                                            // 6
+    DynamicArray<W> ws = DynamicArray.empty(); ws.add(item: mk(k: 7)); ws.add(item: mk(k: 7));
+    n += reached(ws: ref ws);                                         // 10
+    V v = V::S(a: text(k: 7), t: text(k: 7));
+    n += leavesTheFunction(x: ref v, stop: 9) + writtenInHeads(x: ref v) + leavesTheFunction(x: ref v, stop: 1);   // 14
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty(); rows.add(item: row(k: 27));
+    n += viewLeft(p: rows.viewMut(), stop: 9) + viewLeft(p: rows.viewMut(), stop: 1);                              // 41
+    return cast<uint8>(n + contractLeft(stop: 9) + contractLeft(stop: 1));
+}

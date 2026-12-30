@@ -1,0 +1,13 @@
+// A contract local is read after the object it borrows was given away and the loop left by `break`: through 0.10.7 it
+// built and read what the callee had dropped (ASan heap-use-after-free).
+type contract Src for resource { const fn isize get(); }
+type resource Rs implements Src { string a; public ctor make(int32 v) { this.a = "a string too long to be kept beside its length ${v}"; } public const fn isize get() { return this.a.length(); } }
+fn void eat(Rs r) { }
+fn isize leftByBreak() {
+    Rs r = Rs.make(v: 7);
+    Src s = r;
+    int32 i = 0;
+    while (true) { i += 1; if (i == 2) { eat(r: give r); break; } }
+    return s.get();   // ERROR
+}
+fn uint8 main() { return cast<uint8>(leftByBreak()); }

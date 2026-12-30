@@ -11454,7 +11454,7 @@ void CEmitter::popScope()
         }
         settleLoopExit(_scopes.back());
     }
-    for (const std::string& nm : _scopes.back().viewEnds) {   // a pass may have ended it, and then left by any exit
+    for (const std::string& nm : _scopes.back().loopEnds) {   // over where a `break` or a `continue` left the pass
         auto ms = _moveState.find(nm);
         if (ms != _moveState.end() && ms->second == MoveState::NotMoved) ms->second = MoveState::MaybeMoved;
     }
@@ -11536,7 +11536,7 @@ void CEmitter::emitForUpdate(const ForNode* f, const Scope& loop, int depth)
     sc.bodyDiverges = loop.bodyDiverges && loop.continueStates.empty();   // nothing reaches the update
     _scopes.push_back(sc);
     indent(depth); *_out << "{\n";
-    { LoopHead lh(*this, "a `for` loop's update"); for (auto& st : *f->iteratorStatements) emitStatement(st, depth + 1); }
+    { LoopHead lh(*this, "a `for` loop's update", f); for (auto& st : *f->iteratorStatements) emitStatement(st, depth + 1); }
     emitScopeCleanup(_scopes.back(), depth + 1);
     indent(depth); *_out << "}";
     popScope();
@@ -11769,6 +11769,11 @@ void CEmitter::emitLoopJump(int srcLine, bool isBreak, int depth)
         return;
     }
     if (isBreak && _scopes[li].loopNode) _loopsBroken.insert(_scopes[li].loopNode);
+    // A name whose storage went on this path is over after the loop, which no join sees: through 0.10.7 only a view was,
+    // and `for (…) { if (i == 1) { x = V::N; break; } }` left a payload of `x` to be read after it, as `give r; break;` did
+    // a contract local bound to `r`.
+    for (auto& ms : _moveState)
+        if (ms.second != MoveState::NotMoved && endsWithItsPlace(ms.first)) _scopes[li].loopEnds.insert(ms.first);
     const size_t seq = _jumpSeq++;
     for (LeaveFrame& f : _leaveFrames) f.jumps.push_back({ seq, (size_t)li });   // where a region that leaves lands (KR-644)
     // Re-arming: a `continue` is a back edge; a `break` carries its move states out of the loop. A `continue` into a
@@ -16193,7 +16198,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         const std::map<std::string, MoveState> preCond = _moveState;
         std::string cond;
         Scope::ContractFlow headFlow;   // the loop's, as every pass runs it
-        { LoopHead lh(*this, "a `while` condition"); HeadFlow hf(*this, &headFlow);
+        { LoopHead lh(*this, "a `while` condition", w); HeadFlow hf(*this, &headFlow);
           cond = emitCondition(w->booleanExpression, "a `while` condition"); }
         _nextLoopFlow = std::move(headFlow);
         refuseCondFills(preCond, w->line, "this `while` condition");
@@ -16253,7 +16258,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // F5: the condition is a span, checked before the next pass; the literal `true` none, as a `while`'s.
         const int head = alwaysTrue(d->booleanExpression) ? -1 : openLandSpan();
         std::string cond;
-        { LoopHead lh(*this, "a `do … while` condition"); HeadFlow hf(*this, &doFlow);
+        { LoopHead lh(*this, "a `do … while` condition", d); HeadFlow hf(*this, &doFlow);
           cond = emitCondition(d->booleanExpression, "a `do … while` condition", d->line); }
         settleContractFlow(std::move(doFlow), doNextPass, contractFlowAt((int)_scopes.size()));
         _out = out;
@@ -16285,7 +16290,6 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // The condition is the last thing a pass does and the next pass starts right after it: nothing can give a value
         // it moved a new one first, so a move there is a move per pass.
         for (auto& kv : condMoves(preCond, d->line))
-            if (!isInterface(_localTypes.count(kv.first) ? _localTypes[kv.first] : std::string()))   // stale, not given
             unsupported(("`" + kv.first + "` is given away by this `do … while` condition, which runs at the end of every "
                          "pass — the next pass would start without it and the next test would move it again; give it "
                          "away in the body, or after the loop").c_str(), d->line);
@@ -16326,12 +16330,12 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         const std::map<std::string, MoveState> preCond = _moveState;
         std::string cond, iter;
         Scope::ContractFlow headFlow;   // the loop's, as every pass runs the condition and the update in the C header
-        { LoopHead lh(*this, "a `for` condition"); HeadFlow hf(*this, &headFlow);
+        { LoopHead lh(*this, "a `for` condition", f); HeadFlow hf(*this, &headFlow);
           cond = emitCondition(f->booleanExpression, "a `for` condition"); }
         refuseCondFills(preCond, f->line, "this `for` condition");
         std::map<std::string, int> forCondMoves = condMoves(preCond, f->line);
         const std::map<std::string, MoveState> preIter = _moveState;
-        if (!tail) { LoopHead lh(*this, "a `for` loop's update"); HeadFlow hf(*this, &headFlow);
+        if (!tail) { LoopHead lh(*this, "a `for` loop's update", f); HeadFlow hf(*this, &headFlow);
                      iter = emitForClause(f->iteratorStatements); }
         _nextLoopFlow = std::move(headFlow);
         refuseCondFills(preIter, f->line, "this `for` loop's update");
@@ -17803,11 +17807,38 @@ std::map<std::string, int> CEmitter::condMoves(const std::map<std::string, MoveS
 {
     std::map<std::string, int> moved;
     for (auto& kv : before)
-        if (kv.second == MoveState::NotMoved) {
+        if (kv.second == MoveState::NotMoved && !endsWithItsPlace(kv.first)) {
             auto it = _moveState.find(kv.first);
             if (it != _moveState.end() && it->second != MoveState::NotMoved) moved[kv.first] = line;
         }
     return moved;
+}
+
+// A name that owns nothing and is over once its storage is replaced or given away: a borrowing `match`'s payload, a view, a
+// contract local. The move tracker holds each as moved from there, and no one gave it: through 0.10.7 `while (i < 2 &&
+// wr(v: ref x))` in an arm of `match (x)` was refused for a payload `z` the loop never reads, "`z` is given away".
+bool CEmitter::endsWithItsPlace(const std::string& nm) const
+{
+    for (auto& s : _scopes) {
+        if (s.viewStorage.count(nm) || s.contractHeld.count(nm)) return true;
+        for (auto& pa : s.payloadAliases) if (pa.alias == nm) return true;
+    }
+    return false;
+}
+
+// `nm`, a name of that kind declared in scope `at`, is over here: the line of a use of it in the outermost loop it was
+// declared outside of, which comes round again and reads what replaced its storage, or 0.
+int CEmitter::usedInLoop(const std::string& nm, int at)
+{
+    for (int k = at; k < (int)_scopes.size(); ++k)
+        for (const ASTNode* n : { k > at && _scopes[k].isLoopBoundary ? _scopes[k].loopNode : nullptr, _scopes[k].loopHeadNode })
+            if (auto* loop = dynamic_cast<StatementNode*>(const_cast<ASTNode*>(n))) {
+                int used = 0;
+                forEachPlaceUse(SharedStatement(SharedStatement(), loop), [&](const std::vector<std::string>& p, int ln) {
+                    if (!used && !p.empty() && p[0] == nm) used = ln; });
+                return used;   // one inside it that uses `nm` is a use in it
+            }
+    return 0;
 }
 
 void CEmitter::emitBody(SharedStatement stmt, int depth, bool loopBoundary)
@@ -31973,21 +32004,12 @@ void CEmitter::noteContractMoved(const std::vector<std::string>& place, const st
             if (!bound) continue;
             _moveState[kv.first] = MoveState::Moved;
             _contractGone[kv.first] = { what, line };
-            for (int j = i + 1; j < (int)_scopes.size(); ++j) {
-                if (!_scopes[j].isLoopBoundary) continue;
-                auto* loop = dynamic_cast<StatementNode*>(const_cast<ASTNode*>(_scopes[j].loopNode));
-                int uLine = 0;
-                if (loop)
-                    forEachPlaceUse(SharedStatement(SharedStatement(), loop), [&](const std::vector<std::string>& p, int ln) {
-                        if (!uLine && !p.empty() && p[0] == kv.first) uLine = ln; });
-                if (uLine)
-                    unsupported(("cannot `give` `" + what + "` here — the contract local `" + kv.first + "` (line "
-                                 + std::to_string(bound) + ") borrows it and is used in this loop (line "
-                                 + std::to_string(uLine) + "), so the next pass would use it after the move took what "
-                                 "it points at. Bind `" + kv.first + "` inside the loop, or move `" + what
-                                 + "` after it").c_str(), line);
-                break;   // the outermost loop it was declared outside of holds every inner one
-            }
+            if (const int uLine = usedInLoop(kv.first, i))
+                unsupported(("cannot `give` `" + what + "` here — the contract local `" + kv.first + "` (line "
+                             + std::to_string(bound) + ") borrows it and is used in this loop (line "
+                             + std::to_string(uLine) + "), so the next pass would use it after the move took what "
+                             "it points at. Bind `" + kv.first + "` inside the loop, or move `" + what
+                             + "` after it").c_str(), line);
         }
 }
 
@@ -32436,29 +32458,45 @@ void CEmitter::notePlaceWritten(const std::vector<std::string>& p, int line, boo
     // Through 0.9.1316 only the written place's own path was judged, and a payload of `match (xs[0])` or of that second
     // binding read the variant the write put there (KR-670). Each is judged in payloads (payloadSubjects' `deep`): a
     // write inside the payload of what a binding's subject stands at (`u.add(…)` with `u` a second binding of `o`, under
-    // a binding of `match (o)`) retags nothing, and nor does one reached through the binding itself.
+    // a binding of `match (o)`) retags nothing, nor does one in another field of the case that payload is in (KR-819),
+    // and nor does one reached through the binding itself.
     std::vector<AliasSubject> at = payloadSubjects(p);
     at.push_back({ p, "", true, {}, p[0], {}, p });
     auto inside = [](const std::vector<std::string>& w, const std::vector<std::string>& s) {   // `w` in `s`'s payload
-        return w.size() > s.size() && std::equal(s.begin(), s.end(), w.begin()) && w[s.size()] == "#p";
+        size_t n = s.size();
+        while (n < w.size() && w[n][0] == '@') ++n;   // of an object a call found in `s`
+        return n < w.size() && std::equal(s.begin(), s.end(), w.begin()) && w[n][0] == '#';
     };
     auto hits = [&](const Scope::PayloadAlias& pa) {
-        if (pa.subject.empty()) return false;
+        if (pa.subject.empty() || pa.reached) return false;
         std::vector<AliasSubject> subj = payloadSubjects(pa.subject);
         subj.push_back({ pa.subject, "", true, {}, pa.subject[0], {}, pa.subject });
-        for (const AliasSubject& a : at) {
-            if (a.via.count(pa.alias)) continue;
-            for (const AliasSubject& s : subj)
-                if (placesConflict(s.deep, a.deep) && !inside(a.deep, s.deep)) return true;
+        for (AliasSubject& s : subj) {
+            // What a call handed back is somewhere in the place, and what is written in that place may hold it: through
+            // 0.10.7 `match (pick(x: ref o))` kept a payload of the case `o`'s own arm had replaced.
+            if (!pa.exact) s.deep.push_back("@" + std::to_string(pa.match));
+            for (const AliasSubject& a : at)
+                if (!a.via.count(pa.alias) && deepConflict(s.deep, a.deep) && !inside(a.deep, s.deep)) return true;
         }
         return false;
     };
-    for (int i = (int)_scopes.size() - 1; i >= 0; --i)
+    for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+        std::map<std::string, std::string> over;   // each alias, and the place to say was written
         for (auto& pa : _scopes[i].payloadAliases)
-            if (hits(pa)) {
-                _moveState[pa.alias] = MoveState::Moved;
-                _staleAlias[pa.alias] = { placeText(pa.subject), line };
-            }
+            if (hits(pa) || (pa.reached && over.count(pa.alias) && placesConflict(pa.subject, p))) over[pa.alias] = placeText(pa.subject);
+        for (auto& o : over) {
+            // A use that comes first in the text runs after the write on the loop's next pass: `while (c) { n = a[0]; u =
+            // U::B(…); }`. Through 0.10.7 the arm's own text was searched for a write of the subject as it is spelled,
+            // and one through a second binding of it was missed.
+            if (const int uLine = usedInLoop(o.first, i))
+                unsupported(("`" + o.second + "` is written inside this loop while `" + o.first + "`, which borrows its "
+                             "payload, is used in the same loop (line " + std::to_string(uLine) + ") — the next pass would "
+                             "use `" + o.first + "` after the payload it points into was replaced. Copy what the loop needs "
+                             "out of `" + o.first + "` before it, or `match` again inside it").c_str(), line);
+            _moveState[o.first] = MoveState::Moved;
+            _staleAlias[o.first] = { o.second, line };
+        }
+    }
     if (frees) endInsideViews(at, line);
 }
 
@@ -32469,8 +32507,7 @@ void CEmitter::notePlaceWritten(const std::vector<std::string>& p, int line, boo
 // such a view's roots ends it, as a write of a `match` subject ends its payload aliases: the write stays legal, and a use
 // of the view after it is refused, on every path it may have taken (the move tracker's merge). A write through the view
 // itself ends nothing of it. Inside a loop, a use that comes first in the text runs after the write on the next pass, so
-// a loop between the view's declaration and the write that uses it anywhere is refused at the write, as
-// rejectSubjectWriteInLoop does for a payload alias.
+// a loop between the view's declaration and the write that uses it anywhere is refused at the write (usedInLoop).
 void CEmitter::endInsideViews(const std::vector<AliasSubject>& at, int line)
 {
     for (int i = (int)_scopes.size() - 1; i >= 0; --i)
@@ -32489,63 +32526,14 @@ void CEmitter::endInsideViews(const std::vector<AliasSubject>& at, int line)
                 if (hit) break;
             }
             if (!hit) continue;
-            for (int k = i + 1; k < (int)_scopes.size(); ++k) {
-                if (!_scopes[k].isLoopBoundary || !_scopes[k].loopNode) continue;
-                auto* loop = dynamic_cast<StatementNode*>(const_cast<ASTNode*>(_scopes[k].loopNode));
-                int uLine = 0;
-                if (loop)
-                    forEachPlaceUse(SharedStatement(SharedStatement(), loop), [&](const std::vector<std::string>& p, int ln) {
-                        if (!uLine && !p.empty() && p[0] == nm) uLine = ln; });
-                if (uLine)
-                    unsupported(("`" + placeText(hit->place) + "` is written inside this loop while `" + nm + "`, a view a "
-                                 "call made of storage it may free, is used in the same loop (line " + std::to_string(uLine)
-                                 + "), so the next pass would read what the write may have freed. Make `" + nm + "` inside "
-                                 "the loop, after the write, or read what the loop needs from it before the loop").c_str(), line);
-                break;   // the outermost loop alone: one inside it that uses `nm` is a use in it
-            }
+            if (const int uLine = usedInLoop(nm, i))
+                unsupported(("`" + placeText(hit->place) + "` is written inside this loop while `" + nm + "`, a view a "
+                             "call made of storage it may free, is used in the same loop (line " + std::to_string(uLine)
+                             + "), so the next pass would read what the write may have freed. Make `" + nm + "` inside "
+                             "the loop, after the write, or read what the loop needs from it before the loop").c_str(), line);
             _moveState[nm] = MoveState::Moved;
             _staleView[nm] = { placeText(hit->place), line };
-            // A loop between the view and the write may leave by a `break` on the pass that wrote, which the joins
-            // after it do not see: through 0.9.1329 `if (i == 1) { p[0] = mk(); break; }` left `q` live (KR-704).
-            for (int k = i + 1; k < (int)_scopes.size(); ++k)
-                if (_scopes[k].isLoopBoundary) _scopes[k].viewEnds.insert(nm);
         }
-}
-
-// The one order `noteSubjectWrite` cannot see: inside a LOOP, a use that comes first in the text runs after
-// the write on the next pass (`while (c) { n = a[0]; u = U::B(…); }`). So an outermost loop of the arm that
-// both writes the subject and uses the alias — its condition included — is refused at the write. A loop that
-// does only one of the two cannot hold a nested loop that does both, so only outermost loops are checked.
-void CEmitter::rejectSubjectWriteInLoop(SharedStatement armBody, const std::vector<std::string>& subject,
-                                        const std::string& alias)
-{
-    std::function<void(SharedStatement)> S = [&](SharedStatement st) {
-        ASTNode* n = st.get();
-        if (!n) return;
-        if (dynamic_cast<WhileNode*>(n) || dynamic_cast<DoWhileNode*>(n) || dynamic_cast<ForNode*>(n)
-            || dynamic_cast<ForEachNode*>(n)) {
-            int wLine = 0, uLine = 0;
-            forEachPlaceUse(st, [&](const std::vector<std::string>& p, int ln) {
-                if (!wLine && placesConflict(subject, p)) wLine = ln; }, /*writesOnly=*/true);
-            if (!wLine) return;
-            forEachPlaceUse(st, [&](const std::vector<std::string>& p, int ln) {
-                if (!uLine && !p.empty() && p[0] == alias) uLine = ln; });
-            if (uLine)
-                unsupported(("`" + placeText(subject) + "` is written inside this loop while `" + alias + "`, which "
-                             "borrows its payload, is used in the same loop (line " + std::to_string(uLine) + ") — "
-                             "the next pass would use `" + alias + "` after the payload it points into was "
-                             "replaced. Copy what the loop needs out of `" + alias + "` before it, or `match` "
-                             "again inside it").c_str(), wLine);
-        } else if (auto* blk = dynamic_cast<BlockNode*>(n)) {
-            if (blk->statements) for (auto& x : *blk->statements) S(x);
-        } else if (auto* f = dynamic_cast<IfNode*>(n)) { S(f->ifStatement); S(f->elseStatement);
-        } else if (auto* bw = dynamic_cast<BorrowNode*>(n)) { S(bw->body);
-        } else if (auto* sc = dynamic_cast<ScopeNode*>(n)) { S(sc->body);
-        } else if (auto* m = dynamic_cast<MatchNode*>(n)) {
-            if (m->arms) for (auto& arm : *m->arms) if (arm && arm->block) S(arm->block);
-        }
-    };
-    S(armBody);
 }
 
 // The source of a move hand-off. A bare move-only local -> its name (caller marks it moved).
@@ -45905,6 +45893,20 @@ bool CEmitter::placesConflict(const std::vector<std::string>& a, const std::vect
     return true;
 }
 
+// `placesConflict` over two `deep` places (payloadSubjects). An object a call handed back (`@…`) is somewhere in what comes
+// before it, so anything there may be it, except by way of the same call: a `match` reads its subject once. Two payload
+// steps differ by their case's field, and are the same storage only when a step does not say which it is.
+bool CEmitter::deepConflict(const std::vector<std::string>& a, const std::vector<std::string>& b)
+{
+    size_t i = 0;
+    while (i < a.size() && i < b.size() && a[i] == b[i]) ++i;
+    if (i < a.size() && i < b.size()) {
+        if (a[i][0] == '@' || b[i][0] == '@') return true;
+        if (a[i][0] == '#' && b[i][0] == '#') return a[i].compare(0, 3, "#p/") != 0 || b[i].compare(0, 3, "#p/") != 0;
+    }
+    return placesConflict(a, b);
+}
+
 std::string CEmitter::placeText(const std::vector<std::string>& p)
 {
     std::string s;
@@ -47678,29 +47680,50 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
     // `subject` stands for the root of `work[k]`. The rest of `work[k]`'s path is kept past an exact subject, and dropped
     // past a call's roots, which stand for anything inside them.
     // A place reached two ways is inside every loop's element either way says it is in: each is true of the one place.
-    // `deep` is the place with `#p` where a step entered a payload of what it stood at (notePlaceWritten): a binding of
-    // `match (o)` is `o.#p`, inside `o`'s payload, where a `foreach (ref …)` binding is the element itself. A place reached
-    // two ways keeps the deeper, since a `match` records its subject's own subjects too, flattened.
+    // `deep` is the place with a step where one entered a payload of what it stood at (notePlaceWritten): `x` of `case
+    // In(v: x)` on `o` is `o.#p/In.v`, inside `o`'s payload, where a `foreach (ref …)` binding is the element itself. What a
+    // call handed back is `@` and the `match` or the binding it was read for, and the rest of the path is that object's. A
+    // `match` records its subject's own subjects too, as places it is in without the field (`#p`): the way that names it is
+    // the truer one. Reached by two that differ (a `?:`), it is in one of the two, past what they share (`#?`, `@?`), and
+    // what was found from it is found again.
+    size_t again = (size_t)-1;
     auto add = [&](std::vector<std::string> p, bool subjectExact, size_t k, const std::string& step,
-                   const std::set<std::string>& loops, bool payload = false, bool inside = false) {
+                   const std::set<std::string>& loops, const Scope::PayloadAlias* payload = nullptr, bool inside = false) {
         const AliasSubject from = work[k];   // `work` grows below
         inside = inside || from.inside;
         std::vector<std::string> deep = p;
-        if (payload) deep.push_back("#p");
-        if (subjectExact) {
-            p.insert(p.end(), from.place.begin() + 1, from.place.end());
-            deep.insert(deep.end(), from.deep.begin() + 1, from.deep.end());
-        }
+        if (!subjectExact) deep.push_back("@" + (payload ? std::to_string(payload->match) : from.place[0]));
+        if (payload) deep.push_back(payload->field.empty() ? "#p" : "#p/" + payload->field);
+        deep.insert(deep.end(), from.deep.begin() + 1, from.deep.end());
+        if (subjectExact) p.insert(p.end(), from.place.begin() + 1, from.place.end());
         std::set<std::string> in = from.loops;
         in.insert(loops.begin(), loops.end());
         std::set<std::string> via = from.via;
         via.insert(from.place[0]);
-        auto depth = [](const std::vector<std::string>& d) { return std::count(d.begin(), d.end(), std::string("#p")); };
-        for (AliasSubject& w : work)
-            if (w.place == p) {
+        auto depth = [](const std::vector<std::string>& d) {
+            return std::count_if(d.begin(), d.end(), [](const std::string& s) { return s[0] == '#'; }); };
+        auto vague = [](const std::vector<std::string>& d) { return std::count(d.begin(), d.end(), std::string("#p")) > 0; };
+        for (size_t wi = 0; wi < work.size(); ++wi)
+            if (work[wi].place == p) {
+                AliasSubject& w = work[wi];
                 w.loops.insert(in.begin(), in.end());
                 w.via.insert(via.begin(), via.end());
-                if (depth(deep) > depth(w.deep)) w.deep = deep;
+                const std::vector<std::string> was = w.deep;
+                if (vague(w.deep) != vague(deep) ? vague(w.deep) : vague(deep) && depth(deep) > depth(w.deep)) w.deep = deep;
+                else if (!vague(deep)) {
+                    size_t i = 0;
+                    while (i < deep.size() && i < w.deep.size() && deep[i] == w.deep[i]) ++i;
+                    const bool step = i < deep.size() && deep[i][0] == '#';
+                    const std::string& last = w.deep.back();
+                    const bool covered = i == w.deep.size() ? i == deep.size() || last == "#?" || last == "@?"
+                                       : i + 1 == w.deep.size() && (last == "@?" || (last == "#?" && step));
+                    if (!covered) {
+                        const bool both = step && i < w.deep.size() && w.deep[i][0] == '#';
+                        w.deep.resize(i);
+                        w.deep.push_back(both ? "#?" : "@?");
+                    }
+                }
+                if (w.deep != was && wi <= k) again = std::min(again, wi);
                 w.inside = w.inside && inside;
                 return;
             }
@@ -47713,7 +47736,7 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
         for (auto& sc : _scopes)
             for (auto& pa : sc.payloadAliases)
                 if (pa.alias == root && !pa.subject.empty())
-                    add(pa.subject, pa.exact, k, "a payload of `" + placeText(pa.subject) + "`", pa.loops, true);
+                    add(pa.subject, pa.exact, k, "a payload of `" + placeText(pa.subject) + "`", pa.loops, &pa);
         auto op = _refBindingOperand.find(root);
         if (op != _refBindingOperand.end() && op->second && foreachElementBinding(root)) {
             std::vector<std::vector<std::string>> ops;
@@ -47750,7 +47773,7 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
                     for (auto& o : st) {
                         const std::string text = placeText(o);
                         if (ex) o.push_back("[]");
-                        add(o, ex, k, "an element of `" + text + "`", { root }, false, !ex);
+                        add(o, ex, k, "an element of `" + text + "`", { root }, nullptr, !ex);
                     }
             }
         }
@@ -47781,7 +47804,7 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
                                 by.insert(f.alias);
                     if (ex && work[k].place.size() == 1 && !(hold && lt != _localTypes.end() && viewOfPlain(lt->second)))
                         o.push_back("[]");
-                    add(o, ex, k, "what the view `" + root + "` covers, `" + text + "`", by, false, !ex);
+                    add(o, ex, k, "what the view `" + root + "` covers, `" + text + "`", by, nullptr, !ex);
                 }
         }
         // A `borrow` of a place stands at that place, and a window's alias at what the window views, the rest of its path
@@ -47808,6 +47831,7 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
                     }
             }
         }
+        if (again <= k) { k = again - 1; again = (size_t)-1; }
     }
     work.erase(work.begin());
     return work;
@@ -54480,6 +54504,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
         }
     } headScope{ *this, _matchHead };
     _matchHead = openLandSpan();
+    const int matchId = ++_matchCount;
     // A1: an inline variant ctor as the SUBJECT pins `_variantTargetType` while the subject is
     // materialized (below) so the same instance is constructed. The recovery itself is shared with the
     // classifier, which needs the identical answer and may not diagnose — see `matchSubjectClassQuiet`.
@@ -55120,19 +55145,25 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     // subject only, since a call's roots stand for anything inside them (a payload of `match (this.pick())`
                     // is somewhere in `this`, not at `this[…]`). Through 0.9.1256 nothing was kept past any subject.
                     std::vector<Scope::PayloadAlias> subjPlaces;   // the subject's places, `alias` unset until recorded
-                    auto put = [&](const std::vector<std::string>& p, bool exact, const std::set<std::string>& loops = {}) {
-                        for (auto& sp : subjPlaces)
-                            if (sp.subject == p) { sp.exact = sp.exact && exact; sp.loops.insert(loops.begin(), loops.end()); return; }
-                        subjPlaces.push_back({ p, "", exact, loops });
+                    // `itself`: the place is one the subject starts from, not one that leads to.
+                    auto put = [&](const std::vector<std::string>& p, bool exact, bool itself, const std::set<std::string>& loops = {}) {
+                        auto sp = std::find_if(subjPlaces.begin(), subjPlaces.end(), [&](const Scope::PayloadAlias& s) { return s.subject == p; });
+                        if (sp == subjPlaces.end()) {
+                            subjPlaces.push_back({ p, "", exact, loops, "", false, matchId });
+                            sp = subjPlaces.end() - 1;
+                        }
+                        sp->exact = sp->exact && exact;
+                        sp->loops.insert(loops.begin(), loops.end());
+                        if (itself) sp->field = vc->name + "." + pf.name;
                     };
                     std::set<std::string> seenAlias;
                     // `within`: the places reached so far are the subject itself, not what a call's roots stand for.
-                    std::function<void(SharedExpression, bool)> armPlaces = [&](SharedExpression e, bool within) {
-                        if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) { armPlaces(t->LHS, within); armPlaces(t->RHS, within); return; }
+                    std::function<void(SharedExpression, bool, bool)> armPlaces = [&](SharedExpression e, bool within, bool itself) {
+                        if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) { armPlaces(t->LHS, within, itself); armPlaces(t->RHS, within, itself); return; }
                         std::vector<std::vector<std::string>> ps;
                         elemPlaces(e, ps);
                         const bool exact = within && exactPlace(e.get());
-                        for (auto& p : ps) put(p, exact);
+                        for (auto& p : ps) put(p, exact, itself);
                         // Each binding the places start from is followed to what it is in, a place a call hands back
                         // included: `match (v.items()[0])` in an arm of `match (o)` is in `o`, and `match (c.pick())`
                         // under `foreach (ref H c in hs)` is in `hs`. Through 0.9.1299 the subject was followed by
@@ -55151,15 +55182,15 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                             // of the loop's operand, and one in a payload binding is in its subject.
                             if (const auto* held = contractHeldOf(h))
                                 for (auto& hp : *held) {
-                                    put(hp.first, false);
+                                    put(hp.first, false, itself);
                                     if (hp.first.empty()) continue;
                                     if (foreachElementBinding(hp.first[0])) {
-                                        for (AliasSubject& a : payloadSubjects(hp.first, false)) put(a.place, false, a.loops);
+                                        for (AliasSubject& a : payloadSubjects(hp.first, false)) put(a.place, false, false, a.loops);
                                         continue;
                                     }
                                     auto ro = _refBindingOperand.find(hp.first[0]);
                                     if (ro != _refBindingOperand.end() && ro->second && seenAlias.insert(hp.first[0]).second)
-                                        armPlaces(ro->second, false);
+                                        armPlaces(ro->second, false, false);
                                 }
                             // A `foreach (ref …)` binding is an element of the loop's operand (payloadSubjects), never
                             // the operand whole: through 0.9.1256 `u.bump()` on a payload of `c` was refused as a write of
@@ -55167,20 +55198,23 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                             if (foreachElementBinding(h)) {
                                 for (auto& p : ps)
                                     if (!p.empty() && (p[0] == h || h == r))
-                                        for (AliasSubject& a : payloadSubjects(p, exact)) put(a.place, a.exact, a.loops);
+                                        for (AliasSubject& a : payloadSubjects(p, exact)) put(a.place, a.exact, false, a.loops);
                                 continue;
                             }
                             auto it = _refBindingOperand.find(h);
                             if (it != _refBindingOperand.end() && it->second && seenAlias.insert(h).second)
-                                armPlaces(it->second, exact);
+                                armPlaces(it->second, exact, false);
                         }
                     };
-                    armPlaces(m->subject, true);
+                    armPlaces(m->subject, true, true);
+                    std::set<std::vector<std::string>> reached;   // what the subject's own places lead to
+                    for (auto& sp : subjPlaces)
+                        if (!sp.field.empty()) for (AliasSubject& s : payloadSubjects(sp.subject, sp.exact)) reached.insert(s.place);
                     for (auto& sp : subjPlaces) {
+                        sp.reached = sp.field.empty() && reached.count(sp.subject);
                         sp.alias = bn;
                         _scopes.back().payloadAliases.push_back(sp);
                         _moveState[bn] = MoveState::NotMoved;   // tracked from here, so a branch merge sees it
-                        if (a->block) rejectSubjectWriteInLoop(a->block, sp.subject, bn);
                     }
                     if (isConstReceiver(m->subject)) _constLocals.insert(bn);   // a const subject: a const alias
                 }

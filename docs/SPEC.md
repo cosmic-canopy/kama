@@ -8554,7 +8554,8 @@ and in a rebind alike, since nothing holds the value beyond the statement — bi
 PARAMETER takes one, since its borrow ends with the call. A move of what a contract local borrows (the object, what an
 element is in, a payload binding's subject) leaves the local moved, `const` or not: a use of it after the move is <!-- xfail: contract_local_holds_move -->
 refused (`const Counter c = l; eat(x: give l); c.get(k: 1)`), as is a move while a use of it is in flight
-(`c.get(k: eat(x: give l))`) or inside a loop that uses it. A local used before the move, ended by its block, or bound <!-- test: contract_local_scope_move -->
+(`c.get(k: eat(x: give l))`) or inside a loop that uses it, and a use after a loop a `break` left with it moved. <!-- xfail: contract_local_moved_before_break -->
+A local used before the move, ended by its block, or bound <!-- test: contract_local_scope_move -->
 again first lets the object move.
 A widened scalar (`Formattable f = 5`) is a copy, not a <!-- test: contract_param_temporary, iface_arg_inline_ctor -->
 borrow. Rust and C++ would keep the temporary alive to the end of the block, a hidden owner; kama writes the owner
@@ -9791,9 +9792,11 @@ with `Picker pk = h`). A write through a binding is a write of what the binding 
 `foreach (ref E c in xs)` writes an element of `xs`, ending a payload of `match (xs[0])`, and `v = E::B(…)` writes
 the payload a second binding of `v`'s subject is matched on; a write through the alias's own binding, or one of its
 payload's, ends nothing. A write after the alias's last use is legal. <!-- test: binding_write_ok --> It counts on every path it may <!-- test: match_payload_place_read -->
-have taken, and inside a loop a use anywhere in the loop is refused when the loop writes the subject, because <!-- xfail: match_alias_subject_write_branch, match_alias_subject_write_loop -->
+have taken, a loop left by `break` or `continue` among them, and inside a loop, its condition included, a use anywhere <!-- xfail: match_payload_gone_after_loop -->
+in the loop is refused when the loop writes the subject, because <!-- xfail: match_alias_subject_write_branch, match_alias_subject_write_loop -->
 the next pass runs it after the write. Read what you need first, or `match` again. Writing THROUGH the alias,
-and writing a disjoint sibling field, stay legal. A `borrow` window over an alias views the payload as well, so the <!-- xfail: borrow_payload_subject_write -->
+and writing a disjoint sibling field, stay legal, and so is another payload of a case beside the one an alias is in: with <!-- test: match_sibling_payload_write -->
+`case In(v: x, b: y)`, `y = …` in an arm of `match (x)` ends nothing of `x`. A `borrow` window over an alias views the payload as well, so the <!-- xfail: borrow_payload_subject_write -->
 subject is frozen while it is open, and written freely once it closes: `borrow v.view() as w { o = Optional::None; }` <!-- test: borrow_payload_subject_after -->
 is refused at the write, and so is a write of a binding's outer subject, of either place of a subject with two <!-- xfail: borrow_payload_subject_write -->
 (`match (c ? o1 : o2)`), under a place `borrow v[0] as p`, and through a second binding of the same subject

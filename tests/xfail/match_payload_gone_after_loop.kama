@@ -1,0 +1,110 @@
+// A payload read after what replaced it, where the write was missed (KR-819's review of the same rule). Through 0.10.7
+// each of these built and read an integer of the new case as the old one's string: a write on the way out of a loop by a
+// `break` or a `continue`; one through a second binding of the payload, where the loop reads the first before it; and one
+// of the place a call read its subject from, whose payload is any place in it.
+type enum V { S(string a), N, M(int64 p, int64 q) }
+type enum W { In(V v, string b), Not }
+type enum X { K(W w), O }
+fn string text(int32 k) { return "a string too long to be kept beside its length ${k}"; }
+fn W mk(int32 k) { return W::In(v: V::S(a: text(k: k)), b: text(k: k)); }
+fn isize use(const ref string z) { return z.length(); }
+fn void wipe(ref V v) { v = V::M(p: 4096, q: 4096); }
+fn bool wiped(ref V v) { v = V::M(p: 4096, q: 4096); return true; }
+
+fn isize leftByBreak(ref V x) {
+    match (x) {
+        case S(a: z): { for (int32 i = 0; i < 3; i += 1) { if (i == 1) { x = V::M(p: 4096, q: 4096); break; } } return use(z: z); }   // ERROR
+        case N: { return 0; }
+        case M(p: _, q: _): { return 0; }
+    };
+}
+fn isize leftByContinue(ref V x) {
+    match (x) {
+        case S(a: z): { int32 i = 0; while (i < 3) { i += 1; if (i == 1) { wipe(v: ref x); continue; } } return use(z: z); }   // ERROR
+        case N: { return 0; }
+        case M(p: _, q: _): { return 0; }
+    };
+}
+fn isize leftByInnerBreak(ref V x) {
+    match (x) {
+        case S(a: z): { int32 i = 0; while (i < 3) { i += 1; while (true) { if (i == 1) { wipe(v: ref x); } break; } } return use(z: z); }   // ERROR
+        case N: { return 0; }
+        case M(p: _, q: _): { return 0; }
+    };
+}
+fn isize secondBindingInLoop(ref W w) {
+    isize n = 0;
+    match (w) {
+        case In(v: x, b: _): {
+            match (x) {
+                case S(a: z): {
+                    for (int32 i = 0; i < 2; i += 1) {
+                        n += use(z: z);
+                        match (w) { case In(v: p, b: _): { p = V::M(p: 4096, q: 4096); } case Not: { } };   // ERROR: the next pass reads `z`
+                    }
+                }
+                case N: { }
+                case M(p: _, q: _): { }
+            };
+        }
+        case Not: { }
+    };
+    return n;
+}
+fn isize inTheCondition(ref V x) {
+    isize n = 0;
+    match (x) {
+        case S(a: z): { int32 i = 0; while (i < 2 && use(z: z) > 0 && wiped(v: ref x)) { i += 1; n += 1; } }   // ERROR
+        case N: { }
+        case M(p: _, q: _): { }
+    };
+    return n;
+}
+fn ref V inner(ref X q) {
+    match (q) {
+        case K(w: w): { match (w) { case In(v: v, b: _): { return v; } case Not: { panic(msg: "no V"); } }; }
+        case O: { panic(msg: "no W"); }
+    };
+}
+fn isize placeACallRead(ref X q) {
+    isize n = 0;
+    match (inner(q: ref q)) {
+        case S(a: z): {
+            match (q) {
+                case K(w: w): { match (w) { case In(v: p, b: _): { p = V::M(p: 4096, q: 4096); } case Not: { } }; }
+                case O: { }
+            };
+            n = use(z: z);   // ERROR
+        }
+        case N: { }
+        case M(p: _, q: _): { }
+    };
+    return n;
+}
+fn isize eitherOfTwo(ref W w, ref W o, bool c) {
+    isize n = 0;
+    match (w) {
+        case In(v: x, b: _): {
+            match (o) {
+                case In(v: x2, b: _): {
+                    match (c ? x : x2) {
+                        case S(a: z): {
+                            match (o) { case In(v: p, b: _): { p = V::N; } case Not: { } };
+                            n = use(z: z);   // ERROR
+                        }
+                        case N: { }
+                        case M(p: _, q: _): { }
+                    };
+                }
+                case Not: { }
+            };
+        }
+        case Not: { }
+    };
+    return n;
+}
+fn uint8 main() {
+    V v = V::S(a: text(k: 1)); W w = mk(k: 1); W o = mk(k: 2); X q = X::K(w: mk(k: 1));
+    return cast<uint8>(leftByBreak(x: ref v) + leftByContinue(x: ref v) + leftByInnerBreak(x: ref v) + secondBindingInLoop(w: ref w)
+                       + inTheCondition(x: ref v) + placeACallRead(q: ref q) + eitherOfTwo(w: ref w, o: ref o, c: true));
+}

@@ -9645,29 +9645,6 @@ through a `fnptr` read from a `type extern value` checks it and traps; or (3) su
 in an `unsafe fn`. **Recommendation:** not made here; it wants the comparison read first (Rust's `Option<extern "C" fn>` is
 answer 1, with the null spelled in the type). **Size:** S once ruled.
 
-<a id="s2-sibling-payload-write"></a>
-
-### A write to one payload of a case ends what a nested `match` borrowed from another (KR-819)
-
-**Found 2026-12-30** by the review of the store through a payload's name, and older than it. A false refusal: the program is sound.
-
-```kama fragment
-type enum V { S(string a), N }
-type enum W { In(V v, string b, int32 k), Not }
-case In(v: x, b: y, k: k): { match (x) { case S(a: z): { y = "new"; println(s: "${z}"); } case N: { } }; }   // refused
-```
-
-| in the inner arm | answer |
-|---|---|
-| `y = "new"`, or `g(s: ref y)`, then `z` is read | "`z` borrows the payload of `x`, which the write at line 6 replaced" |
-| `x = V::N`, then `z` is read | the same words, and right |
-| `k = 1`; `y = "new"` after the last read of `z`, or before the inner `match` | builds |
-| `q.b = "new"` with `z` out of `match (q.v)`, two fields of one type | builds |
-
-A binding's write is recorded against the subject of its `match`, and `x` and `y` share one, so a write to either ends every binding
-nested in the other. It wants the case's field in what is recorded, as a type's field already is. Until then, read `z` before the
-write. **Size:** S.
-
 <a id="s2-quoted-format"></a>
 
 ### A quoted, structural rendering — `${x:?}` (KR-222)
