@@ -1,0 +1,20 @@
+// A store into a `match` payload binding lands in the payload, so a value that writes the subject is refused: the store is
+// made once the value has run, into what replaced the payload or into the buffer it was in. Through 0.9.1417 each built:
+// `p = grow(xs: ref xs)` wrote into the buffer `grow` freed (ASan heap-use-after-free), and `p = reset(o: ref o)` stored
+// into an enum that is `None` by then, so nothing dropped the value. A write before the store was refused already.
+import { std::collections::DynamicArray };
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { this.v = 0; } }
+fn string grow(ref DynamicArray<Optional<string>> xs) { for (int32 i = 0; i < 1000; i++) { xs.add(item: Optional::None); } return "a"; }
+fn R growR(ref DynamicArray<Optional<R>> xs) { for (int32 i = 0; i < 1000; i++) { xs.add(item: Optional::None); } return R.make(v: 1); }
+fn int32 growN(ref DynamicArray<Optional<R>> xs) { for (int32 i = 0; i < 1000; i++) { xs.add(item: Optional::None); } return 1; }
+fn R reset(ref Optional<R> o) { o = Optional::None; return R.make(v: 1); }
+fn uint8 main() {
+    DynamicArray<Optional<string>> xs = DynamicArray.empty(); xs.add(item: Optional::Some(value: "b"));
+    match (xs[0]) { case Some(value: p): { p = grow(xs: ref xs); } case None: { } };
+    DynamicArray<Optional<R>> rs = DynamicArray.empty(); rs.add(item: Optional::Some(value: R.make(v: 2)));
+    match (rs[0]) { case Some(value: p): { p = growR(xs: ref rs); } case None: { } };
+    match (rs[0]) { case Some(value: p): { p = R.make(v: growN(xs: ref rs)); } case None: { } };
+    Optional<R> o = Optional::Some(value: R.make(v: 3));
+    match (o) { case Some(value: p): { p = reset(o: ref o); } case None: { } };
+    return 42;
+}

@@ -1,0 +1,11 @@
+// A `string` or an `InlineArray` of owners stored through a `ref` loop's name or a payload binding says how it is handed
+// over, as into any other place. Through 0.9.1417 the bare name built: two owners of one buffer (ASan double free).
+import { std::collections::DynamicArray };
+type enum Y { Has(string v), Not }
+fn uint8 main() {
+    DynamicArray<string> c = DynamicArray.empty(); c.add(item: "one");
+    Y y = Y::Has(v: "two");
+    foreach (ref string w in c) { string s = "abc".concat(other: "def"); w = s; }
+    match (y) { case Has(v: w): { string s = "abc".concat(other: "def"); w = s; } case Not: { } };
+    return 42;
+}

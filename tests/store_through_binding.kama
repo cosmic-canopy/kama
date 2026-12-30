@@ -1,0 +1,49 @@
+// A `ref` loop's name and a `match` payload binding are the place they borrow, so a store through one drops what the place
+// held and takes the new value, by `give`, by `copy` or fresh. Through 0.9.1417 a `string` and an `InlineArray` of owners
+// were stored as plain bytes: the old one leaked, `w = s` left two owners of one buffer (a double free), and `w = copy s`
+// and `w = give s` were refused as a "bare sub-expression". A list, a handle and a `resource` did it right. `alive` counts
+// the objects there are; the san leg counts the strings. Returns 42.
+import { std::collections::DynamicArray };
+static int32 alive = 0;
+type resource R implements Copyable<This>(bare: give) {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; alive += 1; }
+    public ctor copy(ref This source) { this.v = source.v; alive += 1; }
+    ~R() { alive -= 1; }
+    public const fn int32 n() { return this.v; }
+}
+type enum Y { Has(string v), Not }
+type enum Z { Has(InlineArray<R>#(2) v), Not }
+fn string text(string tail) { return "a string long enough to be on the heap ".concat(other: tail); }
+fn InlineArray<R>#(2) pair(int32 v) { return [R.make(v: v), R.make(v: v + 1)]; }
+fn int32 strings() {
+    DynamicArray<string> c = DynamicArray.empty(); c.add(item: text(tail: "a")); c.add(item: text(tail: "b"));
+    string s = text(tail: "s");
+    foreach (ref string w in c) { w = copy s; }
+    if (c[0] != s || c[1] != s) { return 1; }
+    foreach (ref string w in c) { string t = text(tail: "t"); w = give t; }
+    if (c[1] != "a string long enough to be on the heap t") { return 2; }
+    foreach (ref string w in c) { w = text(tail: "u"); }
+    foreach (ref string w in c) { w = w.concat(other: "!"); }                  // the value reads what it replaces
+    if (c[0] != "a string long enough to be on the heap u!") { return 3; }
+    Y y = Y::Has(v: text(tail: "y"));
+    match (y) { case Has(v: w): { w = copy s; w = text(tail: "z"); string t = text(tail: "t"); w = give t; } case Not: { } };
+    return match (y) { case Has(v: w): w == "a string long enough to be on the heap t" ? 0 : 4; case Not: 5; };
+}
+fn int32 arrays() {
+    DynamicArray<InlineArray<R>#(2)> d = DynamicArray.empty(); d.add(item: pair(v: 1));
+    InlineArray<R>#(2) k = pair(v: 5);
+    foreach (ref InlineArray<R>#(2) w in d) { w = copy k; }
+    if (d[0][1].n() != 6 || alive != 4) { return 11; }
+    foreach (ref InlineArray<R>#(2) w in d) { w = pair(v: 7); w = [R.make(v: 8), R.make(v: 9)]; }
+    if (d[0][1].n() != 9 || alive != 4) { return 12; }
+    Z z = Z::Has(v: pair(v: 1));
+    match (z) { case Has(v: w): { w = pair(v: 2); InlineArray<R>#(2) j = copy k; w = give j; if (w[1].n() != 6) { return 13; } } case Not: { } };
+    return 0;
+}
+fn uint8 main() {
+    int32 bad = strings();
+    if (bad == 0) { bad = arrays(); }
+    if (bad == 0 && alive != 0) { bad = 20; }
+    return cast<uint8>(bad == 0 ? 42 : bad);
+}

@@ -2311,7 +2311,9 @@ static_ref_ternary_arm	static_ref_ternary_arm.kama:8:23
 static_shadows_inherited	static_shadows_inherited.kama:11:0
 static_this	static_this.kama:5:42
 static_virtual	static_virtual.kama:5:4
+store_binding_unmarked	store_binding_unmarked.kama:8:73 store_binding_unmarked.kama:9:73
 store_index_moved_value	store_index_moved_value.kama:9:29
+store_payload_value_replaces	store_payload_value_replaces.kama:13:43 store_payload_value_replaces.kama:15:43 store_payload_value_replaces.kama:16:43 store_payload_value_replaces.kama:18:39
 store_target_some_paths	store_target_some_paths.kama:18:4 store_target_some_paths.kama:23:4 store_target_some_paths.kama:28:4
 store_value_moves_collection	store_value_moves_collection.kama:15:4 store_value_moves_collection.kama:16:4 store_value_moves_collection.kama:17:4 store_value_moves_collection.kama:18:4 store_value_moves_collection.kama:19:4 store_value_moves_collection.kama:21:4
 string_bytes_no_constview	string_bytes_no_constview.kama:6:14

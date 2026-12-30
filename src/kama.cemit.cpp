@@ -7687,7 +7687,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // A ref/out parameter is a pointer in C; reads dereference it.
         if (!qualified && _refParams.count(nm)) {
             // A borrowed-`match` alias whose subject was written since is dead (KR-181); `checkNotMoved` says so.
-            if (_borrowedMatchBindings.count(nm) && v != _writeTarget) checkNotMoved(nm, v->line);
+            if (_borrowedMatchBindings.count(nm)) { if (v != _writeTarget) checkNotMoved(nm, v->line); else refuseStaleStore(nm, v); }
             // ...and an `out` parameter given away is a hole again (KR-711): through 0.9.1325 `take(r: give p); p.get()`
             // read what the move took. A read before its first fill is of the hole it arrived as: definite assignment's.
             else if (_outParams.count(nm) && v != _writeTarget && _outGiven.count(_currentFunc + '\x01' + nm)
@@ -15968,19 +15968,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (lid->value && (!lid->qualifier || lid->qualifier->empty())) {
                     const std::string& nm = *lid->value;
                     auto ms = _moveState.find(nm);
-                    // A borrowed `match` binding is the payload itself, so a store into it after the subject was written
-                    // lands in what replaced the payload: through 0.9.1311 a `Leaf` stored so overwrote the array of the
-                    // case `o` was given, and `o`'s drop freed what the `Leaf` left where the array's pointer was.
-                    auto sa = _staleAlias.find(nm);
-                    if (sa != _staleAlias.end() && _borrowedMatchBindings.count(nm) && ms != _moveState.end()
-                        && ms->second != MoveState::NotMoved) {
-                        unsupported(("`" + nm + "` borrows the payload of `" + sa->second.first + "`, which the write at "
-                                     "line " + std::to_string(sa->second.second) + " replaced"
-                                     + (ms->second == MoveState::MaybeMoved ? " on some paths" : "") + " — a store into `"
-                                     + nm + "` would land in what replaced it. Store into `" + nm + "` before writing `"
-                                     + sa->second.first + "`, or `match` it again").c_str(), n);
-                        return;
-                    }
+                    if (refuseStaleStore(nm, n)) return;
                     // A contract local drops nothing: bound again, it points at the new object whatever it was (KR-622).
                     // A handle is nulled where it is given, so dropping its old value is right on every path.
                     const auto lt = _localTypes.find(nm);
@@ -65352,6 +65340,23 @@ std::string CEmitter::hoistStringTemp(SharedExpression e)
     return t;
 }
 
+// A borrowed `match` binding is the payload itself, so a store into it after the subject was written lands in what replaced
+// the payload: through 0.9.1311 a `Leaf` stored so overwrote the array of the case `o` was given, and `o`'s drop freed what
+// the `Leaf` left where the array's pointer was. Asked before the value, and again where the place is reached after it:
+// through 0.9.1417 `p = grow(xs: ref xs)`, `p` bound to `xs[0]`, stored into the buffer `grow` had freed.
+bool CEmitter::refuseStaleStore(const std::string& nm, ASTNode* at)
+{
+    auto sa = _staleAlias.find(nm);
+    auto ms = _moveState.find(nm);
+    if (sa == _staleAlias.end() || !_borrowedMatchBindings.count(nm) || ms == _moveState.end() || ms->second == MoveState::NotMoved)
+        return false;
+    unsupported(("`" + nm + "` borrows the payload of `" + sa->second.first + "`, which the write at line "
+                 + std::to_string(sa->second.second) + " replaced" + (ms->second == MoveState::MaybeMoved ? " on some paths" : "")
+                 + " — a store into `" + nm + "` would land in what replaced it. Store into `" + nm + "` before writing `"
+                 + sa->second.first + "`, or `match` it again").c_str(), at);
+    return true;
+}
+
 // The static class type of an expression ("" if primitive/unknown).
 // The C type of an assignable lvalue (a local/param or a field) — like exprClass, but KEEPS
 // collection/string/Fixed types (exprClass drops them via its `isClass` filter, returning ""). Used by the
@@ -65366,6 +65371,13 @@ std::string CEmitter::lvalueCType(SharedExpression e)
         if (!id->value || (id->qualifier && !id->qualifier->empty())) return "";
         auto it = _localCTypes.find(*id->value);                     // a local / param (incl. kama_string / List_*)
         if (it != _localCTypes.end()) return it->second;
+        // A `ref` loop's name and a payload binding are the place they borrow, and a store into it drops what it held.
+        // Through 0.9.1417 they answered nothing here, so `foreach (ref string w in c) { w = s; }` was a bare blit: two
+        // strings over one buffer (ASan double free), and the old one leaked.
+        if (_refParams.count(*id->value) && _refBindingOperand.count(*id->value)) {
+            auto lt = _localTypes.find(*id->value);
+            return lt == _localTypes.end() ? "" : lt->second;
+        }
         if (isImplicitField(id)) {                                   // a bare field of the current class (not a binding, KR-653)
             ClassInfo* owner = findFieldOwner(_currentClass, *id->value);
             if (owner)

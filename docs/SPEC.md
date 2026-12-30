@@ -2429,6 +2429,11 @@ Two things on the way to a place run where they are written, ahead of the value:
 The new value is in its place before the old one is dropped, so a destructor that reaches the place again finds the new <!-- test: store_old_dropped_last -->
 one. The value a store takes is dropped once when reaching the place panics in an `@onPanic(recover:)` region. <!-- test: store_value_recovered -->
 
+A `ref` loop's name and a `match` payload binding are places as any other is: a store through one drops what it held, and <!-- test: store_through_binding -->
+an owner says how it is handed over (`foreach (ref string w in c) { w = copy s; }`; `w = s` is refused). A value that <!-- xfail: store_binding_unmarked -->
+writes the binding's subject is refused, since the store would land in what replaced the payload: `p = grow(xs: ref xs)` <!-- xfail: store_payload_value_replaces -->
+under `match (xs[0]) { case Some(value: p): … }`.
+
 A call's arguments are judged the same way. A place a `ref`, `const ref` or contract argument hands the callee, what
 a view argument reads, and an element receiver are reached where they are written and used once every argument ran,
 so an argument written after one that writes what its place is in is refused: `put(p: ref a[0], v: grow(a: ref a))`, <!-- xfail: arg_place_moved_by_later_arg -->

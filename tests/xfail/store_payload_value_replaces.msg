@@ -1,0 +1,1 @@
+a store into `p` would land in what replaced it

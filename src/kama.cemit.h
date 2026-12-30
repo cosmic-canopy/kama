@@ -5727,6 +5727,7 @@ private:
     std::set<const ASTNode*> _storeTemps;   // evaluated already: a plain read from there on
     const ASTNode* _storeOrdered = nullptr;           // a store the statement ordered, which the expression arm does not again
     bool        storeValueFirst(AssignmentNode* v);
+    bool        refuseStaleStore(const std::string& nm, ASTNode* at);
     struct HeldValue { std::string t, value, read; size_t at = 0, after = 0; bool hoisted = false; };
     HeldValue   holdStoreValue(const std::string& value, const std::string& cls);
     std::string storeHeldValue(const HeldValue& h, const std::string& place, bool simple);
