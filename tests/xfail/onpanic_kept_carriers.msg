@@ -1,0 +1,1 @@
+which writes through a pointer an object keeps at line

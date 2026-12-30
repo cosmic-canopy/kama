@@ -1,0 +1,19 @@
+// KR-734: two exits that exclude each other, a store on each, are one step on either path (tests/onpanic_cell_cast_one),
+// in a method written twice too: `set` writes its own field, and a `Shared` holder calls it. Through 0.9.1397 its fast
+// twin's steps were never placed on its exits, so both stores counted, and `elsewhere`, which this program never calls,
+// was enough for the process to end at the fault the region recovers.
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type resource Pair {
+    int32 calls;
+    public ctor make() { this.calls = 0; }
+    public unsafe fn int32 set(const ref Two t, int32 d) {
+        this.calls = this.calls + 1;
+        if (d == 7) { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: t)); q[0].a = 1; return 1; }
+        UnsafePtr<Two> w = cast<UnsafePtr<Two>>(addr(of: t)); w[0].b = 1;
+        return 10 / d;
+    }
+}
+fn int32 elsewhere(Shared<Pair> s, const ref Two t) { return s.set(t: ref t, d: 1); }
+@onPanic(recover: -1)
+fn int32 region(const ref Two t, int32 d) { Pair p = Pair.make(); return p.set(t: ref t, d: d); }
+fn uint8 main() { Two t = Two.make(); int32 r = region(t: ref t, d: 0); return cast<uint8>(40 + r + t.b); }

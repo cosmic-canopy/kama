@@ -1,0 +1,1 @@
+(the destructor of `Holder`, which writes through a pointer it keeps at line 15, then `Holder::setA`, which writes through a pointer an object keeps at line 17)

@@ -1,0 +1,17 @@
+// KR-734: a constructor that writes twice through a pointer it was handed is two steps of whoever handed it a read-only
+// place, as a function that does is (trap/onpanic_cell_cast_helper). Through 0.9.1397 it was none, since a constructor
+// that builds in place lost its parameters.
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type resource Stamp {
+    int32 x;
+    public unsafe ctor over(UnsafePtr<Two> p, int32 d) { p[0].a = 1; this.x = 10 / d; p[0].b = 1; }
+}
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    public unsafe const fn int32 set(int32 d) { Stamp s = Stamp.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), d: d); return 0; }
+    public const fn int32 torn() { return this.p.a - this.p.b; }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Cell c, int32 d) { return c.set(d: d); }
+fn uint8 main() { Cell c = Cell.make(); int32 r = region(c: ref c, d: 0); return cast<uint8>(40 + r + c.torn()); }

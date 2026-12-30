@@ -1,0 +1,13 @@
+// A method that writes twice through the pointer its object keeps runs with recovery off whoever calls it. `through`, a
+// function no type owns, recovers between its calls and never inside one, so it is `both` that must not be recovered.
+// Through 0.9.1397 the region recovered there, with `a` written and `b` not.
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type resource Holder {
+    UnsafePtr<Two> q;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
+    public unsafe fn int32 both(int32 d) { this.q[0].a = 1; int32 x = 10 / d; this.q[0].b = 1; return x; }
+}
+unsafe fn int32 through(const ref Two t, int32 d) { Holder h = Holder.over(p: cast<UnsafePtr<Two>>(addr(of: t))); return h.both(d: d); }
+@onPanic(recover: -1)
+fn int32 region(const ref Two t, int32 d) { return through(t: ref t, d: d); }
+fn uint8 main() { Two t = Two.make(); int32 r = region(t: ref t, d: 0); return cast<uint8>(40 + r + t.a - t.b); }

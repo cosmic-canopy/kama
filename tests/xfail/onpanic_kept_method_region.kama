@@ -1,0 +1,21 @@
+// The refusal of a region that is a two-step method (xfail/onpanic_cell_method_region) names a step taken through a
+// pointer another object keeps: the method called on it, and the object whose destructor writes through it.
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type resource Holder {
+    UnsafePtr<Two> q;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
+    unsafe ~Holder() { this.q[0].b = 1; }
+    public unsafe fn void setA(int32 v) { this.q[0].a = v; }
+}
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 set(int32 d) {
+        Holder h = Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        int32 x = 10 / d;
+        h.setA(v: 1);
+        return x;
+    }
+}
+fn uint8 main() { Cell c = Cell.make(); return cast<uint8>(c.set(d: 0)); }

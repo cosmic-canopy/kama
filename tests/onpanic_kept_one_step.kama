@@ -1,0 +1,129 @@
+// A write through a pointer another object keeps counts as one through the pointer itself would, and a destructor's is one
+// step with the write right before the object is built, when nothing between them can panic: once built, the object drops,
+// panic or none. So each body here takes one step and its fault is recovered, the value whole: a guard over the write it
+// undoes, an object that finishes a write, one method called on one object, a C call and its undoing, a function or a method
+// that takes the lock and hands back its guard (what may panic before the write is before the step), a plain factory, a
+// guard given to a function that ends it, one nothing names, one in a block, an object that only copied out of the
+// pointer, whose methods write itself, one method called through a box, a copied handle or a wrapper's place, and an object
+// that writes the buffers it made for itself beside one write through the pointer. The orders that are two steps are
+// trap/onpanic_kept_drop_first and trap/onpanic_kept_drop_gap.
+import { std::collections::DynamicArray };
+
+extern fn UnsafePtr memset(UnsafePtr p, int32 v, usize n);
+extern fn UnsafePtr malloc(usize n);
+extern fn void free(UnsafePtr p);
+type value Two { public int32 a; public int32 b; public int32 busy; public ctor make() { this.a = 0; this.b = 0; this.busy = 0; } }
+type resource Guard {
+    UnsafePtr<Two> q;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
+    unsafe ~Guard() { this.q[0].busy = 0; }
+}
+type resource Finish {
+    UnsafePtr<Two> q;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
+    unsafe ~Finish() { this.q[0].b = 1; }
+    public fn void touch() { }
+}
+type resource Holder {
+    UnsafePtr<Two> q;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
+    public unsafe fn void setA(int32 v) { this.q[0].a = v; }
+}
+type resource CGuard {
+    UnsafePtr q;
+    public unsafe ctor over(UnsafePtr p) { this.q = p; }
+    unsafe ~CGuard() { memset(p: this.q, v: 0, n: 4); }
+}
+type resource Snap {
+    int32 a; int32 b;
+    public unsafe ctor of(UnsafePtr<Two> p) { this.a = p[0].a; this.b = p[0].b; }
+    public fn void setA() { this.a = 7; }
+    public fn void setB() { this.b = 7; }
+}
+type resource Wrap<T> { T v; public ctor of(T v) { this.v = give v; } public fn ref T get() { return this.v; } }
+type resource Writer {
+    UnsafePtr<Two> q; DynamicArray<int32> log; UnsafePtr<int32> own;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; this.log = DynamicArray.empty(); this.own = cast<UnsafePtr<int32>>(malloc(n: 16)); }
+    unsafe ~Writer() { this.own[0] = 0; free(p: cast<UnsafePtr>(this.own)); }
+    public unsafe fn void setA() { this.q[0].a = 1; }
+    public unsafe fn void note(int32 v) { this.log.add(item: v); this.own[1] = v; this.own[2] = v; }
+}
+unsafe fn Guard hold(UnsafePtr<Two> p, int32 k) { int32 x = 10 / k; p[0].busy = x; return Guard.over(p: p); }
+unsafe fn Finish finisher(UnsafePtr<Two> p) { Finish f = Finish.over(p: p); return give f; }
+fn void release(Guard g) { }
+type enum Way { Undone, Finished, OneCall, FromC, Held, Locked, Made, Released, Unnamed, Block, Copied, Boxed, Shared, Wrapped, Logged }
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    unsafe const fn Guard lock(int32 k) {
+        UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p));
+        int32 x = 10 / k;
+        q[0].busy = x;
+        return Guard.over(p: q);
+    }
+    public unsafe const fn int32 undone(int32 d) { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p)); q[0].busy = 1; Guard g = Guard.over(p: q); return 10 / d; }
+    public unsafe const fn int32 finished(int32 d) { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p)); q[0].a = 1; Finish f = Finish.over(p: q); return 10 / d; }
+    public unsafe const fn int32 oneCall(int32 d) { Holder h = Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p))); h.setA(v: 1); return 10 / d; }
+    public unsafe const fn int32 fromC(int32 d) {
+        UnsafePtr m = cast<UnsafePtr>(addr(of: this.p.busy));
+        memset(p: m, v: 1, n: 4); CGuard g = CGuard.over(p: m);
+        return 10 / d;
+    }
+    public unsafe const fn int32 held(int32 d) { Guard g = hold(p: cast<UnsafePtr<Two>>(addr(of: this.p)), k: 2); return 10 / d; }
+    public unsafe const fn int32 locked(int32 d) { Guard g = this.lock(k: 2); return 10 / d; }
+    public unsafe const fn int32 made(int32 d) { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p)); q[0].a = 1; Finish f = finisher(p: q); return 10 / d; }
+    public unsafe const fn int32 released(int32 d) {
+        UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p));
+        q[0].busy = 1; Guard g = Guard.over(p: q);
+        release(g: give g);
+        return 10 / d;
+    }
+    public unsafe const fn int32 unnamed(int32 d) { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p)); Finish.over(p: q).touch(); return 10 / d; }
+    public unsafe const fn int32 block(int32 d) { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p)); { q[0].busy = 1; Guard g = Guard.over(p: q); } return 10 / d; }
+    public unsafe const fn int32 copied(int32 d) { Snap s = Snap.of(p: cast<UnsafePtr<Two>>(addr(of: this.p))); s.setA(); s.setB(); s.setA(); return 10 / d; }
+    public unsafe const fn int32 boxed(int32 d) { Owned<Holder> h = new Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p))); h.setA(v: 1); return 10 / d; }
+    public unsafe const fn int32 shared(int32 d) {
+        Shared<Holder> h = new Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        Shared<Holder> k = copy h;
+        k.setA(v: 1);
+        return 10 / d;
+    }
+    public unsafe const fn int32 wrapped(int32 d) { Wrap<Holder> w = Wrap.of(v: Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)))); w.get().setA(v: 1); return 10 / d; }
+    public unsafe const fn int32 logged(int32 d) {
+        Writer w = Writer.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        w.note(v: 1);
+        w.setA();
+        w.note(v: 2);
+        return 10 / d;
+    }
+    public const fn int32 state() { return this.p.a * 100 + this.p.b * 10 + this.p.busy; }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Cell c, Way w, int32 d) {
+    match (w) {
+        case Undone: { return c.undone(d: d); }
+        case Finished: { return c.finished(d: d); }
+        case OneCall: { return c.oneCall(d: d); }
+        case FromC: { return c.fromC(d: d); }
+        case Held: { return c.held(d: d); }
+        case Locked: { return c.locked(d: d); }
+        case Made: { return c.made(d: d); }
+        case Released: { return c.released(d: d); }
+        case Unnamed: { return c.unnamed(d: d); }
+        case Block: { return c.block(d: d); }
+        case Copied: { return c.copied(d: d); }
+        case Boxed: { return c.boxed(d: d); }
+        case Shared: { return c.shared(d: d); }
+        case Wrapped: { return c.wrapped(d: d); }
+        case Logged: { return c.logged(d: d); }
+    };
+}
+fn int32 left(Way w, int32 state) { Cell c = Cell.make(); int32 r = region(c: ref c, w: w, d: 0); return r == -1 && c.state() == state ? 1 : 0; }
+fn uint8 main() {
+    int32 n = left(w: Way::Undone, state: 0) + left(w: Way::Finished, state: 110) + left(w: Way::OneCall, state: 100)
+            + left(w: Way::FromC, state: 0) + left(w: Way::Held, state: 0) + left(w: Way::Locked, state: 0)
+            + left(w: Way::Made, state: 110) + left(w: Way::Released, state: 0) + left(w: Way::Unnamed, state: 10)
+            + left(w: Way::Block, state: 0) + left(w: Way::Copied, state: 0) + left(w: Way::Boxed, state: 100)
+            + left(w: Way::Shared, state: 100) + left(w: Way::Wrapped, state: 100) + left(w: Way::Logged, state: 100);
+    return cast<uint8>(27 + n);
+}

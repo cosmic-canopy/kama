@@ -1,0 +1,17 @@
+// The same fault inside a helper, after its write and before its caller builds the guard (trap/onpanic_kept_drop_gap).
+type value Two { public int32 a; public int32 b; public int32 busy; public ctor make() { this.a = 0; this.b = 0; this.busy = 0; } }
+type resource Guard {
+    UnsafePtr<Two> q;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
+    unsafe ~Guard() { this.q[0].busy = 0; }
+}
+unsafe fn void mark(UnsafePtr<Two> p, int32 d) { p[0].busy = 1; int32 x = 10 / d; }
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    public unsafe const fn int32 work(int32 d) { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p)); mark(p: q, d: d); Guard g = Guard.over(p: q); return 1; }
+    public const fn int32 state() { return this.p.a * 100 + this.p.b * 10 + this.p.busy; }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Cell c, int32 d) { return c.work(d: d); }
+fn uint8 main() { Cell c = Cell.make(); int32 r = region(c: ref c, d: 0); return cast<uint8>(c.state()); }

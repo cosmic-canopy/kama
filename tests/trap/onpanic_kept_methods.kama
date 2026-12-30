@@ -1,0 +1,19 @@
+// KR-734: a pointer kept in another object leads where it led before. `Holder` keeps a pointer cast out of a read-only
+// place and each of its methods writes one field through it, so `set` writes its cell in two steps, with a fault between,
+// and the process ends at the fault. Through 0.9.1397 neither call counted: the region recovered with `a` written and `b` not.
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type resource Holder {
+    UnsafePtr<Two> q;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
+    public unsafe fn void setA(int32 v) { this.q[0].a = v; }
+    public unsafe fn void setB(int32 v) { this.q[0].b = v; }
+}
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    public unsafe const fn int32 set(int32 d) { Holder h = Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p))); h.setA(v: 1); int32 x = 10 / d; h.setB(v: 1); return x; }
+    public const fn int32 torn() { return this.p.a - this.p.b; }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Cell c, int32 d) { return c.set(d: d); }
+fn uint8 main() { Cell c = Cell.make(); int32 r = region(c: ref c, d: 0); return cast<uint8>(40 + r + c.torn()); }

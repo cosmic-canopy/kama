@@ -9640,6 +9640,10 @@ void CEmitter::adoptFrameEntry(LiveLocal& lv)
         if (declaresTemp(h, lv.cVar)) {
             lv.frameIx = addFrameEntry(lv.className);
             setFrameEntryHoisted(lv.frameIx, lv.cVar);
+            if (_usesOnPanic && !_probingTemplate && !factOwner().empty()) {   // KR-763: an object nothing names drops too
+                CellSite d; d.drop = true; d.cls = lv.className; d.line = _curLine;
+                _cellDrops[{ factOwner(), lv.cVar }] = d;
+            }
             return;
         }
 }
@@ -9848,6 +9852,15 @@ std::set<std::string> CEmitter::disarmedBodies()
     return on;
 }
 
+// The body whose emission noted what the C body `n` does: a frame-local twin is written under its method's name, so its
+// steps were filed there and never placed, and two stores on exits that exclude each other counted as one path's.
+std::string CEmitter::cellFactsOf(std::string n)
+{
+    static const std::string t = "__kama_local";
+    if (n.size() > t.size() && n.compare(n.size() - t.size(), t.size(), t) == 0) n.resize(n.size() - t.size());
+    return n;
+}
+
 // KR-734: one name for a body and its twins. A checked twin and a frame-local fast body are the method itself, a
 // constructor's in-place body is the constructor, and a call names whichever it takes.
 std::string CEmitter::cellBodyKey(std::string n) const
@@ -9925,6 +9938,11 @@ bool CEmitter::cellReadOnlyPlace(ASTNode* n, int depth, bool statics, const void
             if (!c->unaryExpression) return false;
             n = c->unaryExpression.get(); continue;
         }
+        if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) {   // ...and `cast<usize>(p) + 8` an address in it
+            for (ASTNode* v : { b->LHS.get(), b->RHS.get() })
+                if (cellAddress(std::string(), v) && cellReadOnlyPlace(v, depth + 1, statics, from)) return true;
+            return false;
+        }
         if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
             if (!ma->expression) return false;
             n = ma->expression.get(); continue;
@@ -9978,42 +9996,260 @@ void CEmitter::noteCellLaunder(const SharedExpression& operand)
     ASTNode* place = cellAddrOf(operand.get());
     if (!place) return;
     const void* from = nullptr;
-    if (cellReadOnlyPlace(operand.get(), 0, true, &from)) { noteCellBase(operand.get(), operand->line, from, /*cast=*/true); return; }
+    if (cellReadOnlyPlace(operand.get(), 0, true, &from)) { noteCellBase(operand.get(), operand->line, from, /*cast=*/true, std::string(), CellPtrSource()); return; }
     const CellPtrSource q = cellPtrParamOf(operand.get());
-    if (!q.param.empty()) noteCellParamWrite(q, operand.get(), /*cast=*/true);   // `addr(of: p[0])`
+    if (q.any()) noteCellBase(operand.get(), operand->line, q.from, /*cast=*/true, std::string(), q);   // `addr(of: p[0])`
 }
 
-// A pointer local given its value: what is written through it is written where the pointer leads (KR-734), into a
-// read-only place or through this body's own pointer parameter. A read-only pointer too, which a cast may make writable.
+// A local given its value. A pointer: what is written through it is written where the pointer leads (KR-734), into a
+// read-only place or through a pointer this body was handed. A read-only pointer too, which a cast may make writable.
+// A class's (KR-763): it may keep a pointer it was built over, and its destructor may write through it.
 void CEmitter::noteCellPtrLocal(const std::string& name, const std::string& cType, const SharedExpression& init)
 {
-    if (!_usesOnPanic || !init || !cellPtr(cType)) return;
+    if (!_usesOnPanic) return;
+    if (!init) {   // a `slot`: an `out` argument may fill it
+        if (_classes.count(cType) && !_probingTemplate && !factOwner().empty()) noteCellDrop(name, cType, _curLine, false);
+        return;
+    }
+    if (_classes.count(cType)) {
+        if (_probingTemplate || factOwner().empty()) return;
+        std::vector<CellPtrSource> from;
+        cellSources(init, from);
+        CellPtrSource into; into.obj = name;
+        for (auto* keep : cellKeepers(into)) keep->insert(keep->end(), from.begin(), from.end());
+        if (isInterface(_classes[cType].collElemClass))   // a box of a contract, as a contract value is (below)
+            noteCellGiven(init, from, cellMadeType(init), std::string(), std::string());
+        noteCellDrop(name, cType, init->line, from.size() == 1 && from.front().moved);
+        return;
+    }
+    if (isInterface(cType)) {   // a contract value: what its methods are is the object's to say, so nothing follows it
+        std::vector<CellPtrSource> from;
+        cellSources(init, from);
+        noteCellGiven(init, from, cellMadeType(init), std::string(), std::string());
+        return;
+    }
+    if (!cellAddress(cType, init.get())) return;
+    if (_cellObjParams.count({ factOwner(), name })) cellSources(init, _cellStores[{ factOwner(), name }]);   // an `out` one
     const void* from = nullptr;
     if (cellReadOnlyPlace(init.get(), 0, false, &from)) { _cellPtrLocals[{ factOwner(), name }] = from; return; }
-    const CellPtrSource q = cellPtrParamOf(init.get());
-    if (!q.param.empty()) _cellPtrLocalParam[{ factOwner(), name }] = q;
+    const CellPtrSource q = cellPtrParamOf(init.get(), 0, /*value=*/true);
+    if (q.any()) _cellPtrLocalParam[{ factOwner(), name }] = q;
+}
+
+// `name` as the field of the type that declares it; empty where `cls` has none (a box's object's).
+std::string CEmitter::cellFieldOf(const std::string& cls, const std::string& name)
+{
+    if (name.empty()) return name;
+    auto ci = _classes.find(cls);
+    ClassInfo* owner = ci == _classes.end() ? nullptr : findFieldOwner(&ci->second, name);
+    return owner ? owner->name + "." + name : std::string();
+}
+
+// The type a value was made as, where what takes it may be a contract.
+std::string CEmitter::cellMadeType(const SharedExpression& e)
+{
+    auto* o = dynamic_cast<ObjectCreationNode*>(e.get());
+    return !o ? typeOfExpr(e) : o->value ? typeOfExpr(o->value) : o->type ? cType(o->type) : std::string();
+}
+
+// A pointer, or an address made from one: `cast<usize>(p)`, a sum with one, a name given one.
+bool CEmitter::cellAddress(const std::string& cType, ASTNode* e, int depth)
+{
+    if (cellPtr(cType)) return true;
+    if (!e || depth > 8) return false;
+    if (auto* c = dynamic_cast<CastNode*>(e))
+        return c->unaryExpression && cellAddress(typeOfExpr(c->unaryExpression), c->unaryExpression.get(), depth + 1);
+    if (auto* b = dynamic_cast<BinaryExpressionNode*>(e))
+        return cellAddress(std::string(), b->LHS.get(), depth + 1) || cellAddress(std::string(), b->RHS.get(), depth + 1);
+    auto* id = dynamic_cast<IdentifierNode*>(e);
+    if (!id || !id->value) return false;
+    const std::pair<std::string, std::string> k{ factOwner(), *id->value };
+    return _cellPtrLocals.count(k) || _cellPtrLocalParam.count(k) || _cellPtrParams.count(k);
+}
+
+// The drop a local or a by-value parameter ends in, placed where its value is complete: the line that enters it in the
+// body's frame (scanCBodies), since a recovery runs it from there on.
+// `moved`: the value it holds is another local's, given to it, whose drop is this one.
+void CEmitter::noteCellDrop(const std::string& name, const std::string& cls, int line, bool moved)
+{
+    auto ci = _classes.find(cls);
+    if (ci == _classes.end() || !ci->second.destructible) return;
+    CellSite d; d.drop = true; d.cls = cls; d.line = line; d.src.obj = name;
+    auto had = _cellDrops.find({ factOwner(), kName(name) });
+    d.moved = moved && (had == _cellDrops.end() || had->second.moved);
+    _cellDrops[{ factOwner(), kName(name) }] = d;
+}
+
+void CEmitter::noteCellParam(const std::string& name, const std::string& cType, bool byRef, int line)
+{
+    if (!_usesOnPanic) return;
+    if (!byRef && (cellPtr(cType) || cType == "size_t")) _cellPtrParams.emplace(factOwner(), name);   // or an address
+    if (byRef && cellPtr(cType)) _cellObjParams.emplace(factOwner(), name);   // the caller's pointer, which this body may set
+    if (!_classes.count(cType)) return;
+    _cellObjParams.emplace(factOwner(), name);
+    if (!byRef && !_probingTemplate) noteCellDrop(name, cType, line, false);
+}
+
+// Where what is stored in `into` is kept: this body's receiver, a local, and what it was lent, for its caller.
+std::vector<std::vector<CEmitter::CellPtrSource>*> CEmitter::cellKeepers(const CellPtrSource& into)
+{
+    std::vector<std::vector<CellPtrSource>*> out;
+    const std::string in = factOwner();
+    if (into.param == "this") out.push_back(_inNamedCtorBody ? &_cellResults[in] : &_cellStores[{ in, "this" }]);
+    if (!into.obj.empty()) {
+        out.push_back(&_cellObjs[{ in, into.obj }]);
+        if (_cellObjParams.count({ in, into.obj })) out.push_back(&_cellStores[{ in, into.obj }]);
+    }
+    return out;
+}
+
+// `s` stored in `place`: each field on the way to it holds that, at the pointers followed from there.
+void CEmitter::noteCellFields(ASTNode* place, const CellPtrSource& s)
+{
+    std::string up;
+    auto field = [&](const std::string& cls, const std::string& name) {
+        std::string f = cellFieldOf(cls, name);
+        if (f.empty()) { f = heapOwnerTarget(cls); if (f.empty()) f = handleElemOf(cls); f = cellFieldOf(f, name); }
+        if (!f.empty()) _cellFields[f + up].push_back({ factOwner(), s });
+    };
+    for (int depth = 0; place && depth < 16; ++depth) {
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(place)) {
+            if (ma->identifier && ma->identifier->value)
+                field(dynamic_cast<ThisAccessNode*>(ma->expression.get()) && _currentClass ? _currentClass->name : typeOfExpr(ma->expression), *ma->identifier->value);
+            place = ma->expression.get();
+        } else if (auto* ea = dynamic_cast<ElementAccessNode*>(place)) {
+            const SharedExpression base = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+            if (cellPtr(typeOfExpr(base))) up += '*';
+            place = base.get();
+        } else {
+            auto* id = dynamic_cast<IdentifierNode*>(place);
+            if (id && id->value && _currentClass && isImplicitField(id)) field(_currentClass->name, *id->value);
+            return;
+        }
+    }
+}
+
+// Where the pointers a value keeps may lead: each arm's, a variant's payloads', and otherwise where the value came from.
+void CEmitter::cellSources(const SharedExpression& e, std::vector<CellPtrSource>& out, int depth)
+{
+    if (!e || depth > 8) return;
+    ASTNode* n = e.get();
+    if (auto* h = dynamic_cast<HandoffNode*>(n)) {
+        const size_t had = out.size();
+        cellSources(h->value, out, depth + 1);
+        if (h->isGive && dynamic_cast<IdentifierNode*>(h->value.get()) && out.size() == had + 1 && !out.back().obj.empty()) out.back().moved = true;
+        return;
+    }
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) { cellSources(t->LHS, out, depth + 1); return cellSources(t->RHS, out, depth + 1); }
+    if (auto* m = dynamic_cast<MatchNode*>(n)) {
+        if (m->arms) for (auto& a : *m->arms) {
+            if (a && a->body) cellSources(a->body, out, depth + 1);
+            else if (a && a->block && a->block->statements && !a->block->statements->empty())
+                if (auto* v = dynamic_cast<ArmValueNode*>(a->block->statements->back().get())) cellSources(v->value, out, depth + 1);
+        }
+        return;
+    }
+    if (auto* l = dynamic_cast<ArrayLiteralNode*>(n)) {
+        if (l->elements) for (auto& x : *l->elements) cellSources(x, out, depth + 1);
+        return cellSources(l->fillValue, out, depth + 1);
+    }
+    if (auto* inv = dynamic_cast<InvocationNode*>(n))
+        if (isVariantConstruction(inv)) {
+            if (inv->args) for (auto& a : *inv->args) if (a) cellSources(a->expression, out, depth + 1);
+            return;
+        }
+    CellPtrSource s;
+    if (auto* o = dynamic_cast<ObjectCreationNode*>(n)) {
+        if (o->value) return cellSources(o->value, out, depth + 1);
+        s.call = o; s.args = o->args.get();
+        out.push_back(s);
+        return;
+    }
+    if (cellAddress(typeOfExpr(e), n) && cellReadOnlyPlace(n, 0, false, &s.from)) s.param = "*";
+    else s = cellPtrParamOf(n, 0, /*value=*/true);
+    if (s.any()) out.push_back(s);
+}
+
+// What a body hands back keeps: a constructor's value keeps what it stored in `this` (noteCellKept).
+void CEmitter::noteCellResult(const SharedExpression& value)
+{
+    if (!_usesOnPanic || _probingTemplate || factOwner().empty() || !value) return;
+    if (_returnIsPlace || cellAddress(_currentReturnCType, value.get()) || _classes.count(_currentReturnCType)) cellSources(value, _cellResults[factOwner()]);
+}
+
+// `target = value`, for a pointer or an object that may keep one: into a local, into this body's receiver, into a
+// local's field, or behind a pointer, where nothing follows it.
+void CEmitter::noteCellKept(const SharedExpression& target, const SharedExpression& value)
+{
+    if (!_usesOnPanic || _probingTemplate || factOwner().empty() || !target || !value) return;
+    _cellStoring = target.get();
+    std::string t = lvalueCType(target);
+    if (t.empty()) t = typeOfExpr(target);   // an element behind a pointer
+    const bool cls = _classes.count(t) > 0;
+    if (!cls && !isInterface(t) && !cellAddress(t, value.get())) return;
+    auto* id = dynamic_cast<IdentifierNode*>(target.get());
+    if (id && id->value && _localCTypes.count(*id->value) && !_refBindingOperand.count(*id->value)) {
+        if (cls || isInterface(t)) noteCellPtrLocal(*id->value, t, value);   // a pointer local's is noted where the store is emitted
+        return;
+    }
+    std::vector<CellPtrSource> from;
+    cellSources(value, from);
+    if (from.empty()) return;
+    const CellPtrSource into = cellPtrParamOf(target.get(), 0, /*value=*/true);
+    const bool behind = cellPtrParamOf(target.get()).any() || (!into.any() && !cellReadOnlyPlace(target.get(), 0, false));
+    const std::vector<std::vector<CellPtrSource>*> keepers = cellKeepers(into);
+    for (auto* keep : keepers) keep->insert(keep->end(), from.begin(), from.end());
+    for (const CellPtrSource& f : from) noteCellFields(target.get(), f);
+    if (isInterface(t)) noteCellGiven(value, from, cellMadeType(value), std::string(), std::string());
+    else if (cls ? behind || keepers.empty() || (into.param == "this" && !_inNamedCtorBody) : behind && keepers.empty() && !isConstRawCType(t))
+        noteCellGiven(value, from, cls ? t : std::string(), std::string(), std::string());
+}
+
+// An object handed where nothing follows it: many steps, if its class writes through a pointer it keeps. A pointer stored
+// there (no class) is as many.
+void CEmitter::noteCellGiven(const SharedExpression& e, const std::vector<CellPtrSource>& from, const std::string& cls,
+                             const std::string& callee, const std::string& param)
+{
+    for (size_t i = 0; i < from.size(); ++i) {
+        CellSite site; site.line = e->line; site.gives = true; site.cls = cls; site.src = from[i];
+        site.ptrCallee = callee; site.ptrParam = param;
+        noteCellSite(reinterpret_cast<const char*>(e.get()) + i, site);
+    }
 }
 
 // A store to `target`, or a mutable method `self` called on it. The const rules let one through a read-only place only
-// where it goes through a pointer, and that is a step; one through a pointer parameter is counted for the callers that
-// hand it one. A local's own new value is neither.
-void CEmitter::noteCellStore(const SharedExpression& target, int line, const std::string& self)
+// where it goes through a pointer, and that is a step; one through a pointer this body was handed, or an object keeps, is
+// counted where that pointer came from. A local's own new value is neither. True: `self`'s call is that last kind, and its
+// one step says so (noteCellCall).
+bool CEmitter::noteCellStore(const SharedExpression& target, int line, const std::string& self)
 {
-    if (!_usesOnPanic || !target) return;
+    if (!_usesOnPanic || !target) return false;
     if (auto* id = dynamic_cast<IdentifierNode*>(target.get()))
-        if (!id->value || !_refBindingOperand.count(*id->value)) return;
+        if (!id->value || !_refBindingOperand.count(*id->value)) return false;
+    CellPtrSource q;
     const void* from = nullptr;
-    if (cellReadOnlyPlace(target.get(), 0, false, &from)) { noteCellBase(target.get(), line, from, false, self); return; }
-    const CellPtrSource q = cellPtrParamOf(target.get());
-    if (!q.param.empty()) noteCellParamWrite(q, target.get());
+    if (!cellReadOnlyPlace(target.get(), 0, false, &from)) {
+        q = cellPtrParamOf(target.get());
+        if (!q.any() || !self.empty()) return q.any();
+        from = q.from;
+    }
+    // A built-in store is the last thing its statement does, so what may panic in the statement came before it.
+    if (self.empty() && _cellStoring == target.get() && !_classes.count(lvalueCType(target))) {
+        auto* ea = dynamic_cast<ElementAccessNode*>(target.get());
+        if (ea ? cellPtr(typeOfExpr(ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier)))
+               : dynamic_cast<MemberAccessNode*>(target.get()) != nullptr) _cellPlain.insert(target.get());
+    }
+    noteCellBase(target.get(), line, from, false, self, q);
+    return false;
 }
 
 // A base step of the body being written: one per source site, however often the emitter writes it.
-void CEmitter::noteCellBase(const void* node, int line, const void* from, bool cast, const std::string& self)
+void CEmitter::noteCellBase(const void* node, int line, const void* from, bool cast, const std::string& self, const CellPtrSource& src)
 {
-    if (_probingTemplate || factOwner().empty() || !_usesOnPanic || cellGivenBack()) return;
-    CellSite site; site.line = line; site.base = true;
+    if (_probingTemplate || factOwner().empty() || !_usesOnPanic || (!src.any() && cellGivenBack())) return;
+    CellSite site; site.line = line; site.base = true; site.src = src;
     site.from = from; site.cast = cast; if (!self.empty()) site.self = cellBodyKey(self);
+    site.plain = _cellPlain.count(node) > 0;
     noteCellSite(node, site);
 }
 
@@ -10031,71 +10267,160 @@ void CEmitter::noteCellSite(const void* node, CellSite site)
     *_out << "/*kama:cs" << id << "*/\n";
 }
 
-// A pointer handed to `callee`'s writable pointer parameter `param`. Read out of a read-only place (`this.handle` in a
-// `const fn`), it is a step as often as the callee writes through it, once for C: an `extern fn`'s `UnsafePtr` is how a
+// What a call hands `callee`. A pointer, to a writable pointer parameter: read out of a read-only place (`this.handle` in
+// a `const fn`), it is a step as often as the callee writes through it, once for C: an `extern fn`'s `UnsafePtr` is how a
 // channel's operation writes the channel, and `LockGuard.over`, which only keeps it, writes nothing. A copy of this
 // body's own pointer parameter hands that on. A module `static` is the isolate's own, which KR-502 judges, so it is none
 // here. A `readOnly` parameter, an `UnsafeConstPtr`, is written through only where the callee casts it writable, so C, which
-// says it only reads, writes nothing through one.
-void CEmitter::noteCellPtrArg(const SharedExpression& e, const std::string& callee, const std::string& param, bool readOnly, int line)
+// says it only reads, writes nothing through one. An object that may keep a pointer (KR-763) is lent, by `ref`, as a
+// pointer is; handed over by value it is followed only where the callee's own value keeps it.
+void CEmitter::noteCellArgs(const std::vector<ParamSig>& params, const std::map<std::string, ArgumentNode*>& byName,
+                            const void* args, const std::string& callee, int line)
 {
-    if (!_usesOnPanic || _probingTemplate || factOwner().empty() || !e) return;
-    const void* from = nullptr;
-    if (cellReadOnlyPlace(e.get(), 0, false, &from)) {
-        if (cellGivenBack()) return;
-        CellSite site; site.line = line; site.ptrCallee = callee; site.ptrParam = param; site.from = from; site.readOnly = readOnly;
-        noteCellSite(e.get(), site);
-        return;
+    if (!_usesOnPanic || _probingTemplate || factOwner().empty()) return;
+    auto passed = [&](const ParamSig& p, const CellPtrSource& s) {
+        if (args) _cellPasses[{ factOwner(), args }].push_back({ callee, p.name, s });
+    };
+    for (const ParamSig& p : params) {
+        auto a = byName.find(p.name);
+        if (a == byName.end() || !a->second->expression) continue;
+        const SharedExpression& e = a->second->expression;
+        CellSite site; site.line = line; site.ptrCallee = callee; site.ptrParam = p.name;
+        if (!p.byRef && cellAddress(p.className, e.get())) {
+            site.readOnly = isConstRawCType(p.className);
+            CellPtrSource s;
+            if (cellReadOnlyPlace(e.get(), 0, false, &s.from)) s.param = "*";
+            else site.src = s = cellPtrParamOf(e.get(), 0, /*value=*/true);
+            if (!s.any()) continue;
+            passed(p, s);
+            site.from = s.from;
+            if (site.src.any() || !cellGivenBack()) noteCellSite(e.get(), site);
+        } else if (isInterface(p.className)) {
+            noteCellPtrLocal(p.name, p.className, e);
+        } else if (_classes.count(p.className) || cellPtr(p.className)) {
+            std::vector<CellPtrSource> from;
+            if (p.byRef) {
+                CellPtrSource s;
+                if (cellPtr(p.className) && cellReadOnlyPlace(e.get(), 0, false, &s.from)) s.param = "*";
+                else s = cellPtrParamOf(e.get(), 0, /*value=*/true);
+                if (s.any()) from.push_back(s);
+                CellPtrSource set; set.args = args; set.aimed = p.name;   // ...and what the callee may store in it
+                for (auto* keep : cellKeepers(s)) keep->push_back(set);
+                noteCellFields(e.get(), set);
+                auto* id = dynamic_cast<IdentifierNode*>(e.get());
+                if (id && id->value && cellPtr(p.className) && _localCTypes.count(*id->value) && !s.any()) _cellPtrLocalParam[{ factOwner(), *id->value }] = set;
+            }
+            else cellSources(e, from);
+            for (const CellPtrSource& s : from) passed(p, s);
+            if (!p.byRef) {
+                const bool box = isInterface(_classes[p.className].collElemClass);   // a box of a contract: nothing follows it
+                noteCellGiven(e, from, box ? cellMadeType(e) : p.className, box ? std::string() : callee, p.name);
+                continue;
+            }
+            if (from.empty()) continue;
+            if (from.front().param != "*") site.src = from.front();
+            site.from = from.front().from; site.obj = true; site.readOnly = p.isConst;
+            noteCellSite(e.get(), site);
+        }
     }
-    const CellPtrSource q = cellPtrParamOf(e.get());
-    if (q.param.empty() || !_cellBaseSeen.emplace(factOwner(), e.get()).second) return;
-    CellPtrEdge edge; edge.callee = callee; edge.param = param; edge.loop = cellInLoop(); edge.readOnly = readOnly; edge.from = q.from;
-    _cellParamEdges[{ factOwner(), q.param }].push_back(edge);
 }
 
-// The pointer parameter of the body being written that `n` is a place through, or a pointer to one, with the first
-// `addr(of:)` on the way.
-CEmitter::CellPtrSource CEmitter::cellPtrParamOf(ASTNode* n, int depth) const
+// A method called on an object: what it writes through a pointer its receiver keeps is written where that pointer leads,
+// and so is the receiver's own new value where it is a place behind one (`writes`).
+void CEmitter::noteCellCall(InvocationNode* call, const std::string& callee, const SharedExpression& receiver, bool writes)
+{
+    if (!_usesOnPanic || _probingTemplate || factOwner().empty() || !receiver) return;
+    const CellPtrSource q = cellPtrParamOf(receiver.get(), 0, /*value=*/true);
+    if (!q.any()) return;
+    _cellPasses[{ factOwner(), call }].push_back({ callee, "this", q });
+    if (!q.call) {   // what it may store in its receiver
+        CellPtrSource s; s.call = call; s.args = call->args.get(); s.aimed = "this";
+        for (auto* keep : cellKeepers(q)) keep->push_back(s);
+        noteCellFields(receiver.get(), s);
+    }
+    CellSite site; site.line = call->line; site.src = q; site.from = q.from; site.obj = true; site.base = writes;
+    site.ptrCallee = callee; site.ptrParam = "this"; site.self = cellBodyKey(callee);
+    noteCellSite(call, site);
+}
+
+// Whose pointer `n` is a place through, or (`value`) is itself a pointer or an object that keeps one: this body's pointer
+// parameter, what its receiver or another object keeps, or what a call gave back, with the first `addr(of:)` on the way.
+// An object's own field is no place through what it keeps, so `through` says a pointer was followed.
+CEmitter::CellPtrSource CEmitter::cellPtrParamOf(ASTNode* n, int depth, bool value, bool through)
 {
     auto first = [&](const std::vector<ASTNode*>& of) {
-        for (ASTNode* v : of) { const CellPtrSource s = cellPtrParamOf(v, depth + 1); if (!s.param.empty()) return s; }
+        for (ASTNode* v : of) { CellPtrSource s = cellPtrParamOf(v, depth + 1, value, through); if (s.any()) { if (through) s.field.clear(); return s; } }
         return CellPtrSource();
+    };
+    CellPtrSource root;
+    std::string field;   // the last one passed on the way in, which is the root's own
+    int derefs = 0;      // ...and the pointers followed from it: a place is written through the last but one
+    auto at = [&](CellPtrSource s) {
+        if (!s.field.empty() && derefs > (value ? 0 : 1)) s.field.append(derefs - (value ? 0 : 1), '*');
+        return s;
     };
     for (; n && depth < 16; ++depth) {
         if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return first({ t->LHS.get(), t->RHS.get() });
         if (auto* m = dynamic_cast<MatchNode*>(n)) return first(cellArmValues(m));
         if (ASTNode* of = cellAddrOf(n)) {
             auto* own = dynamic_cast<IdentifierNode*>(of);   // the pointer's own address is not where it leads
-            if (own && (!own->value || !_refBindingOperand.count(*own->value))) return {};
+            if (own && (!own->value || !_refBindingOperand.count(*own->value))) {   // ...but an object's leads to what it keeps
+                auto lt = value && own->value ? _localCTypes.find(*own->value) : _localCTypes.end();
+                if (lt != _localCTypes.end() && _classes.count(lt->second)) root.obj = *own->value;
+                return root;
+            }
             CellPtrSource s = cellPtrParamOf(of, depth + 1);
-            if (!s.param.empty() && !s.from) s.from = n;
+            if (s.any() && !s.from) s.from = n;
             return s;
         }
+        if (auto* h = dynamic_cast<HandoffNode*>(n)) { n = h->value.get(); continue; }
         if (auto* c = dynamic_cast<CastNode*>(n)) { n = c->unaryExpression.get(); continue; }
-        if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) { n = ma->expression.get(); continue; }
-        if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
-            n = ea->expression ? static_cast<ASTNode*>(ea->expression.get()) : static_cast<ASTNode*>(ea->identifier.get());
+        if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) {
+            std::vector<ASTNode*> of;
+            for (ASTNode* v : { b->LHS.get(), b->RHS.get() }) if (cellAddress(std::string(), v)) of.push_back(v);
+            return first(of);
+        }
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+            field = ma->identifier && ma->identifier->value ? *ma->identifier->value : std::string();
+            n = ma->expression.get();
             continue;
+        }
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+            const SharedExpression base = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+            if (cellPtr(typeOfExpr(base))) { through = true; ++derefs; }
+            n = base.get();
+            continue;
+        }
+        if (dynamic_cast<ThisAccessNode*>(n)) {
+            root.param = "this";
+            if (_currentClass) root.field = cellFieldOf(_currentClass->name, field);
+            break;
+        }
+        if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+            through = through || invocationReturnsPlace(inv);
+            root.call = inv; root.args = inv->args.get();
+            break;
         }
         auto* id = dynamic_cast<IdentifierNode*>(n);
         if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return {};
         const std::pair<std::string, std::string> k{ factOwner(), *id->value };
-        if (_cellPtrParams.count(k)) return { *id->value, nullptr };
+        if (_cellPtrParams.count(k)) { root.param = *id->value; return root; }
         auto l = _cellPtrLocalParam.find(k);
-        if (l != _cellPtrLocalParam.end()) return l->second;
+        if (l != _cellPtrLocalParam.end()) return at(l->second);
         auto ro = _refBindingOperand.find(*id->value);   // a `borrow` of a place through it
-        if (ro == _refBindingOperand.end() || !ro->second || ro->second.get() == n) return {};
-        n = ro->second.get();
+        if (ro != _refBindingOperand.end() && ro->second && ro->second.get() != n) { n = ro->second.get(); continue; }
+        if (isImplicitField(id)) {
+            root.param = "this";
+            if (_currentClass) root.field = cellFieldOf(_currentClass->name, *id->value);
+            break;
+        }
+        auto lt = _localCTypes.find(*id->value);
+        if (lt == _localCTypes.end() || (!_classes.count(lt->second) && !(cellPtr(lt->second) && _cellObjParams.count(k)))) return {};
+        root.obj = *id->value;
+        root.field = cellFieldOf(lt->second, field);
+        break;
     }
-    return {};
-}
-
-// A write through this body's pointer parameter: counted for the callers that hand it a read-only place's.
-void CEmitter::noteCellParamWrite(const CellPtrSource& src, const void* node, bool cast)
-{
-    if (_probingTemplate || factOwner().empty() || !_cellBaseSeen.emplace(factOwner(), node).second) return;
-    CellPtrWrite w; w.n = cellInLoop() ? 2 : 1; w.from = src.from; w.cast = cast;
-    _cellParamWrites[{ factOwner(), src.param }].push_back(w);
+    return value || through ? at(root) : CellPtrSource();
 }
 
 // Is the body being written in a loop, a loop's condition or a `for`'s update here?
@@ -10120,12 +10445,17 @@ bool CEmitter::cellInLoop() const
 std::map<std::string, CEmitter::CellWrite> CEmitter::cellWriteBodies()
 {
     auto own = [&](const std::string& n) { return _bodyClass.count(n) || _cellFriends.count(n); };
+    typedef std::vector<CellSite> Sites;
+    struct Body { std::string name; const Sites* sites; };   // one C body's steps
+    std::map<std::string, std::vector<Body>> bodies;         // a body -> its C bodies' (twins)
+    for (auto& kv : _cellSites) bodies[cellBodyKey(kv.first)].push_back({ kv.first, &kv.second });
     // Each step's bodies, by the name a body goes by: a `fnptr` signature is each function bound to it.
     // A body's wrapper choosing between its twins (`m` calling `m__kama_checked` or `m__kama_local`, a factory calling
     // its `__into`) is no step: the twin's own steps are the body's.
     std::map<const CellSite*, std::vector<std::string>> targets;
     for (auto& kv : _cellSites)
         for (const CellSite& c : kv.second) {
+            if (c.callees.empty()) continue;
             std::vector<std::string>& v = targets[&c];
             const bool wrapper = cellBodyKey(kv.first) == kv.first;
             for (const std::string& t : c.callees) {
@@ -10135,137 +10465,326 @@ std::map<std::string, CEmitter::CellWrite> CEmitter::cellWriteBodies()
                 if (tg != _sigTargets.end()) for (const std::string& f : tg->second) v.push_back(cellBodyKey(f));
             }
         }
-    // How often each body writes through each of its pointer parameters, counting what it hands the pointer to (C, or a
-    // call no body names, once), to a fixpoint; and so how many steps a handed pointer of a read-only place is.
+
+    // Whose pointer each step writes through (KR-763): `*` a read-only place's, else the parameters of this body that
+    // handed it over. What an object keeps is asked of what built it, to a fixpoint: a body's value keeps a parameter
+    // where it stores or returns it, or hands it to one whose value does.
+    typedef std::map<std::string, const void*> Leads;   // whose -> the `addr(of:)` it was cast from
+    std::map<std::string, std::set<std::string>> kept;
+    std::map<std::pair<std::string, std::string>, std::set<std::string>> stored;   // (body, what it was lent) -> what it stores there
+    // `fields`: the ones it was read out of; `bare`: ...or a pointer, or an object, that was itself handed over.
+    struct Walk { Leads out; std::set<std::string> objs, fields; std::set<std::pair<const void*, std::string>> calls; bool bare = false; };
+    std::function<void(const std::string&, const CellPtrSource&, Walk&)> follow =
+        [&](const std::string& in, const CellPtrSource& s, Walk& w) {
+        auto passes = [&](const CellPtrSource& call) {
+            for (const void* k : { call.call, call.args }) {
+                auto p = k ? _cellPasses.find({ in, k }) : _cellPasses.end();
+                if (p == _cellPasses.end()) continue;
+                for (const CellPass& c : p->second) {
+                    const std::string to = cellBodyKey(c.callee);
+                    auto k = kept.find(to);
+                    auto st = stored.find({ to, call.aimed });
+                    const std::set<std::string>* b = call.aimed.empty() ? k == kept.end() ? nullptr : &k->second : st == stored.end() ? nullptr : &st->second;
+                    // a std handle's drop undoes its write, and an exclusive lock's guard ends the window its mint counts
+                    if (!b || _cellGivenBack.count(to) || _cellMints.count(to)) continue;
+                    if (b->count(c.param)) follow(in, c.src, w);
+                    if (b->count("*")) { w.out.emplace("*", nullptr); w.bare = true; }
+                }
+            }
+        };
+        auto leaf = [&](const std::string& whose) {
+            w.out.emplace(whose, s.from);
+            if (!s.field.empty()) w.fields.insert(s.field); else if (whose != "this") w.bare = true;
+        };
+        if (!s.param.empty()) leaf(s.param);
+        else if (!s.obj.empty()) {
+            if (!w.objs.insert(s.obj).second) return;
+            if (_cellObjParams.count({ in, s.obj })) leaf(s.obj);
+            auto o = _cellObjs.find({ in, s.obj });
+            if (o != _cellObjs.end()) for (const CellPtrSource& i : o->second) follow(in, i, w);
+        } else if ((s.call || s.args) && w.calls.insert({ s.args ? s.args : s.call, s.aimed }).second) passes(s);
+    };
+    auto leadsOf = [&](const std::string& in, const CellPtrSource& s) { Walk w; follow(in, s, w); return w.out; };
+    for (bool grew = true; grew; ) {
+        grew = false;
+        for (auto& kv : _cellResults)
+            for (const CellPtrSource& s : kv.second)
+                for (auto& l : leadsOf(kv.first, s)) if (kept[cellBodyKey(kv.first)].insert(l.first).second) grew = true;
+        for (auto& kv : _cellStores)
+            for (const CellPtrSource& s : kv.second)
+                for (auto& l : leadsOf(kv.first.first, s)) if (stored[{ cellBodyKey(kv.first.first), kv.first.second }].insert(l.first).second) grew = true;
+    }
+    // A field nothing outside the object is ever stored in holds the object's own storage: a buffer it allocated, a list
+    // it built, and the block a handle was made to own (`Owned`, `Shared`). What is written there is no write of whoever
+    // it was handed a pointer by.
+    auto owns = [&](const std::string& field) {
+        const size_t dot = field.rfind('.');
+        const std::string cls = field.substr(0, dot);
+        if (handleElemOf(cls).empty() && heapOwnerTarget(cls).empty()) return false;
+        for (const FieldInfo& f : _classes[cls].fields) if (f.name == field.substr(dot + 1)) return cellPtr(fieldCType(cls, f));
+        return false;
+    };
+    std::set<std::string> handed;
+    auto isHanded = [&](std::string f) {   // ...or the pointer it was read through is
+        for (; !handed.count(f); f.pop_back()) if (f.back() != '*') return false;
+        return true;
+    };
+    for (bool grew = true; grew; ) {
+        grew = false;
+        for (auto& f : _cellFields) {
+            if (isHanded(f.first) || owns(f.first)) continue;
+            for (auto& s : f.second) {
+                Walk w; follow(s.first, s.second, w);
+                for (const std::string& t : w.fields) w.bare = w.bare || isHanded(t);
+                if (w.bare) { handed.insert(f.first); grew = true; break; }
+            }
+        }
+    }
+    std::map<const CellSite*, Leads> leads;
+    std::set<std::pair<std::string, std::string>> params;   // (body, parameter) something is written through
+    for (auto& kv : _cellSites)
+        for (const CellSite& c : kv.second) {
+            Leads& l = leads[&c];
+            if (!c.made.empty()) {   // a temporary's drop: whatever that call was handed, here, that its value keeps
+                const std::string in = cellFactsOf(kv.first), to = cellBodyKey(c.made);
+                auto k = kept.find(to);
+                if (k == kept.end() || _cellGivenBack.count(to) || _cellMints.count(to)) continue;
+                if (k->second.count("*")) l.emplace("*", nullptr);
+                for (auto p = _cellPasses.lower_bound({ in, nullptr }); p != _cellPasses.end() && p->first.first == in; ++p)
+                    for (const CellPass& q : p->second)
+                        if (cellBodyKey(q.callee) == to && k->second.count(q.param)) for (auto& w : leadsOf(in, q.src)) l.insert(w);
+            }
+            else if (!c.src.any()) l.emplace("*", c.from);
+            else if (!c.src.field.empty() && !isHanded(c.src.field)) continue;
+            else l = leadsOf(cellFactsOf(kv.first), c.src);
+            for (auto& w : l) { if (c.from) w.second = c.from; if (w.first != "*") params.insert({ cellBodyKey(kv.first), w.first }); }
+        }
+
+    // How often each body writes through each pointer it was handed, counting what it hands the pointer to (C, or a call no
+    // body names, once), to a fixpoint; and so how many steps a handed pointer of a read-only place is.
     std::set<std::string> ptrBodies;
     for (auto& k : _cellPtrParams) ptrBodies.insert(cellBodyKey(k.first));
     std::map<std::pair<std::string, std::string>, int> pw;
-    auto through = [&](const std::string& callee, const std::string& param, bool readOnly) {
-        const std::string k = cellBodyKey(callee);
-        if (!ptrBodies.count(k)) return readOnly ? 0 : 1;
-        auto it = pw.find({ k, param });
-        return it == pw.end() ? 0 : it->second;
+    auto through = [&](const CellSite& c) {
+        const std::string k = cellBodyKey(c.ptrCallee);
+        auto it = pw.find({ k, c.ptrParam });
+        if (it != pw.end()) return it->second;
+        if (!c.obj) return ptrBodies.count(k) || c.readOnly ? 0 : 1;
+        auto f = _funcs.find(c.ptrCallee);
+        return f != _funcs.end() && isExtern(f->second.node) && !c.readOnly ? 1 : 0;
     };
-    std::set<std::pair<std::string, std::string>> raw;
-    for (auto& w : _cellParamWrites) raw.insert(w.first);
-    for (auto& e : _cellParamEdges) raw.insert(e.first);
-    for (bool grew = true; grew; ) {
-        grew = false;
-        for (auto& r : raw) {
-            int n = 0;
-            std::set<const void*> followed;   // as dropFollowedCasts: a cast whose pointer is written through is no write of its own
-            auto es = _cellParamEdges.find(r);
-            if (es != _cellParamEdges.end())
-                for (auto& e : es->second) {
-                    const int t = through(e.callee, e.param, e.readOnly);
-                    if (t) followed.insert(e.from);
-                    n += e.loop && t ? 2 : t;
-                }
-            auto d = _cellParamWrites.find(r);
-            if (d != _cellParamWrites.end()) {
-                for (auto& w : d->second) if (!w.cast) { followed.insert(w.from); n += w.n; }
-                for (auto& w : d->second) if (w.cast && (w.n > 1 || followed.insert(w.from).second)) n += w.n;
-            }
-            int& cur = pw[{ cellBodyKey(r.first), r.second }];
-            if (std::min(n, 2) > cur) { cur = std::min(n, 2); grew = true; }
+    // Does a class write through a pointer its object keeps: in its destructor, or (`any`) in a method? Its own, or a field's.
+    std::map<std::string, std::vector<std::string>> methodsOf;
+    for (auto& b : _bodyClass) methodsOf[b.second].push_back(b.first);
+    std::function<bool(const std::string&, bool, std::set<std::string>&)> writesKept =
+        [&](const std::string& cls, bool any, std::set<std::string>& seen) {
+        auto ci = _classes.find(cls);
+        if (ci == _classes.end() || !seen.insert(cls).second) return false;
+        auto w = pw.find({ kamaMember(cls, "dtor"), "this" });
+        if (w != pw.end() && w->second) return true;
+        if (any) for (const std::string& m : methodsOf[cls]) { auto p = pw.find({ m, "this" }); if (p != pw.end() && p->second) return true; }
+        for (const FieldInfo& f : ci->second.fields) {   // a box's or a collection's pointer: what it owns behind it
+            std::string t = fieldCType(cls, f);
+            while (cellPtr(t)) t.pop_back();
+            if (writesKept(t, any, seen)) return true;
         }
-    }
-    auto siteBase = [&](const CellSite& c) {   // a launder or a store, or a handed pointer, before any call's steps
-        const int n = c.base ? 1 : c.ptrCallee.empty() ? 0 : through(c.ptrCallee, c.ptrParam, c.readOnly);
-        return n && c.loop ? 2 : n;
-    };
-    std::map<std::string, std::vector<const std::vector<CellSite>*>> bodies;   // a body -> its C bodies' steps (twins)
-    std::map<const std::vector<CellSite>*, const std::vector<CellExit>*> exitsOf;
-    for (auto& kv : _cellSites) {
-        bodies[cellBodyKey(kv.first)].push_back(&kv.second);
-        auto ex = _cellExits.find(kv.first);
-        exitsOf[&kv.second] = ex == _cellExits.end() ? nullptr : &ex->second;
-    }
-    std::set<std::string> writes(_cellMints.begin(), _cellMints.end());
-    auto writer = [&](const CellSite& c) {
-        if (siteBase(c)) return true;
-        for (const std::string& k : targets[&c]) if (writes.count(k)) return true;
+        for (const VariantCase& v : ci->second.variants)
+            for (const FieldInfo& f : v.payload) if (writesKept(fieldCType(cls, f), any, seen)) return true;
         return false;
     };
-    for (bool grew = true; grew; ) {
-        grew = false;
-        for (auto& kv : bodies) {
-            if (writes.count(kv.first)) continue;
-            for (auto* v : kv.second)
-                for (const CellSite& c : *v)
-                    if (writer(c)) { writes.insert(kv.first); grew = true; break; }
-        }
-    }
+    auto siteBase = [&](const CellSite& c) {   // a launder or a store, or what is handed on, before any call's steps
+        int n = c.base ? 1 : 0;
+        std::set<std::string> seen;
+        if (c.drop) n = !c.moved && writesKept(c.cls, false, seen) ? 1 : 0;
+        else if (c.gives && c.cls.empty()) n = 2;   // a pointer
+        else if (c.gives) {   // followed into the body that takes it, whose value may keep it; many where nothing follows
+            const std::string to = cellBodyKey(c.ptrCallee);
+            auto p = pw.find({ to, c.ptrParam });
+            auto k = kept.find(to);
+            if (!bodies.count(to)) n = writesKept(c.cls, true, seen) ? 2 : 0;
+            else n = std::max(p == pw.end() ? 0 : p->second,
+                              c.src.obj.empty() && !(k != kept.end() && k->second.count(c.ptrParam)) && writesKept(c.cls, false, seen) ? 1 : 0);
+        } else if (!c.ptrCallee.empty()) n = std::max(n, through(c));
+        return n && c.loop ? 2 : n;
+    };
+    std::set<std::string> writes(_cellMints.begin(), _cellMints.end());
     std::map<std::string, int> steps;   // capped at 2, "many"; each only grows
     auto stepsOf = [&](const std::string& b) { auto it = steps.find(b); return it == steps.end() ? 0 : it->second; };
-    auto siteSteps = [&](const CellSite& c) {
+    auto siteSteps = [&](const CellSite& c, const std::string& whose) {
+        if (!leads[&c].count(whose)) return 0;
+        if (whose != "*") return siteBase(c);
         if (!c.self.empty() && writes.count(c.self)) return 0;   // the call is the step
         int n = 0;
-        for (const std::string& k : targets[&c]) if (writes.count(k)) n = std::max(n, own(k) ? 1 : std::max(1, stepsOf(k)));
+        auto t = targets.find(&c);
+        if (t != targets.end()) for (const std::string& k : t->second) if (writes.count(k)) n = std::max(n, own(k) ? 1 : std::max(1, stepsOf(k)));
         return std::max(siteBase(c), n && c.loop ? 2 : n);   // a write in a loop is many; a loop that only reads is none
     };
     // A cast is one step with what is written through its pointer, never one more: it goes from a path that writes through
     // it, or that has another cast of the same pointer. One in a loop makes many pointers, and stays.
-    auto dropFollowedCasts = [&](std::vector<const CellSite*>& path) {
+    auto dropFollowedCasts = [&](std::vector<const CellSite*>& path, const std::string& whose) {
+        auto from = [&](const CellSite* c) { auto& l = leads[c]; auto it = l.find(whose); return it == l.end() ? nullptr : it->second; };
         std::set<const void*> followed;
-        for (const CellSite* c : path) if (c->from && !c->cast && siteBase(*c)) followed.insert(c->from);
+        for (const CellSite* c : path) if (from(c) && !c->cast && siteBase(*c)) followed.insert(from(c));
         path.erase(std::remove_if(path.begin(), path.end(), [&](const CellSite* c) {
-                       return c->cast && !c->loop && !followed.insert(c->from).second;
+                       return c->cast && !c->loop && from(c) && !followed.insert(from(c)).second;
                    }), path.end());
     };
-    // A C body's heaviest path, and its steps: its own path (every step on no early exit), or an exit's (the steps before
-    // the exit's end that are on no exit, or on it or an exit it lies inside).
-    auto heaviest = [&](const std::vector<CellSite>* v) {
-        std::pair<int, std::vector<const CellSite*>> best{ 0, {} };
-        auto take = [&](std::vector<const CellSite*> path) {
-            dropFollowedCasts(path);
-            int n = 0;
-            for (const CellSite* c : path) n = std::min(2, n + siteSteps(*c));
-            if (n > best.first || best.second.empty()) best = { n, std::move(path) };
+    // Can calling `name` end in a panic? A name nothing defines is C's, which cannot, unless it is the runtime's: a macro,
+    // or a function a macro makes.
+    std::map<std::string, bool> panics;
+    std::function<bool(const std::string&)> mayPanic = [&](const std::string& name) {
+        auto known = panics.find(name);
+        if (known != panics.end()) return known->second;
+        auto e = _callEdges.find(name);
+        bool& p = panics[name];
+        p = name == "kama__recover" || _cellBlind.count(name) || _sigCalls.count(name)
+         || (e == _callEdges.end() && (name.compare(0, 4, "kama") == 0 || name.compare(0, 4, "KAMA") == 0));
+        if (!p && e != _callEdges.end()) for (auto& c : e->second) if (mayPanic(c.first)) return panics[name] = true;
+        return panics[name];
+    };
+    // A C body's paths: its own (every step on no early exit), and each exit's (the steps before the exit's end that are on
+    // no exit, or on it or an exit it lies inside); and the steps of one that count toward `whose`, in order.
+    auto eachPath = [&](const Body& b, const std::string& whose, const std::function<void(const std::vector<const CellSite*>&)>& f) {
+        auto counted = [&](std::vector<const CellSite*> path) {
+            dropFollowedCasts(path, whose);
+            path.erase(std::remove_if(path.begin(), path.end(), [&](const CellSite* c) { return !siteSteps(*c, whose); }), path.end());
+            f(path);
         };
         std::vector<const CellSite*> own;
-        for (const CellSite& c : *v) if (!c.exit) own.push_back(&c);
-        take(own);
-        const std::vector<CellExit>* ex = exitsOf[v];
-        if (ex) for (const CellExit& g : *ex) {
+        for (const CellSite& c : *b.sites) if (!c.exit) own.push_back(&c);
+        counted(own);
+        auto ex = _cellExits.find(b.name);
+        if (ex != _cellExits.end()) for (const CellExit& g : ex->second) {
             std::set<int> chain;
             for (int at = g.id; at; ) {
                 chain.insert(at);
                 int up = 0;
-                for (const CellExit& e : *ex) if (e.id == at) up = e.parent;
+                for (const CellExit& e : ex->second) if (e.id == at) up = e.parent;
                 at = up;
             }
             std::vector<const CellSite*> path;
-            for (size_t k = 0; k < g.end && k < v->size(); ++k)
-                if (!(*v)[k].exit || chain.count((*v)[k].exit)) path.push_back(&(*v)[k]);
-            take(path);
+            for (size_t k = 0; k < g.end && k < b.sites->size(); ++k)
+                if (!(*b.sites)[k].exit || chain.count((*b.sites)[k].exit)) path.push_back(&(*b.sites)[k]);
+            counted(path);
         }
+    };
+    // KR-763: an object's destructor runs once the object is built, panic or none, so its write is one step with the write
+    // before it unless something between them can panic: then the first is done and the second never is. A write that a call
+    // made is done where the call returns, if the body it called cannot panic after its own last write (`settled`).
+    typedef std::set<std::pair<std::string, std::string>> Seen;
+    auto quiet = [&](const std::string& in, size_t from, size_t to) {
+        const std::vector<std::string>& calls = _cellCalls[in];
+        for (size_t k = from; k < to && k < calls.size(); ++k) if (mayPanic(calls[k])) return false;
+        return true;
+    };
+    std::function<bool(const CellSite&, Seen&)> settled = [&](const CellSite& c, Seen& seen) {
+        if (!c.called) return true;   // a store, a drop, or a call whose place is ahead of it
+        auto ends = [&](const std::string& callee, const std::string& whose) {
+            const std::string k = cellBodyKey(callee);
+            auto b = bodies.find(k);
+            if (b == bodies.end()) return !mayPanic(callee);
+            if (!seen.insert({ k, whose }).second) return false;
+            bool any = false, ok = true;
+            for (const Body& t : b->second)
+                eachPath(t, whose, [&](const std::vector<const CellSite*>& path) {
+                    if (path.empty()) return;
+                    any = true;
+                    ok = ok && !_sigCalls.count(t.name) && settled(*path.back(), seen) && quiet(t.name, path.back()->at, SIZE_MAX);
+                });
+            return any && ok;
+        };
+        if (!c.ptrCallee.empty()) return ends(c.ptrCallee, c.ptrParam);
+        auto t = targets.find(&c);
+        if (t != targets.end()) for (const std::string& k : t->second) if (writes.count(k) && !ends(k, "*")) return false;
+        return true;
+    };
+    auto joined = [&](const std::string& in, const CellSite& before, const CellSite& drop) {
+        Seen seen;
+        return !drop.loop && !_sigCalls.count(in) && settled(before, seen) && quiet(in, before.at, drop.at);
+    };
+    // An object this body only drops for whoever gave it, or hands back, is dropped once: its caller counts that.
+    auto passedOn = [&](const Body& b, const CellSite& c) {
+        const std::string in = cellFactsOf(b.name);
+        if (!c.drop || c.src.obj.empty()) return false;
+        if (_cellObjParams.count({ in, c.src.obj })) return true;
+        auto r = _cellResults.find(in);
+        if (r != _cellResults.end()) for (const CellPtrSource& s : r->second) if (s.obj == c.src.obj) return true;
+        return false;
+    };
+    // A C body's heaviest path, and its steps.
+    auto heaviest = [&](const Body& b, const std::string& whose) {
+        std::pair<int, std::vector<const CellSite*>> best{ 0, {} };
+        eachPath(b, whose, [&](const std::vector<const CellSite*>& path) {
+            int n = 0;
+            const CellSite* before = nullptr;
+            std::vector<const CellSite*> counted;
+            for (const CellSite* c : path) {
+                if (!c->drop || !before || !joined(b.name, *before, *c)) { n = std::min(2, n + siteSteps(*c, whose)); counted.push_back(c); }
+                before = c;
+            }
+            if (path.size() == 1 && passedOn(b, *path.front())) { n = 0; counted.clear(); }
+            if (n > best.first || best.second.empty()) best = { n, std::move(counted) };
+        });
         return best;
     };
+    for (bool grew = true; grew; ) {
+        grew = false;
+        for (auto& p : params) {
+            int most = 0;
+            for (const Body& b : bodies[p.first]) most = std::max(most, heaviest(b, p.second).first);
+            int& cur = pw[p];
+            if (most > cur) { cur = most; grew = true; }
+        }
+    }
+    for (bool grew = true; grew; ) {
+        grew = false;
+        for (auto& kv : bodies) {
+            if (writes.count(kv.first)) continue;
+            for (const Body& b : kv.second) if (heaviest(b, "*").first) { writes.insert(kv.first); grew = true; break; }
+        }
+    }
     for (bool grew = true; grew; ) {
         grew = false;
         for (auto& kv : bodies) {
             if (!writes.count(kv.first)) continue;
             int most = 0;
-            for (auto* v : kv.second) most = std::max(most, heaviest(v).first);
+            for (const Body& b : kv.second) most = std::max(most, heaviest(b, "*").first);
             if (most > stepsOf(kv.first)) { steps[kv.first] = most; grew = true; }
         }
     }
     std::map<std::string, CellWrite> out;
-    for (auto& kv : bodies) {
-        if (!own(kv.first) || stepsOf(kv.first) < 2) continue;
-        for (auto* v : kv.second) {   // the C body that takes two, and the first two steps of its heaviest path
+    auto take = [&](const std::string& body, const std::string& whose) {   // the C body that takes two, and the first two steps of its heaviest path
+        for (const Body& b : bodies[body]) {
             CellWrite w;
             int sum = 0;
-            for (const CellSite* c : heaviest(v).second) {
-                const int n = siteSteps(*c);
-                if (!n) continue;
+            for (const CellSite* c : heaviest(b, whose).second) {
                 if (!w.first) w.first = c; else if (!w.second) w.second = c;
-                sum += n;
+                sum += siteSteps(*c, whose);
                 if (sum >= 2) break;
             }
-            if (sum >= 2) { out.emplace(kv.first, w); break; }
+            if (sum >= 2) { out.emplace(body, w); return; }
         }
+    };
+    for (auto& kv : bodies) if (own(kv.first) && stepsOf(kv.first) >= 2) take(kv.first, "*");
+    // A type's own body handed a read-only place's pointer, or called on an object that keeps one, writes that place, whoever
+    // calls it: a function no type owns recovers between its calls, and so never inside one.
+    std::set<std::pair<std::string, std::string>> led;
+    std::vector<std::pair<std::string, std::string>> todo;
+    auto lead = [&](const std::string& in, const std::string& whose) {
+        auto b = bodies.find(in);
+        if (b != bodies.end()) for (const Body& t : b->second) for (const CellSite& c : *t.sites)
+            if (!c.ptrCallee.empty() && leads[&c].count(whose)) {
+                const std::pair<std::string, std::string> p{ cellBodyKey(c.ptrCallee), c.ptrParam };
+                if (led.insert(p).second) todo.push_back(p);
+            }
+    };
+    for (auto& kv : bodies) lead(kv.first, "*");
+    while (!todo.empty()) {
+        const std::pair<std::string, std::string> p = todo.back();
+        todo.pop_back();
+        auto w = pw.find(p);
+        if (w != pw.end() && w->second >= 2 && own(p.first) && !out.count(p.first)) take(p.first, p.second);
+        lead(p.first, p.second);
     }
     return out;
 }
@@ -13220,6 +13739,7 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
         _inBaseInstall = true;                  // lets an `abstract` base's ctor be called HERE and nowhere else
         bool ph = _hoistOK; _hoistOK = true;
         std::string rhs = emitExpression(baseInit);
+        if (_usesOnPanic && !_probingTemplate && !factOwner().empty()) cellSources(baseInit, _cellResults[factOwner()]);   // KR-763
         _hoistOK = ph;
         _inBaseInstall = false;
         flushHoisted(depth);
@@ -14481,6 +15001,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         };
         if (retExpr) armsOf(retExpr);
         if (_returnIsPlace && !_returnIsConstPlace) for (auto& a : retArms) markIndexWrite(a);   // a writable place (KR-579)
+        noteCellResult(retExpr);   // KR-763
         if (retExpr && !_returnIsPlace) {   // KR-531: a `const fn` hands back what it reads through `this`; its caller judges that
             ConstCopyDest cd;
             // An operator's caller holds its result as it holds any value, never as `const` (KR-579): no exemption.
@@ -15230,6 +15751,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             *_out << elemTy << " " << kName(nm) << " = " << coll << "__get(" << fp << ", " << ix << ", "
                   << trapLoc(fe->line) << ");\n";
         }
+        if (!fe->isRef) noteCellPtrLocal(nm, elemTy, fe->expression);   // KR-763
         closeLandSpan(step, depth + 2, true);
 
         SharedStatement last;
@@ -15267,6 +15789,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     // owning store drops the old value through the target first.
     if (auto* as = nodeCast<AssignmentNode*>(n)) {
         markIndexWrite(as->unaryExpression);   // before anything reads the target (KR-579)
+        if (as->token == EQ) noteCellKept(as->unaryExpression, as->expression);   // KR-763
+        else _cellStoring = as->unaryExpression.get();
         const std::string wc = writeAccessC(as->unaryExpression, n->line);
         if (!wc.empty()) { indent(depth); *_out << wc << ";\n"; }
     }
@@ -27450,6 +27974,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
             setFrameEntryNow(nm, depth + 2);   // built by the line above, inside the pass (KR-502)
             _localCTypes[nm] = elemTy;   // an owned binding: writing it drops the copy it held (see hideShadowedLocal)
         }
+        noteCellPtrLocal(nm, elemTy, fe->expression);   // KR-763
     }
     if (fe->isRef || isViewCType(elemTy)) {
         _handBegun = loopHands;
@@ -40417,10 +40942,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         const std::string meant = (unknownLabels.size() == 1 && unfilled.size() == 1) ? unfilled[0] : std::string();
         for (auto& u : unknownLabels) unsupported(argNoParam(shown, u, meant).c_str(), srcLine);
     }
-    for (auto& p : params) {   // KR-734: a pointer handed to a parameter that may write through it
-        auto a = p.byRef || !cellPtr(p.className) ? byName.end() : byName.find(p.name);
-        if (a != byName.end()) noteCellPtrArg(a->second->expression, cName, p.name, isConstRawCType(p.className), srcLine);
-    }
+    noteCellArgs(params, byName, args.get(), cName, srcLine);   // KR-734: what the callee may write through
 
     // The store rule through a helper. A non-`const` `ref` to a composite view that closes its window (the one way such a
     // view reaches a helper, KR-124) lets the callee store a view it is handed into it, as the view's own non-`const fn`
@@ -49935,6 +50457,11 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
     }
     bool retain = isCopyable(objCls);
     std::string objE = emitExpression(objArg);
+    {   // KR-763: a bound method is called where nothing follows its object
+        std::vector<CellPtrSource> from;
+        if (_usesOnPanic) cellSources(objArg, from);
+        noteCellGiven(objArg, from, objCls, std::string(), std::string());
+    }
 
     // The method: a `Type::method` unbound reference.
     auto* mid = dynamic_cast<IdentifierNode*>(methodArg.get());
@@ -51005,6 +51532,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                 // binding is read IN PLACE (above: no destructor, never written, `ref`d or given), which takes
                 // nothing, so the payload stays where it lies: zeroing it here read a move-only `Task`'s fields
                 // back as 0 through the pointer (KR-249 made `match (pq.pop())` consumed, and found it).
+                if (!discard && !alias && !inPlace && (subjConsumed || cellPtr(bcty))) noteCellPtrLocal(bn, bcty, m->subject);   // KR-763
                 if (subjConsumed && !inPlace && (ownsByValue(bcty) || isSmartPtrClass(bcty))) {
                     indent(depth + 2); *_out << slot << " = (" << bcty << "){0};\n";
                     _scopes.back().locals.push_back({bn, bcty, /*userName=*/true});
@@ -55193,6 +55721,13 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
         // a `;` at its depth ends a body of one statement, or a `do`'s `while (…);`.
         // A call inside `__typeof__(…)` or `sizeof(…)` is never made (`__typeof__(f(x)) t = f(x);`): no step (`unevalAt`).
         const bool cells = !header && _usesOnPanic;
+        // ...and every call it makes, in order, which says what may panic between two of its steps (KR-763).
+        std::vector<std::string>* calls = cells ? &_cellCalls[b.name] : nullptr;
+        std::vector<std::pair<size_t, int>> plainSteps;   // the built-in stores whose statement is open, with its paren depth
+        struct OpenCall { std::string id; int depth; size_t own; };
+        std::vector<OpenCall> callOpen;                     // the calls whose `)` is ahead: a call's step is done where it returns
+        std::vector<std::pair<size_t, size_t>> handed;      // ...and the steps that hand one a pointer, by its place there
+        std::string made;                                   // the last call that returned
         std::vector<int> loopPend, loopBrace;
         int brace = 0, unevalAt = 0;
         bool spawnNext = false;
@@ -55208,7 +55743,7 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
         };
         auto cellStep = [&](std::vector<std::string> callees, bool many = false) {
             if (unevalAt) return;
-            CellSite site; site.callees = std::move(callees); site.line = line;
+            CellSite site; site.callees = std::move(callees); site.line = line; site.at = calls->size();
             site.loop = many || !loopPend.empty() || !loopBrace.empty();
             _cellSites[b.name].push_back(std::move(site));
         };
@@ -55230,9 +55765,14 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                 if (cells && s.compare(i, 12, "/*kama:alt*/") == 0 && !unevalAt) unevalAt = pdepth;
                 if (cells && s.compare(i, 9, "/*kama:cs") == 0) {   // a store's step, noted as it was emitted: its place is here
                     const int id = atoi(s.c_str() + i + 9);
+                    std::vector<CellSite>& noted = _cellSites[cellFactsOf(b.name)];
                     std::vector<CellSite>& v = _cellSites[b.name];
-                    for (size_t k = 0; k < v.size(); ++k)
-                        if (v[k].id == id) { CellSite at = v[k]; at.id = 0; v[k] = CellSite(); v.push_back(std::move(at)); break; }
+                    for (size_t k = 0; k < noted.size(); ++k)
+                        if (noted[k].id == id) {
+                            CellSite at = noted[k]; at.id = 0; at.at = calls->size(); noted[k] = CellSite(); v.push_back(std::move(at));
+                            if (v.back().plain) plainSteps.push_back({ v.size() - 1, pdepth });
+                            break;
+                        }
                 }
                 if (!header && s.compare(i, 9, "/*kama:lw") == 0 && i + 10 < n) {   // a lock-window region edge
                     const int r = atoi(s.c_str() + i + 10);
@@ -55279,6 +55819,10 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                     --brace;
                 }
                 if (cells && c == ';') {
+                    while (!plainSteps.empty() && plainSteps.back().second >= pdepth) {
+                        _cellSites[b.name][plainSteps.back().first].at = calls->size();
+                        plainSteps.pop_back();
+                    }
                     while (!loopPend.empty() && loopPend.back() == pdepth) loopPend.pop_back();
                     if (!exitFrames.empty() && exitFrames.back().ret && exitFrames.back().depth == brace) exitFrames.back().after = true;
                 }
@@ -55287,7 +55831,14 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                                 if (unevalAt && pdepth == unevalAt) unevalAt = 0;
                                 if (noParksAt && pdepth == noParksAt) noParksAt = 0;
                                 if (slotAt && pdepth == slotAt) { slotAt = 0; slotType.clear(); }
-                                if (pdepth) --pdepth; }
+                                if (pdepth) --pdepth;
+                                while (cells && !callOpen.empty() && callOpen.back().depth >= pdepth) {
+                                    std::vector<CellSite>& v = _cellSites[b.name];
+                                    if (callOpen.back().own < v.size()) { v[callOpen.back().own].at = calls->size(); v[callOpen.back().own].called = true; }
+                                    while (!handed.empty() && handed.back().second == callOpen.size()) { v[handed.back().first].at = calls->size(); handed.pop_back(); }
+                                    made = callOpen.back().id;
+                                    callOpen.pop_back();
+                                } }
                 prevTok = std::string(1, c); ++i; continue;
             }
             size_t e = i; while (e < b.close && identChar(s[e])) ++e;
@@ -55326,6 +55877,28 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             if (cells && !member && next != '(' && prevTok == "&" && id != b.name && defined.count(id)) {
                 cellStep({ id }, !spawnNext);
                 spawnNext = false;
+            }
+            if (cells && !member && next == '(' && !unevalAt) {
+                std::vector<CellSite>& v = _cellSites[b.name];
+                callOpen.push_back({ id, pdepth, SIZE_MAX });
+                if ((id == b.name || defined.count(id)) && !v.empty() && !v.back().callees.empty()) callOpen.back().own = v.size() - 1;
+                const std::string key = cellBodyKey(id);
+                for (size_t k = 0; k < v.size(); ++k)
+                    if (!v[k].called && !v[k].ptrCallee.empty() && cellBodyKey(v[k].ptrCallee) == key) { v[k].called = true; handed.push_back({ k, callOpen.size() }); }
+                calls->push_back(id);
+            }
+            if (_usesOnPanic && !member && next == '(' && !defined.count(id)
+                && (id.compare(0, 4, "kama") == 0 || id.compare(0, 4, "KAMA") == 0)) _cellBlind.insert(b.name);
+            // A local's entry in the frame: its value is complete, and its drop runs from here on, panic or none.
+            if (cells && id == "kama__fe") {
+                size_t amp = e; while (amp < b.close && s[amp] != ';' && s[amp] != '&') ++amp;
+                size_t end = amp + 1; while (end < b.close && identChar(s[end])) ++end;
+                auto d = s[amp] == '&' ? _cellDrops.find({ cellFactsOf(b.name), s.substr(amp + 1, end - amp - 1) }) : _cellDrops.end();
+                if (d != _cellDrops.end()) {
+                    CellSite site = d->second; if (site.src.obj.empty()) site.made = made;
+                    site.at = calls->size(); site.loop = !loopPend.empty() || !loopBrace.empty();
+                    _cellSites[b.name].push_back(std::move(site));
+                }
             }
             if (cells && !member && next == '(' && id.compare(0, 5, "kama_") == 0
                 && (id.compare(0, 16, "kama_sched_spawn") == 0 || id.compare(0, 18, "kama_isolate_spawn") == 0))
@@ -55412,6 +55985,8 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                 size_t g = f;
                 if (next == ')') { ++g; while (g < b.close && isspace((unsigned char)s[g])) ++g; }
                 if ((next == '(' || (next == ')' && g < b.close && s[g] == '('))) {
+                    if (cells) calls->push_back("kama_slot");   // whatever the slot holds may panic
+                    if (_usesOnPanic) _cellBlind.insert(b.name);
                     const std::vector<SlotTarget>* ts = nullptr;
                     bool knownType = false;
                     if (slotAt) {
@@ -56656,7 +57231,11 @@ void CEmitter::checkOnPanicRegions()
     {
         const std::map<std::string, CellWrite> cells = cellWriteBodies();
         auto shown = [&](const CellSite* c) {
-            const std::string what = c->base ? std::string("a write through a pointer")
+            const std::string what = c->drop ? "the destructor of `" + demangleForDisplay(c->cls) + "`, which writes through a pointer it keeps"
+                                   : c->gives && c->cls.empty() ? std::string("a pointer stored where nothing follows it")
+                                   : c->gives ? "a `" + demangleForDisplay(c->cls) + "`, which writes through a pointer it keeps, handed away"
+                                   : c->obj ? "`" + displayBody(c->ptrCallee) + "`, which writes through a pointer an object keeps"
+                                   : c->base ? std::string("a write through a pointer")
                                    : !c->ptrCallee.empty() ? "`" + displayBody(c->ptrCallee) + "`, handed a pointer it writes through"
                                    : c->callees.empty() || c->callees.front().compare(0, kCellSig.size(), kCellSig) == 0
                                    ? std::string("a call through a `fnptr`")
@@ -57522,7 +58101,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
             std::string pty = p->type ? cType(p->type) : "";
             _localTypes[pn] = (isClass(pty) || isInterface(pty) || isSigType(pty)) ? pty : "";   // record (incl. fnptr params)
             _localCTypes[pn] = pty;                    // full C type (incl. enums/primitives) — e.g. a plain-enum `match` subject
-            if (_usesOnPanic && !paramByRef(p.get()) && cellPtr(pty)) _cellPtrParams.emplace(factOwner(), pn);   // KR-734
+            noteCellParam(pn, pty, paramByRef(p.get()), p->line);   // KR-734
             _localTypeNodes[pn] = p->type;             // kama type node (keeps char vs uint32 for interpolation)
             // a by-value smart-ptr OR owning collection/`string` param is OWNED by the callee — drop it at
             // fn-end (a `ref` param is a borrow — never). The function-root scope is created later
@@ -59039,6 +59618,14 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
         && owner.name.compare(0, 5, "std__") == 0) {
         _cellGivenBack.insert(cName); _cellGivenBack.insert(cName + "__into");
     }
+    // KR-120: a ctor that builds into storage is `void T__name__into(T* self, …)` — `self` is the caller's storage,
+    // and the value form follows it as a wrapper (below).
+    const bool into = ctorBody && _ctorInto;
+    // The facts this body records for the graph (its static writes and reads, its calls through a `fnptr`) are its own,
+    // and a caller reaches it as `__into`: through 0.9.1145 they were filed under the value-form wrapper, which no caller
+    // that builds in place reaches, so a constructor's own write to a `static` passed a region's gate. `_currentFunc`
+    // stays the member's name, which a `friend` grant and a generic instance are matched against.
+    ScopedStr _factScope(_factBody, into ? cName + "__into" : std::string());
     _paramOrder.clear();
     if (params) {
         for (auto& p : *params) {
@@ -59058,7 +59645,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
             std::string pty = p->type ? cType(p->type) : "";
             _localTypes[pn] = (isClass(pty) || isInterface(pty) || isSigType(pty)) ? pty : "";   // record (incl. fnptr params)
             _localCTypes[pn] = pty;                    // full C type (incl. enums/primitives) — e.g. a plain-enum `match` subject
-            if (_usesOnPanic && !paramByRef(p.get()) && cellPtr(pty)) _cellPtrParams.emplace(factOwner(), pn);   // KR-734
+            noteCellParam(pn, pty, paramByRef(p.get()), p->line);   // KR-734
             _localTypeNodes[pn] = p->type;             // kama type node (keeps char vs uint32 for interpolation)
             // a by-value smart-ptr OR owning collection/`string` param is owned by the callee — drop it at
             // fn-end (a `ref` is a borrow — never). The root scope is already on the stack, so record it
@@ -59074,14 +59661,6 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     std::string gp;
     if (!_serGraphArg.empty()) gp = ", struct kama_ser_graph* " + _serGraphArg;
     else if (!_deGraphArg.empty()) gp = ", struct kama_de_graph* " + _deGraphArg;
-    // KR-120: a ctor that builds into storage is `void T__name__into(T* self, …)` — `self` is the caller's storage,
-    // and the value form follows it as a wrapper (below).
-    const bool into = ctorBody && _ctorInto;
-    // The facts this body records for the graph (its static writes and reads, its calls through a `fnptr`) are its own,
-    // and a caller reaches it as `__into`: through 0.9.1145 they were filed under the value-form wrapper, which no caller
-    // that builds in place reaches, so a constructor's own write to a `static` passed a region's gate. `_currentFunc`
-    // stays the member's name, which a `friend` grant and a generic instance are matched against.
-    ScopedStr _factScope(_factBody, into ? cName + "__into" : std::string());
     const bool fallibleInto = into && std::string(retType) != owner.name;   // builds in `kama_out`'s `Ok` payload
     // KR-502: the frame of the C function this writes, which a twinned method's wrapper only forwards to.
     FrameState frame;
@@ -68453,14 +69032,19 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         ClassInfo* wowner = nullptr;
         MethodInfo* wmi = rc != _classes.end() && !isSmartPtrClass(cls) && !methodPastWrapper(cls, method)
                         ? findMethod(&rc->second, method, &wowner) : nullptr;
+        bool behind = false;
         if (wmi && !wmi->isStatic && !wmi->isCtor && !wmi->isConst) {
             recordStaticWrite(receiver);
-            noteCellStore(receiver, call->line, (wowner ? wowner->name : cls) + "__" + method);
+            behind = noteCellStore(receiver, call->line, (wowner ? wowner->name : cls) + "__" + method);
         }
+        if (wmi && !wmi->isStatic && !wmi->isCtor) noteCellCall(call, wmi->cName, receiver, behind);
         std::vector<std::string> chain;   // through a handle, the object its `derefMut()` hands out
         const std::string holder = wmi ? std::string() : memberHolder(cls, method, /*field=*/false, &chain);
-        MethodInfo* pmi = !chain.empty() && _classes.count(holder) ? findMethod(&_classes[holder], method, nullptr) : nullptr;
-        if (pmi && !pmi->isStatic && !pmi->isCtor && !pmi->isConst) recordDerefWrite(chain, call->line);
+        MethodInfo* pmi = _classes.count(holder) ? findMethod(&_classes[holder], method, nullptr) : nullptr;
+        if (pmi && !pmi->isStatic && !pmi->isCtor) {
+            noteCellCall(call, pmi->cName, receiver, /*writes=*/false);
+            if (!chain.empty() && !pmi->isConst) recordDerefWrite(chain, call->line);
+        }
     }
     // a non-const method may not be called on a const receiver (deep const).
     // The method lives on the pointee for a smart-pointer receiver (auto-deref).

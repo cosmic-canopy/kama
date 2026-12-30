@@ -1,0 +1,12 @@
+// The same fault inside the constructor of the object whose destructor would finish the write (trap/onpanic_kept_drop_gap).
+type value Two { public int32 a; public int32 b; public int32 busy; public ctor make() { this.a = 0; this.b = 0; this.busy = 0; } }
+type resource Late { UnsafePtr<Two> q; int32 k; public unsafe ctor over(UnsafePtr<Two> p, int32 d) { this.k = 10 / d; this.q = p; } unsafe ~Late() { this.q[0].b = 1; } }
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    public unsafe const fn int32 work(int32 d) { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p)); q[0].a = 1; Late l = Late.over(p: q, d: d); return 1; }
+    public const fn int32 state() { return this.p.a * 100 + this.p.b * 10 + this.p.busy; }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Cell c, int32 d) { return c.work(d: d); }
+fn uint8 main() { Cell c = Cell.make(); int32 r = region(c: ref c, d: 0); return cast<uint8>(c.state()); }

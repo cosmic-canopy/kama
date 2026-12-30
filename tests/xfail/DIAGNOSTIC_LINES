@@ -1611,6 +1611,8 @@ onpanic_extensible_input	onpanic_extensible_input.kama:18:0
 onpanic_fnptr_scope_join	onpanic_fnptr_scope_join.kama:16:0
 onpanic_isolate_result_discarded	onpanic_isolate_result_discarded.kama:8:9
 onpanic_iter_mut_input	onpanic_iter_mut_input.kama:6:0
+onpanic_kept_carriers	onpanic_kept_carriers.kama:105:0 onpanic_kept_carriers.kama:114:0 onpanic_kept_carriers.kama:122:0 onpanic_kept_carriers.kama:130:0 onpanic_kept_carriers.kama:138:0 onpanic_kept_carriers.kama:147:0 onpanic_kept_carriers.kama:155:0 onpanic_kept_carriers.kama:164:0 onpanic_kept_carriers.kama:172:0 onpanic_kept_carriers.kama:181:0 onpanic_kept_carriers.kama:189:0 onpanic_kept_carriers.kama:197:0 onpanic_kept_carriers.kama:206:0 onpanic_kept_carriers.kama:213:0 onpanic_kept_carriers.kama:221:0 onpanic_kept_carriers.kama:230:0 onpanic_kept_carriers.kama:239:0 onpanic_kept_carriers.kama:248:0 onpanic_kept_carriers.kama:257:0 onpanic_kept_carriers.kama:266:0 onpanic_kept_carriers.kama:274:0 onpanic_kept_carriers.kama:284:0 onpanic_kept_carriers.kama:78:0 onpanic_kept_carriers.kama:87:0 onpanic_kept_carriers.kama:96:0
+onpanic_kept_method_region	onpanic_kept_method_region.kama:14:0
 onpanic_method_out_param	onpanic_method_out_param.kama:7:0
 onpanic_method_writes_receiver	onpanic_method_writes_receiver.kama:7:0
 onpanic_missing_recover	onpanic_missing_recover.kama:4:0

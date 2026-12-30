@@ -1,0 +1,289 @@
+// Whatever a pointer to a value passes through on its way to a write, a write there is a step (xfail/
+// onpanic_kept_method_region): each region below writes its cell in two, with a panic possible between them, so each is
+// refused. tests/xfail/DIAGNOSTIC_LINES holds a position for every one, so a carrier nothing follows any more fails here.
+import { std::collections::DynamicArray };
+
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type resource Holder {
+    UnsafePtr<Two> q;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
+    public unsafe fn void setA(int32 v) { this.q[0].a = v; }
+    public unsafe fn void setB(int32 v) { this.q[0].b = v; }
+    public unsafe fn ref int32 placeA() { return this.q[0].a; }
+    public unsafe fn ref int32 placeB() { return this.q[0].b; }
+}
+type resource Late {   // the pointer comes after the object
+    UnsafePtr<Two> q;
+    public unsafe ctor empty() { this.q = null; }
+    public unsafe fn void aim(UnsafePtr<Two> p) { this.q = p; }
+    public unsafe fn void setA() { this.q[0].a = 1; }
+    public unsafe fn void setB() { this.q[0].b = 1; }
+}
+type resource Outer {   // ...into an object it holds
+    Late l;
+    public unsafe ctor empty() { this.l = Late.empty(); }
+    public unsafe fn void aim(UnsafePtr<Two> p) { this.l.aim(p: p); }
+    public unsafe fn void setA() { this.l.setA(); }
+    public unsafe fn void setB() { this.l.setB(); }
+}
+type resource Dup implements Copyable<This>(bare: give) {
+    UnsafePtr<Two> q;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
+    public unsafe ctor copy(ref This source) { this.q = source.q; }
+    public unsafe fn void setA() { this.q[0].a = 1; }
+    public unsafe fn void setB() { this.q[0].b = 1; }
+}
+type resource Addr {   // kept as a number
+    usize at;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.at = cast<usize>(p); }
+    public unsafe fn void setA() { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(this.at); q[0].a = 1; }
+    public unsafe fn void setB() { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(this.at); q[0].b = 1; }
+}
+type virtual(maxDepth: 1) resource Root {
+    UnsafePtr<Two> q;
+    public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
+    protected virtual fn int32 own() { return 0; }
+    public unsafe fn void setA() { this.q[0].a = 1; }
+    public unsafe fn void setB() { this.q[0].b = 1; }
+}
+type final resource Leaf extends Root {
+    public unsafe ctor over(UnsafePtr<Two> p) { this.base = Base.over(p: p); }
+    protected override fn int32 own() { return 1; }
+}
+type value Raw { public UnsafePtr<Two> q; public unsafe ctor of(UnsafePtr<Two> q) { this.q = q; } }
+type resource Wrap<T> { T v; public ctor of(T v) { this.v = give v; } public fn ref T get() { return this.v; } }
+type contract Sets for resource { fn void one(); fn void two(); }
+type resource Both implements Sets {
+    Holder h;
+    public ctor of(Holder h) { this.h = give h; }
+    public fn void one() { this.h.setA(v: 1); }
+    public fn void two() { this.h.setB(v: 1); }
+}
+fn void runs(ref Sets s, int32 d) { s.one(); int32 x = 10 / d; s.two(); }
+fnptr void Put(int32 v);
+unsafe fn void point(UnsafePtr<Two> p, ref Late l) { l.aim(p: p); }
+unsafe fn void open(UnsafePtr<Two> p, out Holder h) { h = Holder.over(p: p); }
+unsafe fn void find(UnsafePtr<Two> p, out UnsafePtr<Two> q) { q = p; }
+unsafe fn void put(usize at, int32 d) {
+    UnsafePtr<Two> q = cast<UnsafePtr<Two>>(at);
+    q[0].a = 1;
+    int32 x = 10 / d;
+    q[0].b = 1;
+}
+
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 moved(int32 d) {
+        Holder g = Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        Holder h = give g;
+        h.setA(v: 1);
+        int32 x = 10 / d;
+        h.setB(v: 1);
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 copied(int32 d) {
+        Dup g = Dup.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        Dup h = copy g;
+        h.setA();
+        int32 x = 10 / d;
+        h.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 aimed(int32 d) {
+        Late l = Late.empty();
+        l.aim(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        l.setA();
+        int32 x = 10 / d;
+        l.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 aimedInside(int32 d) {
+        Outer o = Outer.empty();
+        o.aim(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        o.setA();
+        int32 x = 10 / d;
+        o.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 inherited(int32 d) {
+        Leaf l = Leaf.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        l.setA();
+        int32 x = 10 / d;
+        l.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 places(int32 d) {
+        Holder h = Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        h.placeA() = 1;
+        int32 x = 10 / d;
+        borrow h.placeB() as b { b = 1; }
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 field(int32 d) {
+        Raw r = Raw.of(q: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        r.q[0].a = 1;
+        int32 x = 10 / d;
+        r.q[0].b = 1;
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 either(int32 d) {
+        Holder h = d == 7 ? Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)))
+                          : Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        h.setA(v: 1);
+        int32 x = 10 / d;
+        h.setB(v: 1);
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 wrapped(int32 d) {
+        Wrap<Holder> w = Wrap.of(v: Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p))));
+        w.get().setA(v: 1);
+        int32 x = 10 / d;
+        w.get().setB(v: 1);
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 payload(int32 d) {
+        Optional<Holder> o = Optional::Some(value: Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p))));
+        match (o) {
+            case Some(value: h): { h.setA(v: 1); int32 x = 10 / d; h.setB(v: 1); }
+            case None: { }
+        };
+        return 1;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 element(int32 d) {
+        InlineArray<Holder>#(1) hs = [Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)))];
+        hs[0].setA(v: 1);
+        int32 x = 10 / d;
+        hs[0].setB(v: 1);
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 list(int32 d) {
+        DynamicArray<Holder> hs = DynamicArray.empty();
+        hs.add(item: Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p))));
+        hs[0].setA(v: 1);
+        int32 x = 10 / d;
+        hs[0].setB(v: 1);
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 boxed(int32 d) {
+        Owned<Holder> o = new Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        o.setA(v: 1);
+        int32 x = 10 / d;
+        o.setB(v: 1);
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 shared(int32 d) {
+        Shared<Holder> o = new Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        o.setA(v: 1);
+        int32 x = 10 / d;
+        o.setB(v: 1);
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 bound(int32 d) {
+        Owned<Holder> o = new Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        BindableFunctionPtr<Put> f = BindableFunctionPtr.bind(obj: o, method: Holder::setA);
+        f(v: 1);
+        int32 x = 10 / d;
+        f(v: 0);
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 contractValue(int32 d) {
+        Both b = Both.of(h: Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p))));
+        Sets s = b;
+        runs(s: ref s, d: d);
+        return 1;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 boxedContract(int32 d) {
+        Owned<Sets> s = new Both.of(h: Holder.over(p: cast<UnsafePtr<Two>>(addr(of: this.p))));
+        s.one();
+        int32 x = 10 / d;
+        s.two();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 lent(int32 d) {
+        Late l = Late.empty();
+        point(p: cast<UnsafePtr<Two>>(addr(of: this.p)), l: ref l);
+        l.setA();
+        int32 x = 10 / d;
+        l.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 filled(int32 d) {
+        slot Holder h;
+        open(p: cast<UnsafePtr<Two>>(addr(of: this.p)), h: out h);
+        h.setA(v: 1);
+        int32 x = 10 / d;
+        h.setB(v: 1);
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 found(int32 d) {
+        slot UnsafePtr<Two> q;
+        find(p: cast<UnsafePtr<Two>>(addr(of: this.p)), q: out q);
+        q[0].a = 1;
+        int32 x = 10 / d;
+        q[0].b = 1;
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 pointerList(int32 d) {
+        DynamicArray<UnsafePtr<Two>> ps = DynamicArray.empty();
+        ps.add(item: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        ps[0][0].a = 1;
+        int32 x = 10 / d;
+        ps[0][0].b = 1;
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 pointerPayload(int32 d) {
+        Optional<UnsafePtr<Two>> o = Optional::Some(value: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        match (o) {
+            case Some(value: q): { q[0].a = 1; int32 x = 10 / d; q[0].b = 1; }
+            case None: { }
+        };
+        return 1;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 number(int32 d) {
+        Addr h = Addr.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        h.setA();
+        int32 x = 10 / d;
+        h.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 numberSum(int32 d) {
+        usize at = cast<usize>(addr(of: this.p));
+        UnsafePtr<int32> a = cast<UnsafePtr<int32>>(at + 0);
+        UnsafePtr<int32> b = cast<UnsafePtr<int32>>(at + 4);
+        a[0] = 1;
+        int32 x = 10 / d;
+        b[0] = 1;
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 numberHandedOn(int32 d) {
+        put(at: cast<usize>(addr(of: this.p)), d: d);
+        return 1;
+    }
+}
+fn uint8 main() { Cell c = Cell.make(); return cast<uint8>(c.moved(d: 0)); }
