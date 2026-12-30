@@ -7625,6 +7625,9 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   **Again at session 30's end (2026-12-29):** three replays, decisions 1 and 2 built (`0.9.1484` to `0.9.1488`), two defects of the held arc found on the way and a third
   by the gate (`0.9.1489`). The old copy rule's leftovers and SPEC's *Immutability* are not started, and origin moved again during the gate. Still two: the replay with its
   whole gate, the leftovers and *Immutability*, one; the push, with macOS and Windows, one. A third if that replay finds something.
+  **Again at session 31's end (2026-12-30):** those leftovers, *Immutability* and the whole gate are done, and origin moved eleven commits, 800 lines of them in the emitter. Two more: the replay with the whole gate again, one;
+  the push, macOS and Windows and the packages, one. One if the replay is clean and origin holds still, three if it finds something, as most have. The packages are the unmeasured part: 12 of them spell a retired name in 165 files, which
+  the rename's script respells and each package's own tests then have to pass. After the push, and holding nothing up: decision 3 of KR-543 and KR-791, one or two.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
@@ -18097,6 +18100,13 @@ or resize it (a `FixedArray` never resizes, so only an assignment to the field, 
 `self` `restrict` where no `Shared` can hold the type, or [SPEC.md](SPEC.md)'s *The window* and `agents/AGENTS.md` teach the
 window for a hot loop over bytes. **A brief is owed:** the three directions, what Rust's `noalias` and Swift's exclusivity
 give there, the wasm numbers, and one run on a real AMD machine, which is what would confirm the table above.
+
+**A GitHub-hosted runner can give that run, and it comes first.** A runner's label does not choose its CPU, but in a third party's sample
+of the `ubuntu-24.04` pool (runs-on.com, 91 jobs, 2026-09-30 to 12-19) 70 were AMD: 39 EPYC 7763 (Zen 3), 20 EPYC 9V74 (Zen 4)
+and 11 EPYC 9V45 (Zen 5). So a workflow started by hand runs the same job about ten times. Each prints its CPU's model, builds the Rust port and kama
+both ways with one clang, and races the three interleaved at both sizes; the jobs that land on Intel are the control. A runner is a shared
+VM, so only the ratios inside one job count. Two sizes that trail alike on Zen 3 and Zen 4, and a window that closes the gap, confirm the
+reloads; two that differ, as the VM's did, say to look for what costs the same each frame.
 
 <a id="s9-checked-release"></a>
 
