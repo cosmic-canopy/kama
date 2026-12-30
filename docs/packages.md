@@ -81,7 +81,8 @@ kama run kama.json       # builds the project and runs it; the program's exit co
 `kama run` is `kama build` plus a launch, as `cargo run` is. It builds the project where `kama build` does, into
 `out/<triple>/<debug|release>/` and its object cache, so a run after a run or a build recompiles only what changed. Only
 what it launches is its own: the executable, linked into a directory of its own in the temp directory and removed when
-the program ends, since a running executable cannot be replaced on Windows. Two kamas building one project at once
+the program ends, since a running executable cannot be replaced on Windows. On Linux and macOS a SIGTERM sent to
+`kama run`, as a supervisor or `docker stop` sends one, is passed to the program, whose own end is then the run's. Two kamas building one project at once
 take turns; the second says it is waiting and then finds the cache warm. `--no-cache` builds wholly in the temp
 directory and writes nothing into the project, and a loose file (`kama run hello.kama`) always builds that way: one
 file is not a project and has no `out/`. It runs on this machine; for an app built for

@@ -10240,6 +10240,65 @@ int runCmd(const std::string& cmd)
 #endif
 }
 
+#if !defined(_WIN32)
+// The program `kama run` started, while it runs: 0 before, and again from the moment it has ended.
+static volatile sig_atomic_t g_ranProgram = 0;
+static void passOn(int sig)
+{
+    const int e = errno;
+    if (g_ranProgram > 0) kill((pid_t)g_ranProgram, sig);
+    errno = e;
+}
+// Run the program a `kama run` is for: its arguments as they were given, no shell between, and its status as runCmd answers
+// it. Through 0.9.1407 this was a `system()` of quoted words, so the shell expanded a `$HOME` in one and failed on a `"`; and
+// a SIGTERM ended kama alone, the program running on with no parent and the run's directory left behind.
+//
+// SIGTERM and SIGHUP, which a supervisor or a container sends to kama, are the program's to answer, so they are passed on.
+// SIGINT and SIGQUIT are not, and kama ignores them: a terminal sends them to the program too, and one that hears a request
+// to stop takes a second for "at once" (std::process::stopRequest). One that kama was started with ignored stays so for both.
+// Nothing is put back after: kama only removes the run's directory from here on, and a late signal must not cut that short.
+static int runProgram(const std::vector<std::string>& words)
+{
+    std::vector<char*> av;
+    for (const std::string& w : words) av.push_back(const_cast<char*>(w.c_str()));
+    av.push_back(nullptr);
+    fflush(stdout); fflush(stderr);
+    static const int sigs[4] = { SIGTERM, SIGHUP, SIGINT, SIGQUIT };
+    struct sigaction old[4];
+    sigset_t held, was;
+    sigemptyset(&held);
+    for (int s : sigs) sigaddset(&held, s);
+    sigprocmask(SIG_BLOCK, &held, &was);           // one that comes before the child's id is known waits for it
+    for (int i = 0; i < 4; ++i) {
+        sigaction(sigs[i], nullptr, &old[i]);
+        if (old[i].sa_handler == SIG_IGN) continue;
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = i < 2 ? passOn : SIG_IGN;
+        sigemptyset(&sa.sa_mask);
+        sigaction(sigs[i], &sa, nullptr);
+    }
+    const pid_t pid = fork();
+    if (pid == 0) {
+        for (int i = 0; i < 4; ++i) sigaction(sigs[i], &old[i], nullptr);
+        sigprocmask(SIG_SETMASK, &was, nullptr);
+        execv(av[0], av.data());
+        fprintf(stderr, "kama run: cannot start %s: %s\n", av[0], strerror(errno));
+        _exit(127);
+    }
+    if (pid > 0) g_ranProgram = pid;
+    sigprocmask(SIG_SETMASK, &was, nullptr);
+    if (pid < 0) return 1;
+    // Its end is awaited without reaping it: until then its id is no other process's to be sent a signal.
+    siginfo_t si;
+    while (waitid(P_PID, (id_t)pid, &si, WEXITED | WNOWAIT) != 0 && errno == EINTR) { }
+    g_ranProgram = 0;
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) { }
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+}
+#endif
+
 // ---- a command too long for the HOST SHELL ---------------------------------------------------------------
 // Every C compile and link goes through the host's shell — system() is `cmd /c` on Windows, and the `-j` pool
 // hands cmd the same line — and cmd.exe stops at 8,191 characters. A package with enough `csources` cannot build
@@ -13897,6 +13956,13 @@ static bool writePackagerContext(const std::string& file, bool release, const st
 static int runPackager(const std::string& exe, const std::string& verb, const std::string& context,
                        const std::vector<std::string>& progArgs = {})
 {
+#if !defined(_WIN32)
+    if (verb == "run") {
+        std::vector<std::string> words{ exe, verb, context, "--" };
+        words.insert(words.end(), progArgs.begin(), progArgs.end());
+        return runProgram(words);
+    }
+#endif
     std::string cmd = shellProgram(exe) + " " + verb + " " + shellArg(context);
     if (verb == "run") { cmd += " --"; for (const std::string& a : progArgs) cmd += " " + shellArg(a); }
     return runCmd(cmd);
@@ -22108,10 +22174,16 @@ static int kamaMain(int argc, char** argv)
                 }
                 prc = reportTests(manifestOperand.empty() ? input : manifestOperand, chosenTests, tr, jsonOut);
             } else {
+#if defined(_WIN32)
                 std::ostringstream run;
                 run << "\"" << linkDest << "\"";
                 for (auto& pa : progArgs) run << " \"" << pa << "\"";
                 prc = runCmd(run.str());   // system() -> WEXITSTATUS: the child's exit code
+#else
+                std::vector<std::string> words{ linkDest };
+                words.insert(words.end(), progArgs.begin(), progArgs.end());
+                prc = runProgram(words);
+#endif
             }
 #if defined(_WIN32)
             // Windows holds the image section of an executable open a little past process exit, so the
