@@ -18036,10 +18036,56 @@ frame, with the four pixel loops respelled and nothing else changed:
 
 The window is safe kama, so the fast form exists today. What is missing is that nobody is told.
 
+**It most likely costs far more on AMD (2026-12-30).** On a Linux VM on an AMD EPYC, model unknown, with clang 23.1.8, the
+same renderer on `0.9.1392` ran at 90% (640x360) and 95% (1280x720) of the frame rate of its Rust port. On an i9-13900K it
+runs at 106%, with clang 18 and with clang 23.1.8 alike, and both programs take about two page faults a frame there. So
+the compiler and the allocator are out, and the reloads are what is left. Loads a pixel, clang 23.1.8:
+
+| loop | through the field | through the window | `restrict` on `self` | the Rust port |
+|---|---|---|---|---|
+| a wall pixel | 17 | 3 | 9 | 7 |
+| a background pixel | 6 | 0 | 0 | 1 |
+
+Speed against the Rust port. The Intel row is measured. The rest are **predictions, not runs**: `llvm-mca` cycles for each
+inner loop times the pixels a frame draws (230,400 background, 41,812 rectangle, 151,364 wall at 640x360; sprites left out).
+The same method gives about 100% on Intel server models where 106% was measured, so several points of error are normal.
+
+| CPU | through the field | through the window | `restrict` on `self` |
+|---|---|---|---|
+| i9-13900K, measured | 106% | 112% | 112% |
+| Zen 1, Zen 2 | 81% | 107% | 103% |
+| Zen 3 | 90% | 109% | 102% |
+| Zen 4, Zen 5 | 92% | 112% | 108% |
+
+gcc 13 gains 3% either way, and runs this renderer at 65% of the Rust port with or without it: a separate matter.
+
+**`restrict` on every `self` is wrong.** It was tried by hand in the emitted C, and the renderer's image came out identical.
+But a write through one `Shared` handle is an instant access (SPEC, *Two handles to one value*), so a method may see its own
+field changed by a second handle. This prints 2, in debug and in release; with `restrict` on `P`'s methods clang 18 and
+clang 23 print 1 (gcc 13 still prints 2):
+
+```kama
+type resource P {
+    int32 a;
+    public ctor make(int32 a) { this.a = a; }
+    ~P() { }
+    public fn void put(int32 v) { this.a = v; }
+    public fn int32 run(Shared<P> other) { this.a = 1; other.put(v: 2); return this.a; }
+}
+// Shared<P> p = new P.make(a: 0); Shared<P> q = copy p; println(s: "${p.run(other: give q)}");
+```
+
+So `restrict` could only go on a type no `Shared` can hold. The emitter already writes the `kama_access_clean` check into
+`P`'s methods here and into none of the renderer's, so it may already have that answer; whether that test is exact enough
+to rest an alias promise on is not checked. Nor is a receiver reached through a closure, a contract or another fiber. A
+receiver or its field as a second mutable argument is already refused. The program above belongs in the fixtures
+whichever way this goes.
+
 **Asked:** either the emitter reads a field container's pointer and size once ahead of a loop in which nothing can replace
-or resize it (a `FixedArray` never resizes, so only an assignment to the field, or a call handed `this`, can), or
-[SPEC.md](SPEC.md)'s *The window* and `agents/AGENTS.md` teach the window for a hot loop over bytes. **A brief is
-owed:** the two directions, what Rust's `noalias` and Swift's exclusivity give there, and the wasm numbers.
+or resize it (a `FixedArray` never resizes, so only an assignment to the field, or a call handed `this`, can), or it marks
+`self` `restrict` where no `Shared` can hold the type, or [SPEC.md](SPEC.md)'s *The window* and `agents/AGENTS.md` teach the
+window for a hot loop over bytes. **A brief is owed:** the three directions, what Rust's `noalias` and Swift's exclusivity
+give there, the wasm numbers, and one run on a real AMD machine, which is what would confirm the table above.
 
 <a id="s9-checked-release"></a>
 
