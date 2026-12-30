@@ -489,7 +489,7 @@ static inline void kama_i64_to_buf(char* buf, size_t* p, long long v) {
 typedef struct kama_access {
     const char* lo; size_t len;      // the storage held
     const char* hlo; size_t hlen;    // the part handed out
-    const char* hcls;                // ...its class, when it is an object (see kama_access_scan), else NULL
+    const char* hcls;                // ...its class, when it is an object (see kama_access_scan), else NULL; "*": a `match`'s part
     const char* at;                  // "file:line" of the access, for a conflict's message
     int modify;                      // KAMA_ACC_*
     struct kama_access* next;
@@ -3055,7 +3055,8 @@ static inline KAMA_NORETURN void kama_panic_at(kama_string msg, const char* file
 // touches: a callee working on what it was handed has its own `this` inside that part, while another path to the
 // same storage comes through the container's field, whose object is the container and does not fit inside the part
 // — unless the container is nothing but that part (a one-field resource at offset 0, the same bytes), which the
-// classes tell apart: the part's own object has the part's class.
+// classes tell apart: the part's own object has the part's class. What a `match` hands its arms is the enum's payload,
+// whichever case it holds, and never the container's bytes: the tag comes first. So everything in it is its own (KR-805).
 // A window holds its storage against mutation only — reading a place a window is open over is legal, as it is
 // statically — while a call handed a field holds it as the call does: a `ref` exclusively, a `const ref` against
 // mutation. Traps in every build, as a bounds miss does, naming both sites.
@@ -3082,6 +3083,9 @@ static inline KAMA_NORETURN void kama_access_conflict(const kama_access* live, i
     m[n] = 0;
     kama_panic_at(kama_string_lit(m, n), file, line);
 }
+static inline int kama_access_own(const char* cls, const char* hcls) {   // the part's own object, not what holds it
+    return hcls && (*hcls == '*' || (cls && kama_type_name_eq(cls, hcls)));
+}
 // Out of line: the check every field write of a payload class makes must stay a load and a branch, or a small method
 // stops being a leaf and stops being inlined (measured: a two-write `step` called 80M times went 2.4x slower with this
 // scan inlined into it).
@@ -3103,7 +3107,7 @@ static KAMA_NOINLINE void kama_access_scan(const void* obj, size_t objLen, const
                                                : modify == -3 ? KAMA_ACC_HOLDS | KAMA_ACC_WRITES : KAMA_ACC_HOLDS))) continue;
         if (!(l < a->lo + a->len && a->lo < l + len)) continue;
         if (o >= a->hlo && o + objLen <= a->hlo + a->hlen
-            && (objLen < a->hlen || o != a->hlo || (ocls && a->hcls && kama_type_name_eq(ocls, a->hcls)))) continue;
+            && (objLen < a->hlen || o != a->hlo || kama_access_own(ocls, a->hcls))) continue;
         kama_access_conflict(a, modify, file, line);
     }
 }
@@ -3118,7 +3122,7 @@ static KAMA_NOINLINE int kama_access_clean_scan(const void* obj, size_t len, con
     for (const kama_access* a = kama_accesses.head; a; a = a->next) {
         if ((a->modify & KAMA_ACC_PLAIN) || !(o < a->lo + a->len && a->lo < o + len)) continue;
         if (o >= a->hlo && o + len <= a->hlo + a->hlen
-            && (len < a->hlen || o != a->hlo || (cls && a->hcls && kama_type_name_eq(cls, a->hcls)))) continue;
+            && (len < a->hlen || o != a->hlo || kama_access_own(cls, a->hcls))) continue;
         return 0;
     }
     return 1;

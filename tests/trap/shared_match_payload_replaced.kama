@@ -1,0 +1,15 @@
+// A payload that fills its enum is the `match`'s own, to write (KR-805); the enum is not, through another handle. Replacing
+// it under the arm would free what `p` points into, so it traps, before the write and before the drop.
+import { std::memory::Shared };
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } public fn void bump() { this.n += 1; } }
+type enum One { A(Leaf leaf), Z; public ctor full(int32 n) { return One::A(leaf: Leaf.of(n: n)); } }
+fn uint8 main() {
+    Shared<Leaf> elsewhere = new Leaf.of(n: 2);
+    Shared<One> h = new One.full(n: 1);
+    Shared<One> g = h;
+    match (h.derefMut()) {
+        case A(leaf: p): { p.bump(); g.derefMut() = One::Z; p.bump(); }
+        case Z: { }
+    };
+    return 0;
+}

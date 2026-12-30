@@ -54742,14 +54742,14 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                 if (!dynamic_cast<IdentifierNode*>(m->subject.get())) placeTargets(m->subject, ts, m->line);
                 t.path = ts.empty() ? ++_pathCounter : ts[0].path;
                 ts.push_back(t);
-                beginAccesses(ts, writable, "&" + u, "sizeof(" + u + ")", depth, m->line);
+                beginAccesses(ts, writable, "&" + u, "sizeof(" + u + ")", depth, m->line, "*");   // see kama_access_scan
                 sharedExtent = true;
             } else if (handlePlaceC.empty() && sharedHandleKind(handleCls))
                 unsupported(("this `match` borrows into a `Shared` value through `" + unparseExpr(m->subject)
                              + "`, whose reading runs code — bind the handle to a local first, so the match knows "
                              "which handle it holds").c_str(), m);
         } else
-            sharedExtent = enterAccess(m->subject, writable, "&" + u, "sizeof(" + u + ")", depth, m->line);
+            sharedExtent = enterAccess(m->subject, writable, "&" + u, "sizeof(" + u + ")", depth, m->line, "*");
         if (!sharedExtent) _scopes.pop_back();
     }
     const std::vector<HandEntry> matchHands = _handBegun;

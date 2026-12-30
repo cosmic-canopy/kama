@@ -2217,6 +2217,8 @@ What the model counts:
 - **Accesses that last a window.** A window (`borrow`, `foreach`, a borrowing `match`) is an access for its extent.
   Through a handle, it is to the whole value, because a place a method returns is opaque at the call, or to the place <!-- test: shared_borrow_mutation, shared_borrow_field_write, shared_borrow_match, shared_method_window, shared_this_alias -->
   itself where that turns out to be a field of the value. <!-- test: shared_operands_within -->
+  What a `match` hands its arms is the payload, whichever case it holds, so an arm that writes in it works on its own <!-- test: shared_match_payload_write -->
+  part; replacing the enum through another handle meanwhile traps.
   The bindings of one `borrow` open in order, each inside the ones before it, so a second one's mint may not free what the
   first views. <!-- test: shared_handback_close, shared_handback_window -->
 - **What a call hands back.** A place or a view may be in an object past the one its caller names: `w.viewMut()`,

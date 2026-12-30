@@ -1,0 +1,64 @@
+// A `match` through a `Shared` handle hands its arms the enum's payload, and a write in it is the match's own work, whatever
+// the payload's size (KR-805). Through 0.10.3 a payload that fills the enum's storage was taken for what holds it, so
+// `p.bump()` panicked, "mutated while a borrow into it is live", in a program with one handle and no fault. Only a class
+// some `Shared` holds has its writes checked, which is what `elsewhere` is for.
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } public fn void bump() { this.n += 1; } public const fn int32 get() { return this.n; } }
+type value Pt { public int32 x; public ctor at(int32 x) { this.x = x; } public fn void bump() { this.x += 1; } }
+type resource Big { int64 a; int64 b; int64 c; public ctor of() { this.a = 1; this.b = 2; this.c = 3; } public fn void bump() { this.c += 1; } }
+fn void elsewhere() {
+    Shared<Leaf> a = new Leaf.of(n: 1); Shared<Big> b = new Big.of();
+    Shared<DynamicArray<Pt>> c = new DynamicArray::<Pt>.empty();
+}
+type enum One {
+    A(Leaf leaf), Z;
+    public ctor full(int32 n) { return One::A(leaf: Leaf.of(n: n)); }
+    public const fn int32 sum() { return match (this) { case A(leaf: p): p.get(); case Z: 100; }; }
+}
+type enum Two {                                            // the payloads differ in size
+    A(Leaf leaf), B(Big big);
+    public ctor full(int32 n) { return Two::A(leaf: Leaf.of(n: n)); }
+    public ctor wide() { return Two::B(big: Big.of()); }
+    public const fn int32 sum() { return match (this) { case A(leaf: p): p.get(); case B(big: b): 100; }; }
+}
+type enum Pair {
+    A(Leaf l1, Leaf l2), Z;
+    public ctor full(int32 n) { return Pair::A(l1: Leaf.of(n: n), l2: Leaf.of(n: n)); }
+    public const fn int32 sum() { return match (this) { case A(l1: p, l2: q): p.get() + q.get(); case Z: 100; }; }
+}
+type enum Arr {
+    A(DynamicArray<Pt> xs), Z;
+    public ctor full(int32 n) { DynamicArray<Pt> d = DynamicArray.empty(); d.add(item: Pt.at(x: n)); return Arr::A(xs: give d); }
+    public const fn int32 sum() { return match (this) { case A(xs: p): p[0].x + cast<int32>(p.length()); case Z: 100; }; }
+}
+type enum Outer {
+    In(One one), Z;
+    public ctor full(int32 n) { return Outer::In(one: One.full(n: n)); }
+    public const fn int32 sum() { return match (this) { case In(one: o): o.sum(); case Z: 100; }; }
+}
+fn void inCallee(ref One o) { match (o) { case A(leaf: p): { p.bump(); } case Z: { } }; }
+
+fn uint8 main() {
+    elsewhere();
+    int32 bad = 0;
+    Shared<One> h = new One.full(n: 1); Shared<One> also = h;
+    match (h.derefMut()) { case A(leaf: p): { p.bump(); if (also.sum() != 2) { bad += 1; } p.bump(); } case Z: { } };   // read meanwhile
+    borrow h.derefMut() as v { match (v) { case A(leaf: p): { p.bump(); } case Z: { } }; }
+    inCallee(o: ref h.derefMut());
+    if (h.sum() != 5) { bad += 2; }
+    Shared<Two> t = new Two.full(n: 1); match (t.derefMut()) { case A(leaf: p): { p.bump(); } case B(big: b): { b.bump(); } };
+    Shared<Two> w = new Two.wide(); match (w.derefMut()) { case A(leaf: p): { p.bump(); } case B(big: b): { b.bump(); } };
+    if (t.sum() != 2 || w.sum() != 100) { bad += 4; }
+    Shared<Pair> r = new Pair.full(n: 1); match (r.derefMut()) { case A(l1: p, l2: q): { p.bump(); q.bump(); } case Z: { } };
+    if (r.sum() != 4) { bad += 8; }
+    Shared<Arr> d = new Arr.full(n: 1);
+    match (d.derefMut()) { case A(xs: p): { p[0].bump(); p.add(item: Pt.at(x: 9)); p[0].x += 1; } case Z: { } };
+    if (d.sum() != 5) { bad += 16; }
+    Shared<Outer> o = new Outer.full(n: 1);
+    match (o.derefMut()) { case In(one: i): { match (i) { case A(leaf: p): { p.bump(); } case Z: { } }; } case Z: { } };
+    if (o.sum() != 2) { bad += 32; }
+    Owned<One> m = new One.full(n: 1); match (m.derefMut()) { case A(leaf: p): { p.bump(); } case Z: { } };
+    if (m.sum() != 2) { bad += 64; }
+    h.derefMut() = One::Z;                                 // the match is over
+    return cast<uint8>(bad == 0 && also.sum() == 100 ? 42 : bad);
+}
