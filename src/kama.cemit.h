@@ -5047,6 +5047,7 @@ private:
     bool constNarrows(const std::string& dst, const std::string& src);   // KR-532's A: a handle narrows to its read-only form
     bool narrowsTo(const std::string& dst, const std::string& src, ASTNode* value);   // ...and all that only gives up writing
     bool rejectConstWiden(const std::string& dst, const std::string& src, const char* what, int line);
+    static bool holdsReadOnlyBeyond(const std::string& src, const std::string& dst);
     bool namesRefusedType(const SharedIdentifier& t);   // `DynamicArray<Command>` with `Command`'s import refused (KR-530), `DynamicArray<const int32>` (R1)
     static void forEachConstArgName(const SharedIdentifier& t, const std::function<void(const SharedIdentifier&)>& f);
     bool constArgReaches(const SharedIdentifier& k, const char* what, const std::string& refFile);

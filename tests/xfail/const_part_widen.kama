@@ -1,0 +1,45 @@
+// A type that is read-only in one part alone is still read-only there (KR-532). A generic over a value read through `const`
+// makes `Shared<T>` of that value's read-only form, and inside another type the two were compared with the form taken off:
+// through 0.9.1495 each of these built, and wrote what `v` lends read-only. Must fail.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } }
+type resource Frame implements Copyable<This>(bare: copy) {
+    Shared<Leaf> leaf;
+    public ctor make(Shared<Leaf> leaf) { this.leaf = give leaf; }
+    public ctor copy(ref This source) { this.leaf = copy source.leaf; }
+    public fn void poke() { this.leaf.bump(); }
+}
+type resource Two<A, B> {
+    A a; B b;
+    public ctor of(A a, B b) { this.a = give a; this.b = give b; }
+    public fn ref A left() { return this.a; }
+}
+fn Frame fresh() { Shared<Leaf> l = new Leaf.of(n: 1); return Frame.make(leaf: give l); }
+fn T first<T: Copyable<T>>(View<const T> v) { foreach (T x in v) { return give x; } panic(msg: "empty"); }
+fn Two<A, B> two<A, B>(A a, B b) { return Two.of(a: give a, b: give b); }
+fn Shared<T> box<T>(T x) { Shared<T> h = new give x; return h; }
+fn Optional<Shared<T>> maybe<T>(T x) { return Optional::Some(value: box(x: give x)); }
+fn DynamicArray<Shared<T>> listed<T>(T x) { DynamicArray<Shared<T>> d = DynamicArray.empty(); d.add(item: box(x: give x)); return d; }
+fn void store<T>(DynamicArray<Shared<T>> into, T x) { into[0].derefMut() = give x; }
+
+fn void inOptional(View<const Frame> v) {
+    Optional<Shared<Frame>> o = maybe(x: first(v: v));                                // ERROR: a writable local
+    match (o) { case Some(value: h): { h.poke(); } case None: { } };
+}
+fn void take(DynamicArray<Shared<Frame>> l) { l[0].poke(); }
+fn void inArgument(View<const Frame> v) { take(l: listed(x: first(v: v))); }          // ERROR: a writable parameter
+fn DynamicArray<Shared<Frame>> inReturn(View<const Frame> v) { return listed(x: first(v: v)); }   // ERROR: a writable return
+fn void oneHalf(View<const Frame> v) {
+    Two<Frame, Frame> t = two(a: first(v: v), b: fresh());                            // ERROR: read-only on the left alone
+    t.left().poke();
+}
+// The other way round: `store` puts a read-only value in the object `keep` still writes.
+fn void intoShared(View<const Frame> v) {
+    Shared<Frame> keep = new Frame.make(leaf: new Leaf.of(n: 5));
+    Shared<Frame> also = keep;
+    DynamicArray<Shared<Frame>> l = DynamicArray.empty();
+    l.add(item: give also);
+    store(into: give l, x: first(v: v));                                              // ERROR: a shared object
+    keep.poke();
+}
+fn uint8 main() { return 0; }

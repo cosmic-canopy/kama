@@ -2409,7 +2409,10 @@ an assignment, an argument, a `return`, a field, an element and a variant's valu
 The other way is refused at every one of them, and so is a `cast`: the read-only handle was lent to be read. Narrowing <!-- xfail: const_handle_widen -->
 stops at the handle: an `Optional<Shared<Pane>>` or a list of writable handles is not one of read-only handles, and a <!-- xfail: const_handle_not_nested -->
 list of read-only handles lent `ref` would take a writable one through it; a value is read-only where it is made,
-`Optional::Some(value: h)`. A `?:` over a writable and a read-only handle is the read-only one, as C types `c ? int* : <!-- xfail: const_handle_ternary_launder -->
+`Optional::Some(value: h)`. A type read-only in one part alone is read-only there all the same. What a generic makes of a
+value read through `const`, an `Optional<Shared<T>>` or a pair with one such half, goes into no writable one, and a <!-- xfail: const_part_widen -->
+`const Optional<Shared<Pane>>` holds it. Nor does the writable one go where `T` is the read-only form, but for a value that <!-- test: const_part_narrow -->
+is a `T` itself. A `?:` over a writable and a read-only handle is the read-only one, as C types `c ? int* : <!-- xfail: const_handle_ternary_launder -->
 const int*`. This is C's `T*` to `const T*`, C++'s `shared_ptr<T>` to `shared_ptr<const T>` and Rust's `&mut T` to
 `&T`: a conversion that can only take a right away, said by the destination's declared type.
 

@@ -1,0 +1,42 @@
+// A type that is read-only in one part alone (KR-532): what a generic makes of a value read through `const` is held by a
+// `const` binding of the plain type, read where it stands and lent as `const ref`; and a plain value goes where `T` is its
+// type's read-only form. The twin of xfail/const_part_widen. Exit 42.
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } }
+type resource Frame implements Copyable<This>(bare: copy) {
+    Shared<Leaf> leaf;
+    public ctor make(Shared<Leaf> leaf) { this.leaf = give leaf; }
+    public ctor copy(ref This source) { this.leaf = copy source.leaf; }
+    public const fn int32 read() { return this.leaf.get(); }
+}
+type resource Two<A, B> {
+    A a; B b;
+    public ctor of(A a, B b) { this.a = give a; this.b = give b; }
+    public const fn const ref A left() { return this.a; }
+}
+fn Frame fresh(int32 n) { Shared<Leaf> l = new Leaf.of(n: n); return Frame.make(leaf: give l); }
+fn T first<T: Copyable<T>>(View<const T> v) { foreach (T x in v) { return give x; } panic(msg: "empty"); }
+fn Two<A, B> two<A, B>(A a, B b) { return Two.of(a: give a, b: give b); }
+fn Shared<T> box<T>(T x) { Shared<T> h = new give x; return h; }
+fn Optional<Shared<T>> maybe<T>(T x) { return Optional::Some(value: box(x: give x)); }
+fn DynamicArray<Shared<T>> listed<T>(T x) { DynamicArray<Shared<T>> d = DynamicArray.empty(); d.add(item: box(x: give x)); return d; }
+fn T second<T>(T a, T b) { T gone = give a; return give b; }
+fn int32 lent(const ref DynamicArray<Shared<Frame>> l) { return l[0].read(); }
+
+fn int32 sum(View<const Frame> v) {
+    int32 n = 0;
+    const Optional<Shared<Frame>> o = maybe(x: first(v: v));
+    match (o) { case Some(value: h): { n = n + h.read(); } case None: { } };             // 5
+    match (maybe(x: first(v: v))) { case Some(value: h): { n = n + h.read(); } case None: { } };   // 10
+    const Two<Frame, Frame> t = two(a: first(v: v), b: fresh(n: 1));
+    n = n + t.left().read();                                                             // 15
+    n = n + lent(l: listed(x: first(v: v))) + lent(l: listed(x: fresh(n: 20)));          // 40
+    return n + second(a: first(v: v), b: fresh(n: 2)).read();                            // 42
+}
+fn uint8 main() {
+    DynamicArray<Frame> a = DynamicArray.empty();
+    a.add(item: fresh(n: 5));
+    int32 n = 0;
+    borrow a.view() as v { n = sum(v: v); }
+    return cast<uint8>(n);
+}

@@ -19,6 +19,7 @@ ptr.tparam.list.next accepted KR-543 a raw pointer held as a type argument, hand
 # ...and any type that holds one its type arguments do not name (found 2026-12-26)
 # right as it is
 match.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.pv.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.int.refarg accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
@@ -49,7 +50,8 @@ return.const refused right: `const` is not written here today (a parse error)
 module.const refused right: `const` is not written here today (a parse error)
 match.constbinding refused right: `const` is not written here today (a parse error)
 
-plain.made.trybox.local.read refused KR-532 open, found 2026-12-28: the handle a generic makes over a type's own form (`Shared<T>`, `T` the form of `Fr`) is not the `Shared<const Fr>` a program writes, so its `Optional` goes into no typed local, and the refusal names the two types alike. One type, or a narrowing
+plain.made.trybox.local.read refused right: a handle narrows to its read-only form by itself, never inside another type (`xfail/const_handle_not_nested`), and what a generic makes over a type's own form is one; a `const Optional<Shared<Fr>>` holds it (`plain.part.res.opt.read`)
+plain.part.into.valuelist.read refused right: never inside another type, as a list of writable handles is not one of read-only handles: a list of plain values is not one of their forms
 genbody.newlist.read refused right: point h as ruled (Javari's `romaybe`): the body borrows each element `const ref` and copies it on into the `T` list it hands back, which a caller holding the bag writable may not have back writable; taken by value (`genbody.newlist.byvalue.read`), it is accepted
 form.param.declared refused right: point b as amended (2026-12-16) and F: under a `const` path a form is one type with the plain type it is the form of, so a `const ref Bag<Shared<const Leaf>>` may hold a bag built over writable handles (`form.param.formref`), and what goes in takes the writable form; held `ref`, the bag built over read-only handles takes one
 genbody.visitor.borrowed refused right: decision 7's second part, through a type parameter the two forms are never one type: through a `const ref` bag `each` is its read-only form's, whose `Visitor<T>` is a `Visitor<Shared<const Leaf>>`, and a contract over writable handles is another contract; spelled over read-only handles the visitor is accepted (`ref_handle_visitor_const`)

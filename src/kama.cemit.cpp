@@ -3361,6 +3361,20 @@ bool CEmitter::constNarrows(const std::string& dst, const std::string& src)
     return added;
 }
 
+// `src` and `dst` are one C type, and `src` is read-only somewhere `dst` is writable: at the whole of it, or in one part of
+// it alone (`Optional<Shared<Fr>>` made by a generic over `Fr`'s own form, `Pair<Fr, Fr>` with one such half).
+bool CEmitter::holdsReadOnlyBeyond(const std::string& src, const std::string& dst)
+{
+    if (eraseConstMark(src) != eraseConstMark(dst)) return false;
+    size_t d = 0;
+    for (size_t s = 0; s < src.size(); ++s, ++d) {
+        const bool sm = src[s] == kConstMark, dm = d < dst.size() && dst[d] == kConstMark;
+        if (sm && !dm) return true;
+        if (dm && !sm) ++d;
+    }
+    return false;
+}
+
 // ...and the reverse refused wherever a value goes: a read-only handle does not widen, by any sink or hand-off, and
 // neither does a value read as its read-only form through a `const` place (point b: `DynamicArray<Shared<const Pane>>`).
 bool CEmitter::rejectConstWiden(const std::string& dst, const std::string& src, const char* what, int line)
@@ -3395,7 +3409,7 @@ bool CEmitter::rejectConstWiden(const std::string& dst, const std::string& src, 
     // neither way round and which C cannot tell apart: through 0.9.1459 it converted, and wrote through the read-only one.
     const bool handle = constNarrows(src, dst)
         || (src != dst && handleInstance(dst) && eraseConstMark(src) == eraseConstMark(dst) && !constNarrows(dst, src));
-    if (!handle && !(src != dst && hasConstMark(src) && allConst(dst) == src)) return false;
+    if (!handle && (src == dst || (hasConstMark(dst) && allConst(dst) == dst) || !holdsReadOnlyBeyond(src, dst))) return false;
     // What to declare instead is a type the program can write: a handle's form is spelled, and a type's own is not (R1), so
     // that one is held by a `const` binding, or read in place.
     const std::string plain = stripOwnForms(src), w = what;
@@ -3417,6 +3431,7 @@ bool CEmitter::rejectConstWiden(const std::string& dst, const std::string& src, 
 bool CEmitter::narrowsTo(const std::string& dst, const std::string& src, ASTNode* value)
 {
     if (constNarrows(dst, src)) return true;                  // KR-532's A: a handle narrows to its read-only form
+    if (src != dst && _ownForms.count(dst) && allConst(src) == dst) return true;   // ...and a value to its type's own, where a `T` is it
     if (_constSink && constNarrows(src, dst)) return true;    // ...and a `const` binding of the plain type reads it so
     // ...and so, through what it holds by value (point b): a `const ref DynamicArray<Shared<Pane>>` reads its handles
     // read-only, so it takes the list read through a `const` place, and a list of read-only handles.
@@ -3570,14 +3585,21 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
             bool upcast = da.size() == sa.size();
             for (size_t k = 0; upcast && k < da.size(); ++k) {
                 if (!da[k] || !sa[k]) continue;
-                const std::string dk = stripOwnForms(cType(da[k])), sk = stripOwnForms(cType(sa[k]));   // rejectConstWiden asked those
-                if (dk == sk) continue;
-                upcast = isInterface(dk) || isBaseOf(dk, sk);
+                const std::string dc = cType(da[k]), sc = cType(sa[k]);
+                if (dc == sc) continue;
+                // Two that differ in a read-only form alone are no upcast: never inside another type (constNarrows). Behind a
+                // handle, a field of a user's type included, a form stored through the one is reached writable by the other.
+                const std::string dk = stripOwnForms(dc), sk = stripOwnForms(sc);
+                upcast = dk != sk && (isInterface(dk) || isBaseOf(dk, sk));
             }
             if (upcast) return;
+            const std::string plain = eraseConstMark(dstCType);   // the two may print alike: a form is `const T` however it came
             unsupported((std::string(what) + " expects " + aOrAn(demangleForDisplay(dstCType)) + ", so it cannot be "
-                         "given " + aOrAn(demangleForDisplay(src)) + " — two instances of one generic type are two "
-                         "types, and nothing converts between them").c_str(), line);
+                         "given " + aOrAn(demangleForDisplay(src))
+                         + (plain == eraseConstMark(src)
+                            ? " — a handle narrows to its read-only form by itself, never inside another type. Narrow it before it "
+                              "goes in, or hold the whole as a `const " + demangleForDisplay(plain) + "`"
+                            : std::string(" — two instances of one generic type are two types, and nothing converts between them"))).c_str(), line);
             return;
         }
     }
