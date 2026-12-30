@@ -1,0 +1,17 @@
+// A method may see its own field changed through a second handle to its object: a field write is an instant access
+// (SPEC, *Two handles to one value*), so `other.put(v: 2)` inside `run` is legal, and `run` reads 2 back.
+// It holds down the emitted C: a `restrict` on `self` tells the C compiler nothing else writes the object, and clang then
+// answers 1, at -O2 and not at -O0. So the leg that builds at the release level is the one that would show it
+// (`KAMA_TSAN`), not a debug run (KR-796).
+import { std::memory::Shared };
+type resource P {
+    int32 a;
+    public ctor make(int32 a) { this.a = a; }
+    public fn void put(int32 v) { this.a = v; }
+    public fn int32 run(Shared<P> other) { this.a = 1; other.put(v: 2); return this.a; }
+}
+fn uint8 main() {
+    Shared<P> p = new P.make(a: 0);
+    Shared<P> q = p;
+    return cast<uint8>(40 + p.run(other: give q));   // 42
+}

@@ -18036,10 +18036,10 @@ frame, with the four pixel loops respelled and nothing else changed:
 
 The window is safe kama, so the fast form exists today. What is missing is that nobody is told.
 
-**It most likely costs far more on AMD (2026-12-30).** On a Linux VM on an AMD EPYC, model unknown, with clang 23.1.8, the
+**It is predicted to cost far more on AMD (2026-12-30).** On a Linux VM on an AMD EPYC, model unknown, with clang 23.1.8, the
 same renderer on `0.9.1392` ran at 90% (640x360) and 95% (1280x720) of the frame rate of its Rust port. On an i9-13900K it
 runs at 106%, with clang 18 and with clang 23.1.8 alike, and both programs take about two page faults a frame there. So
-the compiler and the allocator are out, and the reloads are what is left. Loads a pixel, clang 23.1.8:
+the compiler is out, and on the i9 the allocator too. Loads a pixel, clang 23.1.8:
 
 | loop | through the field | through the window | `restrict` on `self` | the Rust port |
 |---|---|---|---|---|
@@ -18059,10 +18059,22 @@ The same method gives about 100% on Intel server models where 106% was measured,
 
 gcc 13 gains 3% either way, and runs this renderer at 65% of the Rust port with or without it: a separate matter.
 
+**The reloads do not explain the whole gap.** They cost the same for each pixel, so they predict one ratio at both sizes, as
+the i9 gives (107% and 106%). The VM gave 90% and 95%. If both runs are good, about 8 of the 11 points at 640x360 do not grow with
+the picture, and 3 do. Or the runs are noise: the Rust port's own frame there went from 1.86 to 1.57 ms between two sessions.
+So before the fix is judged by that machine: both programs in one session, interleaved, at both sizes, with the CPU's model, and
+a second kama build through the window.
+
+**Run again on `0.9.1425`** (i9-13900K, clang 18, Rust 1.101, medians of 11 and of 5 interleaved rounds), against the Rust port:
+through the field 107% at 640x360 and 106% at 1280x720, through the window 113% and 112%, gcc 13 through the window 67%. Loads a
+pixel, 16 and 6 through the field, 3 and none through the window. LLVM 18's `llvm-mca` puts the field 2 to 4 points lower
+than the table (79%, 86%, 89%) and the window within 1. It has no Zen 5 model.
+
 **`restrict` on every `self` is wrong.** It was tried by hand in the emitted C, and the renderer's image came out identical.
 But a write through one `Shared` handle is an instant access (SPEC, *Two handles to one value*), so a method may see its own
 field changed by a second handle. This prints 2, in debug and in release; with `restrict` on `P`'s methods clang 18 and
-clang 23 print 1 (gcc 13 still prints 2):
+clang 23 print 1 from `-O2` up (gcc 13 still prints 2). A debug build prints 2 either way, so the fixture,
+`tests/shared_second_handle_write.kama`, bites in the one leg that builds at the release level, ThreadSanitizer's:
 
 ```kama
 type resource P {
@@ -18078,8 +18090,7 @@ type resource P {
 So `restrict` could only go on a type no `Shared` can hold. The emitter already writes the `kama_access_clean` check into
 `P`'s methods here and into none of the renderer's, so it may already have that answer; whether that test is exact enough
 to rest an alias promise on is not checked. Nor is a receiver reached through a closure, a contract or another fiber. A
-receiver or its field as a second mutable argument is already refused. The program above belongs in the fixtures
-whichever way this goes.
+receiver or its field as a second mutable argument is already refused.
 
 **Asked:** either the emitter reads a field container's pointer and size once ahead of a loop in which nothing can replace
 or resize it (a `FixedArray` never resizes, so only an assignment to the field, or a call handed `this`, can), or it marks
