@@ -1,0 +1,13 @@
+{
+  "name": "externheaders",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "source": "src",
+  "dependencies": {
+    "alpha": { "path": "./vendor/alpha", "programHeaders": { "alpha_conf.h": "config/mine.h" } },
+    "beta":  { "path": "./vendor/beta" },
+    "shared": { "path": "./vendor/shared" }
+  },
+  "modules": { ".": { "visibility": "internal" } }
+}

@@ -1115,6 +1115,15 @@ package never stands in for its own. <!-- test: package_own_headers --> Cargo an
 package's C asks for a header that only your project has, by `#include` or `__has_include`, the build says so and says
 what hands one over: [`programHeaders`](#programheaders--a-header-a-package-takes-from-the-program).
 
+**A header its kama names is found the same way.** `extern "shim.h";` in a package's file is the `shim.h` of that package, or of
+one it depends on, whoever else in the program has one, and so is each header that one includes. <!-- test: package_extern_headers -->
+A program's kama becomes C that may be compiled as one file, so the C names the package, `#include "kama-pkg/window/shim.h"`, and
+the build writes that file in `.kama-headers/`, to include the package's. (`kama transpile` writes the `kama-pkg/` folder beside
+its output.) A header that only your project has <!-- xfail: package_extern_program_header --> or only a package this one does not
+depend on <!-- xfail: package_extern_foreign_header --> is refused, by `kama check` as by a build, and one nobody has is the
+system's. Two different headers with one include guard, a `SHIM_H` in each of two packages, are still one to the C compiler in a
+file that reads both; when that stops a build, kama names the two.
+
 A dependency's `csources` are compiled too, which is what lets a package that wraps a C library ship
 the shim that binds it. Two packages that both ship `csrc/shim.c` are fine — the object is named after
 the package that owns the source — and so is `foo.c` beside `foo.cpp`.

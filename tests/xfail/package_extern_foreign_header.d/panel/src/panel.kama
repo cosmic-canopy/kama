@@ -1,0 +1,6 @@
+// The header is that of a package this one does not depend on: it was read because the program depends on both.
+export { width };
+
+extern "theme.h";
+extern fn int32 theme_width();
+unsafe fn int32 width() { return theme_width(); }

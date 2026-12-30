@@ -2693,7 +2693,8 @@ declaration is purely kama's call-signature (name + named params, so it can lowe
 prototype comes from the header you include with `extern "<header.h>";`. kama never emits a C prototype for
 an extern function, so there are no redeclaration conflicts; and the runtime hides its own libc dependencies
 (block-scope declarations), so **no** C function (not even `malloc`) is available without its header — a
-missing include is a plain C error, never a silent guess.
+missing include is a plain C error, never a silent guess. A header is its package's: two packages' `extern "shim.h";` are
+two files ([targets.md](targets.md) § *`csources`*). <!-- test: package_extern_headers -->
 
 **An `extern` is a file-private declaration, like any other.** A file names an extern it declares, or one it
 imports from a file that `export`s it — a `type extern value` and an `extern fn` alike, keeping its literal C

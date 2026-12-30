@@ -1,0 +1,8 @@
+{
+  "name": "panel",
+  "version": "0.1.0",
+  "kind": "library",
+  "source": "src",
+  "csources": ["csrc/panel.c"],
+  "modules": { ".": { "visibility": "public" } }
+}

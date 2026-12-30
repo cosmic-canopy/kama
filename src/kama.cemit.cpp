@@ -76381,6 +76381,15 @@ void CEmitter::flushModuleContent(ModuleText& m)
     *_out << m.body;
 }
 
+// A header's key in the sets below is its name, then what the C calls it where that differs (`shim.h\x01"kama-pkg/window/shim.h"`), so two
+// packages' `shim.h` are two headers and the order stays that of the names (KR-807).
+static std::string includeLine(const std::string& key)
+{
+    const size_t as = key.find('\x01');
+    if (as != std::string::npos) return "#include " + key.substr(as + 1) + "\n";
+    return key[0] == '<' ? "#include " + key + "\n" : "#include \"" + key + "\"\n";
+}
+
 // FFI: emit a C `#include` per `extern "<header>";` directive, deduped.
 //
 // ⚠️ On the multi-TU path this does NOT emit them all. One generated `<name>.gen.h` carrying every header a
@@ -76412,6 +76421,12 @@ void CEmitter::emitIncludes(const std::vector<SharedCompilationUnit>& units, boo
                 std::string h = inc->header ? *inc->header : "";
                 if (h.empty()) continue;
                 _externedHeaders.insert(h);   // record for the driver's link hints (e.g. <math.h> -> -lm)
+                if (_externHeader && u->name) {
+                    std::string refused;
+                    const std::string as = _externHeader(*u->name, h, refused);
+                    if (!refused.empty()) { ScopedStr _f(_emitDeclFile, *u->name); unsupported(refused.c_str(), inc->line); continue; }
+                    if (!as.empty()) h += "\x01" + as;
+                }
                 hs.insert(h);
                 all.insert(h);
             }
@@ -76502,10 +76517,7 @@ void CEmitter::emitIncludes(const std::vector<SharedCompilationUnit>& units, boo
     // kama_sched.h and park a fiber. A program without one never compiles that half — importing `std::concurrent` for a
     // channel is not running fibers. Here and in each module's prologue (emitModuleContent).
     if (_runsFibers) *_out << "#define KAMA_FIBERS 1\n";
-    for (const std::string& h : _sharedExternHeaders) {
-        if (h[0] == '<') *_out << "#include " << h << "\n";       // <stdlib.h>
-        else             *_out << "#include \"" << h << "\"\n";    // "my.h"
-    }
+    for (const std::string& h : _sharedExternHeaders) *_out << includeLine(h);
     *_out << "\n";
 }
 
@@ -76534,8 +76546,7 @@ void CEmitter::emitUnitIncludes(const std::string& moduleText, bool recordAsShar
     bool wrote = false;
     for (const std::string& h : need) {
         if (_sharedExternHeaders.count(h)) continue;   // already in front of every TU
-        if (h[0] == '<') *_out << "#include " << h << "\n";
-        else             *_out << "#include \"" << h << "\"\n";
+        *_out << includeLine(h);
         wrote = true;
         // The shared header's own scan records what it emitted, so a module that calls the same extern does
         // not ask for it again — every TU already has it, and a second `#include` is noise in the output.

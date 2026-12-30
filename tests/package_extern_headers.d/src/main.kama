@@ -1,0 +1,18 @@
+// Three `extern "shim.h"`, in the project and in two packages, are three headers: each names the one its own folders have, in one
+// program whose C is compiled as one, and each includes the `config.h` of its own, from another folder. Two packages that name a
+// header of a third read one file, once: it has no guard.
+import { alpha::alphaHere, alpha::alphaStep, alpha::alphaCell, alpha::alphaShared, alpha::alphaConf, beta::betaHere, beta::betaShared };
+extern "shim.h";
+extern fn int32 own_here();
+unsafe fn int32 ownHere() { return own_here(); }
+
+fn uint8 main() {
+    if (alphaHere() != 1) { return 1; }
+    if (alphaStep() != 3) { return 2; }       // an `extern const`: its header stands in front of every file
+    if (alphaCell() != 5) { return 3; }       // ...and an extern type's
+    if (betaHere() != 2) { return 4; }
+    if (ownHere() != 9) { return 5; }
+    if (alphaShared() + betaShared() != 12) { return 6; }
+    if (alphaConf() != 7) { return 7; }       // named by the kama of the package that takes it
+    return 42;
+}

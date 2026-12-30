@@ -1,0 +1,1 @@
+The package `theme` has one: `panel` reads it by naming `theme` in its own `dependencies`

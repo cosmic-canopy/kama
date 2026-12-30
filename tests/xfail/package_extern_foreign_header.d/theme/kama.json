@@ -1,0 +1,7 @@
+{
+  "name": "theme",
+  "version": "0.1.0",
+  "kind": "library",
+  "cincludes": ["include"],
+  "modules": { ".": { "visibility": "public" } }
+}

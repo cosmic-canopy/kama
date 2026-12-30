@@ -1103,6 +1103,10 @@ public:
     // attributeToInstSite.
     enum class FileOwner : char { Author, Std, Package };
     void setFileOwner(std::function<FileOwner(const std::string&)> f) { _fileOwner = std::move(f); }
+    // What the C calls the header a unit names with `extern "h";` (KR-807): `"kama-pkg/window/shim.h"` for a package's own, and
+    // empty where the C says it as the kama does. `refused` is why the unit may not name it.
+    void setExternHeader(std::function<std::string(const std::string& unit, const std::string& header, std::string& refused)> f)
+        { _externHeader = std::move(f); }
     // Whether the code of std and of fetched packages is judged whole, as the author's own always is. A program is given what
     // it reaches of theirs: an ordinary body nothing names is not written (writtenWhenNamed), and std's generics are not
     // checked as written (checkTemplatesAsWritten). Whole is for whoever checks std or a package itself, `kama check
@@ -3671,6 +3675,7 @@ private:
     // same line has nothing to build and must not report that as a second, unrelated mistake.
     std::set<std::string> _refusedTypeArgSites;
     std::function<FileOwner(const std::string&)> _fileOwner;
+    std::function<std::string(const std::string&, const std::string&, std::string&)> _externHeader;
     mutable std::unordered_map<std::string, FileOwner> _fileOwners;   // ...asked once a file
     FileOwner ownerOf(const std::string& path) const;
     bool isForeignFile(const std::string& path) const;

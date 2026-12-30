@@ -4037,6 +4037,13 @@ static std::vector<std::string> g_assetDirs;
 static std::vector<std::string> g_assetNames;
 static std::vector<std::string> g_assetFrom;
 
+// The headers the packages' kama names (`extern "shim.h";`), as the C kama generates calls each and the file it is:
+// `kama-pkg/window/shim.h`. All of that C searches one path, on which two packages' `shim.h` were one file (KR-807).
+struct PackageHeader { std::string file, owner; bool given = false; };   // `given`: the project's file, for that package
+static std::map<std::string, PackageHeader> g_externHeaders;
+static std::string g_entryFolder;   // the entry file's, whose headers the project's C and the C kama generates find
+static std::string externHeaderFor(const std::string& unit, const std::string& header, std::string& refused);
+
 // Every CEmitter in this process is configured HERE, in one place. The build configuration lives in the
 // file-scope globals above, and there are six construction sites — two of which (the LSP's `lspAnalyze`
 // and `lspAnalyzeWorkspace`) called only `setPrelude` + `addPreludeModule`. With `_activeFlags` empty,
@@ -4084,6 +4091,8 @@ static void configureEmitter(CEmitter& e, bool foreignWhole = false)
     e.setCompilerVersion(KAMA_VERSION);   // the build mark beside main (KR-472); see setCompilerVersion for why not there
     e.setAssetNames(g_assetNames);     // the `assets` record std::asset looks names up in, compiled beside main
     e.setFileOwner(fileOwners());
+    g_externHeaders.clear();
+    e.setExternHeader(externHeaderFor);
     // The shipped runtime headers, so the no-heap call graph can READ what kama's own C does with the heap
     // instead of trusting a `@heap` mark placed against it by hand (KR-74). Same directory the `-I` uses, and
     // GLOBBED rather than listed: a header added later joins the scan by existing.
@@ -10513,6 +10522,264 @@ static std::string givenHeadersDir(const std::string& package)
     return "";
 }
 
+// Whose folders the C of `package` searches, and the headers its kama names (KR-807): its own, then those of the packages it
+// depends on, nearest first, then those of the C kama itself adds to a build.
+static std::vector<std::string> headerOwners(const std::string& package)
+{
+    std::vector<std::string> sees = { package };
+    auto add = [&](const std::string& o) { if (std::find(sees.begin(), sees.end(), o) == sees.end()) sees.push_back(o); };
+    for (size_t i = 0; i < sees.size(); ++i) {
+        auto uses = g_packageUses.find(sees[i]);
+        if (uses != g_packageUses.end()) for (const std::string& d : uses->second) add(d);
+    }
+    add("std");
+    add("android");
+    return sees;
+}
+
+// Their folders, in the order a compile searches them: each owner's quoted ones, then each one's `cincludes`. `given` is the
+// folder of the headers the project gives the owner, which holds them once the build has written it.
+struct HeaderFolder { const char* flag; std::string owner, dir; bool given; };
+static std::vector<HeaderFolder> headerFolders(const std::vector<std::string>& owners)
+{
+    std::vector<HeaderFolder> out;
+    for (const std::string& o : owners) {
+        out.push_back({ "-iquote ", o, givenHeadersDir(o), true });
+        for (const CSourceRef& cs : g_csources) if (cs.owner == o) out.push_back({ "-iquote ", o, dirName(cs.path), false });
+    }
+    for (const std::string& o : owners) {
+        out.push_back({ "-I", o, givenHeadersDir(o), true });
+        for (const CSourceRef& inc : g_cincludes) if (inc.owner == o) out.push_back({ "-I", o, inc.path, false });
+    }
+    return out;
+}
+
+// The file `name` is in `dir`, or "".
+static std::string headerIn(const std::string& dir, const std::string& name)
+{
+    const std::string file = dir == "." ? name : dir + "/" + name;
+    return !name.empty() && !isAbsolutePath(name) && fileExists(file) && !dirExists(file) ? file : "";
+}
+
+// The folders of the project a header is looked for in without being declared: the entry file's, and the one the build runs in.
+static std::vector<std::string> projectFolders()
+{
+    if (!g_entryFolder.empty()) return { g_entryFolder, "." };
+    const std::string& manifest = g_buildConfigRequest.manifest;   // the editor has no entry: its sources' root stands for it
+    return { joinPathLexical(dirName(manifest), manifestSourceCached(manifest)) };
+}
+
+// This project's own header of that name, as a path from its root, or "": in those, beside its `csources`, in its `cincludes`.
+static std::string projectHeader(const std::string& name)
+{
+    std::vector<std::string> folders = projectFolders();
+    for (const HeaderFolder& f : headerFolders({ "" })) if (!f.given) folders.push_back(f.dir);
+    for (const std::string& d : folders) {
+        const std::string file = headerIn(d, name);
+        if (!file.empty())
+            return relativePath(absolutePath(g_buildConfigRequest.manifest.empty() ? "." : dirName(g_buildConfigRequest.manifest)),
+                                absolutePath(file));
+    }
+    return "";
+}
+
+// How the project hands `package` its header `name`, the file `shown`.
+static std::string handOver(const std::string& package, const std::string& name, const std::string& shown)
+{
+    auto p = g_programHeaders.find(package);
+    return std::string(p != g_programHeaders.end() && p->second.count(name)
+                           ? "To hand it over, name it on the dependency's entry in kama.json"
+                           : "If it is meant for the package, the package lists it in its own `programHeaders`, and this "
+                             "project names it on the dependency's entry")
+         + ": `\"programHeaders\": { \"" + name + "\": \"" + shown + "\" }`";
+}
+
+// Every owner of C in the build, the project first.
+static std::vector<std::string> allHeaderOwners()
+{
+    std::vector<std::string> out = { "" };
+    auto add = [&](const std::string& o) { if (std::find(out.begin(), out.end(), o) == out.end()) out.push_back(o); };
+    for (const std::vector<CSourceRef>* l : { &g_csources, &g_cincludes }) for (const CSourceRef& c : *l) add(c.owner);
+    for (const auto& pkg : g_programHeaders) for (const auto& h : pkg.second) if (!h.second.file.empty()) add(pkg.first);
+    return out;
+}
+
+// What the C kama generates searches: every owner's folders at once, after the headers the project gives and its own folders.
+static std::vector<HeaderFolder> generatedFolders()
+{
+    const std::vector<std::string> owners = allHeaderOwners();
+    std::vector<HeaderFolder> out;
+    for (const char* flag : { "-iquote ", "-I" }) {
+        for (const std::string& o : owners) out.push_back({ flag, o, "", true });
+        if (flag[1] == 'i') for (const std::string& d : projectFolders()) out.push_back({ flag, "", d, false });
+        for (const HeaderFolder& f : headerFolders(owners)) if (!f.given && f.flag[1] == flag[1]) out.push_back(f);
+    }
+    return out;
+}
+
+// The first header `name` in `folders`, as `"name"` finds it, or `<name>`, which searches no quoted folder.
+static PackageHeader headerAmong(const std::vector<HeaderFolder>& folders, const std::string& name, bool quoted)
+{
+    for (const HeaderFolder& f : folders) {
+        if (!quoted && f.flag[1] == 'i') continue;
+        std::string file;
+        if (f.given) {
+            auto p = g_programHeaders.find(f.owner);
+            if (p != g_programHeaders.end() && p->second.count(name)) file = p->second[name].file;
+        } else file = headerIn(f.dir, name);
+        if (!file.empty()) return { absolutePath(file), f.owner, f.given };
+    }
+    return {};
+}
+
+// What the C kama generates calls the header a unit names (CEmitter::setExternHeader). A package's is looked for where its
+// own C looks and named by the package that has it. One nobody there has is a header kama ships or the system's, which is
+// asked for as `<h>`: that search skips the folders of the project's own headers, which come first on the path of `"h"`.
+static std::string externHeaderFor(const std::string& unit, const std::string& header, std::string& refused)
+{
+    if (header[0] == '<' || isAbsolutePath(header)) return "";
+    const std::string package = moduleIdForFile(unit).project;
+    if (!g_depsWithKama.count(package)) return "";   // the project's own, or std's
+    const std::vector<std::string> sees = headerOwners(package);
+    const PackageHeader is = headerAmong(headerFolders(sees), header, true);
+    if (!is.file.empty()) {
+        std::string as = "kama-pkg/" + is.owner, part;      // `./a.h` is `a.h` there, and `../a.h` stays under it, as `up/a.h`
+        for (std::istringstream parts(header); std::getline(parts, part, '/'); )
+            if (!part.empty() && part != ".") as += "/" + (part == ".." ? "up" : part);
+        g_externHeaders[as] = is;
+        return "\"" + as + "\"";
+    }
+    if (fileExists(resolveRuntimeDir(g_argv0) + "/" + header)) return "";
+    const std::string names = "the package `" + package + "` names the header `" + header + "`, which neither it nor a package it "
+                              "depends on has";
+    const std::string ours = projectHeader(header);
+    if (!ours.empty())
+        refused = names + ". This project has one, '" + ours + "', and a package reads none of the program's headers unless it is given. "
+                + handOver(package, header, ours) + ". A system header is named `extern \"<" + header + ">\";`";
+    for (const std::vector<CSourceRef>* l : { &g_csources, &g_cincludes })
+        for (const CSourceRef& c : *l)
+            if (refused.empty() && !c.owner.empty() && std::find(sees.begin(), sees.end(), c.owner) == sees.end()
+                && !headerIn(l == &g_csources ? dirName(c.path) : c.path, header).empty())
+                refused = names + ". The package `" + c.owner + "` has one: `" + package + "` reads it by naming `" + c.owner
+                        + "` in its own `dependencies`. A system header is named `extern \"<" + header + ">\";`";
+    return "<" + header + ">";
+}
+
+// Calls `f(at, length, name, quoted)` for each `"name"` and `<name>` an `#include` or a `__has_include` of `text` spells.
+template <class F> static void forEachInclude(const std::string& text, F f)
+{
+    auto blanks = [&](size_t i) { while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i; return i; };
+    for (size_t line = 0, eol; line < text.size(); line = eol + 1) {
+        eol = std::min(text.find('\n', line), text.size());
+        size_t i = blanks(line);
+        if (i >= eol || text[i] != '#') continue;
+        i = blanks(i + 1);
+        auto spelled = [&](size_t at) {
+            at = blanks(at);
+            if (at >= eol || (text[at] != '"' && text[at] != '<')) return;
+            const size_t end = text.find(text[at] == '<' ? '>' : '"', at + 1);
+            if (end < eol) f(at, end + 1 - at, text.substr(at + 1, end - at - 1), text[at] == '"');
+        };
+        if (text.compare(i, 7, "include") == 0) spelled(i + 7);   // not an `#include_next`, which has no name here
+        else for (size_t h = i; (h = text.find("__has_include", h)) < eol; ) {
+            h = blanks(h + 13);
+            if (h < eol && text[h] == '(') spelled(h + 1);
+        }
+    }
+}
+
+// The headers the packages' kama names, written under `root` as the generated C calls them: each an `#include` of the file it
+// is, so an error in it names the file a person can edit.
+//
+// What such a header includes from another folder of its package would still be looked for on the one path that C has, where the
+// first `config.h` answers, the project's or another package's. So each is followed as its own package reads it, and a header
+// with an `#include` that would be answered by another file is written out: its text, every `#include` in it naming the file it
+// means, under a `#line` that keeps its errors and `__FILE__` in its own. So is one that includes a header written out.
+static int writeExternHeaders(const std::string& root, std::set<std::string>* kept = nullptr)
+{
+    struct Ask  { size_t at, length; std::string name; int is; };   // `is`: the header it means, or -1: none of a package's
+    struct Read { PackageHeader is; std::string text; std::vector<Ask> asks; bool written = false; };
+    std::vector<Read> all;
+    std::map<std::string, int> known;
+    auto read = [&](const PackageHeader& h) {
+        auto it = known.emplace(h.file, (int)all.size());
+        if (it.second) { all.emplace_back(); all.back().is = h; }
+        return it.first->second;
+    };
+    std::map<std::string, std::vector<HeaderFolder>> views;
+    const std::vector<HeaderFolder> generated = generatedFolders();
+    std::map<std::string, int> named;
+    for (const auto& h : g_externHeaders) named[h.first] = read(h.second);
+    for (size_t i = 0; i < all.size(); ++i) {
+        const PackageHeader is = all[i].is;
+        if (is.given) continue;                       // the project's file: that C searches the project's folders first
+        const std::string text = readFileText(is.file), dir = dirName(is.file);
+        auto view = views.find(is.owner);
+        if (view == views.end()) view = views.emplace(is.owner, headerFolders(headerOwners(is.owner))).first;
+        std::vector<Ask> asks;
+        bool written = false;
+        forEachInclude(text, [&](size_t at, size_t length, const std::string& name, bool quoted) {
+            const std::string beside = quoted ? headerIn(dir, name) : std::string();
+            if (!beside.empty()) { asks.push_back({ at, length, name, read({ absolutePath(beside), is.owner }) }); return; }
+            const PackageHeader mine = headerAmong(view->second, name, quoted), first = headerAmong(generated, name, quoted);
+            if (first.file.empty() || (mine.file.empty() && !quoted)) return;   // the system's, or kama's
+            if (mine.file != first.file) written = true;
+            asks.push_back({ at, length, name, mine.file.empty() ? -1 : read(mine) });
+        });
+        all[i].text = text; all[i].asks = std::move(asks); all[i].written = written;
+    }
+    for (bool more = true; more; ) {
+        more = false;
+        for (Read& r : all)
+            if (!r.written) for (const Ask& a : r.asks) if (a.is >= 0 && all[a.is].written) { r.written = more = true; break; }
+    }
+    auto write = [&](const std::string& path, const std::string& text) {
+        if (kept) kept->insert(path);
+        return writeKamaHeader(path, "/* " + baseName(path) + " — generated by kama. A header a package's kama names, as that package reads it. */\n"
+                               + text, true, "a package's kama names the header `" + baseName(path) + "`") == 0;
+    };
+    if (!known.empty() && !dirExists(root)) makeDirs(root);
+    const std::string whole = absolutePath(root);
+    auto at = [&](int i) { return "/kama-pkg/" + all[i].is.owner + "/.read/" + std::to_string(i) + "/" + baseName(all[i].is.file); };
+    auto quote = [&](int i) { return "\"" + (all[i].written ? whole + at(i) : all[i].is.file) + "\""; };
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (!all[i].written) continue;
+        std::string text = all[i].text;
+        for (size_t a = all[i].asks.size(); a-- > 0; ) {
+            const Ask& ask = all[i].asks[a];
+            text.replace(ask.at, ask.length, ask.is >= 0 ? quote(ask.is) : "<" + ask.name + ">");
+        }
+        if (!write(root + at((int)i), "#line 1 \"" + all[i].is.file + "\"\n" + text)) return 1;
+    }
+    for (const auto& h : named) if (!write(root + "/" + h.first, "#include " + quote(h.second) + "\n")) return 1;
+    return 0;
+}
+
+// Two headers with one include guard are one to the C compiler in any file that reads both: the second is skipped, and what
+// it declares is missing. Said beside the errors that follows from, unless the two are the same text (a library both vendor).
+static void noteSharedGuards()
+{
+    std::map<std::string, std::pair<std::string, std::string>> first;   // the guard -> the header that has it, and its text
+    for (const auto& h : g_externHeaders) {
+        const std::string text = readFileText(h.second.file);
+        size_t at = 0;
+        for (;;) {   // to the first directive, past blanks and comments
+            at = text.find_first_not_of(" \t\r\n", at);
+            if (at == std::string::npos || text[at] != '/') break;
+            const bool toLine = text.compare(at, 2, "//") == 0;
+            const size_t e = text.find(toLine ? "\n" : "*/", at + 2);
+            if (e == std::string::npos) { at = e; break; }
+            at = e + (toLine ? 1 : 2);
+        }
+        char guard[128], defined[128];
+        if (at == std::string::npos || sscanf(text.c_str() + at, "#ifndef %127s #define %127s", guard, defined) != 2 || strcmp(guard, defined) != 0) continue;
+        auto was = first.emplace(guard, std::make_pair(h.first, text));
+        if (was.second || was.first->second.second == text) continue;
+        fprintf(stderr, "kama: note: '%s' and '%s' have the same include guard, `%s`, so a C file that reads both reads only the first "
+                        "of them\n", g_externHeaders[was.first->second.first].file.c_str(), h.second.file.c_str(), guard);
+    }
+}
+
 // The header a host includes to call this program's `expose fn`s (CEmitter::writeHostHeader), written when the
 // program exposes anything. A header this build does NOT write is removed if an earlier build wrote it — a
 // program that stopped exposing a function must not leave a prototype a host can still compile against.
@@ -10567,6 +10834,7 @@ static int writeHostHeaderIfExposed(CEmitter& emitter)
             kept.insert(path);
         }
     }
+    if (!g_packageHeaderRoot.empty() && writeExternHeaders(g_packageHeaderRoot, &kept) != 0) return 1;
     if (!g_packageHeaderRoot.empty() && dirExists(g_packageHeaderRoot)) sweepPackageHeaders(g_packageHeaderRoot, kept);
     return 0;
 }
@@ -19165,6 +19433,7 @@ static int kamaMain(int argc, char** argv)
     }
 
     if (inputs.empty()) { fprintf(stderr, "kama: no input file\n"); usage(); return 2; }
+    g_entryFolder = dirName(absolutePath(inputs[0]));
     const std::string& input = inputs[0];   // first input drives COMPILATION order
 
     // The CLI wins over the manifest's `runtime`, exactly as --target wins over a `"default": true`.
@@ -20588,6 +20857,7 @@ static int kamaMain(int argc, char** argv)
         int rc = (units.size() == 1)
                ? transpileUnitToFile(units[0], unitPaths[0], outPath, emitLines)
                : transpileProgramToSingleFile(units, unitPaths, outPath, emitLines);
+        if (rc == 0) rc = writeExternHeaders(tDir);   // beside it, where its own `#include "kama-pkg/…"` looks first
         if (rc == 0) fprintf(stderr, "kama: wrote %s\n", outPath.c_str());
         return rc;
     }
@@ -21511,6 +21781,7 @@ static int kamaMain(int argc, char** argv)
             const std::string dir = givenHeadersDir(pkg.first);
             if (!dir.empty() && dirExists(dir)) cmd << "-iquote \"" << dir << "\" -I\"" << dir << "\" ";
         }
+        if (!g_externHeaders.empty()) cmd << "-iquote \"" << g_packageHeaderRoot << "\" ";
         std::string projectFolders = "-iquote \"" + dirName(absolutePath(input)) + "\" -iquote . ";
         if (!headerDir.empty()) projectFolders += "-iquote \"" + headerDir + "\" ";   // the shared generated header
         if (headerDir != genDir && fileExists(g_hostHeaderPath))
@@ -21527,23 +21798,9 @@ static int kamaMain(int argc, char** argv)
             auto add = [&](const char* flag, const std::string& d) {
                 if (!d.empty() && seen.insert(flag + d).second) list.add(std::string(flag) + "\"" + d + "\" ");
             };
-            for (const std::string& o : owners) {
-                if (given) add("-iquote ", givenHeadersDir(o));
-                for (const CSourceRef& cs : g_csources) if (cs.owner == o) add("-iquote ", dirName(cs.path));
-            }
-            for (const std::string& o : owners) {
-                if (given) add("-I", givenHeadersDir(o));
-                for (const CSourceRef& inc : g_cincludes) if (inc.owner == o) add("-I", inc.path);
-            }
+            for (const HeaderFolder& f : headerFolders(owners)) if (given || !f.given) add(f.flag, f.dir);
         };
-        // Every owner of C in the build, the project first.
-        std::vector<std::string> allOwners = { "" };
-        for (const std::vector<CSourceRef>* l : { &g_csources, &g_cincludes })
-            for (const CSourceRef& c : *l)
-                if (std::find(allOwners.begin(), allOwners.end(), c.owner) == allOwners.end()) allOwners.push_back(c.owner);
-        for (const auto& pkg : g_programHeaders)
-            if (!givenHeadersDir(pkg.first).empty() && std::find(allOwners.begin(), allOwners.end(), pkg.first) == allOwners.end())
-                allOwners.push_back(pkg.first);
+        const std::vector<std::string> allOwners = allHeaderOwners();
         // The folders one owner's C is given (KR-807). The project's sees its own, then every package's. A package's sees its
         // own, then those of the packages it depends on, nearest first, and none of the project's: a `config.h` in the
         // project's `src/`, or in a package this one does not name, was read in place of its own through 0.9.1517, and
@@ -21558,13 +21815,7 @@ static int kamaMain(int argc, char** argv)
             if (owner.empty()) { l.add(projectFolders); addFolders(l, allOwners, true); return l; }
             // Its own header (KR-440), ahead of the program's of one name, when the program is named as the package is.
             if (g_packageHeadersWritten.count(owner)) l.add("-iquote \"" + dirName(g_packageHeaders[owner]) + "\" ");
-            std::vector<std::string> sees = { owner };
-            for (size_t i = 0; i < sees.size(); ++i)
-                for (const std::string& d : g_packageUses[sees[i]])
-                    if (std::find(sees.begin(), sees.end(), d) == sees.end()) sees.push_back(d);
-            for (const char* ours : { "std", "android" })            // C kama itself adds to a build
-                if (std::find(sees.begin(), sees.end(), ours) == sees.end()) sees.push_back(ours);
-            addFolders(l, sees, true);
+            addFolders(l, headerOwners(owner), true);
             return l;
         };
         {
@@ -22406,25 +22657,11 @@ static int kamaMain(int argc, char** argv)
         // through 0.9.1517, and one that asks with `__has_include` would otherwise go its other way without a word.
         std::set<std::string> notedHeaders;
         auto noteProjectHeader = [&](const std::string& owner, const std::string& name, const char* asks) {
-            std::vector<std::string> dirs = { dirName(absolutePath(input)), "." };
-            for (const CSourceRef& cs : g_csources) if (cs.owner.empty()) dirs.push_back(dirName(cs.path));
-            for (const CSourceRef& inc : g_cincludes) if (inc.owner.empty()) dirs.push_back(inc.path);
-            for (const std::string& d : dirs) {
-                const std::string file = d == "." ? name : d + "/" + name;
-                if (name.empty() || isAbsolutePath(name) || !fileExists(file) || dirExists(file)) continue;
-                if (!notedHeaders.insert(owner + " " + name).second) return;
-                const std::string root = absolutePath(g_buildConfigRequest.manifest.empty() ? "." : dirName(g_buildConfigRequest.manifest));
-                const std::string shown = relativePath(root, absolutePath(file));
-                const bool takes = g_programHeaders.count(owner) && g_programHeaders[owner].count(name);
-                fprintf(stderr, "kama: note: the C of `%s` %s `%s`, and is not given this project's '%s': a package's C sees its own "
-                                "folders and its dependencies', and none of the program's. %s: `\"programHeaders\": { \"%s\": \"%s\" }`\n",
-                        owner.c_str(), asks, name.c_str(), shown.c_str(),
-                        takes ? "To hand it over, name it on the dependency's entry in kama.json"
-                              : "If it is meant for the package, the package lists it in its own `programHeaders`, and this "
-                                "project names it on the dependency's entry",
-                        name.c_str(), shown.c_str());
-                return;
-            }
+            const std::string shown = projectHeader(name);
+            if (shown.empty() || !notedHeaders.insert(owner + " " + name).second) return;
+            fprintf(stderr, "kama: note: the C of `%s` %s `%s`, and is not given this project's '%s': a package's C sees its own "
+                            "folders and its dependencies', and none of the program's. %s\n",
+                    owner.c_str(), asks, name.c_str(), shown.c_str(), handOver(owner, name, shown).c_str());
         };
         auto compileEach = [&](const std::vector<const CcInput*>& inputs, int jobs,
                                std::vector<std::string>& objs) {
@@ -22627,6 +22864,7 @@ static int kamaMain(int argc, char** argv)
             const std::string ran = resolvedProgram(failedTool);
             if (ran.empty()) fprintf(stderr, "kama: %s failed (exit %d)\n", failedTool.c_str(), rc);
             else             fprintf(stderr, "kama: %s (%s) failed (exit %d)\n", failedTool.c_str(), ran.c_str(), rc);
+            noteSharedGuards();
             if (linkOut != linkDest) remove(osp(linkOut).c_str());
             if (!preloadData.empty()) remove(osp(preloadData).c_str());
             return rc;

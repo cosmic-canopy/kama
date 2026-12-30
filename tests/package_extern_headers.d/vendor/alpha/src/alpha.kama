@@ -1,0 +1,19 @@
+export { alphaHere, alphaStep, alphaCell, alphaShared, alphaConf };
+
+extern "shim.h";
+extern "shared/shared.h";
+extern "alpha_conf.h";
+@generate(of)
+type extern value alpha_cell { public int32 v; public int32 w; }
+extern const int32 ALPHA_STEP;
+extern const int32 ALPHA_CONF;
+extern fn int32 alpha_here();
+extern fn int32 shared_six();
+unsafe fn int32 alphaHere() { return alpha_here(); }
+unsafe fn int32 alphaShared() { return shared_six(); }
+fn int32 alphaStep() { return ALPHA_STEP; }
+fn int32 alphaConf() { return ALPHA_CONF; }
+fn int32 alphaCell() {
+    alpha_cell c = alpha_cell.of(v: 2, w: 3);
+    return c.v + c.w;
+}

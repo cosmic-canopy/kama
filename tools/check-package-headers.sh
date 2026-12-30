@@ -2,7 +2,8 @@
 # Whose headers a package's C reads (KR-807), beyond what one program can show (tests/package_own_headers.d,
 # tests/xfail/program_headers_*.d): what the build SAYS when a package's C asks for a header only the project has, that an
 # edit of the file a project gives through `programHeaders` is built, and that a package's own entry gives nothing to a
-# program that depends on it.
+# program that depends on it. And whose header its kama names (tests/package_extern_headers.d), in a release's one C file, in
+# the C `kama transpile` writes, and where two of one name share an include guard.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/kama-bin.sh"
@@ -77,5 +78,44 @@ app "$D/app" '"deck": { "path": "../libs/deck" }, "panel": { "path": "../libs/pa
 build "$D/app" || bad "the program that names the file did not build"
 rc=0; "$D/app/app" || rc=$?; [ "$rc" = 5 ] && ok "...and the program's file is the one read ($rc)" || bad "the package's C answers $rc, not the program's 5"
 
+# 5. Two packages whose kama names a `shim.h` each have their own, in a release too, whose C is one file. So has each `shim.h` the
+#    `config.h` it includes from another folder of its package, whatever the project has of that name.
+D="$WORK/shims"; mkdir -p "$D/src"
+shim() {   # shim <package> <answer> <include guard>
+    mkdir -p "$D/$1/src" "$D/$1/csrc" "$D/$1/inc"
+    printf '{ "name": "%s", "version": "0.1.0", "kind": "library", "source": "src", "cincludes": ["csrc", "inc"],\n  "modules": { ".": { "visibility": "public" } } }\n' "$1" > "$D/$1/kama.json"
+    printf 'export { %sHere };\n\nextern "shim.h";\nextern fn int32 %s_here();\nunsafe fn int32 %sHere() { return %s_here(); }\n' "$1" "$1" "$1" "$1" > "$D/$1/src/$1.kama"
+    printf '// %s\n#ifndef %s\n#define %s\n#include "config.h"\nstatic inline int %s_here(void) { return UNIT; }\n#endif\n' "$1" "$3" "$3" "$1" > "$D/$1/csrc/shim.h"
+    printf '#undef UNIT\n#define UNIT %s\n' "$2" > "$D/$1/inc/config.h"
+}
+shim alpha 3 ALPHA_SHIM_H; shim beta 4 BETA_SHIM_H; printf '#undef UNIT\n#define UNIT 9\n' > "$D/src/config.h"
+app "$D" '"alpha": { "path": "alpha" }, "beta": { "path": "beta" }' alpha
+printf 'import { alpha::alphaHere, beta::betaHere };\n\nfn uint8 main() { return cast<uint8>(alphaHere() * 10 + betaHere()); }\n' > "$D/src/app.kama"
+runs() { rc=0; "$D/app" || rc=$?; if [ "$rc" = 34 ]; then ok "$1"; else bad "$1: $rc, not 34"; fi; }
+if ( cd "$D" && "$KAMA" build --release kama.json -o app ) >"$WORK/log" 2>&1; then runs "a release reads each package's own \`shim.h\`"
+else bad "a release of two packages with a \`shim.h\` each did not build"; fi
+
+# An error in one of them names the package's file, not the copy the build reads.
+printf 'int broken = ;\n' >> "$D/beta/csrc/shim.h"
+if ( cd "$D" && "$KAMA" build kama.json -o app ) >"$WORK/log" 2>&1; then bad "a broken header built"
+elif grep -q 'beta/csrc/shim.h:7:' "$WORK/log"; then ok "an error in such a header names its own file and line"
+else bad "an error in a package's header does not name it"; fi
+shim beta 4 BETA_SHIM_H
+
+# 6. ...and so does the C `kama transpile` writes, which names each by its package and has the files beside it.
+rm -f "$D/app" "$D/app.exe"
+( cd "$D" && "$KAMA" transpile kama.json -o c/app.c ) >"$WORK/log" 2>&1 || bad "the program did not transpile"
+grep -qF '#include "kama-pkg/beta/shim.h"' "$D/c/app.c" || bad "the C does not name the package whose header it includes"
+if ${CC:-cc} -std=c11 -w -I"$ROOT/include" -o "$D/app" "$D/c/app.c" -lm >"$WORK/log" 2>&1; then runs "the C \`kama transpile\` writes compiles with no folder of the packages given"
+else bad "the transpiled C did not compile"; fi
+
+# 7. With one include guard for the two, a file that reads both reads one: the C compiler refuses what is missing, and kama
+#    says why. Two copies of one text are no clash, and are not named.
+shim alpha 3 SHIM_H; shim beta 4 SHIM_H
+if ( cd "$D" && "$KAMA" build --release kama.json -o app ) >"$WORK/log" 2>&1; then bad "two headers of one include guard built as one file"
+elif says 'have the same include guard, `SHIM_H`' && says 'alpha/csrc/shim.h' && says 'beta/csrc/shim.h'
+then ok "two headers with one include guard are named when that stops a build"
+else bad "the note about the include guard is not said"; fi
+
 [ "$fail" = 0 ] || exit 1
-echo "check-package-headers: PASS (a package's C reads its own headers, and the program's only by name)"
+echo "check-package-headers: PASS (a package's C and its kama read its own headers, and the program's only by name)"

@@ -1,0 +1,6 @@
+import { panel::width };
+
+fn uint8 main() {
+    if (width() != 40) { return 1; }
+    return 0;
+}

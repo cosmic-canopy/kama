@@ -1880,6 +1880,8 @@ owned_contract_string_bare	owned_contract_string_bare.kama:7:4
 owned_handoff_paren_receiver	owned_handoff_paren_receiver.kama:14:4
 owned_iface_nonimpl	owned_iface_nonimpl.kama:7:4
 owned_inline_elem_arm_move	owned_inline_elem_arm_move.kama:15:4
+package_extern_foreign_header	panel.kama:4:0
+package_extern_program_header	panel.kama:4:0
 packager_input_missing_file	-
 packager_input_own_target	-
 packager_input_required	-

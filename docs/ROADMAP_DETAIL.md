@@ -18451,36 +18451,6 @@ trust a time that falls in the same tick as its manifest, since a second write i
 is a further step, put off on 2026-12-27: the whole-program walks (heap use, locks, re-entry) need facts from every body, so a cache
 would have to hold those too.
 
-<a id="s9-package-own-headers"></a>
-
-### Two packages whose kama says `extern "shim.h"` share one of the two headers (KR-807)
-
-What is left of KR-807. A package's own C has searched that package's folders since `0.9.1518` (targets.md, *`csources`*). The C kama
-generates has not: an `extern "shim.h"` in any file is written `#include "shim.h"`, and all of it searches one path, the project's
-folders first and then each package's. Measured 2026-12-30, two packages that each have a `csrc/shim.h` with a `UNIT` of
-their own and a `static inline` that returns it, where 90 is right:
-
-| the program has | answer |
-|---|---|
-| the two packages | does not build: `call to undeclared function 'beta_unit'` |
-| a `shim.h` in the project's `src/` too, which declares the same names | 123, the project's value for both, and nothing is said |
-
-A file of its own per module is not enough to tell them apart: a generic of one package is compiled in another's file, the shared header
-includes what every file needs, and a native release build is one C file.
-
-**What the others do:** cgo compiles each package's C with that package's folders alone, and no C file holds two packages'. Rust's
-`bindgen` reads the header when the bindings are made and the generated code includes none.
-
-**Recommended:** the generated C names the package, `#include "kama-pkg/window/shim.h"`, and the build writes that file under
-`.kama-headers/`, one line that includes the package's own by its whole path. What a header is found as is decided by the
-folders of the package whose file says `extern`, as for its C. The path of this machine stays in the forwarding file, so the generated
-C is the same on every machine. The project's own `extern "x.h"`, a system `<x.h>` and a header kama ships are written as today.
-*Not recommended:* the whole path in the generated C (the text would differ between machines, which `check-c-reproducible` forbids),
-or refusing two headers of one name (nobody can rename a file in a package that is not theirs). Two headers with the same include
-guard still cannot share a C file. That is C's rule, it is loud, and kama can say it by name.
-
-**Decision to rule:** the spelling. **Size:** S.
-
 <a id="s9-web-objects"></a>
 
 ### A web build compiles its C one file after another and keeps none of it (KR-782)

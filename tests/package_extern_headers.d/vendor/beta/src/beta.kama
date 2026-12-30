@@ -1,0 +1,8 @@
+export { betaHere, betaShared };
+
+extern "shim.h";
+extern "shared/shared.h";
+extern fn int32 beta_here();
+extern fn int32 shared_six();
+unsafe fn int32 betaHere() { return beta_here(); }
+unsafe fn int32 betaShared() { return shared_six(); }

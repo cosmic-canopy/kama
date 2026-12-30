@@ -1,0 +1,11 @@
+{
+  "name": "alpha",
+  "version": "1.0.0",
+  "kind": "library",
+  "source": "src",
+  "csources": ["csrc/alpha.c"],
+  "cincludes": ["inc"],
+  "programHeaders": { "alpha_conf.h": { "required": true, "about": "`ALPHA_CONF`" } },
+  "dependencies": { "shared": { "path": "../shared" } },
+  "modules": { ".": { "visibility": "public" } }
+}

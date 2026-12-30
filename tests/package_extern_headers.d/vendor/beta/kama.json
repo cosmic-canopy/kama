@@ -1,0 +1,10 @@
+{
+  "name": "beta",
+  "version": "1.0.0",
+  "kind": "library",
+  "source": "src",
+  "csources": ["csrc/beta.c"],
+  "cincludes": ["inc"],
+  "dependencies": { "shared": { "path": "../shared" } },
+  "modules": { ".": { "visibility": "public" } }
+}

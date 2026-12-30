@@ -1,0 +1,6 @@
+// The package has no such header, and through 0.9.1519 read the one of that name in the `src/` of whoever used it.
+export { width };
+
+extern "panel_conf.h";
+extern fn int32 panel_width();
+unsafe fn int32 width() { return panel_width(); }
