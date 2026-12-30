@@ -2017,9 +2017,10 @@ borrow through a read-only step is refused: a `ref T`, or a contract with a memb
 it borrows is `immutable`, of which nothing is ever written). The places `deref()` and `derefMut()` hand out root at <!-- test: readonly_handle_as_ok -->
 `this`, so they are bound by the same second-class-borrow rules as `ref T operator[]` (no lifetimes
 needed). This is how a smart pointer is written as an ordinary `resource` (RAII + move-only come free)
-rather than a compiler intrinsic; `Owned`/`Shared` implement both halves. A field or method of the wrapper <!-- test: handle_pointee_field_name, deref_pointee_method_name -->
+rather than a compiler intrinsic; `Owned`/`Shared` implement both halves. A field or method of the wrapper <!-- test: handle_pointee_field_name, handle_object_field, shared_of_handles, deref_pointee_method_name -->
 that the site may not name is not found there: `s.c` on a `Shared<Inner>` is `Inner`'s `c`, though `Shared`
-keeps a private `c` of its own, which its own methods still reach, and `w.peek()` on a wrapper with a private
+keeps a private `c` of its own, which its own methods still reach; `s.p[0]` is an element of `Inner`'s `p` in the <!-- xfail: handle_object_pointer_element -->
+same way, typed as that field's; and `w.peek()` on a wrapper with a private
 `peek` calls the pointee's, or one further down the chain. Where nothing further down has a member of the name <!-- xfail: deref_chain_private -->
 that the site may name, the last one that has it is refused as private, <!-- xfail: handle_private_field, deref_private_method -->
 as Rust's field lookup and method probe do. A rule that judges the call (what it writes, what it holds) reads <!-- xfail: deref_pointee_method_write -->

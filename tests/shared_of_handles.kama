@@ -1,0 +1,46 @@
+// A `Shared` over another handle is made and freed. `Shared` calls a generic on its own `p`, and the walk that finds which
+// instance that call needs read `p` as the inner handle's: through 0.10.2 a `Shared<Shared<T>>`, a `Shared<Owned<T>>` and a
+// `Shared<Weak<T>>` were refused inside std, a field declared as one included (KR-771). Where the one converts to the other
+// the wrong instance was built: `same(v: copy this.p)` below was `Shared<Src>`'s.
+import { std::memory::Shared, std::memory::Owned, std::memory::Weak };
+
+static int32 live = 0;
+type contract Src for resource { const fn int32 get(); }
+type resource Leaf implements Src {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; live += 1; }
+    ~Leaf() { live -= 1; }
+    public const fn int32 get() { return this.n; }
+}
+type resource Keeps { Shared<Shared<Leaf>> s; public ctor of(Shared<Shared<Leaf>> s) { this.s = give s; } public const fn int32 get() { return this.s.get(); } }
+fn T same<T>(T v) { return give v; }
+
+type resource Inner { Shared<Src> p; public ctor of(Shared<Src> p) { this.p = give p; } }
+type resource Hd implements Deref<Inner> {
+    Shared<Leaf> p; Inner o;
+    public ctor make(Shared<Leaf> p, Inner o) { this.p = give p; this.o = give o; }
+    public const fn const ref Inner deref() { return this.o; }
+    public fn int32 ask() { Shared<Leaf> own = same(v: copy this.p); return own.get(); }   // `same`'s own instance, or no `Shared<Leaf>`
+}
+unsafe fn int32 nested() {
+    int32 bad = 0; int32 had = live;
+    {
+        Owned<Leaf> a = new Leaf.make(n: 5); Owned<Leaf> b = new Leaf.make(n: 6);
+        Shared<Shared<Leaf>> ss = new Shared::<Leaf>.from(owned: give a);
+        Shared<Owned<Leaf>> so = new Owned::<Leaf>.adopt(raw: b.release());
+        Optional<Shared<Weak<Leaf>>> sw = Optional::None;                  // declared is enough
+        Shared<Shared<Leaf>> again = ss; Keeps k = Keeps.of(s: again);
+        if (live != had + 2 || ss.get() != 5 || so.get() != 6 || k.get() != 5) { bad += 1; }
+        if (sw.isSome()) { bad += 2; }
+        Shared<Leaf> inner = copy ss.derefMut();
+        if (inner.get() != 5) { bad += 4; }
+    }
+    if (live != had) { bad += 8; }
+    return bad;
+}
+fn uint8 main() {
+    Shared<Leaf> l = new Leaf.make(n: 1); Shared<Src> s = new Leaf.make(n: 2);
+    Hd h = Hd.make(p: l, o: Inner.of(p: s));
+    if (h.ask() != 1) { return 1; }
+    return cast<uint8>(nested() + 42);
+}

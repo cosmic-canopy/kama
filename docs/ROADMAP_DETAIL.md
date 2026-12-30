@@ -8395,37 +8395,6 @@ Found 2026-12-26 on the Linux box; measured on `0.9.1359`. Two causes, one subje
 A fixture with both, and an xfail that a mutable argument is still refused. **Size:** S.
 
 
-<a id="s2-handle-field-infer"></a>
-
-### Inside a handle type, a generic call infers from the pointee's field where both have one of that name (KR-771)
-
-Found 2026-12-27 on the Linux box, building a `Shared` over a `Shared`; built and run on `0.9.1369`.
-
-```kama fragment
-type value Pt { public int64 p; public ctor make(int64 p) { this.p = p; } }
-fn usize sizeOf<T>(T v) { return sizeof(T); }
-type resource Hd implements Deref<Pt> {
-    int8 p; Pt o;
-    public ctor make() { this.p = 3; this.o = Pt.make(p: 5); }
-    public const fn const ref Pt deref() { return this.o; }
-    public const fn usize ask() { return sizeOf(v: this.p); }   // refused: "expects `int64`, … given an `int8`"
-}
-```
-
-| program, in `Hd` | answer |
-|---|---|
-| `sizeOf::<int8>(v: this.p)`, or through a local `int8 k = this.p;` | builds, 1 |
-| `this.p` read anywhere but as what a generic infers from | the handle's own, 3 |
-| with `Shared<Leaf> p` beside the pointee's `Shared<Src> p`, `Leaf` a `Src`: `sizeOf(v: copy this.p)` | builds the instance for `Shared<Src>`, not for `Shared<Leaf>` |
-| `Shared<Shared<Ba>>`, `Shared<Owned<Ba>>`, `Shared<Weak<Ba>>`, however made: a field declared so is enough | refused at the program's line 0: "cannot unify type parameter 'T' (Ba vs …)", raised in `shared.kama`'s `intoInner` |
-| `Owned<Shared<Ba>>`, `Owned<Owned<Ba>>`, `Shared<DynamicArray<Shared<Ba>>>` | builds |
-
-**Cause:** `exprTypeNode` asks `fieldOnWrapper` whether the field is the handle's own, and that asks whether this site may name
-it (`0.9.1269`, so that `s.c` on a `Shared<Inner>` reaches `Inner`'s `c`). When a generic type's or a type's members are walked
-to discover instances, no type is the current one yet, so the handle's private field reads as closed to its own method, and the
-name goes to the pointee. **Fix:** the walk sets the type whose member it is in, as the body's emission does. A
-fixture with the program above and the three `Shared`s; the silent instance checked by what it answers. **Size:** S.
-
 <a id="s2-plain-write-inexact-window"></a>
 
 ### A write that frees nothing is refused beside a window whose mint names nothing narrower (KR-717)
@@ -9574,52 +9543,27 @@ no `new` goes the way every call does, which binds both.
 **Fix:** name that result under the instance's substitution with `This` bound, as the same function already reads the
 box's payload (`fieldCType(target, …)`). A fixture for each row above, all four answering 42. **Size:** S?.
 
-<a id="s2-handle-field-lookup"></a>
-### A field reached through a handle is sometimes looked up on the handle alone (KR-803)
+<a id="s2-callable-field-through-handle"></a>
+### A function held in a field cannot be called through a handle (KR-846)
 
-**Found 2026-12-29,** building a `Shared` over a `type value` that holds a pointer; every row run on `0.9.1402`. SPEC § *Auto-deref*
-has the rule: a private field of the handle that the site may not name "is not found there", so `s.c` on a `Shared<Inner>` is
-`Inner`'s `c`, while the handle's own methods still reach their own. Two lookups do not follow it.
-
-**1. `h.f[i]`, `f` a raw pointer field, asks the handle and never its object.** `P` holds `UnsafePtr<Shared<Leaf>> m` and `b` is an
-`Owned<P>` or a `Shared<P>`; all of it in an `unsafe fn`:
-
-| the program | result |
-|---|---|
-| `take(x: b.m[0])`, `Optional::Some(value: b.m[0])` | builds; the count is not raised, so the `Leaf` is dropped with the copy, while its owner still holds it (ASan: heap-use-after-free at the owner's next read) |
-| `take(x: copy b.m[0])`, `Optional::Some(value: copy b.m[0])` | refused: "`copy` of … cannot be lowered: the source's type did not resolve … This is a COMPILER bug" |
-| `Shared<Leaf> g = b.m[0];`, with or without `copy`, and `g = b.m[0];` over a live `g` | right |
-| each of these with `b` a plain `P` | right |
-
-Where the handle has a private field of that name, its type is taken for the object's: `h.p[0]` on an `Owned<X>` is typed `X`, and
-`h.c[0]` on a `Shared<X>` is a `std::memory::Ctrl`, so good reads and writes are refused. A user's handle can make it a wrong answer:
+**Found 2026-12-30,** reading every lookup that asks a handle for a field; run on `0.10.3`.
 
 ```kama fragment
-type resource Box<T> implements Deref<T> { Owned<T> o; UnsafePtr<int32> n; … }
-type value P { public UnsafePtr<int64> n; … }
-int32 got = b.n[0];          // `b` a `Box<P>`: builds with no `cast`, and 4294967303 reads as 7
+fnptr int32 Op(int32 x);
+type value P { public Op cb; public ctor of() { this.cb = inc; } }
+Owned<P> h = new P.of();
+int32 r = h.cb(x: 1);         // refused: "`std::memory::Owned<P>` has no method `cb`"
+Op f = h.cb; r = f(x: 1);     // builds: the read finds the object's field
 ```
 
-With `P`'s field named `m`, `b.m[0]` is refused there, as an `int64` into an `int32` must be.
+`Shared<P>`, a user's `Deref<P>` type and a chain of them are refused the same way. On a plain `P` the call builds.
 
-**2. A generic call in a generic type's own body reads `this.f` as the object's.** Inside a handle, `this.p` is the handle's own
-field, but the walk that finds which instances a body needs types it as its object's where the two share a name:
+**Why** (read in the code; no fix tried). `emitDispatch` steps to the object only when the object has a *method* of that name; the
+arm that calls a field asks the handle's own class. The call's return type is looked up there alone too.
 
-| the program | result |
-|---|---|
-| `Shared<X> h = new X.make(…)`, `X` a `type value` with an `UnsafePtr<int32> p` | refused in `std/memory/shared.kama`, at `moveOut(from: this.p, into: out value)`: "cannot unify type parameter 'T' (int32 vs X)". Renaming the field to `q` builds it. An `int32 p` builds, and so does an `Owned<X>` |
-| `sz(a: this.k)` in a user's `Box<T>`, `k` an `UnsafePtr<T>` and `P` with an `UnsafePtr<uint8> k` | passes `kama check`; clang refuses the C, "incompatible pointer types" |
-| `wd(a: this.n)`, `n` the box's `int64` and `P` with a `uint8 n` | refused: "argument `a` expects `uint8`, so it cannot be given an `int64`" |
-
-**Why** (read in the code; no fix tried). For 1, `ptrElemType` calls `findFieldOwner` on the class of what is written before the
-dot, and asks neither `fieldOnWrapper` nor `memberHolder`. It answers "" for a field the handle lacks, and a hand-off whose source has
-no type copies the bytes. For 2, `exprTypeNode` does ask `fieldOnWrapper`, which asks `accessAllowed`, which answers for
-`_currentClass`; `scanTypeInst` binds the instance in `_scanThisCls` alone, so there the type is a stranger to its own private fields.
-
-**Fix:** `ptrElemType` steps to the object as `exprTypeNode` does, and `scanTypeInst` sets the class whose body it walks. Then look
-for any other lookup that calls `findFieldOwner` on a receiver's class without asking first. The bare hand-off wants a rule of its own:
-one whose source has no type should be refused, as the `copy` form is, not copied as bytes. A fixture for each row above, the first
-under the sanitizers. **Size:** S.
+**Fix:** step to the object that has the field, as `memberHolder(…, field)` finds it, at both. For a `BindableFunctionPtr` the
+field is owned by an object a second handle can replace while the call runs, so that call has to hold the object, as a method call
+through the handle does: a `trap` fixture for a function that replaces the field it was called through. **Size:** S.
 
 <a id="s2-literal-type-name"></a>
 ### A message prints nothing for a type taken from a bare literal (KR-804)

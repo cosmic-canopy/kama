@@ -24672,6 +24672,12 @@ void CEmitter::visitBody(ASTNode* m, const BodyFn& f)
     auto* co = dynamic_cast<ClassOperatorDeclarationNode*>(m);
     ScopedBool _vc(_scanThisConst, cm ? cm->isConst : co && co->operatorDeclarator && !(co->operatorDeclarator->refReturn
                        && !co->operatorDeclarator->constRefReturn) && operatorReadsThis(co->operatorDeclarator.get(), nullptr));
+    std::string cName;   // what a `friend` grant naming this method compares, as in collectGenericInsts
+    auto own = _classes.find(_scanThisCls);
+    if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m))
+        if (own != _classes.end() && md->name && md->name->value && own->second.methods.count(*md->name->value))
+            cName = own->second.methods[*md->name->value].cName;
+    ScopedStr _cf(_currentFunc, cName);
     if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m)) f(md->params, md->returnType, md->body);
     else if (auto* cc = dynamic_cast<ClassConstructorDeclarationNode*>(m))
         f(cc->declarator ? cc->declarator->params : SharedParameterList(), SharedIdentifier(), cc->body);
@@ -27125,6 +27131,8 @@ void CEmitter::collectGenericInsts(SharedCompilationUnit unit)
             // instance compiled was refused, through 0.9.1369.
             if (!fn->block || (fn->typeParams && !fn->typeParams->empty())) continue;
             std::map<std::string, SharedIdentifier> lt; seed(fn->parameters, lt);
+            bool entry = false;
+            ScopedStr _cf(_currentFunc, mangledFunctionName(fn, entry));   // a `friend` grant names it (KR-803)
             scanStmtForGenerics(fn->block, lt);
         } else if (auto* mv = dynamic_cast<ModuleVariableDeclaration*>(decl.get())) {
             // A module `static`'s initializer is code too, and the one place a handler is installed before `main`
@@ -28030,9 +28038,9 @@ void CEmitter::checkTemplatesAsWritten()
         const long resBefore = _probeResolved;
         long byBefore[DK_Count];
         for (int i = 0; i < DK_Count; ++i) byBefore[i] = _probeDeferBy[i];
+        ScopedStr _pft(_probeFnTemplate, key);   // a `friend` grant naming this template reaches its body
         scanFnInst(tmpl);   // what each inner call resolves to over the opaque parameters, as an instance's walk finds it
         const std::string probeName = key + "__probe";
-        ScopedStr _pft(_probeFnTemplate, key);   // a `friend` grant naming this template reaches its body
         ScopedStr _ig(_indexGeneric, key);       // its own `T`/`N` spelled in the body index as its parameters (KR-134)
         emitFunction(tmpl, &probeName);   // nameOverride => `static` linkage, and no entry-point mangling
 
@@ -28446,6 +28454,7 @@ void CEmitter::registerInstGenerics()
             // `Owned<P3>`), which nothing else registers (KR-532).
             if (tmpl->parameters) for (auto& p : *tmpl->parameters) if (p) scanTypeForGenericTypes(p->type);
             scanTypeForGenericTypes(tmpl->returnType);
+            ScopedStr _cf(_currentFunc, mangled);   // a `friend` grant names it (KR-803)
             scanFnInst(tmpl);
             if (_unsupported > before) _templatesFaultedInInstance.insert(gi.templateKey);   // said: the probe need not
         }
@@ -40509,7 +40518,10 @@ std::string CEmitter::ptrElemType(SharedExpression e)
     if (dynamic_cast<ThisAccessNode*>(ma->expression.get())) holder = thisView(ma->expression.get());   // `base`: its base
     else { const std::string hc = exprClass(ma->expression); if (!hc.empty() && _classes.count(hc)) holder = &_classes[hc]; }
     if (!holder) return "";
-    ClassInfo* owner = findFieldOwner(holder, *ma->identifier->value);
+    // Through a handle it is its object's, unless this site may name the handle's own (KR-614): `b.m[0]`, `b` an `Owned<P>`,
+    // had no type through 0.10.2, and `h.p[0]` had the element of the box's private `p` (KR-803).
+    const std::string at = memberHolder(holder->name, *ma->identifier->value, /*field=*/true);
+    ClassInfo* owner = at.empty() ? nullptr : findFieldOwner(&_classes[at], *ma->identifier->value);
     if (!owner) return "";
     for (auto& f : owner->fields)
         if (f.name == *ma->identifier->value && f.type && f.type->value
@@ -52756,6 +52768,9 @@ bool CEmitter::accessAllowed(ClassInfo* owner, Visibility vis, const std::string
     // cannot answer for its names; it runs in its OWN type's constructor (SPEC *Construction*), so that type is
     // what reaches its own privates and what a `friend` grant names.
     ClassInfo* cur = _currentClass;
+    // A body walked for the generic calls in it, before any is emitted, is its type's (KR-803): `moveOut(from: this.p)` in
+    // `Shared` read `this.p` as the `p` of the object it holds, where the object has one.
+    if (!_scanThisCls.empty()) { auto sc = _classes.find(_scanThisCls); if (sc != _classes.end()) cur = &sc->second; }
     if (!cur && !_fieldDefaultOf.empty()) { auto fd = _classes.find(_fieldDefaultOf); if (fd != _classes.end()) cur = &fd->second; }
     if (vis == Visibility::Public || !owner) return true;
     // Callers disagree about what `member` is, and a grant is matched BY MEMBER NAME, so normalize once
@@ -52777,6 +52792,7 @@ bool CEmitter::accessAllowed(ClassInfo* owner, Visibility vis, const std::string
     if (plainOf(owner) != owner || plainOf(cur) != cur) {
         ClassInfo* saved = _currentClass;
         _currentClass = plainOf(cur);
+        ScopedStr _sc(_scanThisCls, std::string());   // it would name the read-only form again, without end
         const bool ok = accessAllowed(plainOf(owner), vis, member);
         _currentClass = saved;
         if (ok) return true;
@@ -55568,6 +55584,7 @@ std::string CEmitter::exprEnumType(SharedExpression e)
         // A method CALL is an InvocationNode wrapping this MemberAccess, so it is handled below — this
         // arm is a bare field read.
         std::string recv = exprClass(ma->expression);
+        if (ma->identifier && ma->identifier->value) recv = memberHolder(recv, *ma->identifier->value, /*field=*/true);   // a handle's object's (KR-803)
         if (!recv.empty() && ma->identifier && ma->identifier->value && _classes.count(recv)) {
             ClassInfo* owner = findFieldOwner(&_classes[recv], *ma->identifier->value);
             if (owner)
@@ -69790,7 +69807,7 @@ std::string CEmitter::receiverClass(SharedExpression e)
                                                : std::static_pointer_cast<ExpressionNode>(ea->identifier);
         auto* ma = dynamic_cast<MemberAccessNode*>(base.get());
         if (ma && ma->expression && ma->identifier && ma->identifier->value) {
-            const std::string owner = receiverClass(ma->expression);
+            const std::string owner = memberHolder(receiverClass(ma->expression), *ma->identifier->value, /*field=*/true);   // as ptrElemType
             ClassInfo* fo = (!owner.empty() && _classes.count(owner))
                                 ? findFieldOwner(&_classes[owner], *ma->identifier->value) : nullptr;
             if (fo)
@@ -72293,6 +72310,7 @@ SharedIdentifier CEmitter::receiverTypeNode(SharedExpression e)
                          if (!xk.empty()) return _externConsts[xk].type; }
     } else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
         std::string recv = exprClass(ma->expression);
+        if (ma->identifier && ma->identifier->value) recv = memberHolder(recv, *ma->identifier->value, /*field=*/true);   // a handle's object's (KR-803)
         if (!recv.empty() && ma->identifier && ma->identifier->value && _classes.count(recv)) {
             ClassInfo* owner = findFieldOwner(&_classes[recv], *ma->identifier->value);
             if (owner) for (auto& f : owner->fields)

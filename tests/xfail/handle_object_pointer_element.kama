@@ -1,0 +1,16 @@
+// `b.n[0]` through a handle is an element of the object's `n`, so it is typed as that field's is. Through 0.10.2 it had the
+// type of the box's own private `n`, and an `int64` went into an `int32` with no `cast` (KR-803).
+import { std::memory::Owned };
+type value P { public UnsafePtr<int64> n; public unsafe ctor of(UnsafePtr<int64> n) { this.n = n; } }
+type resource Box<T> implements Deref<T> {
+    Owned<T> o; UnsafePtr<int32> n;
+    public unsafe ctor make(Owned<T> o, UnsafePtr<int32> n) { this.o = give o; this.n = n; }
+    public const fn const ref T deref() { return this.o.deref(); }
+}
+unsafe fn int32 go() {
+    int64 a = 4294967303i64; int32 z = 0;
+    Box<P> b = Box.make(o: new P.of(n: addr(of: a)), n: addr(of: z));
+    int32 got = b.n[0];
+    return got;
+}
+fn uint8 main() { return cast<uint8>(go()); }

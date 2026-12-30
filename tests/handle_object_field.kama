@@ -1,0 +1,69 @@
+// A field named through a handle is its object's, unless the site may name the handle's own (SPEC *Auto-deref*), whatever
+// asks for its type (KR-803). Through 0.10.2 an element of a pointer field asked the handle alone, so `h.p[0]` on an
+// `Owned<X>` had the element of the box's private `p`; a `match` on a plain enum field and the text of a `char` one did not
+// find the object's; and the walk over a type's own bodies for the generic calls in them read `this.n` as the object's `n`.
+import { std::memory::Shared, std::memory::Owned };
+
+type enum Color { Red, Green }
+type value X { public UnsafePtr<int32> p; public UnsafePtr<int32> c; public unsafe ctor of(UnsafePtr<int32> p) { this.p = p; this.c = p; } }
+type value P {
+    public UnsafePtr<int64> n; public UnsafePtr<uint8> k; public uint8 w; public Color col; public char ch;
+    public unsafe ctor of(UnsafePtr<int64> n, UnsafePtr<uint8> k) { this.n = n; this.k = k; this.w = 1; this.col = Color::Green; this.ch = 'A'; }
+}
+unsafe fn int32 size<T>(UnsafePtr<T> a) { return cast<int32>(sizeof(T)); }
+fn int32 wide<T>(T a) { return cast<int32>(sizeof(T)); }
+
+// Each private field has the name of one of `P`'s, and another type.
+type resource Box<T> implements Deref<T> {
+    friend peek[w]; friend peekAs[w]; friend Eye::look[w];
+    Owned<T> o; UnsafePtr<int32> n; UnsafePtr<T> k; int64 w; int32 col; int32 ch;
+    public unsafe ctor make(Owned<T> o, UnsafePtr<int32> n, UnsafePtr<T> k) { this.o = give o; this.n = n; this.k = k; this.w = 1; this.col = 0; this.ch = 0; }
+    public const fn const ref T deref() { return this.o.deref(); }
+    public unsafe fn bool own() { return size(a: this.k) == cast<int32>(sizeof(T)) && size(a: this.n) == 4 && wide(a: this.w) == 8; }
+}
+type resource Two<T> implements Deref<Box<T>> {
+    Owned<Box<T>> o;
+    public ctor make(Owned<Box<T>> o) { this.o = give o; }
+    public const fn const ref Box<T> deref() { return this.o.deref(); }
+}
+type value N { public uint8 n; public ctor of() { this.n = 1; } }
+type resource Plain implements Deref<N> {                 // the same walk over a type with no parameters
+    Owned<N> o; int64 n;
+    public ctor make(Owned<N> o) { this.o = give o; this.n = 1; }
+    public const fn const ref N deref() { return this.o.deref(); }
+    public fn int32 own() { return wide(a: this.n); }
+}
+fn int32 peek(ref Box<P> b) { return wide(a: b.w); }       // a `friend` may name the box's own
+fn int32 peekAs<T>(ref Box<T> b) { return wide(a: b.w); }  // ...and so may its `Box<T>`'s own instance of a generic one
+type value Eye { int32 z; public static fn int32 look(ref Box<P> b) { return wide(a: b.w); } }
+fn int32 stranger(ref Box<P> b) { return wide(a: b.w); }
+
+unsafe fn int32 elements() {
+    InlineArray<int32>#(2) a = [3, 4]; UnsafePtr<int32> at = addr(of: a[0]);
+    Owned<X> h = new X.of(p: at);
+    Shared<X> s = new X.of(p: at);                         // `Shared`'s own `p` and `c`: not made at all through 0.10.2
+    int32 g = h.p[0] + s.p[0] + s.c[0];                    // 9
+    h.p[1] = 5; s.c[1] = s.c[1] + 1;
+    return g + s.p[1];                                     // 15
+}
+unsafe fn int32 throughBoxes() {
+    InlineArray<int64>#(1) a = [4294967303i64]; uint8 u = 9ui8; int32 z = 0;
+    P p = P.of(n: addr(of: a[0]), k: addr(of: u));
+    Box<P> b = Box.make(o: new P.of(n: addr(of: a[0]), k: addr(of: u)), n: addr(of: z), k: addr(of: p));
+    int32 bad = 0;
+    int64 wideRead = b.n[0]; uint8 small = b.k[0];
+    if (wideRead != 4294967303i64 || small != 9ui8) { bad += 1; }
+    if (!b.own() || peek(b: ref b) != 8 || peekAs(b: ref b) != 8 || Eye::look(b: ref b) != 8) { bad += 2; }
+    if (stranger(b: ref b) != 1) { bad += 4; }
+    Two<P> t = Two.make(o: new Box::<P>.make(o: new P.of(n: addr(of: a[0]), k: addr(of: u)), n: addr(of: z), k: addr(of: p)));
+    int64 far = t.n[0];
+    if (far != 4294967303i64) { bad += 8; }
+    match (b.col) { case Red: bad += 16; case Green: bad += 0; };
+    match (t.col) { case Red: bad += 16; case Green: bad += 0; };
+    if ("${b.ch}${t.ch}" != "AA") { bad += 32; }
+    return bad;
+}
+fn uint8 main() {
+    Plain q = Plain.make(o: new N.of());
+    return cast<uint8>(elements() + throughBoxes() + q.own() + wide(a: q.n) + 18);        // 15 + 0 + 8 + 1 + 18 = 42
+}
