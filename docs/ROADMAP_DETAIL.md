@@ -18384,8 +18384,10 @@ Reported 2026-12-27, measured the same day (`0.9.1366`) and again 2026-12-29 (`0
   opens a page `kama build` wrote: `kama run out/app.html` reads it as kama source.
 - **A package's C is compiled once per program per project.** One package with a 1.6 MB C object, in two projects that each
   build two programs: compiled four times, about 0.55 s each, since `.kama-cache/<binary>/` belongs to one output.
-- **Every check starts from a floor**, about 100 ms for a file that imports nothing. Half of it is one cause with a remedy of its
-  own, KR-812.
+- **Every check starts from a floor**, 68 ms for a file that imports nothing (83 before `0.9.1519`, which reads only the
+  functions of kama's own headers that a program reaches: 105 of 1,081 for `fib`). About 10 of it parses the prelude and 9 reads and splits those
+  headers, 1.6 MB. Tables of them made when the compiler is built would spare about 5, since the files are still read to know they are the ones
+  the tables came from, so there are none.
 
 **What the others do**, read from their sources and docs:
 
@@ -18445,32 +18447,9 @@ trust a time that falls in the same tick as its manifest, since a second write i
    it has neither the output nor the status. `kama run --target WASM` then runs the page the build wrote, the one that ships, where today it runs a
    private copy. A page the script cannot reach is refused by name, not left to time out.
 
-**Order:** KR-812, then 1, 3 and 2. **Size:** M, S and M. Web objects stay KR-782. Analysis kept between builds
+**Order:** 1, 3 and 2. **Size:** M, S and M. Web objects stay KR-782. Analysis kept between builds
 is a further step, put off on 2026-12-27: the whole-program walks (heap use, locks, re-entry) need facts from every body, so a cache
 would have to hold those too.
-
-<a id="s9-header-scan"></a>
-
-### Every check reads kama's own C headers again (KR-812)
-
-`kama check` of `fib`, which imports nothing, takes 100 ms in the process on the Windows box and 52 on Linux (`0.9.1406`). Counted
-there with callgrind: 557 million instructions, of which reading kama's shipped headers is about half.
-
-| step | share |
-|---|---|
-| `ensureRuntimeHeaders`: reads every header, finds each function's body and each name it defines | 32.4% |
-| `scanCBodies` over the headers, in `buildCallGraph`: which function calls which | 17.0% |
-| parsing the prelude | about 10% |
-
-The answer is the same for every program, and it is worked out again in every process, for each analysis: `_headersLoaded` belongs to one
-`CEmitter`, and an editor makes a new one at each change. It came with the scans of `0.9.401` to `0.9.408` and grew with the headers, from 744 KB at
-`0.9.577` to 1,662 KB now. That is the doubling KR-768 had noted without a cause: `fib` took 28 ms at `0.9.577` and 58 at `0.9.1344` on
-an M-series host, while the prelude went from 1,102 lines to 1,347.
-
-**Recommended:** the tables are made when the compiler is built and embedded beside the prelude, and read from there when the headers
-the build uses are the ones it was built with (by size and hash); any other header, a platform port's among them, is read as today. A first step
-is worth taking alone: one copy per process, which spares the editor and `kama test` and not a single `kama check`. **To settle:** whether
-the edges of a header's functions depend on the program at all (`scanCBodies` is handed the set of names the program defines). **Size:** M.
 
 <a id="s9-package-own-headers"></a>
 

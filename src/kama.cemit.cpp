@@ -57960,6 +57960,22 @@ void CEmitter::noteThreadSpawn()
 //
 // Extracted from `buildCallGraph` for KR-75: the same parse answers "which body wrote this?" for a fact recorded
 // during emission, and two copies of this scanner would be two things to keep in step.
+// What a C name is made of, as a table: the scans here ask it of every character of the C and of the headers kama ships
+// (1.6 MB), and `isalnum` is a call into the C library, on Windows across a DLL.
+namespace {
+struct CNameChars {
+    bool start[256] = {}, part[256] = {};
+    CNameChars()
+    {
+        for (int c = 0; c < 256; ++c) {
+            start[c] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+            part[c]  = start[c] || (c >= '0' && c <= '9');
+        }
+    }
+};
+const CNameChars kCName;
+}
+
 const std::vector<CEmitter::CBody>& CEmitter::emittedBodies()
 {
     if (_emittedBodiesOf != _emittedC.size()) {
@@ -57972,8 +57988,8 @@ const std::vector<CEmitter::CBody>& CEmitter::emittedBodies()
 std::vector<CEmitter::CBody> CEmitter::parseCBodies(const std::string& s, bool entryBodies)
 {
     const size_t n = s.size();
-    auto identStart = [](char c) { return isalpha((unsigned char)c) || c == '_'; };
-    auto identChar  = [](char c) { return isalnum((unsigned char)c) || c == '_'; };
+    auto identStart = [](char c) { return kCName.start[(unsigned char)c]; };
+    auto identChar  = [](char c) { return kCName.part[(unsigned char)c]; };
     // A `#`-directive starts at a line's first non-blank char and runs to an unescaped newline.
     auto skipDirective = [&](size_t i) {   // to the first UNESCAPED newline: a `#define` is consumed whole
         // A continuation may be CR LF. Without skipping the CR the loop stops ON the newline and the directive
@@ -57986,9 +58002,9 @@ std::vector<CEmitter::CBody> CEmitter::parseCBodies(const std::string& s, bool e
         return i + 1;
     };
     auto skipComment = [&](size_t i) {   // i at `/`, which starts `//` or `/*`
-        if (s[i + 1] == '/') { while (i < n && s[i] != '\n') ++i; return i; }
-        size_t e = s.find("*/", i + 2);
-        return e == std::string::npos ? n : e + 2;
+        const bool toLine = s[i + 1] == '/';
+        const size_t e = toLine ? s.find('\n', i) : s.find("*/", i + 2);
+        return e == std::string::npos ? n : toLine ? e : e + 2;
     };
     std::vector<CBody> bodies;
     int depth = 0;
@@ -58329,7 +58345,7 @@ void CEmitter::computeUnreached()
     std::set<std::string> roots;
     for (const CBody& b : bodies) if (b.entry) roots.insert(b.name);
     for (auto& kv : _foreignEntryFns) roots.insert(kv.first);   // `@foreignEntry`: entered from foreign code, as `--no-heap` roots it
-    auto identChar = [](char c) { return isalnum((unsigned char)c) || c == '_'; };
+    auto identChar = [](char c) { return kCName.part[(unsigned char)c]; };
     // Every identifier of `t` in [from, to) that names a defined function or a table, skipping literals and comments;
     // `callsToo` false: one followed by `(` is a prototype or a definition, not a use. A table right after a word is
     // declared there (`extern const V Name;`), and a use of one takes its address.
@@ -58339,7 +58355,7 @@ void CEmitter::computeUnreached()
             if (c == '"' || c == '\'') { const char q = c; ++i; while (i < to && t[i] != q) { if (t[i] == '\\') ++i; ++i; } ++i; continue; }
             if (c == '/' && i + 1 < to && t[i + 1] == '*') { size_t e = t.find("*/", i + 2); i = e == std::string::npos ? to : e + 2; continue; }
             if (c == '/' && i + 1 < to && t[i + 1] == '/') { while (i < to && t[i] != '\n') ++i; continue; }
-            if (!(isalpha((unsigned char)c) || c == '_')) { ++i; continue; }
+            if (!kCName.start[(unsigned char)c]) { ++i; continue; }
             size_t e = i; while (e < to && identChar(t[e])) ++e;
             if (i == 0 || !identChar(t[i - 1])) {
                 const std::string id = t.substr(i, e - i);
@@ -58367,7 +58383,7 @@ void CEmitter::computeUnreached()
     };
     for (const CBody& b : bodies) { outside(b.open); at = b.close + 1; }
     outside(_emittedC.size());
-    for (const CHeader& h : _headerTexts) harvest(h.text, 0, h.text.size(), true, roots);
+    for (const auto& h : _headerTexts) harvest(h->text, 0, h->text.size(), true, roots);
     if (roots.empty()) return;
     static const std::string kLane = "__kama_";   // in every table's name
     size_t nb = 0;
@@ -58719,69 +58735,78 @@ void CEmitter::ensureRuntimeHeaders()
 {
     if (_headersLoaded) return;
     _headersLoaded = true;
+    // An editor analyzes at each change and `kama test` once a program, and what a header holds is the same for all of them:
+    // it is worked out once a process, and again only for a file whose content is another.
+    static std::map<std::string, std::shared_ptr<const CHeader>> known;
     for (const std::string& path : _runtimeHeaders) {
         std::ifstream f(path.c_str(), std::ios::binary);
         if (!f.good()) continue;      // an install without headers scans less; it never scans something wrong
         std::ostringstream buf;
         buf << f.rdbuf();
-        CHeader h;
-        h.text = buf.str();
-        const size_t slash = path.find_last_of("/\\");
-        h.file = slash == std::string::npos ? path : path.substr(slash + 1);
-        const size_t from = h.text.find("THE ALLOCATION FUNNEL.");
-        if (from != std::string::npos) {
-            size_t to = h.text.find("static inline void  kama_copy", from);
-            if (to == std::string::npos) to = from;
-            for (size_t i = from; i < to; ++i) if (h.text[i] != '\n') h.text[i] = ' ';
-        }
-        _headerTexts.push_back(std::move(h));
+        std::string raw = buf.str();
+        std::shared_ptr<const CHeader>& k = known[path];
+        if (!k || k->raw != raw) k = std::make_shared<const CHeader>(readHeader(path, std::move(raw)));
+        _headerTexts.push_back(k);
+        // `_headerBodies`, the set `@heap` is validated against and chains render from, is known before emission asks. Every
+        // name the header defines is mapped back to it (KR-77): a TU's `#include` set is derived from the text it emits, and
+        // the emitter writes references to the runtime directly — a `spawn` trampoline names `kama_isolate_t`, which no kama
+        // declaration mentions — so matching only the extern names kama source declares misses them.
+        for (const CBody& b : k->bodies) { _headerBodies.insert(b.name); _runtimeHeaderDefines[b.name] = k->file; }
+        for (const std::string& n : k->defines) _runtimeHeaderDefines[n] = k->file;
     }
-    // Parsed here too, so `_headerBodies` — the set `@heap` is validated against and chains render from — is
-    // known before emission asks, and the parse is not repeated at buildCallGraph time.
+}
+
+CEmitter::CHeader CEmitter::readHeader(const std::string& path, std::string raw)
+{
+    CHeader h;
+    h.raw = std::move(raw);
+    h.text = h.raw;
+    const size_t slash = path.find_last_of("/\\");
+    h.file = slash == std::string::npos ? path : path.substr(slash + 1);
+    const size_t from = h.text.find("THE ALLOCATION FUNNEL.");
+    if (from != std::string::npos) {
+        size_t to = h.text.find("static inline void  kama_copy", from);
+        if (to == std::string::npos) to = from;
+        for (size_t i = from; i < to; ++i) if (h.text[i] != '\n') h.text[i] = ' ';
+    }
     // `entryBodies` is FALSE: `main` and `KAMA_EXPORT` are the PROGRAM's roots, and a header that happened to
     // spell either would otherwise add a root the program does not have.
-    for (const CHeader& h : _headerTexts) {
-        _headerBodyLists.push_back(parseCBodies(h.text, /*entryBodies=*/false));
-        for (const CBody& b : _headerBodyLists.back()) _headerBodies.insert(b.name);
-        // ...and every NAME this header defines, mapped back to it (KR-77). A TU's `#include` set is derived
-        // from the text it emits, and the emitter writes references to the runtime directly — a `spawn`
-        // trampoline names `kama_isolate_t`, which no kama declaration mentions — so matching only the extern
-        // names kama source declares misses them. Matching what the HEADER defines does not.
-        for (const CBody& b : _headerBodyLists.back()) _runtimeHeaderDefines[b.name] = h.file;
-        const std::string& t = h.text;
-        // ⚠️ ONLY names in kama's own registers count — `kama_` / `KAMA_` (SPEC § *C names*, shipped `0.9.398`).
-        // These are kama's headers, so every name they OWN carries one of those prefixes, and anything else
-        // they mention belongs to libc. Without the filter this harvest is junk: `typedef struct { int h; }
-        // kama_x;` yields `h` from a naive "last identifier before the `;`", and one stray `h` in the shared
-        // header then drags `kama_os.h` back in front of every TU — measured, and it cost the whole win.
-        auto ours = [](const std::string& n) {
-            return n.size() > 4 && (n.compare(0, 5, "kama_") == 0 || n.compare(0, 5, "KAMA_") == 0);
-        };
-        auto note = [&](const std::string& n) { if (ours(n)) _runtimeHeaderDefines[n] = h.file; };
-        for (size_t i = 0; i + 1 < t.size(); ++i) {
-            // `typedef … NAME;` — the identifier before the semicolon that closes it at brace depth 0. Taking
-            // the FIRST `;` instead reads a struct member, which is the bug above.
-            if (t.compare(i, 8, "typedef ") != 0 || (i && t[i - 1] != '\n')) continue;
-            int depth = 0; size_t j = i;
-            for (; j < t.size(); ++j) {
-                if (t[j] == '{') ++depth;
-                else if (t[j] == '}') --depth;
-                else if (t[j] == ';' && depth <= 0) break;
-            }
-            if (j >= t.size() || j - i > 2000) { i = j; continue; }
-            size_t e = j; while (e > i && isspace((unsigned char)t[e - 1])) --e;
-            size_t s = e; while (s > i && (isalnum((unsigned char)t[s - 1]) || t[s - 1] == '_')) --s;
-            if (s < e) note(t.substr(s, e - s));
-            i = j;
+    h.bodies = parseCBodies(h.text, /*entryBodies=*/false);
+    const std::string& t = h.text;
+    size_t at = 0; int line = 1;
+    for (CBody& b : h.bodies) { line += (int)std::count(t.begin() + at, t.begin() + b.open, '\n'); at = b.open; b.line = line; }
+    // ⚠️ ONLY names in kama's own registers count — `kama_` / `KAMA_` (SPEC § *C names*, shipped `0.9.398`).
+    // These are kama's headers, so every name they OWN carries one of those prefixes, and anything else
+    // they mention belongs to libc. Without the filter this harvest is junk: `typedef struct { int h; }
+    // kama_x;` yields `h` from a naive "last identifier before the `;`", and one stray `h` in the shared
+    // header then drags `kama_os.h` back in front of every TU — measured, and it cost the whole win.
+    auto note = [&](const std::string& n) {
+        if (n.size() > 4 && (n.compare(0, 5, "kama_") == 0 || n.compare(0, 5, "KAMA_") == 0)) h.defines.push_back(n);
+    };
+    auto nextLine = [&](size_t i) { const size_t e = t.find('\n', i); return e == std::string::npos ? t.size() : e + 1; };
+    for (size_t i = 0; i < t.size(); i = nextLine(i)) {
+        // `typedef … NAME;` — the identifier before the semicolon that closes it at brace depth 0. Taking
+        // the FIRST `;` instead reads a struct member, which is the bug above.
+        if (t.compare(i, 8, "typedef ") != 0) continue;
+        int depth = 0; size_t j = i;
+        for (; j < t.size(); ++j) {
+            if (t[j] == '{') ++depth;
+            else if (t[j] == '}') --depth;
+            else if (t[j] == ';' && depth <= 0) break;
         }
-        for (size_t i = 0; i + 8 < t.size(); ++i) {   // `#define NAME`
-            if (t.compare(i, 8, "#define ") != 0 || (i && t[i - 1] != '\n')) continue;
-            size_t s = i + 8; while (s < t.size() && t[s] == ' ') ++s;
-            size_t e = s; while (e < t.size() && (isalnum((unsigned char)t[e]) || t[e] == '_')) ++e;
-            if (s < e) note(t.substr(s, e - s));
-            i = e;
-        }
+        if (j >= t.size() || j - i > 2000) { i = j; continue; }
+        size_t e = j; while (e > i && isspace((unsigned char)t[e - 1])) --e;
+        size_t s = e; while (s > i && kCName.part[(unsigned char)t[s - 1]]) --s;
+        if (s < e) note(t.substr(s, e - s));
+        i = j;
     }
+    for (size_t i = 0; i < t.size(); i = nextLine(i)) {   // `#define NAME`
+        if (t.compare(i, 8, "#define ") != 0) continue;
+        size_t s = i + 8; while (s < t.size() && t[s] == ' ') ++s;
+        size_t e = s; while (e < t.size() && kCName.part[(unsigned char)t[e]]) ++e;
+        if (s < e) note(t.substr(s, e - s));
+    }
+    return h;
 }
 
 // A link in a reported chain. A body read out of a shipped runtime header has no kama name behind it — the C
@@ -58841,7 +58866,7 @@ void CEmitter::buildCallGraph()
     const std::vector<CBody>& bodies = emittedBodies();
     // `defined` spans EVERY segment before any of them is scanned: a call from emitted C into a header body
     // has to be an edge, which is the whole point, and that cannot be known while parsing one text at a time.
-    std::set<std::string> defined;
+    std::unordered_set<std::string> defined;
     for (const CBody& b : bodies) defined.insert(b.name);
     // A header body whose name an EMITTED body already took would MERGE two nodes — their edges and their facts
     // unioned under one key, because the graph is keyed by C name. Harmless for `--no-heap`, where a union only
@@ -58859,7 +58884,7 @@ void CEmitter::buildCallGraph()
     if (!_runsFibers) {
         std::set<std::string> present;
         for (size_t i = 0; i < _headerTexts.size(); ++i)
-            for (const CBody& b : _headerBodyLists[i]) (_headerTexts[i].file == "kama_sched.h" ? absent : present).insert(b.name);
+            for (const CBody& b : _headerTexts[i]->bodies) (_headerTexts[i]->file == "kama_sched.h" ? absent : present).insert(b.name);
         for (const std::string& n : present) absent.erase(n);
     }
     std::set<std::string> shadowed;
@@ -58879,11 +58904,24 @@ void CEmitter::buildCallGraph()
     // Emitted C first, so a fact it already recorded wins: it names the CONSTRUCT ("a deep `copy` of `X`"),
     // and a derived one can only name the symbol.
     scanCBodies(_emittedC, bodies, defined, std::string());
-    for (size_t i = 0; i < _headerTexts.size(); ++i) {
-        std::vector<CBody> keep;
-        keep.reserve(_headerBodyLists[i].size());
-        for (const CBody& b : _headerBodyLists[i]) if (!shadowed.count(b.name) && !absent.count(b.name)) keep.push_back(b);
-        scanCBodies(_headerTexts[i].text, keep, defined, _headerTexts[i].file);
+    // Of the headers' functions, only those the emitted C reaches (KR-812): every walk over this graph starts at an emitted body
+    // or looks for one, so a header function none of them reaches is part of no answer, and most programs reach few.
+    std::unordered_map<std::string, std::vector<std::pair<const CHeader*, const CBody*>>> unscanned;
+    for (const auto& h : _headerTexts)
+        for (const CBody& b : h->bodies) if (!shadowed.count(b.name) && !absent.count(b.name)) unscanned[b.name].push_back({ h.get(), &b });
+    std::vector<std::string> reached;
+    auto follow = [&](const std::map<std::string, CallEdge>& callees) { for (auto& e : callees) reached.push_back(e.first); };
+    for (auto* edges : { &_callEdges, &_parksSlotEdges }) for (auto& kv : *edges) follow(kv.second);
+    for (auto* bound : { &_sigTargets, &_handSigTargets })   // a `fnptr`'s call runs what was bound to its signature
+        for (auto& kv : *bound) reached.insert(reached.end(), kv.second.begin(), kv.second.end());
+    while (!reached.empty()) {
+        const auto it = unscanned.find(reached.back());
+        reached.pop_back();
+        if (it == unscanned.end()) continue;
+        const auto found = std::move(it->second);   // more than one where the arms of an `#if` each define it
+        unscanned.erase(it);
+        for (auto& hb : found) scanCBodies(hb.first->text, { *hb.second }, defined, hb.first->file);
+        follow(_callEdges[found.front().second->name]);
     }
     // KR-502: a body names its frame's drop (`kama__fd_<body>`), which a recovery runs while the body is on the stack, so
     // what the drop calls is the body's own call where its frame links, in a body some region reaches, and no call at all
@@ -58979,16 +59017,15 @@ void CEmitter::readVtableInstances(const std::string& t)
 
 // One segment's bodies. `fixedFile` empty: the emitted C, whose lines come from the `#line` directives it
 // carries. Otherwise a runtime header, which has none — there the file is fixed and the line is COUNTED from
-// the start of the text by a monotonic cursor (the scan visits bodies, and tokens within a body, in
-// increasing position order, so counting stays O(text) rather than O(text x refs)).
+// the body's own by a cursor that only moves on (a body's tokens are visited in order).
 void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodies,
-                           const std::set<std::string>& defined, const std::string& fixedFile)
+                           const std::unordered_set<std::string>& defined, const std::string& fixedFile)
 {
     const size_t n = s.size();
     const bool header = !fixedFile.empty();
     const bool pool = !_globalAllocator.empty();   // `@globalAllocator`: the funnel is an edge, not a heap fact
-    auto identStart = [](char c) { return isalpha((unsigned char)c) || c == '_'; };
-    auto identChar  = [](char c) { return isalnum((unsigned char)c) || c == '_'; };
+    auto identStart = [](char c) { return kCName.start[(unsigned char)c]; };
+    auto identChar  = [](char c) { return kCName.part[(unsigned char)c]; };
     auto skipDirective = [&](size_t i) {   // to the first UNESCAPED newline: a `#define` is consumed whole
         // A continuation may be CR LF. Without skipping the CR the loop stops ON the newline and the directive
         // ends early, spilling a multi-line macro's braces into the brace counter - silent graph corruption now
@@ -59000,19 +59037,17 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
         return i + 1;
     };
     auto skipComment = [&](size_t i) {   // i at `/`, which starts `//` or `/*`
-        if (s[i + 1] == '/') { while (i < n && s[i] != '\n') ++i; return i; }
-        size_t e = s.find("*/", i + 2);
-        return e == std::string::npos ? n : e + 2;
+        const bool toLine = s[i + 1] == '/';
+        const size_t e = toLine ? s.find('\n', i) : s.find("*/", i + 2);
+        return e == std::string::npos ? n : toLine ? e : e + 2;
     };
     typedef CBody Body;
 
     static const std::set<std::string> kNotAType = { "return", "case", "goto", "sizeof", "else", "do", "typedef" };
     int line = 0;
-    // The counted-line cursor, used only for a header. Monotonic: it never rewinds, so every call together
-    // walks the text once.
-    size_t lineAt = 0; int lineNo = 1;
+    size_t lineEnd = 0; int lineNo = 0;
     auto countedLine = [&](size_t pos) {
-        while (lineAt < pos && lineAt < n) { if (s[lineAt] == '\n') ++lineNo; ++lineAt; }
+        for (; lineEnd < pos; lineEnd = s.find('\n', lineEnd + 1)) ++lineNo;
         return lineNo;
     };
     std::string file;
@@ -59026,7 +59061,7 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
     };
     size_t prevClose = 0;
     for (const Body& b : bodies) {
-        if (header) { file = fixedFile; line = countedLine(b.open); }
+        if (header) { file = fixedFile; line = lineNo = b.line; lineEnd = s.find('\n', b.open); }
         // The directive in force when the body opens: scan the gap since the previous body for the latest one.
         else for (size_t d = s.find("#line ", prevClose); d != std::string::npos && d < b.open; d = s.find("#line ", d + 6))
             readDirective(d);
@@ -59045,6 +59080,7 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             i = e;
         }
         std::string prevTok;   // the previous significant token: an identifier, or one punctuation char
+        std::string id;
         bool lineStart = false;
         bool sharedNext = false;   // KR-395: `/*kama:sh*/` was just read, so the name after it is a call the rule accepted
         // Parenthesis depth, and the depth INSIDE the innermost `KAMA_NOHEAP_SLOT(` still open (0 = none).
@@ -59191,7 +59227,7 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                 prevTok = std::string(1, c); ++i; continue;
             }
             size_t e = i; while (e < b.close && identChar(s[e])) ++e;
-            const std::string id = s.substr(i, e - i);
+            id.assign(s, i, e - i);
             size_t f = e; while (f < b.close && (s[f] == ' ' || s[f] == '\t' || s[f] == '\r' || s[f] == '\n')) ++f;
             const char next = f < b.close ? s[f] : '\0';
             const bool member = prevTok == "." || prevTok == "->";
@@ -59200,8 +59236,8 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                 _unprovenSharedCalls.push_back(UnprovenSharedCall{ b.name, id, file, line });
             sharedNext = false;
             // A local declaration: `T name =`, `T* name;`, `T name[` — a type token (or `*`) then the name.
-            const bool afterType = prevTok == "*" || (!prevTok.empty() && identStart(prevTok[0]) && !kNotAType.count(prevTok));
-            if (!member && afterType && (next == '=' || next == ';' || next == ',' || next == '['))
+            if (!member && (next == '=' || next == ';' || next == ',' || next == '[')
+                && (prevTok == "*" || (!prevTok.empty() && identStart(prevTok[0]) && !kNotAType.count(prevTok))))
                 declared.insert(id);
             if (cells && !member && (id == "for" || id == "while" || id == "do")) loopPend.push_back(pdepth);
             // A `break;` straight after a `return …;` in its block never runs (a `match` arm's case ends so): it neither
@@ -76454,7 +76490,7 @@ void CEmitter::emitIncludes(const std::vector<SharedCompilationUnit>& units, boo
             "<wctype.h>" };
         auto own = [&](const std::string& h) {
             if (kStdC.count(h)) return true;
-            for (const CHeader& sh : _headerTexts) if (sh.file == h) return true;   // an install with none trims nothing
+            for (const auto& sh : _headerTexts) if (sh->file == h) return true;   // an install with none trims nothing
             return false;
         };
         _ownHeadersOnly = !all.empty();

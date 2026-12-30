@@ -11,6 +11,7 @@
 #include <vector>
 #include <map>
 #include <unordered_map>   // ClassifierMemo (KR-78)
+#include <unordered_set>
 #include <set>
 #include <algorithm>   // std::find (contract-implementor lookups in the graph-node closure)
 #include <tuple>       // the frame drop's order (emitFrameDrop)
@@ -2271,13 +2272,14 @@ private:
     // for the whole-program call (a buffer is a fragment, and `main` is found once).
     // `start`: where the definition's text begins (just past the `;`/`}` before it). `entry`: its header says the
     // host reaches it by symbol or the toolchain does (`KAMA_EXPORT`, `__attribute__`) — a root no call shows.
-    struct CBody { std::string name; size_t open = 0, close = 0, start = 0; std::string params; bool entry = false; };
+    struct CBody { std::string name; size_t open = 0, close = 0, start = 0; std::string params; bool entry = false; int line = 0; };   // `line`: a header's, of `open`
     std::vector<CBody> parseCBodies(const std::string& s, bool entryBodies);
     const std::vector<CBody>& emittedBodies();     // `_emittedC`'s, parsed once for the walks that share the finished text
     std::vector<CBody> _emittedBodies;
     size_t             _emittedBodiesOf = (size_t)-1;   // the length of the text they were read from
     // KR-74: one runtime header, ready to scan — its text, and the name a body in it is attributed to.
-    struct CHeader { std::string file, text; };
+    // One shipped header as the scans read it. `raw` is the file, `text` the same with the funnel blanked (ensureRuntimeHeaders).
+    struct CHeader { std::string file, raw, text; std::vector<CBody> bodies; std::vector<std::string> defines; };
     // Read and parse `_runtimeHeaders` ONCE per emitter, with the ALLOCATION FUNNEL's own block blanked out of
     // `kama_runtime.h`. See the .cpp for why blanking beats skipping (line numbers survive) and why the block
     // must go at all (both arms of its `#if` are read, so `kama__impl_alloc` appears to call the pool AND
@@ -2285,14 +2287,14 @@ private:
     // on a symbol the headers define, and `buildCallGraph`, to scan them — so it is cached rather than done
     // twice. The cost is paid only when one of them asks.
     void ensureRuntimeHeaders();
+    CHeader readHeader(const std::string& path, std::string raw);
     bool                              _headersLoaded = false;
-    std::vector<CHeader>              _headerTexts;
-    std::vector<std::vector<CBody>>   _headerBodyLists;
+    std::vector<std::shared_ptr<const CHeader>> _headerTexts;
     // The per-body scan: edges into `_callEdges`, allocation facts into `_allocSites`. Run once per segment —
     // the emitted C, then each header. `fixedFile` empty means the emitted C's line policy (`#line`
     // directives); otherwise it names the header and lines are COUNTED, since a header carries no directives.
     void scanCBodies(const std::string& s, const std::vector<CBody>& bodies,
-                     const std::set<std::string>& defined, const std::string& fixedFile);
+                     const std::unordered_set<std::string>& defined, const std::string& fixedFile);
     // Bodies read out of a shipped header. They have no kama name: the C name IS the name, so a chain must
     // render them verbatim — `demangleForDisplay` would strip `kama__utf8` to `utf8` (presenting an OS-seam
     // helper as a prelude symbol) and rewrite `kama_string__concat` into a `::` path nobody can spell.
