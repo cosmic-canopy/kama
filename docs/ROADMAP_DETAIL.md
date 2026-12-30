@@ -2398,7 +2398,7 @@ For 3, saying `const` does not follow a raw pointer through a type argument: che
 
 #### A C struct's read-only form: one decision (2026-12-29)
 
-**Put to the maintainer in session 31; not ruled.** Decision 2 of *What a copy shares* left C's structs out: "a `value` or an enum, not an `extern` struct". SPEC's one sentence was
+**Ruled 2026-12-29: yes, as recommended. Built, `0.9.1495`.** Decision 2 of *What a copy shares* left C's structs out: "a `value` or an enum, not an `extern` struct". SPEC's one sentence was
 attacked before it was written, and this was the one way past it that a program of kama's own types meets in safe code.
 
 *The problem.* `Box` is kama's and `f` is safe code, and the caller's `int32` is written. With the pointer in `Box` itself it is refused, since `0.9.1488`:
@@ -2408,7 +2408,7 @@ attacked before it was written, and this was the one way past it that a program 
     fn void f(const Box b) { Box q = b; q.put(x: 9); }
 
 *The solution.* Take the exclusion out: `|| ci->isExternStruct` in `writtenHolds` and in `registerPlainForms`. No code is added. A C struct with a typed writable pointer is then a value like any other. Its
-layout and its C do not change, since a form has no C of its own. Built on the branch `extern-form`, with SPEC, two fixtures and twelve matrix cells.
+layout and its C do not change, since a form has no C of its own. It came with SPEC, two fixtures and twelve matrix cells.
 
 | read through `const` | today | with the form |
 |---|---|---|
@@ -2421,8 +2421,6 @@ layout and its C do not change, since a form has no C of its own. Built on the b
 *For:* one rule for everything copied bit for bit, and SPEC loses an exception. *Against:* a binding states what C does with a struct it is handed by value, which nothing checks, as nothing checks a binding's
 `UnsafePtr<const T>` today. *What was run* is in *Done in a thirty-first session*. *Elsewhere:* C and C++ copy the pointer out writable; Rust derives `Copy` for a `#[repr(C)]` struct over `*mut T` and copies it too, both by
 their rules (neither was compiled here). kama already differs from both for its own values.
-
-**Recommended: yes.**
 
 #### What a copy shares, prepared (2026-12-28)
 
@@ -5045,13 +5043,12 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
     own `unsafe` members. Neither std nor the twelve packages had one.
   - *Tried and thrown away:* `@handleFor(T)` on the lock's guard (a `LockGuard<const T>` is no guard), and the guard's pointer read-only with a cast in `value()` (a `ref T` is not handed back through a cast).
 - **SPEC says what gives `const` up,** the arc's one sentence, *`const` is given up only by a `cast` in `unsafe` code*, with who answers for each kind of copy and what lies outside it. It was attacked first, by 28
-  programs that drop `const` with no `cast`. Outside it, each run: an opaque `UnsafePtr`, C copying a handle's bytes, and C's structs, which is the decision above.
+  programs that drop `const` with no `cast`. Outside it, each run: an opaque `UnsafePtr`, and C copying a handle's bytes. C's structs were a third, closed below.
 - **`0.9.1493`: two pointer parameters that `kama check` passed and the C compiler refused,** both origin's: `const UnsafePtr p` handed to an `UnsafePtr`, and any call to a `const ref UnsafePtr<T>`.
 - **`0.9.1494`: a `match` payload asks its type's form alone.** The walk beside it was deleted after 22 programs written against the deletion. The same walk where an indexed element is read stays: without it the matrix loses two
   good programs (`contract.handle.list`, `as.box.elem`).
-- **C's structs, built and waiting for a yes** (*A C struct's read-only form*, branch `extern-form`). On the branch, with `0.9.1493` and `0.9.1494` under it: native 4,863 with no failure, the matrix's 3,252 cells (twelve for
-  C's structs), the generator's 27,433 chains, std's check, and against `0.9.1494` the C of 1,732 programs byte for byte, 5,312 fixture verdicts and the twelve packages unmoved. Not run on it: the sanitizers, wasm, the
-  compiler under ASan and the other guards, which are the gate's.
+- **`0.9.1495`: a C struct over a typed writable pointer has a read-only form,** ruled 2026-12-29 (*A C struct's read-only form*). With `0.9.1493` and `0.9.1494` under it: native 4,863 with no failure, the matrix's 3,252 cells (twelve for
+  C's structs), the generator's 27,433 chains, std's check, and against `0.9.1494` the C of 1,732 programs byte for byte, 5,312 fixture verdicts and the twelve packages unmoved. The rest is the gate's.
 - **`kama check` against origin's `0.9.1392`:** 27.3 s of CPU against 24.3 over 144 fixtures; 0.84 against 0.74 on `v.kama`, 1.92 against 0.84 on `h.kama`, the second walk's cost as measured before.
 
 **Done in a thirtieth session (2026-12-28).**
