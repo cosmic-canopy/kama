@@ -2047,7 +2047,9 @@ fn uint8 main() {
 **The give/copy behavior matrix.** **Every owning kind is movable**; a bare hand-off follows the kind's
 default (a `Copyable` type must declare it with `bare:`), and an explicit marker overrides. The rule is
 uniform across all four hand-off positions — **initializer, assignment, argument, return** — and a *fresh*
-rvalue (`new`/constructor/call result) never takes a marker.
+rvalue (`new`/constructor/call result) never takes a marker. An assignment follows it whatever it stores into, a
+local, a field, an element or the place a call hands back: `xs[0] = r` does what `a = r` does. A `return` moves a <!-- test: place_store_bare_default --> <!-- xfail: place_store_bare_moved, place_store_bare_const -->
+local or a parameter out, since it dies there, and any other place by the table.
 
 | kind | bare hand-off | `give` | `copy` |
 |---|---|---|---|
@@ -2055,10 +2057,10 @@ rvalue (`new`/constructor/call result) never takes a marker.
 | `Owned<T>` (unique) | **move** | move (emphasis) | ⛔ "is unique" |
 | `Shared<T>` (ref-counted) | **retain** (strong++) | **move** (transfer the handle) | retain (explicit) |
 | `Weak<T>` (weak ref) | **retain** (weak++) | **move** (transfer the handle) | retain (explicit) |
-| collection (`FixedArray`/`DynamicArray`/`string`) | ⛔ marker required | **move** (buffer) | **deep copy** (fresh buffer) |
+| `string`, and an `InlineArray` whose elements own | ⛔ marker required | **move** (buffer) | **deep copy** (fresh buffer) |
 | plain `resource` (move-only value) | **move** | move (emphasis) | ⛔ "opt into `Copyable`" |
 | `Copyable` resource (has a `copy` ctor) | its declared `bare:` default | move | **deep copy** via `copy` |
-| collection of `Copyable` elements | ⛔ marker required | move | **deep copy** (element-wise `copy`) |
+| std's collections (`DynamicArray`, `FixedArray`, `Map`, …), declared `bare: give` | **move** | move (emphasis) | **deep copy** (element-wise) when the elements copy |
 | `enum` whose payload owns | **move** | move (emphasis) | **deep copy** when every payload copies (variant-wise), else ⛔ naming the payload |
 
 A marker on a fresh rvalue is an error. Move tracking is compile-time: reading a moved value, moving out of a <!-- xfail: handoff_fresh -->
@@ -6208,7 +6210,7 @@ be written **in the language** rather than baked into the compiler. Three builti
   back-pointer to another's field (e.g. an iterator to its container's mutation counter).
 - **A place-returning method** — `public fn ref T at(usize i) { … }` returns a place, exactly like
   `operator[]`, so `v.at(i) = x` works, and a store there is a store through `operator[]`: the place's old value <!-- test: ref_place_assign -->
-  is dropped and the new one moved or copied in, and a named owning source says `give` or `copy`, as it does <!-- xfail: ref_place_assign_named -->
+  is dropped and the new one moved or copied in by the give/copy matrix, so a named `string` says which, as it does <!-- xfail: ref_place_assign_named -->
   into a field. A `ref T` result must borrow **`this`, a `ref` parameter, or static
   storage** — a module `static`, or the `@globalAllocator` instance via `global::<Pool>()`. Those three
   outlive the call; a place rooted in a **local** is refused, because it would dangle. <!-- xfail: reffn_local, reffn_static_local -->

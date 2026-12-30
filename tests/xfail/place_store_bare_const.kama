@@ -1,0 +1,6 @@
+// A bare handle stored into an element is a copy of it, so one read through a `const` place is refused as a written `copy` is:
+// it would be a writable handle to what the caller lent read-only (KR-820).
+import { std::collections::DynamicArray, std::memory::Shared };
+type contract Src for resource { fn void set(int32 n); }
+fn void keep(const ref DynamicArray<Shared<Src>> from, ref DynamicArray<Shared<Src>> into) { into[0] = from[0]; }
+fn uint8 main() { return 0; }

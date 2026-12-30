@@ -9668,25 +9668,6 @@ A binding's write is recorded against the subject of its `match`, and `x` and `y
 nested in the other. It wants the case's field in what is recorded, as a type's field already is. Until then, read `z` before the
 write. **Size:** S.
 
-<a id="s2-bare-into-element"></a>
-
-### A bare `Shared` stored into an element is refused, where every other hand-off counts it (KR-820)
-
-**Found 2026-12-30** by the review of the order of a plain `=`, and older than it. SPEC's hand-off paragraph gives one rule for an
-initializer, an assignment, an argument and a `return`: a bare `Shared` or `Weak` retains, and a `Copyable(bare: copy)` resource copies.
-
-| bare, with `Shared<R> v` | answer |
-|---|---|
-| `q = v`; `q = c[0]`; `h.h = v`; `take(s: v)`; `c.add(item: v)`; `Shared<R> l = c[0]` | builds, one more count |
-| `p[0] = v`; `p[0] = c[0]`, `p` a `DynamicArray<Shared<Paint>>` over a contract `R` implements | builds, one more count |
-| `c[0] = v`; an `InlineArray`'s element; `h.xs[0] = v`; `h.at() = v`; a `Weak`; a `Shared<Paint>` into `p[0]` | "an owned hand-off into `c[0]` must say `give` (move) or `copy` (deep)" |
-| `rs[0] = r`, `Res` a `Copyable<This>(bare: copy)`; `r = r2` and `rs.add(item: r)` build | the same |
-| `c[0] = c[1]`; `rs[0] = r` with `r` a `ref` parameter | that, and a second error for the move it then takes it to be |
-
-The element's arm asks only whether the source is named, not what the type's bare hand-off does. **Recommendation:** follow SPEC: the
-arm asks the default the other stores ask, and refuses only a type that has none (`string`, a collection, a resource that says no
-`bare:`), with one error. Until then, `copy`. **Size:** S.
-
 <a id="s2-quoted-format"></a>
 
 ### A quoted, structural rendering — `${x:?}` (KR-222)

@@ -1,0 +1,71 @@
+// A bare value stored into an element, or into the place a `ref` method hands back, does what `a = x` does with it: a
+// `Shared` or `Weak` counts, a `Copyable(bare: copy)` resource copies, and an `Owned`, any other resource and an enum that
+// owns move, dropping what the place held (SPEC's give/copy matrix, KR-820). Through 0.10.5 each was refused there alone,
+// and `return this.h;` was refused for a handle over a contract, where one over a class counts. `live` is the objects alive.
+import { std::collections::DynamicArray, std::memory::Owned, std::memory::Shared, std::memory::Weak };
+static int32 live = 0;
+type contract Src for resource { const fn int32 get(); }
+type resource R implements Src {
+    int32 n;
+    public ctor of(int32 n) { this.n = n; live += 1; }
+    ~R() { live -= 1; }
+    public const fn int32 get() { return this.n; }
+}
+type resource Dup implements Copyable<This>(bare: copy) {
+    R r;
+    public ctor of(int32 n) { this.r = R.of(n: n); }
+    public ctor copy(ref Dup source) { this.r = R.of(n: source.r.get()); }
+    public const fn int32 get() { return this.r.get(); }
+}
+type enum E { A(R r), Z; public const fn int32 get() { return match (this) { case A(r: x): x.get(); case Z: 0; }; } }
+fn Shared<R> cls(int32 n) { return new R.of(n: n); }
+fn Shared<Src> con(int32 n) { return new R.of(n: n); }
+type resource Box<T> { T t; public ctor of(T t) { this.t = give t; } public fn ref T at() { return this.t; } }
+fn DynamicArray<T> one<T>(T x) { DynamicArray<T> d = DynamicArray.empty(); d.add(item: give x); return give d; }
+
+fn int32 counted() {
+    Shared<R> a = cls(n: 1); Shared<Src> b = con(n: 2); Dup d = Dup.of(n: 3);
+    DynamicArray<Shared<R>> xa = one(x: cls(n: 0)); DynamicArray<Shared<Src>> xb = one(x: con(n: 0)); DynamicArray<Dup> xd = one(x: Dup.of(n: 0));
+    InlineArray<Shared<Src>>#(1) ib = [con(n: 0)]; Box<Shared<Src>> bb = Box.of(t: con(n: 0));
+    Shared<Src> f = con(n: 4); Weak<Src> w = b.downgrade(); InlineArray<Weak<Src>>#(1) iw = [f.downgrade()];
+    xa[0] = a; xa[0] = xa[0]; xb[0] = b; ib[0] = b; bb.at() = b; ib[0] = xb[0]; xd[0] = d; iw[0] = w;   // each zero is dropped
+    Weak<Src> held = iw[0]; if (held.tryUpgrade().isNone()) { return 7; }
+    int32 bad = live == 5 ? 0 : 1;                                                 // `a`, `b`, `d` and its copy, `f`
+    if (xa[0].get() + xb[0].get() + ib[0].get() + bb.at().get() + xd[0].get() != 10) { bad += 2; }
+    if (a.get() + b.get() + d.get() != 6 || f.get() != 4) { bad += 4; }   // every source is still there
+    return bad;
+}
+fn int32 moved() {
+    R r = R.of(n: 1); E e = E::A(r: R.of(n: 2)); Owned<R> o = new R.of(n: 3); Owned<Src> c = new R.of(n: 4); DynamicArray<R> l = one(x: R.of(n: 5));
+    DynamicArray<R> xr = one(x: R.of(n: 0)); DynamicArray<E> xe = one::<E>(x: E::A(r: R.of(n: 0)));
+    Owned<R> z1 = new R.of(n: 0); Owned<Src> z2 = new R.of(n: 0);
+    InlineArray<Owned<R>>#(1) io = [give z1]; Box<Owned<Src>> bc = Box.of(t: give z2); DynamicArray<DynamicArray<R>> xl = one(x: one(x: R.of(n: 0)));
+    xr[0] = r; xe[0] = e; io[0] = o; bc.at() = c; xl[0] = l;
+    if (live != 5) { return 8; }
+    r = R.of(n: 6); xr[0] = r;                                                     // a hole again, and filled
+    return live == 5 && xr[0].get() + xe[0].get() + io[0].get() + bc.at().get() + xl[0][0].get() == 20 ? 0 : 16;
+}
+
+type resource Holds {
+    Shared<Src> h; Weak<Src> w;
+    public ctor of(Shared<Src> h) { this.w = h.downgrade(); this.h = h; }
+    public fn Shared<Src> field() { return this.h; }
+    public fn Weak<Src> weak() { return this.w; }
+}
+fn Shared<Src> element(ref DynamicArray<Shared<Src>> xs) { return xs[0]; }
+fn Shared<Src> looped(ref DynamicArray<Shared<Src>> xs) { foreach (ref Shared<Src> x in xs) { return x; } return con(n: 0); }
+fn Shared<Src> payload(ref Optional<Shared<Src>> o) { match (o) { case Some(value: v): { return v; } case None: { } }; return con(n: 0); }
+fn Shared<Src> dies(Shared<Src> a) { return a; }
+fn int32 returned() {
+    Shared<Src> b = con(n: 1); Holds h = Holds.of(h: b); DynamicArray<Shared<Src>> xs = one(x: b); Optional<Shared<Src>> o = Optional::Some(value: b);
+    for (int32 i = 0; i < 3; i++) {
+        Shared<Src> t = h.field(); t = element(xs: ref xs); t = looped(xs: ref xs); t = payload(o: ref o); t = dies(a: b);
+        if (t.get() != 1 || h.weak().tryUpgrade().isNone()) { return 32; }
+    }
+    b = con(n: 2); h = Holds.of(h: b); xs[0] = b; o = Optional::None;
+    return live == 1 ? 0 : 64;                                                     // nothing holds the first one
+}
+fn uint8 main() {
+    int32 bad = counted() + moved() + returned();
+    return cast<uint8>(live == 0 ? bad + 42 : 1);
+}

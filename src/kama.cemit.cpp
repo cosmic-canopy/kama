@@ -16947,7 +16947,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     const bool isHandle = isSmartPtrClass(et);              // over a contract: one over a class is a resource
                     bool isColl = _classes[et].isIntrinsicColl && !isHandle;   // List/Array/string element
                     bool copyable = isFixedColl(et) || isHandle ? payloadCopyable(et) : (isColl || isCopyable(et));
-                    bool doCopy;
+                    bool doCopy, said = false;   // `said`: refused for want of a marker, so its move is not judged as well
                     if (handoff == 2) {
                         if (!copyable && isHandle) unsupported("an `Owned` is unique — it can't be `copy`'d; use `give` to move it", n);
                         else if (!copyable) unsupported(("`copy` into `" + unparseExpr(as->unaryExpression) + "` needs a "
@@ -16956,14 +16956,17 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     } else if (handoff == 1) {
                         doCopy = false;                                                 // give = move
                     } else {
-                        // bare: a NAMED owning source needs a marker; a FRESH owned rvalue (`"…"`, `List()`,
-                        // a call result) moves in with no marker.
-                        if (named) {
+                        // bare: a NAMED source does what its type does at every other hand-off (SPEC's matrix). A `Shared` or
+                        // `Weak` counts, a `Copyable(bare: copy)` resource copies, any other resource, an owning enum and an
+                        // `Owned` move; a `string` or a collection has no default and says which. Through 0.10.5 each of
+                        // them was refused here alone (KR-820). A FRESH owned rvalue (`"…"`, `List()`, a call) moves in.
+                        if (named && isColl) {
                             const std::string w = unparseExpr(as->unaryExpression);
                             unsupported(("an owned hand-off into `" + w + "` must say `give` (move) or `copy` (deep) — "
                                          "write `" + w + " = give …` or `" + w + " = copy …`").c_str(), n);
+                            said = true;
                         }
-                        doCopy = false;
+                        doCopy = named && (isHandle ? smartKind(et) != CollKind::Owned : !copiedThrough(et, rhs, 0).empty());
                     }
                     // The value goes into a temporary first (it may read the old `a[i]`, as `a[i] = a[i].concat` does), and a
                     // named source is given up as it is taken, before the place is reached: `t[i] = give s` with `i` out
@@ -16989,7 +16992,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                                                           : et + " " + tv + " = " + (doCopy ? copyCall(et, src) : src) + ";");
                     const InFlightMark flying = inFlightMark();
                     const std::string val = holdInFlight(tv, et);
-                    if (!doCopy && named) {   // consume the moved source (a copy leaves it valid; a fresh rvalue has none)
+                    if (!doCopy && named && !said) {   // consume the moved source (a copy leaves it valid; a fresh rvalue has none)
                         // An intrinsic (`string`) needs its buffer nulled as well as the move recorded, a handle its
                         // pointer, since one given on some paths alone is dropped at its scope's end by what it holds; a
                         // resource needs only the record (its scope-drop is what the mark suppresses).
@@ -54412,9 +54415,17 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
             if (k == CollKind::Owned) { armNeedsMarker(rc, false); said = true; }
             doGive = k == CollKind::Owned;
         }
-        else if (isSmartPtrLValue(v)) doGive = true;           // bare local/param dies here: move it out
-        else { unsupported("handing out a smart-pointer field/element needs `give` (move it out) or "
-                           "`copy` (retain — the source stays valid)", line); doGive = true; said = true; }
+        else {
+            // bare: a local or a parameter dies here, so it is moved out. Any other place keeps its handle: a `Shared` or
+            // `Weak` counts, as one over a class does and as every other bare hand-off of one (SPEC's matrix), and an
+            // `Owned` has one owner. Through 0.10.5 `return this.h;` was refused over a contract alone, and so was an
+            // element, a `ref` loop's name, a borrowed payload and a `borrow`'s alias (KR-820).
+            auto* id = dynamic_cast<IdentifierNode*>(v.get());
+            const bool dies = isSmartPtrLValue(v) && _moveState.count(*id->value) && !_borrowedMatchBindings.count(*id->value);
+            doGive = dies || k == CollKind::Owned;
+            if (doGive && !dies && !isSmartPtrLValue(v)) {
+                unsupported("handing an `Owned` out of a field or an element needs `give` (move it out)", line); said = true; }
+        }
         indent(depth);
         if (doGive) { *_out << smartPtrInvalidate(emitExpression(v), k, isInterface(_classes[rc].collElemClass));
                       *_out << (said ? std::string() : noteHandleGive(v)) << "\n"; }

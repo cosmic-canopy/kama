@@ -1,0 +1,9 @@
+// A bare resource stored into an element is moved, as `a = r` moves it, so a use of it after that is refused (KR-820).
+import { std::collections::DynamicArray };
+type resource R { int32 n; public ctor of(int32 n) { this.n = n; } ~R() { } public const fn int32 get() { return this.n; } }
+fn uint8 main() {
+    DynamicArray<R> xs = DynamicArray.empty(); xs.add(item: R.of(n: 1));
+    R r = R.of(n: 2);
+    xs[0] = r;
+    return cast<uint8>(r.get());
+}
