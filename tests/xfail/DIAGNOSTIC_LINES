@@ -48,6 +48,7 @@ adapter_private_member	adapter_private_member.kama:3:41 adapter_private_member.k
 adapter_section_when	adapter_section_when.kama:5:14
 adapter_static_bare_declared	main.kama:3:37
 adapter_uncovered_member	adapter_uncovered_member.kama:4:0
+adapter_unknown_contract	adapter_unknown_contract.kama:10:44 adapter_unknown_contract.kama:11:28 adapter_unknown_contract.kama:5:32 adapter_unknown_contract.kama:6:33 adapter_unknown_contract.kama:7:28 adapter_unknown_contract.kama:8:30 adapter_unknown_contract.kama:9:42
 adapter_unknown_target	adapter_unknown_target.kama:3:0
 adapter_when_unknown_param	adapter_when_unknown_param.kama:4:0
 addr_comptime_to_mut	main.kama:7:28

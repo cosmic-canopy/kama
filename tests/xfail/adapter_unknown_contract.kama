@@ -1,0 +1,12 @@
+// An adapter's contract is a name to resolve, as a type's own `implements` is. Through 0.9.1405 one that named no contract,
+// or a generic contract with no argument, crashed the compiler, whichever kind of target it was for.
+type enum Way { A, B }
+type value V { public int32 x; public ctor of() { this.x = 1; } }
+type adapter <int32> implements Nope { public const fn int32 f() { return this; } }
+type adapter <string> implements Nope { public const fn int32 f() { return 1; } }
+type adapter <V> implements Nope { public const fn int32 f() { return this.x; } }
+type adapter <Way> implements V { public const fn int32 f() { return 1; } }
+type adapter <Optional<int32>> implements Nope { public const fn int32 f() { return 1; } }
+type adapter <Optional> implements nowhere::Nope { public const fn int32 f() { return 1; } }
+type adapter <V> implements Iterator { public const fn int32 f() { return 1; } }
+fn uint8 main() { Optional<int32> o = Optional::Some(value: 1); return o.isSome() ? 0 : 1; }

@@ -36693,6 +36693,7 @@ void CEmitter::applyBuiltinAdapterTarget(AdapterNode* n, SharedIdentifier tgt)
     std::vector<std::string> names(1, *(*ifaces)[0]->value);
     resolveInterfaceNames(names, ifaces);
     scanTypeForGenericContracts((*ifaces)[0]);   // mint `Weighable<int32>` as linkBases does for a declared implements
+    if (names.empty()) return;   // refused: see applyAdapter
     const std::string& contract = names[0];
     if (!adapterHomeOk(contract, (*ifaces)[0], n->line)) return;
     // Kind gate, the `intrinsic` arm. This is the ONLY site that can apply it: a primitive's
@@ -37046,6 +37047,9 @@ void CEmitter::applyAdapter(AdapterNode* n)
         } else {
             resolveInterfaceNames(names, ifaces);
         }
+        // No contract: an undeclared or unimported name, refused where it is written (checkDeclaredTypes), or a generic one
+        // with no argument, refused by the resolve. Through 0.9.1405 this read the name anyway, and the compiler crashed.
+        if (names.empty()) return;
         if (!adapterHomeOk(names[0], (*ifaces)[0], n->line)) continue;
         std::string declFile;
         if (t.bareTemplate || t.instance) declFile = _genericTypes[t.key].declFile;
