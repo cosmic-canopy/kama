@@ -14343,35 +14343,40 @@ trust a time that falls in the same tick as its manifest, since a second write i
   the program's own, for a page `kama build` had written, debug and release: right output, arguments and exit status, in 1.2 to
   1.3 s. It cannot reach a page whose own shell replaces `Module`, nor one built as a module (`-sMODULARIZE`).
 
-**Decisions owed** (the recommendation first in each):
+**Decisions** (1, 2 and 4 ruled 2026-12-30; 3 is owed). The maintainer's condition on all of it: **a cache may miss, and never answers
+"unchanged" when it is not so.** Where a check costs a little and a guess costs nothing, the check is taken.
 
-1. **A build of nothing changed.** A stamp beside the objects, written once a build has succeeded and read before anything is parsed:
-   kama's version, the request with its flags and gates, the environment the build reads, every file it read, every folder it listed,
-   every path it looked for and did not find, the C compiler by its path, size and time, and the output itself. When all of it holds, the
-   build says it is up to date and ends, debug and release alike.
-   - *What counts as unchanged:* size and time first, then the content's hash where they differ, and a time in the stamp's own tick is
-     never trusted, as Zig does (rec.) · always the hash, as Go does, at some 20 ms a build here · times alone, as ninja does, which rebuilds
-     after a `git checkout` that changed nothing.
-   - *The limit, stated in the docs:* a system header or library that changes under an unchanged compiler is not seen, as in Go.
-     `--no-cache` builds again.
-   - A list left short is the danger, for it answers "up to date" when it is not. So the lists are written where kama opens and lists
-     files, never by hand at each caller, and a guard changes each kind of input in turn and wants a rebuild.
-2. **A package's C, compiled once for the user.** A cache beside the package store (`~/.kama/`), for the C of a *fetched* package
-   only, whose files the store keeps under their own hash. A path dependency stays the project's, since it is being edited (rec.) · every C
-   file, kama's own included, as Go does · leave it per project, as Cargo does.
-   - *The key:* the package's hash and its dependencies', the command with the project's folder taken out, the C compiler's identity, and
-     kama's own headers.
+1. **A build of nothing changed: yes.** A stamp beside the objects, written once a build has succeeded and read before anything is parsed.
+   When all of it holds, the build says it is up to date and ends, debug and release alike. It holds:
+   - the request, its flags and gates, and the environment the build and the C compiler read;
+   - **every file read, by the hash of its content, always.** Size and time first, as Zig does, was the first recommendation, and saves about
+     20 ms a build here. A tool that keeps a file's time (`cp -p`, `tar`, `rsync -t`) can replace one by another of the same size, and
+     the condition rules that out;
+   - every folder listed, and **every path looked for and not found** (KR-811 is that hole in today's object cache);
+   - the C's system headers too, which `-MMD` leaves out of its list and `-MD` names (30 files against 4 for a small program);
+   - the output itself, by its hash;
+   - kama and the C compiler, each by its version with its file's path, size and time, since they are too large to read each time (a kama
+     with its symbols is 152 MB). The version alone will not do: two builds of kama can carry one.
+   - *What is still not seen, stated in the docs:* a system **library** that changes under an unchanged compiler, as in Go. `--no-cache`
+     builds again.
+   - *What holds it:* the lists are written where kama opens and lists files, never by hand at each caller. A guard changes each kind of
+     input in turn and wants a rebuild, and a verify mode builds in spite of the stamp and compares, as Go's `gocacheverify=1` does; the
+     gate runs it.
+2. **A package's C, compiled once for the user: yes, for a fetched package, at the same version of the package AND of kama.** Projects on one
+   machine run different kamas, so the cache has a folder for each, beside the package store (`~/.kama/`), and no kama reads another's.
+   - *The key:* kama as in 1, the package's version and the hash of its content (the store has it) with its dependencies', the command
+     with the project's folder taken out, and the C compiler as in 1.
+   - A path dependency stays the project's, since it is being edited.
    - *What clears it:* what 5 days did not use, looked for at most once a day (Go's numbers), and `rm -r` is always safe.
-   - **KR-807 comes first.** Today a package's C can pick up a header from the project's folders, and an object that did is wrong for
-     every other project.
-3. **`kama run` of a page already built.** `kama run out/app.html` serves the page as it is, the runner adding its script on the way
-   (rec.) · every page carries the script, which ships a test's code to users · no such form. `kama run --target WASM` then runs the page
-   the build wrote and drops its private link, so with decision 1 a second run costs the browser alone. A page the script
-   cannot reach is refused by name, not left to time out.
-4. **The floor is a row of its own, KR-812**, ahead of these three: every `kama check`, every build and every keystroke in an
-   editor pays it, and it needs no ruling (rec.) · keep it here.
+   - KR-807 and KR-811 come first. Until then a package's C can pick up a header from the project's folders, and an object that did is
+     wrong for every other project.
+3. **`kama run` of a page already built: owed.** `kama run out/app.html` opens the page `kama build` wrote, with nothing compiled, and
+   prints what the program prints and ends with its exit status. The runner adds its script as it serves the page (rec.) · every
+   page carries the script, which ships a test's code to users · no such form. With decision 1, `kama run --target WASM` can then run the page the
+   build wrote and drop its private link. A page the script cannot reach is refused by name, not left to time out.
+4. **KR-807's rule: yes.** A package's C sees its own folders, its dependencies' and kama's, and none of the project's.
 
-**Order:** KR-812, KR-807, then decisions 1, 3 and 2. **Size:** M, S and M. Web objects stay KR-782. Analysis kept between builds
+**Order:** KR-811 and KR-807 (defects), KR-812, then 1, 3 and 2. **Size:** M, S and M. Web objects stay KR-782. Analysis kept between builds
 is a further step, put off on 2026-12-27: the whole-program walks (heap use, locks, re-entry) need facts from every body, so a cache
 would have to hold those too.
 
@@ -14420,10 +14425,33 @@ shadows a dependency's, which is right for the program's own files and wrong for
 **The others:** Cargo's `cc` and Zig compile a package's C with that package's folders alone, Bazel with those of its declared
 dependencies. A header a program hands to a library is then declared: a flag, an option, an environment variable.
 
-**Recommended:** a package's C searches its own folders first, then its dependencies', then kama's, and none of the project's. **To settle first:**
+**Ruled 2026-12-30:** a package's C searches its own folders first, then its dependencies', then kama's, and none of the project's. **To settle first:**
 the libraries that take a header from the program (FreeRTOS's `FreeRTOSConfig.h`, lwIP's `lwipopts.h`, LVGL's `lv_conf.h`), which a
 package may rely on today. The root's own `cincludes` could stay reachable, last, since it names them on purpose; but `__has_include`
 of such a header leaves no trace in the object's list of files, so KR-768's shared cache would have to leave that package out. **Size:** S.
+
+<a id="s9-object-missing-header"></a>
+
+### A cached object is kept when a header that comes first appears (KR-811)
+
+A debug build reuses an object when its command, the C compiler and every file the compiler listed for it are what they were
+(`cacheStampText`). A file that did not exist is on no list. Measured 2026-12-30 on `0.9.1406`, a project whose `v.c` is in its own `csources`,
+with `"cincludes": ["a", "b"]`:
+
+| then | the cached build answers | `--no-cache`, the same files |
+|---|---|---|
+| `a/conf.h` is added, and `v.c` had found `b/conf.h` | 1 | 2 |
+| `extra.h` is added, and `v.c` asks `__has_include("extra.h")` | 1 | 101 |
+
+Nothing is said, and the binary stays wrong until something else in the file's list changes. A checkout or a merge that adds a header does this.
+The list has a second gap, read off the command and not yet run: it is asked for with `-MMD`, which leaves system headers out, so one that
+changes under an unchanged compiler is not seen.
+
+**Recommended:** the stamp also names the places a listed header was looked for ahead of where it was found, and those `__has_include`
+asked for, and an object is reused only while they are still empty; and `-MD` in place of `-MMD`. The compiler reports neither
+place, so kama works them out from the command's folders and the names the C includes. ccache's older way, hashing the preprocessed text, is right by construction and
+costs a run of the preprocessor for each file: **to settle first**, measured, since KR-768's stamp needs the list in any case. The guard: each of these
+cases, a cached build against a clean one. **Size:** M.
 
 <a id="s9-web-objects"></a>
 
