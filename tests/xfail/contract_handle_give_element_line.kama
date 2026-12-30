@@ -1,0 +1,10 @@
+// A `give` out of an element, stored into another, is reported on its own line. The refusal is made before the statement's
+// line is written, so 0.9.1417 and 0.9.1418 named the line of the statement before it.
+import { std::memory::Shared, std::collections::DynamicArray };
+type contract Paint for resource { const fn int32 n(); }
+fn void swap(ref DynamicArray<Shared<Paint>> xs) {
+    isize last = xs.length() - 1;
+
+    xs[0] = give xs[last];
+}
+fn uint8 main() { return 42; }

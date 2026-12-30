@@ -16077,7 +16077,11 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 _hoistOK = ph;
                 line(n->line);
                 flushHoisted(depth);
-                storeOwner(as->unaryExpression, b, lty0, e, storeTargetLive(lvalueMoveKey(as->unaryExpression), n->line), depth);
+                const std::string key = lvalueMoveKey(as->unaryExpression);
+                storeOwner(as->unaryExpression, b, lty0, e, storeTargetLive(key, n->line), depth);
+                // A constructor's field holds a value from here. Through 0.9.1418 this arm alone left it unset, so a second
+                // store dropped nothing and a recovery missed the field: `this.p = leaf(); this.p = leaf();` leaked one.
+                if (!key.empty()) _moveState[key] = MoveState::NotMoved;
                 return;
             }
         }
@@ -29166,7 +29170,9 @@ std::string CEmitter::noteHandleGive(SharedExpression e)
     // A borrowed payload is an alias of the handle its subject keeps. Each caller had to ask, and through 0.9.1414 a
     // declaration, an assignment and a `return` did not: `Owned<Eat> k = v;` emptied the subject, whose next reader
     // called through a null.
-    if (giveOfBorrowedBinding(e, _curLine)) return std::string();
+    // The source's own line: a store asks before its statement's line is written, where `_curLine` is the one before.
+    const int at = e->line > 0 ? e->line : _curLine;
+    if (giveOfBorrowedBinding(e, at)) return std::string();
     auto* id = dynamic_cast<IdentifierNode*>(e.get());
     std::string mv;
     if (id && id->value && (!id->qualifier || id->qualifier->empty()) && _moveState.count(*id->value)) {
@@ -29175,7 +29181,7 @@ std::string CEmitter::noteHandleGive(SharedExpression e)
     }
     // A `ref` parameter of a handle type was refused where it was declared.
     else if (!(id && id->value && _paramNames.count(*id->value) && _refParams.count(*id->value)))
-        mv = moveOnlySource(e, _curLine);
+        mv = moveOnlySource(e, at);
     if (mv.empty()) return std::string();
     markMoved(mv);
     const std::string c = takeMoveClear(mv);

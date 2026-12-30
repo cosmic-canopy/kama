@@ -1,0 +1,88 @@
+// A constructor's field over a base class, stored from a handle on a subclass, holds a value from there on: a second store
+// drops the first object, and a recovery drops the field. Through 0.9.1418 that store alone left the field counted as not
+// yet set, so `this.p = leaf(); this.p = leaf();` lost an object, and so did a panic later in the constructor.
+// Each row runs twice, landing and panicking under `@onPanic(recover:)`, and the pool must have every block back after
+// each. Returns 42, or the first row that kept one.
+import { std::concurrent::Atomic, std::memory::Owned, std::memory::Shared };
+// A counting pool: `liveBlocks()` is the number of blocks handed out and not yet returned.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(65536) storage;
+    Atomic<usize> bumped;
+    Atomic<isize> live;
+    public const fn isize liveCount() { return this.live.load(); }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        usize slot = this.bumped.fetchAdd(delta: 1);
+        if (slot >= 512 || bytes > 1024) { return Optional::None; }
+        this.live.fetchAdd(delta: 1);
+        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
+        return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
+    }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { this.live.fetchSub(delta: 1); }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+fn isize liveBlocks() { return global::<Pool>().liveCount(); }
+
+type virtual(maxDepth: 1) resource Base {
+    int32 b;
+    public ctor make(int32 b) { this.b = b; }
+    protected virtual const fn int32 area() { return this.b; }
+}
+type final resource Leaf extends Base {
+    public ctor of(int32 n) { this.base = Base.make(b: n); }
+    protected override const fn int32 area() { return 1; }
+}
+fn Owned<Leaf> one() { return new Leaf.of(n: 1); }
+fn Shared<Leaf> many() { return new Leaf.of(n: 1); }
+fn Owned<Base> plain() { return new Leaf.of(n: 1); }
+
+type resource Once { Owned<Base> p; int32 q; public ctor make(int32 z) { this.p = one(); this.q = 10 / z; } }
+type resource Twice { Owned<Base> p; int32 q; public ctor make(int32 z) { this.p = one(); this.p = one(); this.q = 10 / z; } }
+type resource Counted { Shared<Base> p; int32 q; public ctor make(int32 z) { this.p = many(); this.p = many(); this.q = 10 / z; } }
+type resource Looped {
+    Owned<Base> p; int32 q;
+    public ctor make(int32 z) { this.p = one(); for (int32 i = 0; i < 3; i++) { this.p = one(); } this.q = 10 / z; }
+}
+type resource Branched {
+    Owned<Base> p; int32 q;
+    public ctor make(bool wide, int32 z) { if (wide) { this.p = one(); } else { this.p = plain(); } this.p = plain(); this.q = 10 / z; }
+}
+type resource Named {
+    Shared<Base> p; int32 q;
+    public ctor make(Shared<Leaf> x, Shared<Leaf> y, int32 z) { this.p = give x; this.p = copy y; this.p = y; this.q = 10 / z; }
+}
+type resource Given {
+    Owned<Base> p; int32 q;
+    public ctor make(Owned<Leaf> x, Owned<Leaf> y, int32 z) { this.p = give x; this.p = give y; this.q = 10 / z; }
+}
+type resource Boxed<T> {
+    Owned<Base> p; T t;
+    public ctor make(T t, int32 z) { this.p = one(); this.p = one(); int32 q = 10 / z; this.t = give t; }
+}
+
+@onPanic(recover: 1) fn int32 row(int32 k, int32 z) {
+    if (k == 0) { Once a = Once.make(z: z); }
+    if (k == 1) { Twice a = Twice.make(z: z); }
+    if (k == 2) { Counted a = Counted.make(z: z); }
+    if (k == 3) { Looped a = Looped.make(z: z); }
+    if (k == 4) { Branched a = Branched.make(wide: true, z: z); }
+    if (k == 5) { Branched a = Branched.make(wide: false, z: z); }
+    if (k == 6) { Named a = Named.make(x: many(), y: many(), z: z); }
+    if (k == 7) { Given a = Given.make(x: one(), y: one(), z: z); }
+    if (k == 8) { Boxed<Owned<Leaf>> a = Boxed::<Owned<Leaf>>.make(t: one(), z: z); }
+    return 0;
+}
+
+fn uint8 main() {
+    for (int32 k = 0; k < 9; k++) {
+        if (row(k: k, z: 1) != 0 || liveBlocks() != 0) { return cast<uint8>(1 + k); }
+        if (row(k: k, z: 0) != 1 || liveBlocks() != 0) { return cast<uint8>(21 + k); }
+    }
+    return 42;
+}
