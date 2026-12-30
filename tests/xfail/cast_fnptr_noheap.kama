@@ -1,0 +1,8 @@
+// `@noheap` is part of a signature's promise, and a `cast` made any function keep it (KR-761): through 0.9.1412 `quiet`, which
+// may not allocate, called one that does.
+import { std::collections::DynamicArray };
+fnptr int32 H(int32 a);
+@noheap fnptr int32 Q(int32 a);
+fn int32 grows(int32 a) { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: a); return d[0]; }
+@noheap fn int32 quiet(Q q) { return q(a: 3); }
+fn uint8 main() { H h = grows; return cast<uint8>(quiet(q: cast<Q>(h))); }

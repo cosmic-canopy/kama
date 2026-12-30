@@ -1,0 +1,4 @@
+// Outside every function no body is marked `unsafe`, so a module `static` or constant makes none either (KR-761).
+fnptr int32 F(int32 a);
+static F handler = cast<F>(64);
+fn uint8 main() { return cast<uint8>(handler(a: 3)); }

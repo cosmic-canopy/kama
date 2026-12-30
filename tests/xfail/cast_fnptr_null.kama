@@ -1,0 +1,4 @@
+// A `fnptr` is never `null`, and a `cast` is no way to make it one (KR-761): a segfault at the call through 0.9.1412.
+fnptr int32 F(int32 a);
+type value V { public F f = cast<F>(null); public ctor make() { } }
+fn uint8 main() { V v = V.make(); return cast<uint8>(v.f(a: 3)); }

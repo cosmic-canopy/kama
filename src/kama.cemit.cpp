@@ -8654,6 +8654,17 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                 case BC_Lower:   return boundConversion(v, target, src);
             }
         }
+        // Making a raw pointer is harmless until it is followed, which only an `unsafe fn` does; a function pointer is
+        // CALLED in safe code, so making one by hand is the unsafe act, whatever it is made from (KR-761): through 0.9.1412
+        // `cast<F>(64)` and `cast<F>(g)`, `g` of another signature, built in a plain `fn` and were called.
+        if (isSigType(target) && !v->isTruncate && !_inUnsafe) {
+            const auto arg = _typeSubst.find(nm);   // in a generic's instance, the function pointer is `T`'s argument
+            const std::string fp = arg != _typeSubst.end() && arg->second && arg->second->value ? *arg->second->value : nm;
+            unsupported(("`cast<" + nm + ">(…)` makes a function pointer nothing has checked" + (fp == nm ? "" : " (`" + nm + "` is `" + fp + "`)")
+                         + ", and safe code would call it, so it requires an `unsafe fn`. Bind the function by its name (`" + fp
+                         + " f = name;`), which checks its signature").c_str(), v);
+            return "0";
+        }
         // An enum with members has a `_classes` entry too, but it is an integer, not an aggregate: it takes
         // the enum message one rule down (an integer becomes an enum only through `try cast`), not `bitcast`.
         if (_classes.count(target) && !isEnum(target)) {

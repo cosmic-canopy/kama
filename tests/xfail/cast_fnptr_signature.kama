@@ -1,0 +1,6 @@
+// A `cast` to a function pointer type is refused in safe code (KR-761). `g` reads its argument through an address, `F` hands
+// one a number: through 0.9.1412 this built, and the call read address 3 and ended in a segfault. `F k = g;` is refused by name.
+fnptr int32 F(int32 a);
+fnptr int32 GR(ref int32 a);
+fn int32 fr(ref int32 a) { return a; }
+fn uint8 main() { GR g = fr; F k = cast<F>(g); return cast<uint8>(k(a: 3)); }

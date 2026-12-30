@@ -1,0 +1,1 @@
+`cast<Q>(…)` makes a function pointer nothing has checked

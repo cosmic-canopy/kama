@@ -1,0 +1,5 @@
+// A function's name is bound, which checks its signature, and not cast (KR-761): through 0.9.1412 this called `real`, which
+// takes a `float64`, with an `int32`.
+fnptr int32 F(int32 a);
+fn int32 real(float64 a) { return cast<int32>(a); }
+fn uint8 main() { F k = cast<F>(real); return cast<uint8>(k(a: 3)); }

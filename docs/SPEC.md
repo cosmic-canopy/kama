@@ -2660,6 +2660,12 @@ is `if (p != null)`.
 An aggregate's storage address is `addr(of: arr[0])`, and an element's address is an ordinary `usize` <!-- test: addr_element_to_usize -->
 (`cast<usize>(addr(of: arr[0]))`) — the shape an allocator's own bookkeeping is written in.
 
+**A `cast` makes a function pointer only in an `unsafe fn`**, whatever it makes it from. A raw pointer is followed only <!-- xfail: cast_fnptr_integer, cast_fnptr_null, cast_fnptr_static -->
+in an `unsafe fn`, so making one is harmless; a function pointer is called in safe code, so making one by hand is the
+unsafe act, and the marker vouches for its signature, `@noheap` included. Safe code binds a function by its name, <!-- xfail: cast_fnptr_noheap, cast_fnptr_signature -->
+which checks it (`F f = twice;`). An address looked up while the program runs is why the `cast` exists, and a `cast` <!-- xfail: cast_fnptr_function_name --> <!-- test: cast_fnptr_unsafe -->
+*from* a function pointer, to a number or to a C header's own type, any function may write. <!-- test: callback_qsort -->
+
 ### Math (`std::math`) ✅
 
 Engine Tier-0 linear algebra — concrete value types, each named by its element, plus a full scalar surface over libm.

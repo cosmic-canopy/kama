@@ -1,0 +1,15 @@
+// An `unsafe fn` may make a function pointer by hand, for an address that is looked up when the program runs (KR-761): the
+// marker vouches for its signature. Reading a function pointer's address is a `cast` FROM one, and any function may. Returns 42.
+fnptr int32 F(int32 a);
+fn int32 twice(int32 a) { return a * 2; }
+fn int32 next(int32 a) { return a + 1; }
+
+fn usize addressOf(F f) { return cast<usize>(f); }                 // safe: no function pointer is made
+unsafe fn F found(usize at) { return cast<F>(at); }
+unsafe fn int32 through(UnsafePtr symbol, int32 a) { F f = cast<F>(symbol); return f(a: a); }
+unsafe fn int32 looked(F f, int32 a) { return through(symbol: cast<UnsafePtr>(f), a: a); }
+
+fn uint8 main() {
+    F f = found(at: addressOf(f: twice));
+    return cast<uint8>(f(a: 15) + looked(f: next, a: 11));          // 30 + 12
+}

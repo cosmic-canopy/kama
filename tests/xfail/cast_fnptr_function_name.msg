@@ -1,0 +1,1 @@
+Bind the function by its name (`F f = name;`)

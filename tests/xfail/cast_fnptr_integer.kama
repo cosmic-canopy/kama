@@ -1,0 +1,4 @@
+// A number is no function, and a `fnptr` made of one is called in safe code (KR-761): a segfault through 0.9.1412.
+fnptr int32 F(int32 a);
+fn int32 run(F f) { return f(a: 3); }
+fn uint8 main() { usize at = 64; return cast<uint8>(run(f: cast<F>(at))); }

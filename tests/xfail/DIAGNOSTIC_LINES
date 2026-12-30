@@ -255,6 +255,12 @@ cast_const_oob_comptime	cast_const_oob_comptime.kama:4:0 cast_const_oob_comptime
 cast_const_oob_unsigned	cast_const_oob_unsigned.kama:3:14
 cast_const_u64_negative	cast_const_u64_negative.kama:4:15
 cast_enum_rejected	cast_enum_rejected.kama:16:14
+cast_fnptr_function_name	cast_fnptr_function_name.kama:5:24
+cast_fnptr_integer	cast_fnptr_integer.kama:4:59
+cast_fnptr_noheap	cast_fnptr_noheap.kama:8:59
+cast_fnptr_null	cast_fnptr_null.kama:3:28
+cast_fnptr_signature	cast_fnptr_signature.kama:6:35
+cast_fnptr_static	cast_fnptr_static.kama:3:19
 cast_to_contract	cast_to_contract.kama:19:34
 cast_to_struct	cast_to_struct.kama:14:13
 cast_unbounded	cast_unbounded.kama:4:24
