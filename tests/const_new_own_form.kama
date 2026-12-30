@@ -1,0 +1,48 @@
+// `Shared<const Raw> g = new Raw.of(…)`, where `Raw` is a value that holds a writable pointer and so has a read-only form of
+// its own: the `new` builds a `Raw`, and the box is what holds it read-only. It was refused at every position below,
+// as a `Shared` that "owns `const Raw`, but got `new Raw(…)`". What the box still refuses is tests/const_matrix (newform).
+type value Two { public int32 a; public ctor make() { this.a = 3; } }
+type value Bad implements Error {
+    int32 c;
+    public ctor of(int32 c) { this.c = c; }
+    public const fn string message() { return "bad"; }
+}
+type value Raw {
+    public UnsafePtr<Two> q;
+    public unsafe ctor of(UnsafePtr<Two> q) { this.q = q; }
+    public unsafe ctor Result<Raw, Bad> may(UnsafePtr<Two> q) {
+        if (q == null) { return Result::Err(error: Bad.of(c: 1)); }
+        return Result::Ok(value: Raw.of(q: q));
+    }
+    public unsafe const fn int32 got() { return this.q[0].a; }
+}
+type resource Keep {
+    Shared<const Raw> k;
+    public unsafe ctor of(UnsafePtr<Two> q) { Shared<const Raw> n = new Raw.of(q: q); this.k = give n; }
+    public unsafe const fn int32 got() { return this.k.got(); }
+}
+unsafe fn Shared<const Raw> made(UnsafePtr<Two> q) { return new Raw.of(q: q); }
+unsafe fn Owned<const Raw> madeOwned(UnsafePtr<Two> q) { return new Raw.of(q: q); }
+unsafe fn int32 take(Shared<const Raw> b) { return b.got(); }
+
+unsafe fn int32 run() {
+    Two t = Two.make();
+    UnsafePtr<Two> q = addr(of: t);
+    Raw plain = Raw.of(q: q);
+    int32 r = 0;
+    Shared<const Raw> a = new Raw.of(q: q);
+    const Owned<const Raw> b = new Raw.of(q: q);
+    Shared<const Raw> c = new copy plain;
+    r += a.got() + b.got() + c.got();                                     // 9
+    r += take(b: new Raw.of(q: q)) + made(q: q).got() + madeOwned(q: q).got() + Keep.of(q: q).got();   // 21
+    Optional<Shared<const Raw>> s = Optional::Some(value: new Raw.of(q: q));
+    match (s) { case Some(value: g): { r += g.got(); } case None: { } };   // 24
+    Optional<Owned<const Raw>> o = try new Raw.of(q: q);
+    match (o) { case Some(value: g): { r += g.got(); } case None: { } };   // 27
+    Result<Shared<const Raw>, Bad> f = new Raw.may(q: q);
+    match (f) { case Ok(value: g): { r += g.got(); } case Err(error: e): { } };   // 30
+    Result<Owned<const Raw>, Bad> n = new Raw.may(q: null);
+    match (n) { case Ok(value: g): { } case Err(error: e): { r += 12; } };   // 42
+    return r;
+}
+fn uint8 main() { return cast<uint8>(run()); }

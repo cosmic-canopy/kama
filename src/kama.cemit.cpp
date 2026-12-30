@@ -15149,6 +15149,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     { std::string ve = newVariantEnum(oc, !heapOwnerTarget(ty).empty() ? heapOwnerTarget(ty) : std::string());
                       if (!ve.empty()) octy = ve; }
                     if (oc->value && !oc->isTry) boxOwnForm(octy, ty, isConstDecl, n->line);   // emitTryNewBox judges its own
+                    octy = stripOwnForms(octy);   // what is built is the plain type, whatever its box may do with it (newBoxed)
                     // `try new T(...)` (M-step5): the non-panic entry — build `Optional<Owned<T>>`, `None` on
                     // OOM instead of `kama_panic`. `nm` is assigned by both branches (declared/RAII-tracked
                     // above). Mirrors the `ctorIsFallible` shape just below (wrap-a-box-in-a-sum-type).
@@ -15242,7 +15243,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         // a LIBRARY heap owner (`Box<T> implements HeapOwner<T>`): `new T(args)`
                         // placement-constructs T on the heap and adopts the raw ptr — ZERO copies, same
                         // as the intrinsic. `new` stays valid ONLY into an RAII owner, so it can't leak.
-                        std::string T = heapOwnerTarget(ty);
+                        std::string T = newBoxed(ty);
                         // `new Derived` into a `Shared`/`Owned<Base>` widens (upcast): build the DERIVED,
                         // then adopt its base subobject (offset-0 `__base` chain) — destruction stays
                         // virtual (Base__kama_vdrop), so no slicing. `octy == T` is the plain same-element case.
@@ -39918,6 +39919,10 @@ std::string CEmitter::heapOwnerTarget(const std::string& cls)
     return "";
 }
 
+// The type a `new` into the box `cls` builds: its element, and the plain type where that is a type's own read-only form
+// (S4-6). `Shared<const Raw> g = new Raw.of(…)` makes a `Raw` like any other, and the box is what holds it read-only.
+std::string CEmitter::newBoxed(const std::string& cls) { return stripOwnForms(heapOwnerTarget(cls)); }
+
 // KR-399: the header a box keeps in front of its object, in the same block (kama_head_offset in kama_runtime.h). A
 // runtime `Shared<I>` keeps the counts; a library box says what it keeps with `HeapHeader<H>`. Every `new` asks for
 // `boxLayout` and places the object with `boxPlace`, and every release computes the same block from the object, so
@@ -54886,6 +54891,7 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
     std::string octy = newElemCType(oc);
     { std::string ve = newVariantEnum(oc, heapOwnerTarget(targetCType)); if (!ve.empty()) octy = ve; }
     if (oc->value && !oc->isTry) boxOwnForm(octy, targetCType, _constSink, srcLine);   // emitTryNewBox judges its own
+    octy = stripOwnForms(octy);
     // one precise diagnostic + a declared degenerate temp (see header) — suppresses the caller's gate.
     auto reject = [&](const std::string& msg) -> std::string {
         unsupported(msg.c_str(), srcLine);
@@ -54919,7 +54925,7 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
     // (mirror emitLocalVariableDeclaration, incl. the derived→base upcast; a `Shared`'s counts come in the same
     // block, boxLayout, and `adopt` sets them.)
     if (!isSmartPtrClass(targetCType)) {
-        std::string T = heapOwnerTarget(targetCType);
+        std::string T = newBoxed(targetCType);
         if (T.empty()) return "";                              // not an owning pointer — caller diagnoses
         bool upcastNew = (octy != T) && isClass(octy) && isBaseOf(T, octy);
         std::string C = upcastNew ? octy : T;                  // the concrete actually built
@@ -69722,7 +69728,7 @@ bool CEmitter::ctorIsFallible(ObjectCreationNode* oc)
 std::string CEmitter::emitFallibleNewBox(const std::string& target, const std::string& lval,
                                          ObjectCreationNode* oc, int srcLine)
 {
-    const std::string cls = cType(oc->type);
+    const std::string cls = stripOwnForms(cType(oc->type));   // newBoxed
     const std::string cn  = (oc->ctorName && oc->ctorName->value) ? *oc->ctorName->value : "";
     std::string disp = (oc->type && oc->type->value) ? *oc->type->value : cls;
     ClassInfo* owner = nullptr;
@@ -69829,7 +69835,7 @@ std::string CEmitter::emitFallibleNewBox(const std::string& target, const std::s
         s += "}";
         return s;
     }
-    std::string T = heapOwnerTarget(S);               // the boxed element (an owning `HeapOwner` element)
+    std::string T = newBoxed(S);                      // the boxed element (an owning `HeapOwner` element)
     if (T.empty()) {
         unsupported(("fallible `new " + disp + "." + cn + "(...)` needs a `Result<Owned<"
                      + disp + ">, E>` (an owning handle over `" + disp + "`)").c_str(), srcLine);
@@ -70066,7 +70072,8 @@ std::string CEmitter::emitTryNewBox(const std::string& target, const std::string
         s += "}";
         return s;
     }
-    std::string T = heapOwnerTarget(S);
+    cls = stripOwnForms(cls);
+    std::string T = newBoxed(S);
     if (T.empty() || T != cls) {
         unsupported(("`try new " + disp + "(...)` needs an `Optional<Owned<" + disp
                      + ">>` (an owning handle over `" + disp + "`)").c_str(), srcLine);

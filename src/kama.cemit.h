@@ -4133,6 +4133,7 @@ private:
     // If `cls` implements the prelude `HeapOwner<T>` contract, the owned element `T` (so `new T(args)` can
     // placement-construct into `cls` via its `adopt(UnsafePtr<T>)`); "" otherwise. Inert when no HeapOwner in scope.
     std::string heapOwnerTarget(const std::string& cls);
+    std::string newBoxed(const std::string& cls);   // ...as a `new` builds it: never a read-only form
     // KR-399, the one-block layout (kama_head_offset): the C type of the header a box keeps before its object — the
     // `H` of `HeapHeader<H>`, `kama_ctrl` for a runtime `Shared<I>` — or "" for a box whose block is the object alone.
     std::string boxHeaderC(const std::string& box);
