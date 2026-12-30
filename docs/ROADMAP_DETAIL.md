@@ -4298,24 +4298,6 @@ still holds the bytes. Its fixture is the table's two leaking rows, each repeate
 
 It shows on a Mac too, without the sanitizer: the first row's program with 20 recovered panics, under `leaks --atExit`, reports 20 leaks (`0.9.1386`).
 
-<a id="s2-frame-check-contract-handle"></a>
-
-### `./dev test frames` fails on 34 fixtures, for a handle over a contract that is given away (KR-777)
-
-Found 2026-12-27 on the Mac, running the leg for the hand-back change; `0.9.1359` fails on the same 34. When the leg was written,
-every fixture passed under it (KR-502, step 1).
-
-33 say an entry "is still set at an exit (a missed clear)", and `contract_handle_give_ok` says one "was not set at a drop (a
-missed set)". The ones read are one shape, an `Owned` or a `Shared` over a contract handed on by `give`: a local
-(`iface_ptr_store`), a `match` payload (`match_subject_drop`), or the `Owned<Error>` a failed `deserialize` returns.
-
-No program was found to misbehave. Four regions that panic after giving such a handle away, on one path, on every path, with
-another stored in its place, and in a callee, each drop every value once and are clean under ASan. The likely reason is that a
-give empties a handle over a contract, so its drop at the exit, or in a recovery, finds nothing. The check reads the entry alone.
-
-**Fix (recommended):** clear the entry where the give empties the handle, as a move of anything else does, so the list and the
-program agree again; then put the leg in CI, on Linux with the opt-in legs, so it cannot fall behind unseen. **Size:** S.
-
 <a id="s2-static-lend-renamed"></a>
 
 ### A module `static` reached under another name is not held apart from the child it is lent to (KR-754)

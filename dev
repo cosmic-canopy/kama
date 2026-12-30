@@ -63,8 +63,8 @@ KAMA_TSAN came to be fully implemented in run_tests.sh and reachable from nothin
 corpus failed 101 fixtures). `linux` still runs nowhere else: run it when closing a campaign. Run `tsan` here
 before pushing a change to concurrency, and `msan` before pushing one that touches `slot`, an `out` boundary
 or a raw system call, rather than learning of it from CI an hour later.
-`frames` is opt-in for the same reason, on the host: run it whenever a change touches what the emitter drops,
-moves or registers as an owner.
+`frames` is opt-in for the same reason, on the host, and CI's `frames` job runs it on every push: run it here whenever a
+change touches what the emitter drops, moves or registers as an owner.
 
 The trap this replaces: with no way to run three fixtures, the only honest answer to "did I break
 anything?" was the whole suite — so it got run dozens of times in one session, mostly to learn that one

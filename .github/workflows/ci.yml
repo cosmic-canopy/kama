@@ -186,6 +186,29 @@ jobs:
         if: failure()
         run: sh tools/ci-leftovers.sh
 
+  # The frame check (`./dev test frames`): every fixture built with a recovery frame in every body, each entry checked where
+  # the program drops or moves its owner and at every exit. The list is what an `@onPanic` recovery drops, so an entry
+  # missed is a leak there and one left set a double free. It ran in no gate until 2026-12-29, and by then 34 fixtures
+  # had failed it for so long that a real miss would have gone unread among them (0.9.1402 fixed them). It costs what the
+  # native suite does without its guards. KAMA_SKIP_CHECKS=1 as `tsan`'s.
+  frames:
+    name: recovery-frame check (linux-x64)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install flex + bison
+        run: |   # as the ASan job
+          for t in flex bison make clang clang++; do command -v "$t" >/dev/null || miss=1; done
+          [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y flex bison make clang; }
+      - name: Build
+        run: make -j4
+      - name: The frame check
+        run: KAMA_CHECK_FRAMES=1 KAMA_SKIP_CHECKS=1 ./run_tests.sh
+        timeout-minutes: 90
+      - name: What the job left running
+        if: failure()
+        run: sh tools/ci-leftovers.sh
+
   windows-test:
     name: build + test (windows-x64)
     runs-on: windows-2025
