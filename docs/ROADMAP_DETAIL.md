@@ -7665,6 +7665,47 @@ which is sound only while nothing but `main` can reach it: an answer here that l
 make it an interrupt-masking critical section there (Rust's `critical-section`, `cortex_m::interrupt::Mutex`), not leave it a
 no-op, since a handler spinning on a lock `main` holds never returns on one core.
 
+<a id="s5-stop-request"></a>
+
+### A program cannot hear a request to stop (KR-802)
+
+**Filed 2026-12-29. Verdict: scheduled; it wants a brief, and no machine has claimed it.** A server, a worker and a command-line
+tool are all asked to stop by the system: `docker stop`, systemd and Kubernetes send SIGTERM and wait, a terminal sends SIGINT. kama
+can send the request (`Process.terminate()`, `terminateGroup()`) and cannot receive it.
+
+**Measured on `0.9.1402`, macOS:** a child holds a resource whose destructor prints and sleeps on a fiber inside a `scope`. Left
+alone it prints and exits 0. After the parent's `terminate()` the destructor never runs, and `wait()` answers `Signaled(15)`. A
+program can only answer it today through C of its own, in `csources`.
+
+**Done when** a child that waits for the request finishes its work, runs its destructors and exits 0, on a fiber (the isolate's other
+fibers keep running) and off one; and a second request while it finishes ends it at once.
+
+**What others do.** Go delivers to a channel (`signal.Notify`), or cancels a context (`signal.NotifyContext`). tokio has
+`signal::ctrl_c()` and `unix::signal(SignalKind::terminate())`, each awaited. Node emits `process.on('SIGTERM')`. .NET has
+`PosixSignalRegistration`, on Windows too. Rust's std has nothing, and the `ctrlc` and `signal-hook` crates fill it.
+
+**What the brief decides:**
+
+1. **The shape.** One call that waits for "stop" on every platform, or a value that is registered first and waited on after. A
+   request that lands before the first wait must not be lost, which favors the value. Whether SIGINT and SIGTERM are told apart, and
+   whether SIGHUP is a stop or its own event.
+2. **The wait.** A handler may do almost nothing, so it writes to a pipe or an `eventfd` that the wait parks on. (`Waker`
+   has an `eventfd` on Linux, but on kqueue a user event, and `kevent` is not on POSIX's list of what a handler may call.) Linux's `signalfd` and kqueue's `EVFILT_SIGNAL` need no handler, but the first needs the signal blocked on every thread. The job
+   pool's threads already block every asynchronous signal (`kama_pool.h`); a program's own C threads need not.
+3. **The second request.** The first one restores the default action, so the next ends the program with no code of kama's run.
+4. **Windows.** `SetConsoleCtrlHandler` hears Ctrl+C, Ctrl+Break, and the console's close, logoff and shutdown events. It is called on a
+   thread of its own, and for the last three Windows ends the process once it returns or after a few seconds, so it must hold until `main`
+   is done. A parent has no way to ask: `terminate()` is `TerminateProcess`, which nothing can hear. `GenerateConsoleCtrlEvent` can send
+   Ctrl+Break to a child started in a group of its own (`ProcessGroup::New`) on the same console. So either `terminate()` changes there,
+   or a new method asks and `terminate()` stays what ends.
+5. **A child.** A handler does not survive `exec`, but a blocked signal does, so `Command.start` has to hand on the default mask, as it
+   already resets SIGPIPE.
+6. **Elsewhere.** A `--shared` library must not take its host's signals. On the web and on a phone the system stops an app by its
+   lifecycle events, which `std::app` reports.
+
+Ending the fibers that are still parked once the request has arrived is KR-296, and this row does not wait for it: a program that closes
+its own listener and lets its work run out needs only the request. **Size:** M.
+
 <a id="s5-file-watch-macos"></a>
 
 ### `std::fs::Watcher` on macOS (KR-393)
