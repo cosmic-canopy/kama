@@ -1,0 +1,4 @@
+// Another project that is also named `panel`, which this one does not depend on.
+export { width };
+
+fn int32 width() { return 1; }

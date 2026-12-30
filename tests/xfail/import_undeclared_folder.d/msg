@@ -1,0 +1,1 @@
+add it under "dependencies": `"panel": { "path": "./panel" }`

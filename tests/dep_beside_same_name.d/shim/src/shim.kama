@@ -1,0 +1,5 @@
+export { two };
+
+extern "shim.h";
+extern fn int32 shim_two();
+unsafe fn int32 two() { return shim_two(); }

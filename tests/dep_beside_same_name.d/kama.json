@@ -1,0 +1,12 @@
+{
+  "name": "besidesamename",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "source": "src",
+  "dependencies": {
+    "panel": { "path": "./vendor/panel" },
+    "shim":  { "path": "./shim" }
+  },
+  "modules": { ".": { "visibility": "internal" } }
+}

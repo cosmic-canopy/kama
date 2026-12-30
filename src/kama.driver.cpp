@@ -7584,6 +7584,16 @@ static std::vector<std::string> viewEntries(const std::string& view)
     return out;
 }
 
+// Where the package `identity` is under one import root. A root is a project (the one being built, a $KAMA_PATH entry),
+// which is itself and nothing below it, or a directory OF projects (a dependency view, a $KAMA_PATH entry). The stdlib is
+// both, `std` with `core` inside. Through 0.9.1516 every root was read both ways, so a folder in the project that held a
+// kama.json answered for a package of its name: one nothing declared, or, ahead of the view, another than the one declared.
+static std::vector<std::string> packageDirsUnder(const std::string& root, const std::string& identity)
+{
+    if (identity == "std" || identity == "core") return { root, viewDirOf(root, identity) };
+    return { fileExists(root + "/kama.json") ? root : viewDirOf(root, identity) };
+}
+
 std::vector<std::string> resolveModuleFiles(const std::vector<std::string>& segs,
                                             const std::vector<std::string>& roots,
                                             std::string* matchedRoot)
@@ -7591,10 +7601,7 @@ std::vector<std::string> resolveModuleFiles(const std::vector<std::string>& segs
     if (matchedRoot) matchedRoot->clear();
     if (segs.empty()) return {};
     for (const auto& root : roots) {
-        // A root is either a project itself (the stdlib, or the project being built) or a directory OF
-        // projects (a dependency view, a $KAMA_PATH entry), so both spellings are tried. Which one it was
-        // is not worth distinguishing: a project answers only to its own `name` either way.
-        for (const std::string& p : { root, viewDirOf(root, segs[0]) }) {
+        for (const std::string& p : packageDirsUnder(root, segs[0])) {
             std::vector<std::string> files = moduleFilesInProject(p, segs);
             if (!files.empty()) { if (matchedRoot) *matchedRoot = root; return files; }
         }
@@ -7718,10 +7725,15 @@ static void reportUnresolvedModule(const std::vector<std::string>& segs, const s
             fprintf(stderr, "kama: note: `%s` is a dev-dependency in %s, which only `kama test` and a `--dev` build "
                             "resolve. A file only the tests use says `file @compileFor(KAMA_TEST);`\n",
                     segs[0].c_str(), manifest.c_str());
-        else
+        else {
+            // A package in a folder of its own name here resolved with no declaration through 0.9.1516, so its path is said.
+            const std::string beside = viewDirOf(buildManifestDir, identity) + "/kama.json";
+            const bool here = fileExists(beside) && manifestModulesCached(beside).packageName == identity;
+            const std::string entry = here ? ": `\"" + identity + "\": { \"path\": \"./" + identity + "\" }`" : "";
             fprintf(stderr, "kama: note: %s declares no dependency named `%s` — add it under "
-                            "\"dependencies\" and run `kama pkg install %s`\n", manifest.c_str(), segs[0].c_str(),
-                    manifest.c_str());
+                            "\"dependencies\"%s and run `kama pkg install %s`\n", manifest.c_str(), segs[0].c_str(),
+                    entry.c_str(), manifest.c_str());
+        }
         return;
     }
     // A loose build, where the operands ARE the compilation (§2i). Nothing was looked for, so the useful
@@ -15342,7 +15354,7 @@ std::vector<std::string> lspImportModules(const std::string& fromPath, const std
     const std::string chain = prefixChain(segs);   // "" when only the project is named
     const std::string id = importRootIdentity(proj, segs[0]);
     for (const auto& root : lspImportRoots(fromPath, segs[0] == "std" || segs[0] == "core", argv0)) {
-        for (const std::string& p : { root, viewDirOf(root, id) }) {
+        for (const std::string& p : packageDirsUnder(root, id)) {
             const std::string manifest = p + "/kama.json";
             if (!fileExists(manifest)) continue;
             const ManifestModules& mm = manifestModulesCached(manifest);

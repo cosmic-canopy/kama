@@ -1,0 +1,5 @@
+// A package is imported once it is a dependency. One in a folder of its own name at the project's root resolved with no
+// declaration through 0.9.1516; the refusal gives the line that declares it.
+import { panel::width };
+
+fn uint8 main() { return cast<uint8>(width()); }

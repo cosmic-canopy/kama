@@ -1,0 +1,6 @@
+// An import reads the package kama.json declares, whatever folders the project has. Through 0.9.1516 a folder at the
+// project's root that held a package of the same name came first: `panel` here was the one nothing declares, and `shim`,
+// declared by a path to such a folder, was compiled without its C.
+import { panel::width, shim::two };
+
+fn uint8 main() { return cast<uint8>(width() + two()); }

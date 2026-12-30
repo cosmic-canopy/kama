@@ -525,8 +525,10 @@ kama: error: libs/net/net.kama imports module 'config', but its own package
 kama: note: add to libs/net/kama.json: "dependencies": { "config": { "path": "../config" } }
 ```
 
-An import that *nothing* declares is also an error, as it always was. A single-package project never meets
-this rule at all: an import resolved through your own directory needs no declaration.
+An import that *nothing* declares is also an error, and it names the line to add when the package is in a folder of the
+project: a package kept at `./geo` is a dependency like any other, `"geo": { "path": "./geo" }`. <!-- xfail: import_undeclared_folder -->
+What a declared import reads is the package kama.json names, whatever folder of the same name the project also has. <!-- test: dep_beside_same_name -->
+A single-package project never meets either rule: an import of its own modules needs no declaration.
 
 **A package importing its own modules is exempt**, and that exemption is what makes a multi-module
 library usable. A library's files reach across its own modules by spelling its own package name —
