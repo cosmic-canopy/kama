@@ -4192,23 +4192,18 @@ whose field owns something. The park rule is all they need, since on one fiber n
 
 <a id="s2-view-return-refused"></a>
 
-### Two sound ways to return a view are refused as one over a local (KR-774)
+### A function that returns its own result for a view is refused as returning one over a local (KR-774)
 
-Found 2026-12-27 on the Mac, by the review of the hand-back change; `0.9.1370` refuses both too. It is a wrong refusal, not a
-memory error, and each has a way to write it.
+Found 2026-12-27 on the Mac, by the review of the hand-back change; `0.9.1370` refuses it too. It is a wrong refusal, not a
+memory error, and a loop writes it.
 
 ```kama fragment
 fn View<int32> rec(ref W w, int32 k) { if (k == 0) { return w.viewMut(); } return rec(w: ref w, k: k - 1); }   // refused
-fn Optional<View<int32>> pick(ref W w, Optional<int32> k) {
-    return match (k) { case Some(value: v): Optional::Some(value: w.viewMut()); case None: Optional::None; };      // refused
-}
 ```
 
-Both say the view "would dangle", and both root in `w`, the caller's. The first is a call of the function being checked, handed
-only that function's own `ref` parameter. The second is the return the block-arm form (`case Some(value: v): { return
-Optional::Some(value: w.viewMut()); }`) builds with. **Fix (recommended):** root a call of the function being checked as any call
-is rooted, in its `ref` and view arguments, and read a value `match`'s arm that builds an enum case as `return` of that case is
-read. **Size:** S.
+It says the view "would dangle", and it roots in `w`, the caller's: the call of the function being checked is handed only that
+function's own `ref` parameter. **Fix (recommended):** root a call of the function being checked as any call is rooted, in its
+`ref` and view arguments. **Size:** S.
 
 <a id="s2-ref-return-view-element"></a>
 

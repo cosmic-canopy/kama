@@ -1,0 +1,14 @@
+// A place reached through a view that a call was handed inside an enum case is held in the object that view reads: two
+// handles reach one bag, and the later argument grows it through the other. Through 0.9.1415 it was held in nothing, and
+// `set` wrote into the buffer the growth freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type view Vi { View<int32> w; public ctor of(View<int32> w) { this.w = w; } public fn ref int32 cell(isize i) { return this.w[i]; } }
+fn Vi opn(Optional<Vi> o) { return match (o) { case Some(value: v): v; case None: { panic(msg: "none"); } }; }
+fn int32 set(ref int32 p, int32 k) { p = k; return p; }
+type resource Bag {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 1); }
+    public fn int32 grow() { for (int32 i = 0; i < 5000; i++) { this.xs.add(item: i); } return 1; }
+    public fn View<int32> all() { return this.xs.viewMut(); }
+}
+fn uint8 main() { Shared<Bag> a = new Bag.make(); Shared<Bag> b = copy a; return cast<uint8>(set(p: ref opn(o: Optional::Some(value: Vi.of(w: a.all()))).cell(i: 0), k: b.grow())); }

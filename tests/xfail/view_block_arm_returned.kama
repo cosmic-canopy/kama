@@ -1,0 +1,21 @@
+// A `match` that yields a view from a block arm is judged by that arm's `:=` value, as an expression arm is judged by its
+// own. Through 0.9.1415 a block arm was passed over, so each function here handed back a view of the local it drops
+// (ASan heap-use-after-free): the mint itself, and a slice of a window over it.
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { d.add(item: i); } return give d; }
+fn View<int32> f(ref DynamicArray<int32> a, Optional<int32> s) {
+    DynamicArray<int32> d = mk();
+    return match (s) { case Some(value: _): { := d.viewMut(); } case None: a.viewMut(); };
+}
+fn View<int32> g(View<int32> v, Optional<int32> s) {
+    DynamicArray<int32> d = mk();
+    borrow d.viewMut() as w {
+        return match (s) { case Some(value: _): { := w.slice(from: 0, count: 10); } case None: v; };
+    }
+}
+fn uint8 main() {
+    DynamicArray<int32> a = mk();
+    int32 r = f(a: ref a, s: Optional::Some(value: 1))[9];
+    borrow a.viewMut() as v { r += g(v: v, s: Optional::Some(value: 1))[9]; }
+    return cast<uint8>(r);
+}

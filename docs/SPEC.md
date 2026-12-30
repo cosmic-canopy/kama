@@ -724,7 +724,9 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   storage is what holds the view, not what it borrows. A `?:` hands back one of its arms, so each arm is judged as <!-- test: ternary_return_arms, ternary_return_mints -->
   it would be returned alone: `return c ? this.b.viewMut() : this.a.viewMut();` is returned, and so is a mint's
   choice between two constructors or two locks (its condition is no window, so a lock it opens is refused), and <!-- xfail: ternary_mint_condition_lock -->
-  an arm over a local is refused. A `?:` of values that own nothing is a copy the statement holds, and a value a <!-- xfail: ternary_return_view_arm_local, ternary_return_view_copy -->
+  an arm over a local is refused. A value `match` is judged by its arms the same way, a block arm by its `:=` value, <!-- xfail: ternary_return_view_arm_local, view_block_arm_returned, view_block_arm_stored -->
+  and an arm that borrows nothing (`case None: Optional::None;`) leaves it to the others. <!-- test: view_block_arm -->
+  A `?:` of values that own nothing is a copy the statement holds, and a value a <!-- xfail: ternary_return_view_copy -->
   call hands back is dropped when the function returns, so a view of either is refused: <!-- xfail: view_return_fresh_receiver -->
   `(c ? this.b : this.a).view()` over two `InlineArray` fields, `this.mk().view()`. To hand back data you own,
   copy into a `DynamicArray`. A view is judged by what it views however it is wrapped, whether or not its type arguments
@@ -2195,7 +2197,8 @@ What the model counts:
   object its path leads to, however deep (`this.sh.at(i: 0)` in `this` and in the value `this.sh` holds), a place or
   a view a call hands back in what its `ref` and view arguments hand it, a free function's, a generic one's and a
   method's alike (a handle among them, `ref o.sh`, in the value it holds too; `m.pass(p: ref a.at(i: 0))` in `a`'s
-  value, not the local `m`), a view a view's method hands back in what that view reads, an element of a view in what
+  value, not the local `m`), a view or a place a view's method hands back in what that view reads, <!-- test: trap/view_made_place_shared --> <!-- xfail: view_made_place_moved -->
+  an element of a view in what
   the view reads (`a.vm()[0]`, and `(c ? a.vm() : d.vm())[0]` in what both arms' views read), a `?:` in the objects of both arms and a value `match` in those of every arm, a block
   arm's `:=` value included, one an arm yields from its own payload binding in what the binding holds while the <!-- test: match_arm_handle_view_held, match_arm_handle_view_call, match_arm_handle_view_ok -->
   subject is that arm's variant (`case Some(value: h): h.view()`, with `h` a second handle, in a nested `match`'s arm <!-- test: match_arm_handle_view_nested -->

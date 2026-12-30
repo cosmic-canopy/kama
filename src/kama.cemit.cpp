@@ -42881,6 +42881,10 @@ const std::vector<ParamSig>* CEmitter::placeCallParams(InvocationNode* inv, bool
 void CEmitter::borrowHostRoots(SharedExpression e, std::vector<std::vector<std::string>>& out)
 {
     if (!e) return;
+    // A place a method of a view made on the way hands back is in what that view reads (`Vi.of(w: a.viewMut()).cell(i:
+    // 0)`): through 0.9.1415 it was in nothing, and `… += grow(a: ref a)` wrote into the buffer `grow` freed.
+    auto* made = dynamic_cast<InvocationNode*>(e.get());
+    if (made && !invocationReturnsPlace(made) && carriesView(e)) { viewRootPlaces(e, out); return; }
     if (chainLinkIsFreshValue(e.get())) return;
     if (auto* inv = dynamic_cast<InvocationNode*>(e.get())) {
         if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) borrowHostRoots(ma->expression, out);
@@ -44148,17 +44152,20 @@ int CEmitter::viewDepthOf(SharedExpression init)
         }
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(n))   // either arm may be the one held: the deeper decides
         return t->LHS && t->RHS ? std::max(viewDepthOf(t->LHS), viewDepthOf(t->RHS)) : kViewUnbounded;
-    // A value-producing `match` yields one of its single-expression arms (a block arm diverges), each read with its
-    // payload bindings standing where the subject roots — the depth a `match` statement records for them.
+    // A value-producing `match` yields one of its arms, each read with its payload bindings standing where the subject
+    // roots, the depth a `match` statement records for them. Through 0.9.1415 a block arm was passed over, so
+    // `case A: { := d.viewMut(); }` over a local `d` was returned, and stored in a local that outlives `d` (ASan
+    // heap-use-after-free).
     if (auto* mt = dynamic_cast<MatchNode*>(n)) {
         const int sd = viewDepthOf(mt->subject);
         int d = kViewCaller;
         if (mt->arms)
             for (auto& a : *mt->arms) {
-                if (!a || !a->body) continue;
+                const SharedExpression av = a ? matchArmValue(*a) : SharedExpression();
+                if (!av) continue;   // it diverges
                 _scopes.push_back(Scope());
                 if (a->bindings) for (auto& b : *a->bindings) if (b) _scopes.back().viewDepths[*b] = sd;
-                d = std::max(d, viewDepthOf(a->body));
+                d = std::max(d, viewDepthOf(av));
                 _scopes.pop_back();
             }
         return d;
@@ -45620,13 +45627,16 @@ std::string CEmitter::viewReturnRoot(SharedExpression e) const
         std::string safe;
         if (mt->arms)
             for (auto& a : *mt->arms) {
-                if (!a || !a->body) continue;
+                const SharedExpression av = a ? matchArmValue(*a) : SharedExpression();
+                if (!av) continue;
                 std::string r;
-                auto* bid = dynamic_cast<IdentifierNode*>(a->body.get());
+                auto* bid = dynamic_cast<IdentifierNode*>(av.get());
                 bool payload = false;
                 if (bid && bid->value && a->bindings)
                     for (auto& b : *a->bindings) if (b && *b == *bid->value) payload = true;
-                r = payload ? viewReturnRoot(pastHandoff(mt->subject)) : viewReturnRoot(a->body);
+                r = payload ? viewReturnRoot(pastHandoff(mt->subject)) : viewReturnRoot(av);
+                // One that borrows nothing (`Optional::None`) leaves it to the others, as a `?:`'s does.
+                if (r.empty() && const_cast<CEmitter*>(this)->viewDepthOf(av) == kViewCaller) continue;
                 if (!isSafeViewRoot(r)) return r;
                 if (safe.empty()) safe = r;
             }

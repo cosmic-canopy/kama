@@ -1,0 +1,13 @@
+// A view a block arm yields is stored only where it does not outlive what it views, as one an expression arm yields.
+// Through 0.9.1415 the arm was passed over, and `v` read the buffer `d` freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { d.add(item: i); } return give d; }
+fn uint8 main() {
+    DynamicArray<int32> a = mk(); Optional<int32> s = Optional::Some(value: 1); int32 r = 0;
+    borrow a.viewMut() as av {
+        View<int32> v = av;
+        { DynamicArray<int32> d = mk(); borrow d.viewMut() as dv { v = match (s) { case Some(value: _): { := dv; } case None: av; }; } }
+        DynamicArray<int32> e = mk(); r = v[9] + e[0];
+    }
+    return cast<uint8>(r);
+}

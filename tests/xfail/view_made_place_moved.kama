@@ -1,0 +1,14 @@
+// A place that a method of a view made in the expression hands back is in what that view reads, so a later write of it is
+// refused as beside `a[0]`. Through 0.9.1415 it was in nothing: `Vi.of(w: a.viewMut()).cell(i: 0) += grow(a: ref a)` wrote
+// into the buffer `grow` freed, and `set` took a pointer into it (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View };
+type view Vi { View<int32> w; public ctor of(View<int32> w) { this.w = w; } public fn ref int32 cell(isize i) { return this.w[i]; } }
+fn Vi idv(Vi v) { return v; }
+fn int32 set(ref int32 p, int32 k) { p = k; return p; }
+fn int32 grow(ref DynamicArray<int32> a) { for (int32 i = 0; i < 5000; i++) { a.add(item: i); } return 1; }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 1);
+    Vi.of(w: a.viewMut()).cell(i: 0) += grow(a: ref a);
+    int32 r = set(p: ref idv(v: Vi.of(w: a.viewMut())).cell(i: 0), k: grow(a: ref a));
+    return cast<uint8>(a[0] + r);
+}

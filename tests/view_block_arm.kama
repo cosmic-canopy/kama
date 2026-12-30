@@ -1,0 +1,41 @@
+// A block arm yields a view under the rules an expression arm's is judged by, and what is legal there is legal here: a view
+// parameter, a slice of one, a mint over a `ref` parameter, a window. An arm that borrows nothing (`Optional::None`) leaves
+// it to the others in either form: through 0.9.1415 `some`'s first `return` was refused as a view over a local. 42 is every
+// read right.
+import { std::collections::DynamicArray, std::collections::View };
+fn View<int32> pick(View<int32> v, Optional<int32> s) {
+    return match (s) {
+        case Some(value: _): { := v; }
+        case None: { isize at = 1; := v.slice(from: at, count: 2).slice(from: at, count: 1); }
+    };
+}
+fn View<int32> mint(ref DynamicArray<int32> a, View<int32> v, bool c) {
+    Optional<int32> s = c ? Optional::Some(value: 1) : Optional::None;
+    return match (s) { case Some(value: _): { := a.viewMut(); } case None: { := v; } };
+}
+fn Optional<View<int32>> some(ref DynamicArray<int32> a, Optional<int32> s, bool block) {
+    if (!block) { return match (s) { case Some(value: _): Optional::Some(value: a.viewMut()); case None: Optional::None; }; }
+    return match (s) { case Some(value: _): { := Optional::Some(value: a.viewMut()); } case None: { := Optional::None; } };
+}
+fn int32 first(Optional<View<int32>> o) { return match (o) { case Some(value: v): v[0]; case None: 5; }; }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 1); a.add(item: 2); a.add(item: 4);
+    DynamicArray<int32> b = DynamicArray.empty(); b.add(item: 8);
+    int32 r = 0;
+    borrow b.viewMut() as w {
+        r += mint(a: ref a, v: w, c: true)[1];     // 2
+        r += mint(a: ref a, v: w, c: false)[0];    // 8
+        borrow a.viewMut() as v {
+            r += pick(v: v, s: Optional::None)[0];             // 4
+            r += pick(v: w, s: Optional::Some(value: 1))[0];   // 8
+            View<int32> held = v;
+            Optional<int32> s = Optional::Some(value: 1);
+            held = match (s) { case Some(value: _): { := w; } case None: v; };
+            r += held[0];                                      // 8
+        }
+    }
+    r += first(o: some(a: ref a, s: Optional::Some(value: 1), block: false));   // 1
+    r += first(o: some(a: ref a, s: Optional::Some(value: 1), block: true));    // 1
+    r += first(o: some(a: ref a, s: Optional::None, block: true));              // 5
+    return cast<uint8>(r + 5);
+}
