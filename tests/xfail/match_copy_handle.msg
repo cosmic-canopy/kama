@@ -1,0 +1,1 @@
+`match (copy …)` on a `std::memory::Shared<E>`

@@ -1,0 +1,10 @@
+// A handle's enum is matched through the handle, which neither marker changes: `copy h` would be a second handle, and no copy
+// of the enum (KR-770). The message names the marker that was written.
+import { std::memory::Shared };
+type enum E { A(int32 n), B }
+fn uint8 main() {
+    Shared<E> h = new E::A(n: 3);
+    int32 r = 0;
+    match (copy h) { case A(n: v): { r = v; } case B: { } };
+    return cast<uint8>(r);
+}

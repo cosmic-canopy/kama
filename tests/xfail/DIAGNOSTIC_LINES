@@ -1381,6 +1381,10 @@ match_const_payload_mutate	match_const_payload_mutate.kama:4:39
 match_const_ptr_payload_mutate	match_const_ptr_payload_mutate.kama:7:47
 match_contract_arm_const	match_contract_arm_const.kama:9:10
 match_contract_receiver_in_arm	match_contract_receiver_in_arm.kama:10:105
+match_copy_after_give	match_copy_after_give.kama:8:16
+match_copy_handle	match_copy_handle.kama:8:4
+match_copy_not_copyable	match_copy_not_copyable.kama:6:4
+match_copy_view_storage	match_copy_view_storage.kama:12:68
 match_element_assign_in_arm	match_element_assign_in_arm.kama:10:114
 match_element_receiver_in_arm	match_element_receiver_in_arm.kama:12:79
 match_element_ref_arg_in_arm	match_element_ref_arg_in_arm.kama:10:68

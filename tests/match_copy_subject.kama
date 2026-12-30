@@ -1,0 +1,58 @@
+// `match (copy x)` copies `x` and leaves it whole, as a declaration's `copy` does (KR-770): its arms own the copy's payload,
+// so one may write it or give it away, and `x` is read after. The subject may be any place, a `const ref`, a field, an
+// element, what a call hands back or `this`, and a plain value copies as itself. Through 0.9.1413 it moved `x`. Returns 42.
+import { std::collections::DynamicArray, std::memory::Shared };
+
+fn DynamicArray<int32> mk(int32 n) { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: n); return give d; }
+fn Optional<DynamicArray<int32>> some(int32 n) { return Optional::Some(value: mk(n: n)); }
+fn int32 eat(DynamicArray<int32> d) { return d[0]; }
+fn int32 first(const ref Optional<DynamicArray<int32>> o) {
+    match (o) { case Some(value: v): { return v[0]; } case None: { return 0; } };
+}
+
+fn int32 bumped(const ref Optional<DynamicArray<int32>> o) {                      // a read-only place
+    match (copy o) { case Some(value: v): { v[0] += 1; return v[0]; } case None: { return 0; } };
+}
+
+type enum Item {
+    Held(DynamicArray<int32> d), Empty;
+    public const fn int32 bumped() {
+        match (copy this) { case Held(d: v): { v[0] += 1; return v[0]; } case Empty: { return 0; } };
+    }
+}
+type resource Shelf {
+    Optional<DynamicArray<int32>> o;
+    DynamicArray<Optional<DynamicArray<int32>>> xs;
+    public ctor make(int32 n) { this.o = some(n: n); this.xs = DynamicArray.empty(); this.xs.add(item: some(n: n)); }
+    public fn void clear() { this.o = Optional::None; }
+    public fn ref Optional<DynamicArray<int32>> at(const ref string k) { return this.o; }
+    public const fn int32 field() { match (copy this.o) { case Some(value: v): { v[0] += 1; return v[0]; } case None: { return 0; } }; }
+    public const fn int32 element() { match (copy this.xs[0]) { case Some(value: v): { v[0] += 1; return v[0]; } case None: { return 0; } }; }
+}
+
+fn uint8 main() {
+    int32 ok = 0;
+    Optional<DynamicArray<int32>> o = some(n: 3);
+    match (copy o) { case Some(value: v): { v[0] = 9; if (v[0] == 9) { ok += 4; } } case None: { } };         // the copy's
+    match (copy o) { case Some(value: v): { if (eat(d: give v) == 3) { ok += 4; } } case None: { } };         // given away
+    match (copy o) { case None: { } case _: { ok += 2; } };                                                   // left where it is
+    for (int32 i = 0; i < 2; i++) { match (copy o) { case Some(value: v): { if (i == 0) { continue; } ok += v[0] - 1; } case None: { } }; }
+    DynamicArray<int32> w = match (copy o) { case Some(value: v): give v; case None: mk(n: 1); };
+    w[0] += 1;
+    if (w[0] == 4 && bumped(o: o) == 4 && bumped(o: o) == 4 && first(o: o) == 3) { ok += 6; }                 // `o` is whole
+
+    Item item = Item::Held(d: mk(n: 3));
+    if (item.bumped() == 4 && item.bumped() == 4) { ok += 4; }
+    Shelf shelf = Shelf.make(n: 5);
+    if (shelf.field() == 6 && shelf.field() == 6 && shelf.element() == 6 && shelf.element() == 6) { ok += 4; }
+
+    Shared<Shelf> a = new Shelf.make(n: 7); Shared<Shelf> b = copy a;                                       // a copy holds nothing
+    match (copy a.at(k: "o")) { case Some(value: v): { b.clear(); if (v[0] == 7) { ok += 6; } } case None: { } };
+    match (a.at(k: "o")) { case Some(value: v): { } case None: { ok += 2; } };
+
+    Optional<int32> n = Optional::Some(value: 3);                                                           // a plain value
+    match (copy n) { case Some(value: v): { ok += v; } case None: { } };
+    match (n) { case Some(value: v): { ok += v; } case None: { } };
+    match (give o) { case Some(value: v): { if (v[0] == 3) { ok += 2; } } case None: { } };                  // `give` still moves
+    return cast<uint8>(ok + first(o: some(n: 1)) - 1 - (w[0] - 4));
+}

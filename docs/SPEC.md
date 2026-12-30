@@ -9330,7 +9330,10 @@ Only a fresh value, such as a constructor or a by-value call result, is held in 
 it, as `match (give x)` owns a local: nothing else does, so an arm may `give` an owning payload out, and the
 payloads it leaves drop at the arm's end: `match (resolve(host: h, port: 443)) { case Ok(value: list): addrs = give
 list; … }` needs no local to hold the result first. A fresh subject takes no `give` (`match (give f())` is refused, as `T x = give <!-- xfail: match_give_call_result -->
-f();` is). Through a storage-naming subject, a binding of an OWNING payload (a collection, a `string`, a resource, a handle) <!-- test: match_payload_alias -->
+f();` is). `match (copy x)` OWNS a copy of its subject and leaves `x` whole: any place may be one, a `const ref`, a field or an <!-- test: match_copy_subject -->
+element among them, and a type that does not copy is refused, as every `copy` of it is. A handle's enum is matched through <!-- xfail: match_copy_not_copyable, match_copy_after_give -->
+the handle, and takes neither marker; a copied view covers the storage its original does, so its payloads are views of that. <!-- xfail: match_copy_handle, match_copy_view_storage -->
+Through a storage-naming subject, a binding of an OWNING payload (a collection, a `string`, a resource, a handle) <!-- test: match_payload_alias -->
 is an alias of the subject's slot, as a `foreach (ref …)` binding is of an element: a change through it changes
 the subject's payload, and it cannot be `give`n away (`match (give x)` hands the arm the payload to own); a <!-- xfail: match_place_call_give_payload -->
 place-returning call is storage-naming, so its payload stays where its owner keeps it. A

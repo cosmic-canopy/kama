@@ -1,0 +1,8 @@
+// `match (copy x)` needs a type that copies, as every `copy` does (KR-770): through 0.9.1413 this built, and moved `o`'s payload.
+type resource R { int32 n; public ctor make(int32 n) { this.n = n; } ~R() { } public const fn int32 v() { return this.n; } }
+fn uint8 main() {
+    Optional<R> o = Optional::Some(value: R.make(n: 3));
+    int32 r = 0;
+    match (copy o) { case Some(value: v): { r = v.v(); } case None: { } };
+    return cast<uint8>(r);
+}

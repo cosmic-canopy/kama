@@ -1723,6 +1723,12 @@ static SharedExpression matchArmValue(const MatchArmNode& a)
             if (auto* av = dynamic_cast<ArmValueNode*>(st.get())) v = av->value;
     return v;
 }
+// What a hand-off marker is written on: `x` in `give x` and `copy x`.
+static SharedExpression pastHandoff(SharedExpression e)
+{
+    while (auto* h = dynamic_cast<HandoffNode*>(e.get())) e = h->value;
+    return e;
+}
 static bool isLiteralMatch(const ASTNode* n, bool (*isLit)(const ASTNode*) = isLiteralExpr)
 {
     auto* m = dynamic_cast<const MatchNode*>(n);
@@ -43963,9 +43969,9 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
         // A payload binding an arm yields from aliases the subject, and one of a view a call hands back roots where the
         // call does: through 0.9.1313 `P::Both(v: match (a.viewMut().splitAt(…)) { case Halves(before: x, after: y): x; },
         // k: growArr(a: ref a))` rooted at no place and built.
-        if (dynamic_cast<InvocationNode*>(m->subject.get()) || isViewCType(exprClass(m->subject)))
-            viewRootPlaces(m->subject, out, named);
-        else elemPlaces(m->subject, out);
+        const SharedExpression sub = pastHandoff(m->subject);   // `match (copy x)`: what `x` views
+        if (dynamic_cast<InvocationNode*>(sub.get()) || isViewCType(exprClass(sub))) viewRootPlaces(sub, out, named);
+        else elemPlaces(sub, out);
         if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) viewRootPlaces(av, out, named);
         return;
     }
@@ -45610,7 +45616,7 @@ std::string CEmitter::viewReturnRoot(SharedExpression e) const
                 bool payload = false;
                 if (bid && bid->value && a->bindings)
                     for (auto& b : *a->bindings) if (b && *b == *bid->value) payload = true;
-                r = payload ? viewReturnRoot(mt->subject) : viewReturnRoot(a->body);
+                r = payload ? viewReturnRoot(pastHandoff(mt->subject)) : viewReturnRoot(a->body);
                 if (!isSafeViewRoot(r)) return r;
                 if (safe.empty()) safe = r;
             }
@@ -51320,9 +51326,10 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
         // object the handle owns. A lvalue handle is dereffed where it lives; a call result is held in a temp
         // (the handle, dropped after the switch — releasing its share) and dereffed there.
         if (subjConsumed) {
-            unsupported(("`match (give …)` on a `" + demangleForDisplay(handleCls) + "` — a handle's enum is "
-                         "borrowed through it, not moved out of it; match the handle itself (`match (h)`)").c_str(),
-                        m);
+            const bool gives = static_cast<HandoffNode*>(m->subject.get())->isGive;
+            unsupported((std::string("`match (") + (gives ? "give" : "copy") + " …)` on a `" + demangleForDisplay(handleCls)
+                         + "` — a handle's enum is borrowed through it, not " + (gives ? "moved" : "copied")
+                         + " out of it; match the handle itself (`match (h)`)").c_str(), m);
             return;
         }
         const bool lib = !heapOwnerTarget(handleCls).empty();
@@ -51356,10 +51363,20 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
         // (bitwise handle copy), and mark the source moved (its own scope-drop then no-ops). Payload bindings
         // MOVE out of this temp (destructure-move); the temp's post-switch drop no-ops the defused slots.
         auto* h = dynamic_cast<HandoffNode*>(m->subject.get());
-        // No `_hoistOK` here, unlike the sibling branch below: `give` moves a named local, and a call
-        // result or an inline ctor is refused outright ("cannot `give` out of a field/element"), so this
-        // subject can never carry an argument temp to hoist.
-        std::string subjExpr = emitExpression(h->value);
+        // `match (copy x)` is the same but for its source, which it copies as a declaration's `copy` does and leaves whole,
+        // so any place may be one: a field, an element, a `const ref`. Through 0.9.1413 it moved `x` as `give` does (KR-770).
+        const bool copies = !h->isGive && isNamedValue(h->value.get());
+        const bool copyable = !copies || payloadCopyable(subjCls);
+        if (!copyable) unsupported(notCopyableMessage(subjCls, "use `give` to move it").c_str(), m);
+        // `give` moves a named local, and a call result or an inline ctor is refused outright ("cannot `give` out of a
+        // field/element"), so only a `copy`'s place can carry an argument temp to hoist.
+        std::string subjExpr;
+        {
+            ScopedBool _ph(_hoistOK, copies || _hoistOK);
+            subjExpr = !copies ? emitExpression(h->value)
+                     : copyable && ownsByValue(subjCls) ? copyCall(subjCls, emitPlace(h->value))
+                     : receiverObject(emitPlace(h->value));
+        }
         flushHoisted(depth);
         subjLocMark = _scopes.empty() ? 0 : _scopes.back().locals.size();
         subjOwner = "kama_msubj" + std::to_string(_tempCounter++);
@@ -51368,7 +51385,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
         recordDestructibleLocal(subjOwner, subjCls);   // see the drop below
         if (!isNamedValue(h->value.get())) {           // a call's result is the match's own already (KR-249)
             unsupported("`give`/`copy` apply to a named value — a fresh `new`/constructor/call result needs no marker", m);
-        } else {
+        } else if (!copies) {
             std::string mv = moveOnlySource(h->value, m->line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
         }
         adoptFrameEntryNow(_scopes.back().locals.back(), depth);   // once the source's entry is cleared (see below)
@@ -51653,7 +51670,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     bool rooted = false;
                     if (dynamic_cast<InvocationNode*>(m->subject.get()))
                         rooted = overPlaces(m->subject) && viewStoragePlaces(m->subject, roots) && !roots.empty();
-                    else if (auto* sid = dynamic_cast<IdentifierNode*>(m->subject.get()))
+                    else if (auto* sid = dynamic_cast<IdentifierNode*>(pastHandoff(m->subject).get()))   // `match (copy h)` too
                         if (sid->value && !(sid->qualifier && !sid->qualifier->empty()) && _viewParams.count(*sid->value)
                             && isDisjointEnum(subjCls)) {
                             roots = childViewPlaces(*sid->value);

@@ -1,0 +1,19 @@
+// A copied view covers the storage the original does, so a payload of `match (copy h)` is a view of what `h` views: two such
+// payloads are one storage, and may not be two `ref` arguments of one call. Read as a copy that owned its elements, this
+// grew `q` while `p`'s loop held a pointer into it.
+import { std::collections::DynamicArray, std::collections::ViewHalves };
+fn int32 both(ref DynamicArray<int32> p, ref DynamicArray<int32> q) {
+    int32 s = 0;
+    foreach (ref int32 e in p) { q.add(item: 1); s += e; }
+    return s;
+}
+fn int32 go(ViewHalves<DynamicArray<int32>> h) {
+    match (copy h) { case Halves(before: a, after: _): {
+        match (copy h) { case Halves(before: c, after: _): { return both(p: ref a[0], q: ref c[0]); } };
+    } };
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> d = DynamicArray.empty();
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 1); d.add(item: give x);
+    return cast<uint8>(go(h: d.viewMut().splitAt(index: 1)));
+}
