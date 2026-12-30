@@ -5021,9 +5021,9 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **The whole gate,** on `0.9.1496`: native 4,867 with no failure and its 145 guards, the compiler under ASan among them; sanitizers 4,867 and one failure (`shared_operands_bound`, KR-780), wasm 4,705 and one failure (`check-test-wasm`, KR-795), both
   origin's rows; the generator at 3 moves, 401,733 chains, 864 minimal and all explained, as in the thirtieth session. `rebox` came after that run started: with it 29,677 chains at 2 moves, the 84,465 chains
   that go through it at 3 moves, run by themselves, with no hole the list does not explain (the guard's rule that every step is in an accepted chain does not hold on a part, so that run reads as failed; the full 3 moves with the step are the next gate's).
-- **That run found a third defect of origin's, not `const`,** put to the maintainer and not filed: a correct program panics, "a `Shared` value is mutated while a borrow into it is live", where a `match` on an enum a `Shared` holds writes through its payload
+- **That run found a third defect of origin's, not `const`,** filed there on the maintainer's word: a correct program panics, "a `Shared` value is mutated while a borrow into it is live", where a `match` on an enum a `Shared` holds writes through its payload
   (`match (h.derefMut()) { case Some(value: p): { p.bump(); } … }`, `h` a `Shared<Optional<Leaf>>`) and the program also holds a `Shared<Leaf>` anywhere. The `match` records the part it hands out with no class, so where the payload is as large as the
-  enum's union the run-time check takes the payload for its container. The probes are 20 programs, the same on origin's `0.9.1425`.
+  enum's union the run-time check takes the payload for its container. The probes are 33 programs, the same on origin's head of that day.
 
 **Done in a thirtieth session (2026-12-28).**
 - **Replayed twice: onto origin's `7b70d1dda`, renumbered by nine, and an hour later onto its `a4cb8060d`, renumbered by one** (the held range is `0.9.1421` on). The first
@@ -6402,6 +6402,25 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 
 **What is next: the push,** a session of its own, on the maintainer's word: a replay if origin moved, the whole gate here, macOS and Windows on their own boxes, the packages moved. The replay is the opening's first step, and what origin changed under
 the arc's second walks is read before a stop is resolved. Built and gated since the last list: decisions 1 and 2 of *What a copy shares*, the read-only form of a view and of a C struct, the old copy rule deleted, and SPEC's one sentence.
+
+**Its replay, measured by a trial merge on 2026-12-30** (origin at `2b58b041f`; its commits are named by hash here, since a replay renumbers every version this file holds). Origin issued the held range's first five numbers, so the shift is
+five at least. Three files conflict: `VERSION`, this one and, in five places, `src/kama.cemit.cpp`:
+
+| where | what each side did | the merged text |
+|---|---|---|
+| `ownBodyName` and origin's `cellFactsOf` | the arc strips three twins' suffixes from a body's name, origin one, in a function of its own | origin's function calls the arc's, so a second walk's facts are filed under the body they are of |
+| `noteCellPtrArg` | the arc respelled its comment (`UnsafePtr<const T>`), origin replaced it by `noteCellArgs`, which follows objects too | origin's function, the arc's spelling |
+| `return` in `emitStatementBody` | the arc put `noteConstHandOff` where the old copy rule was, origin added `noteCellResult(retExpr)` before it | the arc's lines after origin's call |
+| the two places a parameter's type is set | the arc types it by `paramReadC`, origin notes it by `noteCellParam` | both |
+| this file | each side deleted the section of a row it shipped, one beside the other | neither section |
+
+- **The risk is `5d47c458e`, past the lines that conflict:** it rewrote how the compiler counts the writes a panic may leave half done (about 800 lines), and decides by the calls a body's C makes. The arc writes a `const fn` of a generic a second time as its `const` callers see it, and gives handles and
+  pointers read-only forms, so ask of each new map (`_cellObjs`, `_cellPasses`, `_cellResults`, `_cellStores`, `_cellCalls`) under which body's name a second walk files. A missed step recovers a half-written value in silence, which no `const` instrument
+  would show. Run first the 21 `onpanic_*` programs origin added or changed under `tests/`, and its guard, `tools/check-onpanic-disarm.sh`.
+- **`67c72a2fb` and `9373ea860` give a check.** They reach the place of a handle being widened to a contract or a base class once (`emitIntoHandle`, `placeOnce`). On the held head `Shared<const Paint> q = copy xs[c.next()];`, `xs` a list of `Shared<Coat>`, still
+  runs `next` twice, as an argument too, and so does the plain `Shared<Paint>`; on origin the plain one runs it once. After the replay all of them do, or the merge dropped something. Narrowing alone (`Shared<const Coat>`) runs it once already. A fixture for the read-only ones goes in with the replay.
+- `632626eb0` adds a leg, `./dev test frames`, which CI runs. The arc has never run it, so it joins the gate.
+- None of origin's new fixtures uses a name the arc retires, so none needs respelling.
 
 After the push: decision 3 of KR-543, and KR-791, which the move-only member raised in weight (*Done in a thirtieth session*). The prototype stays on
 `proto/kr532-copies` (tip `e86a20a7c`) as the reference for what was ruled. S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
