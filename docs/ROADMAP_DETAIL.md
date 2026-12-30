@@ -5006,7 +5006,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   runs on with one done), and when it reads the pointer out of a copy of the cell's object (`const Pt m = this.p;`, then through `m.d`).
   The third is deterministic too: a step is filed under the node of the syntax tree it was read from (`_cellSiteId`), and `take(t: h.first())` files two under one, the value handed on and what `first` writes through `h`, so the second is dropped. A cell whose two writes are both made so runs on half written, and the same calls
   each in a statement of its own are stopped. The same key is why two dumps of the corpus with one compiler differ in ten files: a node that lowering made is freed, the next one gets its address, and the two share a number or not by where the heap puts them. No C but the numbers' comments differed. All three run so on origin's `5b24af38a` and `56d7c9bae`.
-- **The whole gate,** on `0.9.1499`: native and the recovery frames 4,897 programs each, none failed (the frames' first run under the arc). Sanitizers 4,897 and one failed, `shared_operands_bound` (KR-780); wasm 4,735 and one failed, `check-test-wasm` (KR-795). All 145 guards, the compiler under
+- **The whole gate,** on `0.9.1499`: native and the recovery frames 4,897 programs each, none failed (the frames' first run under the arc). Sanitizers 4,897 and one failed, `shared_operands_bound` (origin's, closed there since by `d8b2b10e7`); wasm 4,735 and one failed, `check-test-wasm` (KR-795). All 145 guards, the compiler under
   the address sanitizer among them. The generator at 3 moves with `rebox`: 486,198 chains, 1,174 minimal, each explained by a filed row. Two of its programs aborted and their chains were asked again alone: that is KR-805, whose panic needs another chain in the program to name a `Shared` of the payload's type.
 
 **Done in a thirty-first session (2026-12-29).**
@@ -5045,7 +5045,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Two defects met on the way are origin's and not `const`,** filed there on the maintainer's word, each a row of its own. A field reached through a handle is sometimes looked up on the handle alone: found as `Shared`'s private `p` and `c` hiding the
   value's own (a `Shared` over a `type value` with an `UnsafePtr<int32> p` does not compile), and wider when measured, since a `Shared` read out of such a field is handed over uncounted, a use after free. And a message prints a type taken from a bare literal
   as nothing (`Pr<, Shared<Fr>>`).
-- **The whole gate,** on `0.9.1496`: native 4,867 with no failure and its 145 guards, the compiler under ASan among them; sanitizers 4,867 and one failure (`shared_operands_bound`, KR-780), wasm 4,705 and one failure (`check-test-wasm`, KR-795), both
+- **The whole gate,** on `0.9.1496`: native 4,867 with no failure and its 145 guards, the compiler under ASan among them; sanitizers 4,867 and one failure (`shared_operands_bound`, the same), wasm 4,705 and one failure (`check-test-wasm`, KR-795), both
   origin's rows; the generator at 3 moves, 401,733 chains, 864 minimal and all explained, as in the thirtieth session. `rebox` came after that run started: with it 29,677 chains at 2 moves, the 84,465 chains
   that go through it at 3 moves, run by themselves, with no hole the list does not explain (the guard's rule that every step is in an accepted chain does not hold on a part, so that run reads as failed; the full 3 moves with the step are the next gate's).
 - **That run found a third defect of origin's, not `const`,** filed there on the maintainer's word: a correct program panics, "a `Shared` value is mutated while a borrow into it is live", where a `match` on an enum a `Shared` holds writes through its payload
@@ -5157,8 +5157,8 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   the language server. On the fix the guard runs to its end: 4,206 fixtures analysed, 1,726 emitted, the language server's session, no leak.
   **The native suite, the matrix and the generator cannot see this kind,** and they are what ran after each step: a step that adds a walk is not known to work
   until `tools/check-compiler-asan.sh` has run on it (15 minutes, alone).
-- **The gate's legs on `0.9.1488`:** native 4,992 passed with no failure, its 141 guards among them; sanitizers 4,851 passed and one failed, `shared_operands_bound` (KR-780, origin's);
-  every guard, 142 passed and the one above failed. **`./dev test all` stops at its first red leg, so the wasm leg did not run:** while KR-780 is open it is run by
+- **The gate's legs on `0.9.1488`:** native 4,992 passed with no failure, its 141 guards among them; sanitizers 4,851 passed and one failed, `shared_operands_bound` (origin's, closed there since);
+  every guard, 142 passed and the one above failed. **`./dev test all` stops at its first red leg, so the wasm leg did not run:** while one leg is red it is run by
   itself (`./dev test wasm`). Against the head before it (`0.9.1487`) no verdict (5,299), package (12) or chain (27,433) moved, and recovery is origin's over 842
   programs. The C of 56 programs differs, every line by the arena handle's two pointers and three members, but in the five fixtures whose own allocators were respelled.
 - **The generator at 3 moves, on `0.9.1488`:** 401,733 chains, 396,325 refused and 5,408 that changed the object; 864 minimal, each explained by a listed row, the
@@ -5196,7 +5196,7 @@ prototyped and put as one brief (*What a copy shares*, under [KR-543](#s2-const-
   warning, since a form shares its plain contract's vtable (`slotConstPlace`).
 - **`0.9.1482`, `SortedMap` has one walk and one iterator by place.** Simpler than the map had it: the iterator walks the read-only `BTreeWalk` and casts the node's
   values pointer once, so no marked frame was needed.
-- **The gate, on `0.9.1482`:** native 4,796, wasm 4,636, neither with a failure; the sanitizers 4,797 with one, `shared_operands_bound` (KR-780, origin's); 139 guards passed and one failed,
+- **The gate, on `0.9.1482`:** native 4,796, wasm 4,636, neither with a failure; the sanitizers 4,797 with one, `shared_operands_bound` (origin's); 139 guards passed and one failed,
   `check-grammar`: `0.9.1478` had not regenerated `docs/grammar.bnf`, which this record had said was clean. Regenerated, and it passes. The matrix 2,712 cells; the generator's 27,433
   chains and 5,239 fixture verdicts unmoved; recovery as origin's over 841 programs. `kama check` against origin's compiler: about a third more CPU over 143 fixtures (42 s against 32), 1.3 s
   against 1.1 on `v.kama` and 3.0 against 1.2 on `h.kama`. macOS and Windows were not run.
@@ -5270,7 +5270,7 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
 - **For step 5:** the copy rule is one question (`writesPastForm`), and it is where the general half of KR-543 is asked. The
   two key iterators' casts are all that refuses a `SortedMap` keyed by a holder. `.scratch/kr532/probes/b24/gen.py` builds every
   generic container of std over a holder (18 programs): run it on the typed route before the matrix.
-- **Two defects filed on origin on the maintainer's yes, neither about `const`:** KR-770 (`match (copy x)` moves `x`) and
+- **Two defects filed on origin on the maintainer's yes, neither about `const`:** `match (copy x)` moves `x` (shipped there since) and
   KR-771 (inside a handle type, a generic call infers from the pointee's field, which refuses every `Shared` over a handle).
   Both unclaimed. Measuring each before filing found it wider than it was reported.
 - **What building it says about method.** A generator that starts from the corpus's shapes does not build std's own
@@ -5443,7 +5443,7 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
     (`xfail/fnptr_ternary_arm`, `fnptr_ternary_arm_ok`; `probes/s30/tern`).
   - Pushed on 2026-12-27 as origin's `638ede54`, its whole gate green (native 4,654 with 135 of
     the guards in it, the sanitizers 4,520, wasm 4,362, 137 guards).
-    `cast` to a `fnptr` was the neighbour left: KR-761, filed.
+    `cast` to a `fnptr` was the neighbour left: filed, and closed on origin since.
   - *Not changed, a question:* `Base::area` over a `virtual` method calls `Base`'s own, whatever the object is (C++'s
     pointer to a virtual member dispatches). Only the type family can name one, virtual methods being protected.
 - **A `const fn` bound over a `const ref` receiver waited for S4-6's forms** (built since, `0.9.1468`): it must bind as a
@@ -5460,7 +5460,7 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
   (two fixtures; two more, and nothing in std or the twelve packages, had one). `0.9.1464` refuses programs that built: one that
   writes such a field from a constructor's helper method, as a `const` field's has been since `0.9.1176`.
   - *Beside it, and beside the contract handle's fix, three defects that are not about `const`:* filed on 2026-12-27, unclaimed, as
-    KR-758 to KR-760.
+    KR-760 and two that have shipped on origin since.
 - **What the probing says about method.** The generator had 27,000 chains and none with a type that merely *holds* a
   handle, so it was green over the largest class found since step 1: a carrier is what an instrument is blind to, not
   a step. And probing the *answer's* edges before writing the brief found half the class outside the first answer, and
@@ -6369,7 +6369,7 @@ packages ran, none failing and nothing moved. The whole gate then ran green on 2
 4,663, the sanitizers 4,664, wasm 4,506, 139 guards; split over two worktrees). S4-6's six commits went on top
 of it, over docs commits of origin's (`cb876289d`), and the whole gate ran green on the last of them the same day, as it stood
 before the replay below (native 4,679, the sanitizers 4,680, wasm 4,522, 139 guards; split the same way). Then, the same
-evening, with KR-770 and KR-771 filed ahead of it, onto origin's `56a34fc64`, renumbered by nine (four emitter hunks by
+evening, with KR-771 and another row filed ahead of it, onto origin's `56a34fc64`, renumbered by nine (four emitter hunks by
 hand: a local's initializer refused once, twice, `nodeCast`, and the words over the read-only pointer in the `onpanic` walk;
 no other line differs). Of origin's 22 new or changed fixtures one failed, which writes through a pointer read out of
 `const this` and has its cast written out now, and three named the retired pointer. The suite then found two of origin's new rules meeting the arc's
@@ -6392,7 +6392,7 @@ that head native 4,768, the generator (27,433 chains, none moved), 5,163 fixture
 key: native 4,778, no verdict and no package moved, 44 chains moved, each a raw pointer held as an element (KR-543's general half, as the brief says), the corpus C different
 in 871 programs of 1,710 by the deleted cast, and in 29 of them by the key's read; `kama check` 3 to 6% more CPU over 142 fixtures, 12% and 7% on the two programs of 100 types written
 against it; the bodies that run with recovery off are origin's, over 841 programs. Its sanitizers 4,778 with one failure, `shared_operands_bound`
-(KR-780, origin's), wasm 4,617 with none, and the generator at 3 moves explains all 864 of its minimal holes (401,733 chains). Its guards: 139 passed and one failed, `check-probe-volume`,
+(origin's), wasm 4,617 with none, and the generator at 3 moves explains all 864 of its minimal holes (401,733 chains). Its guards: 139 passed and one failed, `check-probe-volume`,
 because a marked iterator's two forms are registered where one was (29 more instances, each needed); its ceiling is raised, with the count in the file. On `0.9.1478`, the loop
 that says `const`: native 4,784, and against `0.9.1477` no verdict (5,227), package (12) or chain (27,433) moved, and no C but the added fixture's. The whole of the guards last ran on
 `0.9.1477`; on `0.9.1478` only the thirteen a grammar, a doc or a probe can move (and `check-grammar` was red there, unseen until session 29). Then, the same day, onto origin's `bfbca74f9`, renumbered by
@@ -6403,12 +6403,12 @@ as before the replay, and the bodies that run with recovery off are origin's, ov
 `main`; no stop by hand), with the lend's message (`0.9.1483`) and the typed `addr(of: this)` (`0.9.1484`) on top: native 4,842, and nothing moved but by those two. Then onto origin's
 `262055442`, this box's own two filings (one stop by hand, in this file), with `0.9.1485` to `0.9.1489` on top: an own form's binding and its pointers, the instance first met
 over a form, the copy constructor's second check, the form of a value over a typed writable pointer, and the mark on a cloned type node. The whole gate ran on `0.9.1488` and found
-the last (*Done in a thirtieth session*): native 4,992 with its 141 guards, sanitizers 4,851 and one failure (`shared_operands_bound`, KR-780), every guard but the compiler under
+the last (*Done in a thirtieth session*): native 4,992 with its 141 guards, sanitizers 4,851 and one failure (`shared_operands_bound`), every guard but the compiler under
 ASan, the generator at 3 moves (401,733 chains, 864 minimal, all explained), recovery as origin's over 842 programs. On `0.9.1489`: that guard to its end, native 4,851, wasm
 4,690 and one failure (`check-test-wasm`), and no verdict, package, chain or line of corpus C moved against `0.9.1488`. In a thirty-first session, onto origin's `0d727c89b`
 and then its `7577c892f`, renumbered by five each time, with `0.9.1490` to `0.9.1496` on top (*Done in a thirty-first session*, the last of them the head the whole gate ran on). In a thirty-second session, onto origin's `5b24af38a`, renumbered by five, with
 `0.9.1497` to `0.9.1499` on top and the whole gate on the last of them, then `0.9.1500` (what ran on it is in *What is next*). Nothing is left running, and nothing red is left but those two failures,
-both origin's rows. macOS and Windows were not run. **`./dev test all` stops at its first red leg:** while KR-780 is open the wasm leg is run by itself, and a step is not gated until
+both origin's rows. macOS and Windows were not run. **`./dev test all` stops at its first red leg:** while one leg is red the next is run by itself, and a step is not gated until
 `tools/check-compiler-asan.sh` has run on it.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -9161,7 +9161,7 @@ constructor calls. **Size:** M?
 
 <a id="s2-store-order-const"></a>
 
-### What a plain `=` and a handle's copy take from `const`, checked again after the `const` arc (KR-821)
+### What a plain `=` and a handle's copy take from `const`: one question left (KR-821)
 
 **For the Linux box, once KR-532's arc is on `dev`, and before the release.** Written 2026-12-30 by the Mac; every row run on `0.9.1419`,
 under ASan. SPEC § *Functions* has the rule ("A plain `=` runs its indexes and its value in the order written"): a place a call hands back is reached before the value written after it, so a value that
@@ -9178,28 +9178,25 @@ that is no `const fn`, as it always was for `+=`; a plain `=` follows it since `
 | `r.at(k: 0) = r.peek(k: 1)`; `r.at(k: 0).x = r.sum()`; `m.getRefMut(key: "a") = m.getRef(key: "a") + 1` | builds |
 | `h.far(k: 0).x = h.handle().sum()` | builds |
 | `h.far(k: 0).x = h.handle().grow()` | builds, and traps: "a `Shared` value is mutated while a borrow into it is live" |
-| `h.far(k: 0).x = h.sneak()`, and with `+=` | builds, and traps the same way: `sneak` is a `const fn` that writes (KR-542) |
+| `h.far(k: 0).x = h.sneak()`, and with `+=` | builds, and traps the same way: `sneak` is a `const fn` that writes, through what it was handed back, which the arc closes |
 
-**To run once the arc is in:**
-1. The table. `sneak` should be refused where it is declared, which leaves the trap as the second line. The rows that build must still build.
-2. A `const fn` that can still write what it is called on, for any reason the arc leaves open, beside a place of an object that is *not* behind
-   a `Shared`: the compile-time rule is all there is there, so a hole is a use after free. KR-790 is the one known: with
-   `unsafe const fn int32 slip() { UnsafePtr<Rows> p = addr(of: this); return p[0].grow(); }`, both `r.at(k: 0).x = r.slip()` and `+=` build in a
-   safe function and write what `grow` freed (ASan: heap-use-after-free).
-3. `tests/store_order`, `store_place_after_value`, `store_old_dropped_last`, `store_value_recovered`, `contract_handle_from_place`,
-   `widen_store_ctor_field` and `xfail/store_value_moves_collection`, plain and under the sanitizers. `contract_handle_from_place` copies handles over
-   a contract out of fields and elements, a `const` place's included, whose type the arc changes.
-4. KR-818: `d[0].h.k` reaches `h` through the `const` pointer of a list's element, which is a type the arc gives a name. It may close by typing.
-5. KR-815: a generic that copies an `Optional<T>` with no bound is the question of the arc's point h, asked of a wrapper.
+**Run with the arc in, on `0.9.1501`:**
+1. The table. Every row that built still builds, and each of the others is refused where it is written: `handle` hands out a `Shared<const Rows>`, or loses its `const`, so `h.handle().grow()` and the `grow` in `sneak` are calls of a writing method through a
+   read-only handle. The trap is left for a second `Shared` made elsewhere.
+2. `addr(of: this)` in a `const fn` is an `UnsafePtr<const Rows>`, so `slip` is refused at its first line, before either store.
+3. The seven fixtures are in the gate, plain and under the sanitizers.
+4. The read through an `Owned` field of a list's element closed by typing, as was guessed (`tests/owned_field_of_element`).
+5. KR-815 did not: the generic is still accepted with no bound, and its row stands.
 
 **To rule:** should the right side of the first row read through a `const` accessor on its own? Today the program names it (`peek`, `getRef`),
 which is explicit, and the message says to compute the value first. If the arc gives an accessor one spelling whose result is `const` where
-nothing writes it, the first row could build with nothing moved. **Recommendation:** leave it refused unless the arc has that spelling already.
+nothing writes it, the first row could build with nothing moved. It gives none: an index has a writable and a read-only member that the
+place picks between, and a named accessor is two names. **Recommendation:** leave it refused.
 
-**For the rebase.** `0.9.1410` to `0.9.1419` rewrote every arm that stores an owner. Such an arm now runs its value into a temporary
-(`holdStoreValue`), reaches the place under `PlaceAfterValue`, and stores through `storeOwner`, which drops the old value last. An arm the arc adds or
-keeps from before needs the three, and `_moveState[key] = MoveState::NotMoved` after them, or a constructor's field leaks at its second store.
-`copyFirst` is gone. **Size:** S.
+**For an arm that is added.** `0.9.1410` to `0.9.1419` rewrote every arm that stores an owner. Such an arm runs its value into a temporary
+(`holdStoreValue`), reaches the place under `PlaceAfterValue`, and stores through `storeOwner`, which drops the old value last. It
+needs the three, and `_moveState[key] = MoveState::NotMoved` after them, or a constructor's field leaks at its second store.
+**Size:** S.
 
 <a id="s2-recover-ref-helper"></a>
 ### A helper lent a cell's object by `ref` is one step, however many writes it makes (KR-822)
@@ -9562,28 +9559,6 @@ written by the type that allows it (SPEC has no nullable `fnptr` type today); or
 through a `fnptr` read from a `type extern value` checks it and traps; or (3) such a field is called only
 in an `unsafe fn`. **Recommendation:** not made here; it wants the comparison read first (Rust's `Option<extern "C" fn>` is
 answer 1, with the null spelled in the type). **Size:** S once ruled.
-
-<a id="s2-owned-field-of-element"></a>
-
-### A field read through an `Owned` field of a list's element reaches clang (KR-818)
-
-**Found 2026-12-30** by the review of the order of a plain `=`, and older than it.
-
-```kama
-import { std::memory::Owned, std::collections::DynamicArray };
-type value P { public isize k; public ctor of(isize k) { this.k = k; } public const fn isize kk() { return this.k; } }
-type resource M { Owned<P> h; friend main[h]; public ctor make() { Owned<P> x = new P.of(k: 42); this.h = give x; } }
-fn uint8 main() { DynamicArray<M> d = DynamicArray.empty(); d.add(item: M.make()); return cast<uint8>(d[0].h.k); }
-```
-
-| read | answer |
-|---|---|
-| `d[0].h.k`, `h` an `Owned<P>` | clang: "passing 'const …Owned…*' to parameter of type '…Owned…*' discards qualifiers" |
-| `d[0].h.kk()`; `d[0].h.k` with `h` a `Shared<P>`; `d[0].own()`, whose body reads `this.h.k` | builds, 42 |
-| `ia[0].h.k` over an `InlineArray<M>`, `one.h.k` over a local | builds, 42 |
-
-A list's element read is its `const` `operator[]`, so `h` is reached through a `const` pointer, and the field step hands its address to
-a `deref` that takes a plain one. The method step casts it. Until then, a method or a local. **Size:** S.
 
 <a id="s2-sibling-payload-write"></a>
 

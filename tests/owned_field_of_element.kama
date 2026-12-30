@@ -1,0 +1,7 @@
+// A field read through an `Owned` field of a list's element: the element is reached through its `const` index, and the
+// field step hands the handle's address on as what it is. It passed `kama check` before `const` was part of a type, and
+// clang refused the C ("discards qualifiers"), where a method called there, a `Shared` field or a local built. Returns 42.
+import { std::memory::Owned, std::collections::DynamicArray };
+type value P { public isize k; public ctor of(isize k) { this.k = k; } public const fn isize kk() { return this.k; } }
+type resource M { Owned<P> h; friend main[h]; public ctor make() { Owned<P> x = new P.of(k: 42); this.h = give x; } }
+fn uint8 main() { DynamicArray<M> d = DynamicArray.empty(); d.add(item: M.make()); return cast<uint8>(d[0].h.k); }
