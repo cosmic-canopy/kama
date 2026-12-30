@@ -89,7 +89,7 @@ std::string kama_win_ospath(const std::string& p)
     return narrow(v);
 }
 
-bool kama_win_listdir(const std::string& dir, std::vector<std::string>& names)
+bool kama_win_listdir(const std::string& dir, std::vector<std::string>& names, std::string* kinds)
 {
     std::string pat = kama_win_ospath(dir);
     if (!pat.empty() && pat.back() != '/' && pat.back() != '\\') pat += '\\';
@@ -103,9 +103,22 @@ bool kama_win_listdir(const std::string& dir, std::vector<std::string>& names)
         const wchar_t* n = fd.cFileName;
         if (n[0] == L'.' && (n[1] == 0 || (n[1] == L'.' && n[2] == 0))) continue;
         names.push_back(narrow(n));
+        if (kinds) *kinds += fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ? 'l' : fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 'd' : 'f';
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     return true;
+}
+
+uint64_t kama_win_changed(const std::string& path)
+{
+    HANDLE h = CreateFileW(wide(kama_win_ospath(path)).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FILE_BASIC_INFO b;
+    const bool ok = GetFileInformationByHandleEx(h, FileBasicInfo, &b, sizeof b) != 0;
+    CloseHandle(h);
+    if (!ok) return 0;
+    return (uint64_t)(b.ChangeTime.QuadPart > b.LastWriteTime.QuadPart ? b.ChangeTime.QuadPart : b.LastWriteTime.QuadPart);
 }
 
 // Can a narrow tool actually open `p`? Both ceilings at once: ASCII, because ld and ar ANSI-decode their

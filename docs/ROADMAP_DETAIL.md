@@ -18419,8 +18419,9 @@ trust a time that falls in the same tick as its manifest, since a second write i
    - **every file read, by the hash of its content, always.** Size and time first, as Zig does, was the first recommendation, and saves about
      20 ms a build here. A tool that keeps a file's time (`cp -p`, `tar`, `rsync -t`) can replace one by another of the same size, and
      the condition rules that out;
-   - every folder listed, and **every path looked for and not found** (KR-811 is that hole in today's object cache);
-   - the C's system headers too, which `-MMD` leaves out of its list and `-MD` names (30 files against 4 for a small program);
+   - every folder listed, and **every path looked for and not found**. The object cache does both for the C (`ObjectStamps`, `0.9.1516`):
+     what an object read and where its headers were looked for is there to ask;
+   - the C's system headers too, which the objects' lists name;
    - the output itself, by its hash;
    - kama and the C compiler, each by its version with its file's path, size and time, since they are too large to read each time (a kama
      with its symbols is 152 MB). The version alone will not do: two builds of kama can carry one.
@@ -18435,7 +18436,7 @@ trust a time that falls in the same tick as its manifest, since a second write i
      with the project's folder taken out, and the C compiler as in 1.
    - A path dependency stays the project's, since it is being edited.
    - *What clears it:* what 5 days did not use, looked for at most once a day (Go's numbers), and `rm -r` is always safe.
-   - KR-807 and KR-811 come first. Until then a package's C can pick up a header from the project's folders, and an object that did is
+   - KR-807 comes first. Until then a package's C can pick up a header from the project's folders, and an object that did is
      wrong for every other project.
 3. **`kama run` of a page already built: yes, the page as it is.** `kama run out/app.html` opens the page `kama build` wrote, with nothing
    compiled, prints what the program prints and ends with its exit status. The runner adds its script as it serves the page, and the file is
@@ -18445,7 +18446,7 @@ trust a time that falls in the same tick as its manifest, since a second write i
    private copy. A page the script cannot reach is refused by name, not left to time out.
 4. **KR-807's rule: yes.** A package's C sees its own folders, its dependencies' and kama's, and none of the project's.
 
-**Order:** KR-811 and KR-807 (defects), KR-812, then 1, 3 and 2. **Size:** M, S and M. Web objects stay KR-782. Analysis kept between builds
+**Order:** KR-807 (a defect), KR-812, then 1, 3 and 2. **Size:** M, S and M. Web objects stay KR-782. Analysis kept between builds
 is a further step, put off on 2026-12-27: the whole-program walks (heap use, locks, re-entry) need facts from every body, so a cache
 would have to hold those too.
 
@@ -18505,29 +18506,6 @@ dependencies. A header a program hands to a library is then declared: a flag, an
 2. *Only the project being built sets it.* A program that reaches the package through another one adds it to its own dependencies to set it.
 
 **Size:** S, with `programHeaders`.
-
-<a id="s9-object-missing-header"></a>
-
-### A cached object is kept when a header that comes first appears (KR-811)
-
-A debug build reuses an object when its command, the C compiler and every file the compiler listed for it are what they were
-(`cacheStampText`). A file that did not exist is on no list. Measured 2026-12-30 on `0.9.1406`, a project whose `v.c` is in its own `csources`,
-with `"cincludes": ["a", "b"]`:
-
-| then | the cached build answers | `--no-cache`, the same files |
-|---|---|---|
-| `a/conf.h` is added, and `v.c` had found `b/conf.h` | 1 | 2 |
-| `extra.h` is added, and `v.c` asks `__has_include("extra.h")` | 1 | 101 |
-
-Nothing is said, and the binary stays wrong until something else in the file's list changes. A checkout or a merge that adds a header does this.
-The list has a second gap, read off the command and not yet run: it is asked for with `-MMD`, which leaves system headers out, so one that
-changes under an unchanged compiler is not seen.
-
-**Recommended:** the stamp also names the places a listed header was looked for ahead of where it was found, and those `__has_include`
-asked for, and an object is reused only while they are still empty; and `-MD` in place of `-MMD`. The compiler reports neither
-place, so kama works them out from the command's folders and the names the C includes. ccache's older way, hashing the preprocessed text, is right by construction and
-costs a run of the preprocessor for each file: **to settle first**, measured, since KR-768's stamp needs the list in any case. The guard: each of these
-cases, a cached build against a clean one. **Size:** M.
 
 <a id="s9-web-objects"></a>
 

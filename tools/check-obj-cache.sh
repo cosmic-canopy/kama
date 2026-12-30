@@ -10,10 +10,10 @@
 # away is a silent miscompile, and it looks exactly like a working build. So the assertions below are mostly
 # about what must MISS. The one that matters most is the FFI header (case 4): the emitted .c does not change
 # when a user's `extern "…"` header does, so a cache keyed on the .c alone would happily link yesterday's
-# object. kama compiles with `-MMD` and re-hashes every file the compiler names, which is why that case
-# passes — it is the whole reason for the dependency list.
+# object. kama compiles with `-MD` and re-hashes every file the compiler names, which is why that case
+# passes — it is the whole reason for the dependency list. Where a header is FOUND is check-obj-cache-headers.sh's.
 #
-# Mtimes, not a compiler shim, decide "was this recompiled": the real toolchain has to run for `-MMD` to
+# Mtimes, not a compiler shim, decide "was this recompiled": the real toolchain has to run for `-MD` to
 # write a dependency list at all, and a shim that cannot produce one would test a different program.
 #
 # check-legs: native
@@ -121,7 +121,7 @@ sleep 1
 sed 's/return 11;/return 22;/' "$TMP/h/vals.h" > "$TMP/vals.new" && mv "$TMP/vals.new" "$TMP/h/vals.h"
 ( cd "$TMP/h" && "$KAMA" build main.kama -o app ) >/dev/null 2>&1 || bad "the FFI rebuild failed"
 rc=0; ( cd "$TMP/h" && ./app ) || rc=$?
-if [ "$rc" = 22 ]; then ok "an edited C header recompiles what includes it (-MMD dependency list)"
+if [ "$rc" = 22 ]; then ok "an edited C header recompiles what includes it (-MD dependency list)"
 else bad "an edited C header did NOT invalidate the cached object — the program still answers $rc, not 22"; fi
 
 # 5. `--no-cache` compiles without consulting or writing the cache.

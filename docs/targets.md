@@ -2045,10 +2045,22 @@ editing one function body 0.17 s. An edit that changes a DECLARATION (adding a f
 signature) rewrites the shared header every unit includes, so that rebuild is a cold one — the same
 behaviour a C project with a shared header has.
 
-What makes an object stale is decided by the compiler, not guessed: each compile passes `-MMD`, and the
-cache re-checks the content of every file on the dependency list the compiler wrote, plus the exact command
-and the compiler's own `-v` output. So an edited `extern "…"` C header, a changed `cflags`, a kama upgrade
-that touches a runtime header and a switch from clang to gcc all rebuild what they must.
+The cache may build again what it need not have; it never keeps an object that is not what a clean build would make.
+An object is reused only while all of this is as it was:
+
+- the command, and the folder it ran in, with the content of any file one of its flags names (`@flags.txt`);
+- the C compiler: its own file, and what it says it does with these flags (`-v -E` on nothing), which carries its
+  version, what the environment (`CPATH`) and its configuration files add, and every folder it searches for a header;
+- the content of every file it read, the system's headers among them (`-MD`);
+- where each of those was found, and where it was not: a header that appears in an earlier folder, or one a
+  `__has_include` had asked for in vain, builds the object again.
+
+So an edited `extern "…"` C header, a changed `cflags`, a kama or system upgrade that touches a header and a switch from
+clang to gcc all rebuild what they must (`tools/check-obj-cache-headers.sh`). What kama cannot see it does not guess at:
+an object is made every time when an assembler `.incbin` reads a file into it, when a macro names the header a
+`__has_include` asks for, or when a flag turns on clang's modules or a profile, and once more after a header
+it read was edited while it compiled. Not seen, as in Go: a system *library* that changes. Every build links afresh, so
+only a program built before the change keeps the old one.
 
 Two shapes have no per-unit objects to cache, and get nothing from it: a **`--release`** build (the program
 folds into one unity translation unit) and any build pinned to `-j 1`. A **`zig cc`** toolchain brings its

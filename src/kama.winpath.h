@@ -36,7 +36,12 @@ std::string kama_win_fullpath(const std::string& p);
 
 // The entries of directory `dir` (any separator, any length), without `.` and `..`, in the order the
 // filesystem hands them back. False iff the directory could not be opened. FindFirstFileW, never dirent.
-bool kama_win_listdir(const std::string& dir, std::vector<std::string>& names);
+// `kinds` gets one letter an entry: `f` a file, `d` a folder, `l` a reparse point (a link, or a file not downloaded yet).
+bool kama_win_listdir(const std::string& dir, std::vector<std::string>& names, std::string* kinds = nullptr);
+
+// When the file or folder last changed in any way (its content, its name, its attributes), on its file system's clock: the
+// later of NTFS's change and write times. 0 if it cannot be asked.
+uint64_t kama_win_changed(const std::string& path);
 
 // A short, all-ASCII spelling of `p` — its 8.3 alias — for a tool that can read neither a Unicode nor a
 // long one. GNU ld and ar (binutils, what mingw-w64 clang links with) ANSI-decode their argv, so any

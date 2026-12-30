@@ -29,6 +29,7 @@
 #include <ctime>                // time() — the parse cache's "still being written?" guard (LSP M5.2).
                                 // Explicit: macOS libc++ pulls it in transitively, the container's
                                 // libstdc++ does not — the same divergence that broke the M4 build.
+#include <unordered_map>
 #include <thread>               // `kama run`'s device runner (KR-397) serves the app while its lines stream
 #include <atomic>
 
@@ -300,21 +301,29 @@ std::string absolutePath(const std::string& path)
 // The entries of `dir`, without `.` and `..`, in the filesystem's order — every caller that needs
 // determinism sorts. Empty when the directory cannot be opened, which no caller distinguishes from empty.
 // POSIX: dirent. Windows: FindFirstFileW through kama.winpath — see the include block for why not dirent.
+// `listDirInto` tells the two apart, and what each entry is in `kinds`: 'f' a file, 'd' a folder, 'l' for the caller to
+// ask (a link, or a file system that does not say).
+static bool listDirInto(const std::string& dir, std::vector<std::string>& out, std::string* kinds = nullptr)
+{
+#ifdef _WIN32
+    return kama_win_listdir(dir, out, kinds);
+#else
+    DIR* d = opendir(dir.c_str());
+    if (!d) return false;
+    while (struct dirent* e = readdir(d)) {
+        const char* n = e->d_name;
+        if (n[0] == '.' && (n[1] == 0 || (n[1] == '.' && n[2] == 0))) continue;
+        out.push_back(n);
+        if (kinds) *kinds += e->d_type == DT_REG ? 'f' : e->d_type == DT_DIR ? 'd' : 'l';
+    }
+    closedir(d);
+    return true;
+#endif
+}
 static std::vector<std::string> listDir(const std::string& dir)
 {
     std::vector<std::string> out;
-#ifdef _WIN32
-    kama_win_listdir(dir, out);
-#else
-    if (DIR* d = opendir(dir.c_str())) {
-        while (struct dirent* e = readdir(d)) {
-            const char* n = e->d_name;
-            if (n[0] == '.' && (n[1] == 0 || (n[1] == '.' && n[2] == 0))) continue;
-            out.push_back(n);
-        }
-        closedir(d);
-    }
-#endif
+    listDirInto(dir, out);
     return out;
 }
 
@@ -949,64 +958,448 @@ std::string ccWarnFlags(const std::string& cc)
 // after editing one file). A SLIM install uses the system clang or gcc, which has none, and that is the gap
 // this closes.
 //
-// ⚠️ The emitted .c is NOT the whole input, and comparing it alone would be a silent miscompile waiting to
-// happen: a TU also depends on kama's shipped runtime headers, on the generated shared header, and on any
-// header a user reached through `extern "my.h"`. So the compile asks the compiler itself — `-MMD` writes
-// the real dependency list — and the stamp records a content hash of every file on it, plus the exact
-// command and the compiler's own `-v` (`ccIdentity`). A toolchain upgrade, a flag change, an edited FFI header and
-// an edited kama source all miss, and nothing else does.
-uint64_t fileHash64(const std::string& path)
-{
-    // Memoized per path for one build: 61 TUs share `kama_runtime.h` and the generated header, and hashing
-    // those once each is the difference between the cache costing nothing and costing milliseconds.
-    static std::map<std::string, uint64_t> memo;
-    std::map<std::string, uint64_t>::iterator it = memo.find(path);
-    if (it != memo.end()) return it->second;
-    uint64_t h = 1469598103934665603ULL;             // FNV-1a 64
-    FILE* f = fopen(osp(path).c_str(), "rb");
-    if (!f) { memo[path] = 0; return 0; }            // missing: hash 0, which never matches a real file
-    char buf[8192]; size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
-        for (size_t i = 0; i < n; ++i) { h ^= (unsigned char)buf[i]; h *= 1099511628211ULL; }
-    fclose(f);
-    if (h == 0) h = 1;                               // 0 is reserved for "not readable"
-    memo[path] = h;
-    return h;
-}
+// ⚠️ THE RULE: the cache may miss, and it never answers "unchanged" when it is not so. The emitted .c is not the whole
+// input, so an object is stamped with everything that made it, and reused only when all of it is still so:
+//   - the command, the folder it ran in, and the compiler: its file, and its own account of what it does with these
+//     flags (`-v -E` on nothing), which names its version, the flags the environment and its config files added, and
+//     every folder it searches for a header, those that do not exist included;
+//   - the content of every file it read, the system's headers too (`-MD`);
+//   - for each header asked for, WHERE it was found and was not, among those folders and the including files' own. A file
+//     that appears in an earlier folder takes an `#include` over, and one that appears anywhere answers a `__has_include`,
+//     with no byte of any listed file changed (KR-811: such an object was kept through 0.9.1515).
+// What cannot be told is a miss, never a guess: a file that will not open, a `__has_include` of a macro, a file an
+// assembler `.incbin` reads (no compiler lists it), a header edited while the compile ran.
+//
+// Everything here is asked of the file system once per build: 61 units share `kama_runtime.h`, the generated header and
+// some 280 of the system's.
+struct ObjectStamps {
+    // One answer of the compiler's about itself. `ok` is false when nothing it makes may be reused.
+    struct Search { std::string head; std::vector<int> folders; bool ok = false; };
 
-// The files `-MMD` recorded for one object: a make rule, `obj: a.c b.h \` continued over lines.
-std::vector<std::string> readDepFile(const std::string& depPath)
-{
-    std::vector<std::string> deps;
-    FILE* f = fopen(osp(depPath).c_str(), "rb");
-    if (!f) return deps;
-    std::string text; char buf[8192]; size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
-    fclose(f);
-    const size_t colon = text.find(':');
-    if (colon == std::string::npos) return deps;
-    std::string cur;
-    for (size_t i = colon + 1; i <= text.size(); ++i) {
-        const char c = i < text.size() ? text[i] : ' ';
-        if (c == '\\' && i + 1 < text.size() && (text[i + 1] == '\n' || text[i + 1] == '\r')) { ++i; continue; }
-        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { if (!cur.empty()) { deps.push_back(cur); cur.clear(); } }
-        else cur += c;
+    // What the command `ask` (a compile's flags, no input) searches. One entry per distinct command.
+    const Search& searchOf(const std::string& driver, const std::string& ask)
+    {
+        auto it = searches.find(ask);
+        if (it != searches.end()) return it->second;
+        Search& s = searches[ask];
+        const std::string answer = probe(ask);
+        s.head = "cwd " + absolutePath(".") + "\n" + programStamp(driver) + answer + "\n";
+        // `#include "..." search starts here:`, one folder a line behind a blank, `End of search list.` — the same in
+        // clang and gcc, in the C locale the question is asked in.
+        bool in = false;
+        std::istringstream lines(answer);
+        for (std::string line; std::getline(lines, line); ) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            static const std::string starts = "search starts here:", framework = " (framework directory)", map = " (headermap)";
+            auto ends = [&](const std::string& t) { return line.size() >= t.size() && line.compare(line.size() - t.size(), t.size(), t) == 0; };
+            if (line[0] == '#' && ends(starts)) in = true;
+            else if (line == "End of search list.") { s.ok = true; in = false; }
+            else if (in && line[0] == ' ') {
+                if (ends(map)) { s.ok = false; break; }   // an Xcode header map: names it answers are not files in a folder
+                const bool fw = ends(framework);
+                const std::string dir = line.substr(1, line.size() - 1 - (fw ? framework.size() : 0));
+                // A folder the compiler searches and kama cannot list (a spelling it garbled) hides what appears there.
+                if (!listing(dir).opened) { s.ok = false; break; }
+                s.folders.push_back(folderId(dir, fw));
+            }
+        }
+        // clang's modules read headers no dependency list names, and a profile can be a folder's.
+        for (const char* f : { "-fmodules", "-fprofile-use", "-fprofile-instr-use" }) if (ask.find(f) != std::string::npos) s.ok = false;
+        // A file a flag names is an input of every compile that carries it: `@flags.txt`, `-fplugin=./p.so`.
+        std::string word; char quote = 0; bool first = true;
+        for (char c : ask) {
+            if (quote ? c == quote : c == '"' || c == '\'') { quote = quote ? 0 : c; continue; }
+            if (c != ' ' || quote) { word += c; continue; }
+            const size_t eq = word.find('=');
+            const std::string file = word.substr(word[0] == '@' ? 1 : eq == std::string::npos ? 0 : eq + 1);
+            bool opened = false;
+            if (!first && !file.empty() && kindOf(file) == 'f') s.head += "reads " + std::to_string(hash64(readWhole(file, &opened))) + " " + file + "\n";
+            if (!word.empty()) first = false;
+            word.clear();
+        }
+        return s;
     }
-    return deps;
-}
 
-// The stamp beside a cached object: the command, the compiler's version, and `<hash> <path>` per dependency.
-// Written after a successful compile, read before the next one. Text, so a stale cache is inspectable rather
-// than opaque.
-std::string cacheStampText(const std::string& cmd, const std::string& ccVersion, const std::string& depPath)
-{
-    std::vector<std::string> deps = readDepFile(depPath);
-    if (deps.empty()) return "";                     // no dependency list -> nothing may be reused
-    std::ostringstream st;
-    st << "cmd " << cmd << "\n" << "cc " << ccVersion << "\n";
-    for (const std::string& d : deps) st << fileHash64(d) << " " << d << "\n";
-    return st.str();
-}
+    // Is the object stamped `stamp` still what this compile would make? `head` is `stampHead` of it.
+    bool holds(const std::string& stamp, const std::string& head, const std::vector<int>& folders)
+    {
+        if (stamp.compare(0, head.size(), head) != 0) return false;
+        std::vector<std::string> files;
+        size_t at = head.size();
+        for (;;) {
+            const size_t eol = stamp.find('\n', at);
+            if (eol == std::string::npos) return false;          // cut short (a full disk): it says nothing
+            if (stamp.compare(at, 4, "end ") == 0) break;
+            const size_t path = stamp.find(' ', stamp.find(' ', at) + 1);
+            if (path == std::string::npos || path > eol) return false;
+            files.push_back(stamp.substr(path + 1, eol - path - 1));
+            at = eol + 1;
+        }
+        return stamp == stampText(head, files, folders);
+    }
+
+    // The whole stamp, or "" when what the object was made from cannot be told.
+    std::string stampText(const std::string& head, const std::vector<std::string>& files, const std::vector<int>& folders)
+    {
+        if (files.empty()) return "";                            // no dependency list -> nothing may be reused
+        std::vector<int> where = folders;                        // the compiler's, then each folder a listed file is in
+        std::vector<int> ids;
+        std::vector<char> have(folderList.size() + files.size(), 0);
+        for (int f : folders) have[f] = 1;
+        for (const std::string& f : files) {
+            const int id = headerId(f);
+            if (!headers[id].hash || headers[id].hidden) return "";
+            ids.push_back(id);
+            const int own = headers[id].folder;
+            if (!have[own]) { have[own] = 1; where.push_back(own); }
+        }
+        std::ostringstream st;
+        st << head;
+        for (size_t i = 0; i < files.size(); ++i) {
+            // Every listed file's folder, not only the asking file's: an MSVC target searches the folders of all the
+            // includers, and clang follows it there.
+            uint64_t looked = 0;
+            for (int w : where) looked = looked * 1099511628211ULL + foundIn(ids[i], w);
+            st << headers[ids[i]].hash << " " << looked << " " << files[i] << "\n";
+        }
+        st << "end " << files.size() << "\n";
+        return st.str();
+    }
+
+    // The files a compile listed, from the make rule it wrote: `obj: a.c b.h \` continued over lines. Only the first rule
+    // (swiftc writes one per output, each with the same files). A name is quoted as make reads it: `\ ` a space, `\#` a
+    // `#`, `$$` a `$`, and backslashes before a space count double. Split at every blank through 0.9.1515, a path with a
+    // space in it became two names that could not be read, whose hashes of 0 then agreed for ever.
+    static std::vector<std::string> readDepFile(const std::string& depPath)
+    {
+        std::vector<std::string> deps;
+        const std::string text = readWhole(depPath, nullptr);
+        size_t i = 0;                                            // past the target: `C:/x.o:` has a colon of its own
+        while (i < text.size() && !(text[i] == ':' && i + 1 < text.size() && isspace((unsigned char)text[i + 1]))) ++i;
+        std::string cur;
+        auto flush = [&] { if (!cur.empty()) deps.push_back(cur); cur.clear(); };
+        for (++i; i < text.size(); ++i) {
+            const char c = text[i];
+            if (c == '\\') {
+                size_t n = 1;
+                while (i + n < text.size() && text[i + n] == '\\') ++n;
+                const char next = i + n < text.size() ? text[i + n] : '\n';
+                if (next == '\n' || next == '\r') { cur.append(n - 1, '\\'); flush(); i += n; if (next == '\r') ++i; }
+                else if (next == ' ') { cur.append(n / 2, '\\'); if (n % 2) { cur += ' '; i += n; } else i += n - 1; }
+                else if (next == '#') { cur.append(n - 1, '\\'); cur += '#'; i += n; }
+                else { cur.append(n, '\\'); i += n - 1; }
+            }
+            else if (c == '$' && i + 1 < text.size() && text[i + 1] == '$') { cur += '$'; ++i; }
+            else if (c == '\n') break;
+            else if (c == ' ' || c == '\t' || c == '\r') flush();
+            else cur += c;
+        }
+        flush();
+        return deps;
+    }
+
+    // A compile reads its files between these two, so a file changed after `begin` may have been read before or after the
+    // change, and its object is not stamped: the next build makes it again. ccache asks the same. The times are the file
+    // system's own (`marker` is a file written now), so no two clocks are compared, and a file from the same tick counts as
+    // changed. A folder's time answers for a file that came or went in it. What kama wrote itself, under `ours`, before
+    // `begin` and behind the build's lock, is not asked.
+    void begin(const std::string& marker, const std::vector<std::string>& ours)
+    {
+        moved.clear();
+        if (began) return;                                       // a second round of one build: what is known dates from the first
+        if (FILE* f = fopen(osp(marker).c_str(), "wb")) { fputs("x", f); fclose(f); }
+        began = changedAt(marker);
+        remove(osp(marker).c_str());
+        own = ours;
+        for (std::string& o : own) o = bare(o);
+    }
+    bool still(const std::vector<std::string>& files, const std::vector<int>& folders)
+    {
+        if (!began) return false;
+        for (const std::string& f : files) if (hasMoved(f) || hasMoved(dirName(f))) return false;
+        for (int f : folders) if (hasMoved(folderList[f].path)) return false;
+        return true;
+    }
+
+    int folder(const std::string& path) { return folderId(path, false); }
+
+private:
+    struct Entry   { std::string name; char kind; };             // 'f' a file, 'd' a folder, 'l' ask (a link)
+    struct Listing { bool opened = false; std::unordered_map<std::string, std::vector<Entry>> byLower; };
+    struct Folder  { std::string path; bool framework; };
+    struct Header  { uint64_t hash = 0; bool hidden = false; int folder = 0; std::vector<int> names; std::vector<uint64_t> at; std::vector<char> known; };
+
+    std::map<std::string, Search> searches;
+    std::unordered_map<std::string, Listing> listings;
+    std::vector<Folder> folderList;       std::map<std::pair<std::string, bool>, int> folderIds;
+    std::vector<Header> headers;          std::unordered_map<std::string, int> headerIds;
+    std::vector<std::string> names;       std::unordered_map<std::string, int> nameIds;
+    std::vector<std::vector<uint64_t>> nameAt;                   // by name, by folder: 1 not asked yet, 0 not there
+    uint64_t began = 0;
+    std::vector<std::string> own;
+    std::unordered_map<std::string, bool> moved;
+
+    static std::string probe(const std::string& ask)
+    {
+        int rc = 0;
+        // The answer is on stderr; what `-E` makes of nothing is on stdout. In the C locale, as `ccIdentity` asks.
+#ifdef _WIN32
+        const std::string out = runCmdCapture("set \"LC_ALL=C\" && " + ask + "-v -E NUL 2>&1 >NUL", &rc);
+#else
+        const std::string out = runCmdCapture("LC_ALL=C " + ask + "-v -E /dev/null 2>&1 >/dev/null", &rc);
+#endif
+        return rc == 0 ? out : std::string();
+    }
+
+    // The compiler's own file: a rebuild of one version says nothing new under `-v`.
+    static std::string programStamp(const std::string& driver)
+    {
+        std::string path = resolvedProgram(driver);
+        if (path.empty()) path = !driver.empty() && driver[0] == '"' ? driver.substr(1, driver.find('"', 1) - 1) : driver.substr(0, driver.find(' '));
+        struct stat st;
+        if (stat(osp(path).c_str(), &st) != 0) return "program " + path + "\n";
+        return "program " + path + " " + std::to_string((long long)st.st_size) + " " + std::to_string((long long)st.st_mtime) + "\n";
+    }
+
+    static std::string readWhole(const std::string& path, bool* opened)
+    {
+        std::string text;
+        FILE* f = fopen(osp(path).c_str(), "rb");
+        if (opened) *opened = f != nullptr;
+        if (!f) return text;
+        char buf[65536]; size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+        if (opened && ferror(f)) *opened = false;
+        fclose(f);
+        return text;
+    }
+
+    static uint64_t hash64(const std::string& s)
+    {
+        // Eight bytes a step, each step one-to-one in the state and in the bytes: 6 MB of system headers in a few ms.
+        uint64_t h = 1469598103934665603ULL ^ s.size();
+        size_t i = 0;
+        for (; i + 8 <= s.size(); i += 8) { uint64_t w; memcpy(&w, s.data() + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ULL; h ^= h >> 32; }
+        for (; i < s.size(); ++i) { h = (h ^ (unsigned char)s[i]) * 1099511628211ULL; }
+        h ^= h >> 32;
+        return h ? h : 1;                                        // 0 is "could not be read"
+    }
+
+    static std::string lower(std::string s) { for (char& c : s) if (c >= 'A' && c <= 'Z') c = (char)(c + 32); return s; }
+    static std::string slashed(std::string s) { for (char& c : s) if (c == '\\') c = '/'; return s; }
+    // A listed path without the `./` it may start with, which a compiler drops and a build directory `./.kama-cache/x` has.
+    static std::string bare(const std::string& s) { std::string p = slashed(s); while (p.size() > 2 && p[0] == '.' && p[1] == '/') p.erase(0, 2); return p; }
+
+    int folderId(const std::string& path, bool framework)
+    {
+        auto it = folderIds.emplace(std::make_pair(path, framework), (int)folderList.size());
+        if (it.second) folderList.push_back({ path, framework });
+        return it.first->second;
+    }
+
+    int nameId(const std::string& name)
+    {
+        auto it = nameIds.emplace(name, (int)names.size());
+        if (it.second) { names.push_back(name); nameAt.emplace_back(); }
+        return it.first->second;
+    }
+
+    int headerId(const std::string& path)
+    {
+        auto it = headerIds.emplace(path, (int)headers.size());
+        if (!it.second) return it.first->second;
+        Header h;
+        bool opened = false;
+        const std::string text = readWhole(path, &opened);
+        if (opened) h.hash = hash64(text);
+        h.folder = folderId(dirName(path), false);
+        // The names it may have been asked for by: its path from each folder down, since a computed `#include` spells it
+        // nowhere. One holding a `..` counts from there on, as it was written.
+        const std::string p = slashed(path);
+        const size_t up = p.rfind("../");
+        for (size_t at = p.size(); at > 0; ) {
+            at = p.rfind('/', at - 1);
+            const size_t start = at == std::string::npos ? 0 : at + 1;
+            if (up == std::string::npos || start > up) h.names.push_back(nameId(p.substr(start)));
+            if (at == std::string::npos || at == 0) break;
+        }
+        if (up != std::string::npos) {
+            size_t from = up;
+            while (from >= 3 && p.compare(from - 3, 3, "../") == 0) from -= 3;
+            h.names.push_back(nameId(p.substr(from)));
+        }
+        namesAskedIn(text, h);
+        // By spelling, not by id: ids go by the order of this build's questions.
+        std::sort(h.names.begin(), h.names.end(), [&](int a, int b) { return names[a] < names[b]; });
+        h.names.erase(std::unique(h.names.begin(), h.names.end()), h.names.end());
+        headers.push_back(std::move(h));
+        return it.first->second;
+    }
+
+    // The header names a file's directives spell, those in a branch not taken too, which costs only a miss.
+    void namesAskedIn(const std::string& t, Header& h)
+    {
+        if (t.find(".incbin") != std::string::npos) h.hidden = true;
+        std::string line;
+        for (size_t i = 0; (i = t.find('#', i)) != std::string::npos; ) {
+            // The directive's logical line, comments blanked and continuations joined.
+            const size_t mark = i;
+            line.clear();
+            char quote = 0;
+            for (++i; i < t.size() && t[i] != '\n'; ++i) {
+                if (t[i] == '\\' && i + 1 < t.size() && (t[i + 1] == '\n' || t[i + 1] == '\r')) { i += t[i + 1] == '\r' ? 2 : 1; continue; }
+                if (!quote && t[i] == '/' && i + 1 < t.size() && t[i + 1] == '/') { i = t.find('\n', i); break; }
+                if (!quote && t[i] == '/' && i + 1 < t.size() && t[i + 1] == '*') {
+                    i = t.find("*/", i + 2);
+                    if (i == std::string::npos) break;
+                    ++i; line += ' '; continue;
+                }
+                if (t[i] == '"') quote = quote ? 0 : '"';
+                line += t[i];
+            }
+            size_t k = line.find_first_not_of(" \t");
+            size_t e = k;
+            while (e != std::string::npos && e < line.size() && line[e] >= 'a' && line[e] <= 'z') ++e;
+            const std::string word = k == std::string::npos ? std::string() : line.substr(k, e - k);
+            if (word == "include" || word == "import" || word == "embed") {
+                if (line.compare(e, 5, "_next") == 0) e += 5;
+                nameAt0(line, e, h);
+            } else if (word == "if" || word == "elif" || word == "define") {
+                for (size_t a = e; (a = line.find("__has_", a)) != std::string::npos; ) {
+                    size_t z = a + 6;
+                    while (z < line.size() && (isalnum((unsigned char)line[z]) || line[z] == '_')) ++z;
+                    const std::string ask = line.substr(a, z - a);
+                    a = z;
+                    if (ask != "__has_include" && ask != "__has_include_next" && ask != "__has_embed") continue;
+                    z = line.find_first_not_of(" \t", z);
+                    if (z == std::string::npos || line[z] != '(') continue;     // `defined(__has_include)`
+                    if (!nameAt0(line, z + 1, h)) h.hidden = true;              // a macro names it
+                }
+            } else i = mark + 1;                                 // no directive of these: the next `#` may be on this line
+            if (i == std::string::npos) break;
+        }
+    }
+    // The `<…>` or `"…"` that starts at `at`, if one does.
+    bool nameAt0(const std::string& line, size_t at, Header& h)
+    {
+        at = line.find_first_not_of(" \t", at);
+        if (at == std::string::npos || (line[at] != '<' && line[at] != '"')) return false;
+        const size_t z = line.find(line[at] == '<' ? '>' : '"', at + 1);
+        if (z == std::string::npos) return false;
+        if (z > at + 1) h.names.push_back(nameId(slashed(line.substr(at + 1, z - at - 1))));
+        return true;
+    }
+
+    const Listing& listing(const std::string& dir)
+    {
+        auto it = listings.find(dir);
+        if (it != listings.end()) return it->second;
+        Listing& l = listings[dir];
+        std::vector<std::string> entries; std::string kinds;
+        l.opened = listDirInto(dir, entries, &kinds);
+        for (size_t i = 0; i < entries.size(); ++i) l.byLower[lower(entries[i])].push_back({ entries[i], kinds[i] });
+        for (auto& e : l.byLower) if (e.second.size() > 1) std::sort(e.second.begin(), e.second.end(), [](const Entry& a, const Entry& b) { return a.name < b.name; });
+        return l;
+    }
+
+    static char kindOf(const std::string& path)
+    {
+        struct stat st;
+        if (stat(osp(path).c_str(), &st) != 0) return '-';
+        return S_ISDIR(st.st_mode) ? 'd' : 'f';
+    }
+
+    // What the header name `name` finds in `dir`: each entry spelled so but for case (file systems differ, so the
+    // spelling is part of the answer), and what it is. "" when nothing is there.
+    std::string findIn(const std::string& dir, const std::string& name)
+    {
+        // A name the listing cannot answer for goes to the file system: letters whose case or form folds its own way,
+        // `..`, a Windows short name or a trailing dot.
+        bool plain = !isAbsolutePath(name);
+        for (size_t i = 0; plain && i < name.size(); ++i) {
+            const char c = name[i], next = i + 1 < name.size() ? name[i + 1] : '/';
+            if ((unsigned char)c >= 0x80 || c == '~' || c == ':' || ((c == '.' || c == ' ') && next == '/')) plain = false;
+        }
+        if (!plain) {
+            const char k = kindOf(isAbsolutePath(name) ? name : dir + "/" + name);
+            return k == '-' ? std::string() : std::string(1, k);
+        }
+        std::string at = dir, found;
+        for (size_t i = 0; i < name.size(); ) {
+            size_t z = name.find('/', i);
+            if (z == std::string::npos) z = name.size();
+            const std::string part = name.substr(i, z - i);
+            i = z + 1;
+            if (part.empty()) continue;
+            const Listing& l = listing(at);
+            auto it = l.byLower.find(lower(part));
+            if (it == l.byLower.end()) return "";
+            const Entry* take = &it->second[0];
+            for (const Entry& e : it->second) {
+                found += "/" + e.name + (e.kind == 'l' ? kindOf(at + "/" + e.name) : e.kind);
+                if (e.name == part) take = &e;
+            }
+            at += "/" + take->name;
+        }
+        return found;
+    }
+
+    uint64_t foundIn(int header, int folder)
+    {
+        Header& h = headers[header];
+        if (h.at.size() <= (size_t)folder) { h.at.resize(folderList.size(), 0); h.known.resize(folderList.size(), 0); }
+        if (h.known[folder]) return h.at[folder];
+        uint64_t all = 0;
+        for (int n : h.names) {
+            std::vector<uint64_t>& at = nameAt[n];
+            if (at.size() <= (size_t)folder) at.resize(folderList.size(), 1);
+            if (at[folder] == 1) {
+                const Folder& f = folderList[folder];
+                std::string found;
+                if (!f.framework) found = findIn(f.path, names[n]);
+                else {                                           // `<A/b.h>` is `A.framework/Headers/b.h`
+                    const size_t cut = names[n].find('/');
+                    if (cut != std::string::npos && cut > 0)
+                        for (const char* in : { ".framework/Headers", ".framework/PrivateHeaders" })
+                            found += findIn(f.path, names[n].substr(0, cut) + in + names[n].substr(cut));
+                }
+                nameAt[n][folder] = found.empty() ? 0 : hash64(names[n] + " " + found) | 2;
+            }
+            if (nameAt[n][folder]) all = (all ^ nameAt[n][folder]) * 1099511628211ULL;
+        }
+        h.known[folder] = 1;
+        return h.at[folder] = all;
+    }
+
+    // When the file or folder last changed in any way, on its own file system's clock; 0 when that cannot be asked.
+    static uint64_t changedAt(const std::string& path)
+    {
+#ifdef _WIN32
+        return kama_win_changed(path);
+#else
+        struct stat st;
+        if (stat(path.c_str(), &st) != 0) return 0;
+  #ifdef __APPLE__
+        const struct timespec m = st.st_mtimespec, c = st.st_ctimespec;
+  #else
+        const struct timespec m = st.st_mtim, c = st.st_ctim;
+  #endif
+        const uint64_t mt = (uint64_t)m.tv_sec * 1000000000ULL + (uint64_t)m.tv_nsec, ct = (uint64_t)c.tv_sec * 1000000000ULL + (uint64_t)c.tv_nsec;
+        return mt > ct ? mt : ct;
+#endif
+    }
+
+    bool hasMoved(const std::string& path)
+    {
+        auto it = moved.find(path);
+        if (it != moved.end()) return it->second;
+        const std::string p = bare(path);
+        for (const std::string& o : own)
+            if (p.compare(0, o.size(), o) == 0 && (p.size() == o.size() || p[o.size()] == '/')) return moved[path] = false;
+        const uint64_t at = changedAt(path);
+        return moved[path] = at == 0 || at >= began;
+    }
+};
 
 std::string readFileText(const std::string& path)
 {
@@ -13573,8 +13966,8 @@ void usage(FILE* out = stderr)
         "                             [-j|--jobs <n>]   concurrent C compiles (default: core count)\n"
         "                             [--no-cache]  do not reuse or keep `.kama-cache/` beside the output.\n"
         "                              The per-unit object cache is on by default: a rebuild recompiles only\n"
-        "                              the units whose C, compile command, compiler version or `-MMD`\n"
-        "                              dependencies changed. See docs/targets.md.\n"
+        "                              the units whose C, headers, compile command or compiler changed.\n"
+        "                              See docs/targets.md.\n"
         "                             [--keep-c]  keep the generated C, in `.kama-cache/<output>/` beside the\n"
         "                              output, where the build says it is.\n"
         "                             [--dynamic-runtime]  link the runtime as a DLL instead of statically.\n"
@@ -21692,6 +22085,24 @@ static int kamaMain(int argc, char** argv)
         const std::string ccVersion = (noCache || runTemp) ? std::string() : ccIdentity(compiler);
         const bool useCache = !noCache && !runTemp && !stopsAtObject && !ccVersion.empty();
         const std::string& cacheDir = genDir;   // the build's own directory (KR-586), made above
+        ObjectStamps made;
+        // What one input's object is stamped with before its list of files, and the folders its headers are looked for in.
+        // The compiler is asked once per language: a package's own header folder is added here, and a `-O` level or C's
+        // `-std` moves no folder.
+        auto stampHead = [&](const CcInput& in, const std::string& command, std::vector<int>& folders) {
+            const std::string tail = "cmd " + command + "\nfiles\n";
+            if (in.lang == CLang::Swift) return "kama-object 2\n" + ccVersion + "\n" + tail;
+            const bool cxxLang = in.lang == CLang::Cxx || in.lang == CLang::ObjCxx;
+            const std::string flags = in.tok.substr(0, in.tok.rfind('"', in.tok.size() - 3));   // `-x c++ <flags> "file" `
+            const ObjectStamps::Search& s = made.searchOf(cxxLang ? cxxDriver : compiler, fitCommand(
+                prefixFor(baseAt(std::string()), in.lang == CLang::C ? CLang::Kama : in.lang, std::string())
+                + (flags.empty() ? std::string("-x c ") : flags), { &incList }, genFiles));
+            if (!s.ok) return std::string();
+            folders = s.folders;
+            const size_t q = in.quote.find('"');
+            if (q != std::string::npos) folders.push_back(made.folder(in.quote.substr(q + 1, in.quote.rfind('"') - q - 1)));
+            return "kama-object 2\n" + s.head + tail;
+        };
         // Compile each input on its own `-c` job, `jobs` at a time, appending its object to `objs`.
         // A package's Swift module, compiled by Xcode's `swiftc` for the target's SDK (KR-410): the Swift 6 language
         // mode, a library (no top-level code), the whole module in one object. Its `-target` is the C's: iOS's triple
@@ -21722,7 +22133,9 @@ static int kamaMain(int argc, char** argv)
             }
         auto compileEach = [&](const std::vector<const CcInput*>& inputs, int jobs,
                                std::vector<std::string>& objs) {
-            std::vector<std::string> cmds, mine, stamps, deps;
+            std::vector<std::string> cmds, mine, stamps, deps, heads;
+            std::vector<std::vector<int>> searched;
+            if (useCache) made.begin(cacheDir + "/.began", { genDir, headerDir.empty() ? genDir : headerDir });
             // A compile-only job needs `-c`, which the flags already carry for OBJECT/STATIC.
             const std::string dashC = stopsAtObject ? "" : "-c ";
             for (const CcInput* in : inputs) {
@@ -21743,20 +22156,22 @@ static int kamaMain(int argc, char** argv)
                     ? swiftCommand(*in) + (useCache ? "-emit-dependencies " : "") + "-o \"" + obj + "\""
                       + " >\"" + obj + ".out\" 2>\"" + obj + ".err\""
                     : fitCommand(prefixFor(baseAt(in->level), in->lang, in->quote) + dashC
-                               + (useCache ? "-MMD -MF \"" + toolPath(dep) + "\" " : "")
+                               + (useCache ? "-MD -MF \"" + toolPath(dep) + "\" " : "")
                                + in->tok + "-o \"" + obj + "\""
                                + " >\"" + obj + ".out\" 2>\"" + obj + ".err\"", { &incList }, genFiles);
-                // A HIT is the previous build's stamp still describing this one: the same command, the same
-                // compiler, and every file the compiler said this object depends on still hashing the same.
-                // The stamp is rebuilt from the dependency list the LAST compile wrote — a dependency that
-                // has since been added cannot hide, because the .c is on that list too and it moved first.
-                if (useCache && fileExists(objPath) && !readFileText(stamp).empty()
-                    && cacheStampText(cmdStr, ccVersion, dep) == readFileText(stamp))
-                    continue;
+                // A HIT is the previous build's stamp still describing this one (`ObjectStamps`). A miss takes the stamp
+                // away first: a compile that ends without its own (interrupted, or refused below) would leave the last
+                // one beside an object it does not describe, to match again once the edit was undone.
+                std::vector<int> folders;
+                const std::string head = useCache ? stampHead(*in, cmdStr, folders) : std::string();
+                if (!head.empty() && fileExists(objPath) && made.holds(readFileText(stamp), head, folders)) continue;
+                if (useCache) remove(osp(stamp).c_str());
+                heads.push_back(head);
+                searched.push_back(folders);
                 mine.push_back(objPath);
                 deps.push_back(dep);
                 cmds.push_back(cmdStr);
-                stamps.push_back(useCache ? stamp : std::string());
+                stamps.push_back(head.empty() ? std::string() : stamp);
             }
             std::vector<int> rcs;
             int r = runCmdsParallel(cmds, jobs, rcs);
@@ -21769,10 +22184,9 @@ static int kamaMain(int argc, char** argv)
                 // Stamp only what actually compiled, and only where the compiler wrote a dependency list:
                 // no stamp means the next build recompiles, which is the safe direction to fail in.
                 if (rcs[i] == 0 && !stamps[i].empty()) {
-                    const std::string text = cacheStampText(cmds[i], ccVersion, deps[i]);
-                    if (!text.empty()) { FILE* f = fopen(osp(stamps[i]).c_str(), "wb");
-                                         if (f) { fwrite(text.data(), 1, text.size(), f); fclose(f); } }
-                    else remove(osp(stamps[i]).c_str());
+                    const std::vector<std::string> files = ObjectStamps::readDepFile(deps[i]);
+                    const std::string text = made.still(files, searched[i]) ? made.stampText(heads[i], files, searched[i]) : std::string();
+                    if (FILE* f = text.empty() ? nullptr : fopen(osp(stamps[i]).c_str(), "wb")) { fwrite(text.data(), 1, text.size(), f); fclose(f); }
                 }
             }
             return r;
