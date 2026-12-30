@@ -1,0 +1,64 @@
+// A handle copied out of an element a raw pointer names takes a count, whatever made the pointer: a local, a parameter, a
+// field of a handle's object, an element of an array of pointers. From 0.9.1415 through 0.9.1419 `T v = copy from[0];` over
+// a contract handle copied its bytes alone, so every `FixedArray.filled` of one dropped its object once too often (ASan:
+// heap-use-after-free); and a bare one into an argument, a payload or a store never counted, over a class too. `live` is
+// read while `s` still holds the object, so a count too few shows as 0 there and a count too many as 1 at the end.
+import { std::collections::DynamicArray, std::collections::FixedArray, std::memory::Shared, std::memory::Weak, std::memory::Owned };
+
+static int32 live = 0;
+type contract Src for resource { const fn int32 get(); }
+type resource HS implements Src {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; live += 1; }
+    ~HS() { live -= 1; }
+    public const fn int32 get() { return this.n; }
+}
+type enum Op<H> { S(H h), N }
+type value Ptrs<H> { public UnsafePtr<H> m; public unsafe ctor of(UnsafePtr<H> m) { this.m = m; } }
+fn void take<H>(H x) { }
+
+unsafe fn void marked<H: Copyable<H>>(UnsafePtr<H> p) {
+    H local = copy p[0];
+    take(x: copy p[0]);
+    Op<H> o = Op::S(h: copy p[0]);
+    DynamicArray<H> l = DynamicArray.empty(); l.add(item: copy p[0]); l[0] = copy p[0];
+    H again = copy l[0]; again = copy p[0];
+    InlineArray<UnsafePtr<H>>#(1) pp = [p];
+    H deep = copy pp[0][0]; take::<H>(x: copy pp[0][0]);
+}
+unsafe fn void bareShared(UnsafePtr<Shared<Src>> p, UnsafePtr<Shared<HS>> q) {
+    Shared<Src> a = p[0]; take(x: p[0]); a = p[0];
+    Shared<HS> b = q[0]; take(x: q[0]); b = q[0];
+    Op<Shared<Src>> o = Op::S(h: p[0]); Op<Shared<HS>> r = Op::S(h: q[0]);
+    DynamicArray<Shared<HS>> l = DynamicArray.empty(); l.add(item: q[0]);
+    Owned<Ptrs<Shared<Src>>> bp = new Ptrs::<Shared<Src>>.of(m: p); Owned<Ptrs<Shared<HS>>> bq = new Ptrs::<Shared<HS>>.of(m: q);
+    take(x: bp.m[0]); take(x: bq.m[0]); take(x: copy bp.m[0]); take(x: copy bq.m[0]);
+}
+unsafe fn int32 pointers() {
+    Shared<HS> s = new HS.make(n: 1); Shared<Src> c = new HS.make(n: 2);
+    InlineArray<Shared<HS>>#(1) xs = [copy s]; InlineArray<Shared<Src>>#(1) cs = [copy c];
+    InlineArray<Weak<Src>>#(1) ws = [c.downgrade()];
+    UnsafePtr<Shared<HS>> x = addr(of: xs[0]); UnsafePtr<Shared<Src>> k = addr(of: cs[0]); UnsafePtr<Weak<Src>> w = addr(of: ws[0]);
+    int32 bad = 0;
+    for (int32 i = 0; i < 3; i++) {
+        marked(p: x); marked(p: k); marked(p: w);
+        bareShared(p: k, q: x);
+        if (live != 2) { bad += 1; }
+    }
+    return bad + s.get() + c.get();                                              // 3
+}
+fn int32 filled() {
+    Shared<Src> f = new HS.make(n: 4); Weak<Src> w = f.downgrade();
+    int32 bad = 0;
+    for (int32 i = 0; i < 3; i++) {
+        FixedArray<Shared<Src>> fa = FixedArray.filled(size: 3, value: f);
+        FixedArray<Weak<Src>> fw = FixedArray.filled(size: 3, value: w);
+        if (fa[2].get() != 4 || fw.length() != 3) { bad += 1; }
+    }
+    if (live != 1) { bad += 1; }
+    return bad + f.get();                                                        // 4
+}
+fn uint8 main() {
+    int32 r = pointers() + filled();
+    return cast<uint8>(live == 0 ? r + 35 : 1);                                  // 42
+}

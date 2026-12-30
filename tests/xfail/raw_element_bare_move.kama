@@ -1,0 +1,15 @@
+// An element of raw storage is handed off as any element is: a type whose bare hand-off moves may not leave it, in an
+// argument and a payload as in a declaration. Through 0.9.1419 those two copied its bytes, so the callee dropped what the
+// storage still held, and dropped again. `relocate` from `std::ptr` is the move out.
+import { std::memory::Owned };
+type resource R { int32 n; public ctor make() { this.n = 1; } ~R() { } }
+type enum Op { S(R h), N }
+fn void take(R x) { }
+fn void eat(Owned<R> x) { }
+unsafe fn void f(UnsafePtr<R> p, UnsafePtr<Owned<R>> q) {
+    p[0] = p[1];             // a store into a raw slot stays a plain bitwise one
+    take(x: p[0]);           // ERROR
+    eat(x: q[0]);            // ERROR
+    Op o = Op::S(h: p[0]);   // ERROR
+}
+fn uint8 main() { return 0; }

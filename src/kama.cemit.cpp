@@ -40643,18 +40643,21 @@ std::string CEmitter::ptrLocalElemType(SharedExpression e)
 // element through a field OR a bare local, a place-returning call — so reaching here is a COMPILER bug, not
 // a program error, and it says so. A primitive or `value` payload is untouched: its destination owns
 // nothing, so it never gets this far.
+//
+// A bare hand-off into a handle or a resource is the same hole: which of a count, a copy or a move it means is the
+// source's type to say. A `string` or a collection asks for a marker by its destination's type, where it is refused.
 void CEmitter::rejectUnresolvedHandoff(const std::string& srcCls, const std::string& dstCType,
                                        SharedExpression e, int handoff, const char* what, int line)
 {
-    if (!handoff || !srcCls.empty() || !e || !isNamedValue(e.get())) return;
-    if (!ownsByValue(dstCType) && !isSmartPtrClass(dstCType)) return;
+    if (!srcCls.empty() || !e || !isNamedValue(e.get())) return;
+    if (!isSmartPtrClass(dstCType) && !(handoff ? ownsByValue(dstCType) : isMoveOnlyValue(dstCType))) return;
     // ⚠️ Only when nothing has been reported yet. A type that did not resolve because the author has an
     // error ALREADY DIAGNOSED — a missing import is the common one — leaves every downstream class empty,
     // and blaming the compiler for that is worse than saying nothing: it buries the real message under a
     // "please report it" the reader cannot act on. Caught the first time this guard met a real mistake,
     // where one absent `import { std::collections::DynamicArray }` produced both.
     if (!_diagnostics.empty()) return;
-    unsupported((std::string(handoff == 1 ? "`give`" : "`copy`") + " of " + what + " cannot be lowered: the "
+    unsupported((std::string(handoff == 0 ? "the hand-off" : handoff == 1 ? "`give`" : "`copy`") + " of " + what + " cannot be lowered: the "
                  "source's type did not resolve, so the hand-off would silently become a bitwise copy of a `"
                  + dstCType + "` — an alias the owner still frees. This is a COMPILER bug, not a mistake in "
                  "this file; please report it with the snippet").c_str(), line);

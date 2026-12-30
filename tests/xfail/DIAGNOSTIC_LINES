@@ -2013,6 +2013,7 @@ raw_elem_const_write	raw_elem_const_write.kama:8:4
 raw_elem_move_out	raw_elem_move_out.kama:10:42 raw_elem_move_out.kama:11:45
 raw_elem_private_field	raw_elem_private_field.kama:12:11
 raw_elem_typed	raw_elem_typed.kama:10:4 raw_elem_typed.kama:11:4 raw_elem_typed.kama:12:4 raw_elem_typed.kama:13:4 raw_elem_typed.kama:14:4 raw_elem_typed.kama:15:4 raw_elem_typed.kama:18:14 raw_elem_typed.kama:19:13 raw_elem_typed.kama:20:4 raw_elem_typed.kama:9:4
+raw_element_bare_move	raw_element_bare_move.kama:11:4 raw_element_bare_move.kama:12:4 raw_element_bare_move.kama:13:11
 raw_generic_spelled	raw_generic_spelled.kama:4:87
 raw_pointer_operand	raw_pointer_operand.kama:4:14 raw_pointer_operand.kama:5:14 raw_pointer_operand.kama:6:14 raw_pointer_operand.kama:7:14
 raw_ptr_arrow	raw_ptr_arrow.kama:11:9 raw_ptr_arrow.kama:8:56

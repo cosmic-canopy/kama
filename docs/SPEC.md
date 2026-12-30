@@ -5582,8 +5582,9 @@ carries ownership across into unsafe manual storage. `buf[i] = copy w;` stores a
 takes a count, an owner runs its copy, and a type that has none is refused. An *unmarked* `slot[i] = x` is a plain bitwise store <!-- xfail: raw_slot_copy_refused -->
 (the untracked raw-relocate a container uses internally, e.g. moving elements between buffers). A value is
 never moved back *out* implicitly: `R y = p[i];`, `return p[i];` and `give p[i]` of a value that owns something are
-refused whatever names the pointer, since the slot would still hold what is then dropped twice; `copy p[i]` copies <!-- xfail: raw_elem_move_out -->
-one, and a move out is the one call below. A safe `Slot<T>`/`MaybeUninit` wrapper for both directions is a tracked design spike.
+refused whatever names the pointer, since the slot would still hold what is then dropped twice, and so is such a <!-- xfail: raw_elem_move_out -->
+value handed on bare; `copy p[i]` copies one, a bare `Shared` or `Weak` takes a count as out of any element, and a <!-- xfail: raw_element_bare_move --> <!-- test: raw_element_handle_counts -->
+move out is the one call below. A safe `Slot<T>`/`MaybeUninit` wrapper for both directions is a tracked design spike.
 
 That move-out direction has one name: **`std::ptr::relocate(from:, at:, into:)`**, which bitwise-moves
 `from[at]` into an `out` parameter. `std::ptr` is the raw-pointer module, kept apart from `std::memory`
