@@ -5340,6 +5340,13 @@ private:
     // subject instance's type args itself, per resolution — the caller must NOT hold them open.
     std::vector<SavedLocalType> bindArmPayloadTypes(const ClassInfo& ci, const SharedMatchArm& a);
     void bindArmBlockLocals(const SharedMatchArm& a, std::vector<SavedLocalType>& bound);
+    struct ArmSources {
+        CEmitter& em; std::vector<SavedLocalType> bound;   // the block's locals have their types while this lives
+        std::vector<SharedExpression> values; std::set<std::string> locals;
+        ArmSources(CEmitter& e, const SharedMatchArm& a);
+        ~ArmSources();
+        bool place(const std::vector<std::string>& p) const { return !p.empty() && locals.count(p[0]); }
+    };
     void noteNumericHandoff(const std::string& dstCType, SharedExpression value,
                             const char* what, int line);   // M5a measurement; silent unless the flag is on
     void noteNumericOperands(int opToken, SharedExpression lhs, SharedExpression rhs,
@@ -5540,7 +5547,8 @@ private:
     };
     void judgeReceiverArgs(InvocationNode* call, SharedExpression receiver, const std::string& cls, const std::string& mcls,
                            MethodInfo* rmi, const std::string& method, const MethodInfo* opMi, long recvSaid,
-                           LaterSay& recvMoved);   // a call's receiver against its arguments (KR-655)
+                           LaterSay& recvMoved,   // a call's receiver against its arguments (KR-655)
+                           std::vector<SharedExpression>* kept = nullptr);   // the views it may keep, for the caller to widen
     // An operator judged as the call it is (KR-655) for as long as its operands are emitted: its receiver (the
     // method form's left operand, the indexed value) against its operand or index, by judgeReceiverArgs. The free form
     // takes both by value and has no receiver.
@@ -6651,7 +6659,12 @@ private:
     static constexpr int kViewUnbounded = INT_MAX;
     static constexpr int kViewTemporary = INT_MAX - 1;   // a contract value's object nothing holds past the statement
     int viewDepthOf(SharedExpression e);
-    bool refuseArmViewOfLocal(SharedExpression value, int line);   // a block arm's `:=` view of a local it declares
+    struct ArmNames {   // an arm's names, bound while a question about its value is asked outside it
+        CEmitter& em; std::vector<SavedLocalType> bound;
+        ArmNames(CEmitter& e, MatchNode* m, const SharedMatchArm& a, int subjectDepth);
+        ~ArmNames();
+    };
+    bool refuseArmViewOfLocal(SharedExpression value, int line, const SharedMatchArm& a);   // a block arm's `:=` view of a local it declares
     bool isVariantLiteral(SharedExpression e);   // `Optional::None`, `Result::Ok(value: v)` — an enum case written in place
     bool carriesView(const SharedExpression& e);   // a view, or a case or an inferred view constructor that holds one
     int innermostWindowDepth() const;                       // where a binding declared HERE is bounded
@@ -6719,11 +6732,14 @@ private:
     // nameable extent, so a disjoint sibling field is told apart (see emitScope's child-borrow check).
     // `writesOnly`: just the places the statement WRITES — an assignment or `++`/`--` target, a non-`const fn`
     // receiver, a `ref`/`out` argument (a `spawn`ed child's included), a `give`n place. `alsoExpr` is walked
-    // after `s`, for a single-expression `match` arm, which need not be a statement node. `onAssign` is handed every
-    // assignment the walk meets, for a caller that needs what was stored as well as where (viewStoragePlaces).
+    // after `s`, for a single-expression `match` arm, which need not be a statement node. `onStore` is handed every
+    // store the walk meets, for a caller that needs what was stored as well as where (viewStoragePlaces).
+    // A store of `v` into the place `to`, for a question about views: `whole` false where a method of `to` was handed `v`.
+    using ViewStore = std::function<void(const SharedExpression& to, const SharedExpression& v, bool whole)>;
+    void widenViewStorage(const SharedExpression& to, const SharedExpression& v, bool whole);
     void forEachPlaceUse(SharedStatement s, const std::function<void(const std::vector<std::string>&, int)>& fn,
                          bool writesOnly = false, SharedExpression alsoExpr = nullptr, const ASTNode* after = nullptr,
-                         const std::function<void(AssignmentNode*)>* onAssign = nullptr);
+                         const ViewStore* onStore = nullptr);
     int usedInLoop(const std::string& nm, int at);
     bool endsWithItsPlace(const std::string& nm) const;
     // View-return escape check (B4): the root a returned view ultimately BORROWS. `viewReturnRoot`

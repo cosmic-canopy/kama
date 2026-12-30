@@ -9586,26 +9586,6 @@ builtin's number. What prints an instance's arguments prints the name.
 **Fix:** give that node the type's name, as a written `int32` has it, or have the printing ask the number where the name is empty. The
 second touches messages only. A `.msg` for `Optional<>` and one for `Pr<, >`. **Size:** S.
 
-<a id="s2-block-arm-own-view"></a>
-
-### A block arm that yields its payload's view is refused, where the arm that is an expression builds (KR-814)
-
-**Found 2026-12-29** by the review of the rule that a `match`'s block arm names what the view it yields views
-(`refuseArmViewOfLocal`). Every function takes `Optional<View<int32>> o, View<int32> z`, and `w` is
-`View<int32> w = match (o) { case Some(value: p): …; case None: z; };`
-
-| the arm | `kama check` |
-|---|---|
-| `p;` | builds |
-| `{ := p; }` | refused: "`p` views `p`, which this arm declares and drops where it ends, before the view it yields is read" |
-| `{ := p.slice(from: 0, count: 1); }` | refused the same way |
-| `{ View<int32> t = p.slice(from: 0, count: 1); := t; }` | refused, naming `t`, and `w` as a view "that nothing bounds" |
-
-The rule exists for a view of a local that owns its storage: `{ DynamicArray<int32> d = …; := d.view(); }` is a use after free and
-must stay refused. A local or a payload that is itself a view owns nothing. What it views is what the rule has to follow: the
-payload's is the subject's, the local's is its initializer's, as `case …: p;` already resolves it. The message is wrong either way,
-since nothing `p` views is dropped there. **Size:** S.
-
 <a id="s2-generic-copy-wrapped"></a>
 
 ### A generic function that copies an `Optional<T>` is accepted with no `Copyable` bound (KR-815)

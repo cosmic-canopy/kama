@@ -1,0 +1,57 @@
+// A view stands wherever anything stored into it stood: through an arm's local, in a view that also held one of storage
+// no name says, and by a method of its own that was handed a view. A write that may free what it views ends it, however
+// it got there. Through 0.10.8 only what a local was declared with or assigned whole counted, and not that once one
+// source named no storage, so each of these built and read the row `rows[0] = mk()` freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 21); } return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn int32 run(View<int32> a, View<DynamicArray<int32>> rows) { rows[0] = mk(); return a[0]; }
+type view Two {
+    View<int32> v;
+    public ctor of(View<int32> v) { this.v = v; }
+    public fn void aim(View<int32> to) { this.v = to; }
+    public const fn int32 at() { return this.v[0]; }
+}
+
+fn int32 throughArmLocal(Optional<View<int32>> o, View<int32> z, View<DynamicArray<int32>> rows) {
+    View<int32> w = match (o) { case Some(value: p): { View<int32> t = firstOf(v: rows); := t; } case None: z; };
+    rows[0] = mk();
+    return w[0];   // ERROR
+}
+fn int32 armLocalStoredAgain(Optional<View<int32>> o, View<int32> z, View<DynamicArray<int32>> rows) {
+    View<int32> w = match (o) { case Some(value: p): { View<int32> t = p; t = firstOf(v: rows); := t; } case None: z; };
+    rows[0] = mk();
+    return w[0];   // ERROR
+}
+fn int32 besideItsRows(Optional<View<int32>> o, View<int32> z, View<DynamicArray<int32>> rows) {
+    return run(a: match (o) { case Some(value: p): { View<int32> t = firstOf(v: rows); := t; } case None: z; }, rows: rows);   // ERROR
+}
+fn int32 payloadThenRow(Optional<View<int32>> o, View<DynamicArray<int32>> rows) {
+    match (o) {
+        case Some(value: p): { View<int32> w = p; w = firstOf(v: rows); rows[0] = mk(); return w[0]; }   // ERROR
+        case None: { return 0; }
+    };
+}
+fn int32 byItsMethod(View<int32> z, View<DynamicArray<int32>> rows) {
+    Two t = Two.of(v: z);
+    t.aim(to: firstOf(v: rows));
+    rows[0] = mk();
+    return t.at();   // ERROR
+}
+fn int32 byItsMethodInLoop(View<int32> z, View<DynamicArray<int32>> rows) {
+    Two t = Two.of(v: z);
+    int32 r = 0;
+    for (int32 i = 0; i < 2; i++) { r = r + t.at(); rows[0] = mk(); if (i == 0) { t.aim(to: firstOf(v: rows)); } }   // ERROR
+    return r;
+}
+fn uint8 main() {
+    DynamicArray<int32> a = mk(); DynamicArray<int32> b = mk();
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty();
+    rows.add(item: mk());
+    return cast<uint8>(throughArmLocal(o: Optional::Some(value: a.viewMut()), z: b.viewMut(), rows: rows.viewMut())
+                       + armLocalStoredAgain(o: Optional::Some(value: a.viewMut()), z: b.viewMut(), rows: rows.viewMut())
+                       + besideItsRows(o: Optional::Some(value: a.viewMut()), z: b.viewMut(), rows: rows.viewMut())
+                       + payloadThenRow(o: Optional::Some(value: a.viewMut()), rows: rows.viewMut())
+                       + byItsMethod(z: b.viewMut(), rows: rows.viewMut())
+                       + byItsMethodInLoop(z: b.viewMut(), rows: rows.viewMut()));
+}

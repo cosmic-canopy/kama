@@ -1,0 +1,43 @@
+// A view an arm yields is judged by everything it may view: the views a call in the arm was handed, and what a local of
+// the arm was given, by its declaration or a later store (KR-814). Through 0.10.8 `second(a: z, b: p)` was judged by
+// `z` alone, so `keptPastWindow` and `returnedPastLocal` built and read the list that was freed (ASan
+// heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 21); } return give d; }
+fn View<const int32> second(View<const int32> a, View<const int32> b) { return b; }
+fn int32 keptPastWindow(View<const int32> z) {
+    DynamicArray<int32> g = mk();
+    View<const int32> w = z;
+    borrow g.view() as gv {
+        Optional<View<const int32>> og = Optional::Some(value: gv);
+        w = match (og) { case Some(value: p): second(a: z, b: p); case None: z; };   // ERROR: `gv` closes before `w` is read
+    }
+    g = mk();
+    return w[0];
+}
+fn View<const int32> returnedPastLocal(View<const int32> z) {
+    DynamicArray<int32> d = mk();
+    borrow d.view() as dv {
+        Optional<View<const int32>> od = Optional::Some(value: dv);
+        return match (od) { case Some(value: p): second(a: z, b: p); case None: z; };   // ERROR: a view of `d`
+    }
+}
+fn int32 throughArmLocal(Optional<View<int32>> o, View<int32> z, ref DynamicArray<int32> g) {
+    View<int32> w = z;
+    borrow g.viewMut() as gv {
+        w = match (o) { case Some(value: p): { View<int32> t = gv.slice(from: 0, count: 1); := t; } case None: z; };   // ERROR
+    }
+    return w[0];
+}
+fn int32 ofArmsOwnList(Optional<View<int32>> o, View<int32> z) {
+    View<int32> w = z;
+    w = match (o) { case Some(value: p): { DynamicArray<int32> d = mk(); View<int32> t = d.viewMut(); := t; } case None: z; };   // ERROR
+    return w[0];
+}
+fn uint8 main() {
+    DynamicArray<int32> a = mk(); DynamicArray<int32> b = mk(); DynamicArray<int32> g = mk();
+    int32 r = keptPastWindow(z: b.view()) + throughArmLocal(o: Optional::Some(value: a.viewMut()), z: b.viewMut(), g: ref g)
+            + ofArmsOwnList(o: Optional::Some(value: a.viewMut()), z: b.viewMut());
+    borrow b.view() as v { View<const int32> q = returnedPastLocal(z: v); r = r + q[0]; }
+    return cast<uint8>(r);
+}

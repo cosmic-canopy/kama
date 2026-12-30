@@ -1,0 +1,87 @@
+// A block arm yields the view its payload is, or one made from it, as an arm that is an expression does: what the
+// payload views is the subject's, and nothing it views is dropped where the arm ends (KR-814). Through 0.10.8
+// `{ := p; }` was refused as a view of `p`, "which this arm declares and drops". Returns 42.
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk(int32 v) { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: v); } return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn View<int32> pass(View<int32> v) { return v; }
+type view Two {
+    View<int32> v;
+    public ctor of(View<int32> v) { this.v = v; }
+    public fn void aim(View<int32> to) { this.v = to; }
+    public const fn int32 at() { return this.v[0]; }
+}
+
+fn int32 payload(Optional<View<int32>> o, View<int32> z) {
+    View<int32> w = match (o) { case Some(value: p): { := p; } case None: z; };
+    return w[0];
+}
+fn int32 derived(Optional<View<int32>> o, View<int32> z) {
+    View<int32> w = match (o) { case Some(value: p): { := p.slice(from: 1, count: 2); } case None: { := z; } };
+    return w[0];
+}
+fn int32 throughLocal(Optional<View<int32>> o, View<int32> z) {
+    View<int32> w = match (o) { case Some(value: p): { View<int32> t = p.slice(from: 0, count: 2); t[1] = 7; := t; } case None: z; };
+    return w[0] + w[1] - 7;
+}
+fn View<int32> returned(Optional<View<int32>> o, View<int32> z) {
+    return match (o) { case Some(value: p): { View<int32> t = p; := t; } case None: { := z; } };
+}
+fn int32 wrapped(Optional<View<int32>> o) {
+    Optional<View<int32>> w = match (o) {
+        case Some(value: p): { Optional<View<int32>> t = Optional::Some(value: p.slice(from: 0, count: 2)); := t; }
+        case None: Optional::None;
+    };
+    return match (w) { case Some(value: s): s[0]; case None: 0; };
+}
+fn int32 composite(Optional<View<int32>> o, View<int32> z) {
+    Two w = match (o) { case Some(value: p): { Two t = Two.of(v: p); := t; } case None: Two.of(v: z); };
+    return w.at();
+}
+// The parts of a split of the caller's own list, handed straight to a call.
+fn int32 part() {
+    DynamicArray<int32> g = mk(v: 6);
+    return pass(v: match (g.viewMut().splitAt(index: 3)) { case Halves(before: a, after: b): { := a; } })[0];
+}
+// A write that frees another row than the one the arm's view is in ends nothing, and neither does writing the subject.
+fn int32 besideWrite(Optional<View<int32>> o, View<int32> z, View<DynamicArray<int32>> rows) {
+    View<int32> w = match (o) { case Some(value: p): { View<int32> t = p.slice(from: 0, count: 2); := t; } case None: z; };
+    rows[0] = mk(v: 9);
+    return w[0];
+}
+fn int32 subjectWritten(View<int32> z, View<DynamicArray<int32>> rows) {
+    Optional<View<int32>> o = Optional::Some(value: z);
+    match (o) { case Some(value: p): { o = Optional::None; rows[0] = mk(v: 9); return p[0]; } case None: { return 0; } };
+}
+// A view reseated by its own method views what it was handed from there: read before the row it is in is replaced.
+fn int32 reseated(View<int32> z, View<DynamicArray<int32>> rows) {
+    Two t = Two.of(v: z);
+    t.aim(to: firstOf(v: rows));
+    int32 r = t.at();
+    rows[0] = mk(v: 9);
+    return r;
+}
+
+fn uint8 main() {
+    DynamicArray<int32> a = mk(v: 6);
+    DynamicArray<int32> b = mk(v: 60);
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty();
+    rows.add(item: mk(v: 60));
+    if (payload(o: Optional::Some(value: a.viewMut()), z: b.viewMut()) != 6) { return 1; }
+    if (payload(o: Optional::None, z: b.viewMut()) != 60) { return 2; }
+    if (derived(o: Optional::Some(value: a.viewMut()), z: b.viewMut()) != 6) { return 3; }
+    if (derived(o: Optional::None, z: b.viewMut()) != 60) { return 4; }
+    if (throughLocal(o: Optional::Some(value: a.viewMut()), z: b.viewMut()) != 6) { return 5; }
+    if (wrapped(o: Optional::Some(value: a.viewMut())) != 6) { return 6; }
+    if (composite(o: Optional::Some(value: a.viewMut()), z: b.viewMut()) != 6) { return 7; }
+    if (part() != 6) { return 8; }
+    if (besideWrite(o: Optional::Some(value: a.viewMut()), z: b.viewMut(), rows: rows.viewMut()) != 6) { return 9; }
+    if (subjectWritten(z: a.viewMut(), rows: rows.viewMut()) != 6) { return 10; }
+    rows[0] = mk(v: 6);
+    if (reseated(z: b.viewMut(), rows: rows.viewMut()) != 6) { return 11; }
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        borrow b.viewMut() as bv { View<int32> q = returned(o: Optional::Some(value: av), z: bv); r = q[0]; }
+    }
+    return cast<uint8>(r * 7);
+}

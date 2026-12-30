@@ -2071,6 +2071,39 @@ void CEmitter::bindArmBlockLocals(const SharedMatchArm& a, std::vector<SavedLoca
             }
 }
 
+// What an arm's value is made of, for a question about its places asked outside the arm: the value, and what each view local
+// of the block it goes through was given, the initializer and every store into it, since a view stands for what it views and
+// the local's own name means nothing out here (`place` says it is one).
+CEmitter::ArmSources::ArmSources(CEmitter& e, const SharedMatchArm& a) : em(e)
+{
+    const SharedExpression av = a ? matchArmValue(*a) : SharedExpression();
+    if (!av) return;
+    values.push_back(av);
+    if (a->body || !a->block || !a->block->statements) return;
+    std::map<std::string, SharedExpression> views;
+    for (auto& st : *a->block->statements)
+        if (auto* d = dynamic_cast<LocalVariableDeclaration*>(st.get()))
+            for (size_t i = 0; d->variables && i < d->variables->size(); ++i)
+                if (auto& v = (*d->variables)[i])
+                    if (v->name && v->name->value && em.isViewCType(em.classifierCType(d->type))) views[*v->name->value] = v->initializer;
+    if (views.empty()) return;
+    em.bindArmBlockLocals(a, bound);
+    for (size_t i = 0; i < values.size(); ++i) {
+        std::vector<std::string> found;
+        em.forEachPlaceUse(nullptr, [&](const std::vector<std::string>& p, int) {
+            if (!p.empty() && views.count(p[0]) && locals.insert(p[0]).second) found.push_back(p[0]); }, false, values[i]);
+        for (auto& nm : found) {
+            if (views[nm]) values.push_back(views[nm]);
+            const ViewStore store = [&](const SharedExpression& to, const SharedExpression& stored, bool) {
+                if (em.rootBinding(to) == nm) values.push_back(stored);
+            };
+            em.forEachPlaceUse(a->block, [](const std::vector<std::string>&, int) {}, /*writesOnly=*/true, nullptr, nullptr, &store);
+        }
+    }
+}
+
+CEmitter::ArmSources::~ArmSources() { em.restoreLocalBindings(bound); }
+
 // ---------------------------------------------------------------------------------------------------
 // `typeOfExpr` — the total expression classifier.
 //
@@ -12145,7 +12178,7 @@ bool CEmitter::spawnArgReads(IsolateNode* iso, const ArgumentNode* a)
 // A nested `spawn`'s `ref` argument is skipped: what a second child borrows is judged by the children's disjointness rule.
 void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const std::vector<std::string>&, int)>& fn_,
                               bool writesOnly, SharedExpression alsoExpr, const ASTNode* after,
-                              const std::function<void(AssignmentNode*)>* onAssign)
+                              const ViewStore* onStore)
 {
     std::function<void(SharedExpression, int)> E;
     std::function<void(SharedStatement)> S;
@@ -12224,6 +12257,9 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
                     if (isConsumingMethod(own) || !(libraryHandle(rc) || *ma->identifier->value == "derefMut")) wrote(ma->expression, ln);
                 } else { hp.push_back("*"); fn(hp, ln); }
                 if (recvWrites) placeUse = ma->expression.get();
+                // A method that writes a view it is called on may keep in it any view it is handed.
+                if (onStore && armed && recvWrites && inv->args)
+                    for (auto& a : *inv->args) if (a && a->expression && carriesView(a->expression)) (*onStore)(ma->expression, a->expression, false);
                 E(ma->expression, ln);
             }
             if (inv->args) for (auto& a : *inv->args) if (a) {
@@ -12273,7 +12309,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
             }
         } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
             if (writesOnly) wrote(as->unaryExpression, ln);
-            if (onAssign && armed) (*onAssign)(as);
+            if (onStore && armed) (*onStore)(as->unaryExpression, as->expression, true);
             placeUse = as->unaryExpression.get();
             E(as->unaryExpression, ln);
             if (as->token == EQ && isInterface(lvalueCType(as->unaryExpression))) placeUse = as->expression.get();   // borrowed for writing (KR-534)
@@ -32517,8 +32553,10 @@ void CEmitter::endInsideViews(const std::vector<AliasSubject>& at, int line)
             if (vs.second.refused || (ms != _moveState.end() && ms->second == MoveState::Moved)) continue;
             std::vector<std::vector<std::string>> host;
             bool exact = false;
-            const bool known_ = viewLocalHost(nm, host, exact);
-            if (!known_ || exact || host.empty()) continue;
+            // One source of the view that names no storage leaves the others as they are: through 0.10.8 `w = p; w =
+            // firstOf(v: rv); rv[0] = mk();`, `p` a payload of a parameter, left `w` to read the freed row.
+            viewLocalHost(nm, host, exact);
+            if (exact || host.empty()) continue;
             const AliasSubject* hit = nullptr;
             for (const AliasSubject& a : at) {
                 if (a.place.empty() || a.place[0] == nm || a.via.count(nm)) continue;
@@ -42350,7 +42388,7 @@ void CEmitter::placeNames(SharedExpression e, std::set<std::string>& out)
     if (auto* te = dynamic_cast<TernaryExpressionNode*>(e.get())) { placeNames(te->LHS, out); placeNames(te->RHS, out); return; }
     if (auto* m = dynamic_cast<MatchNode*>(e.get())) {
         placeNames(m->subject, out);
-        if (m->arms) for (auto& a : *m->arms) if (a) placeNames(matchArmValue(*a), out);
+        if (m->arms) for (auto& a : *m->arms) { const ArmSources from(*this, a); for (auto& av : from.values) placeNames(av, out); }
         return;
     }
     auto* inv = dynamic_cast<InvocationNode*>(e.get());
@@ -43010,11 +43048,13 @@ void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts
     if (auto* m = dynamic_cast<MatchNode*>(place.get())) {
         heldTargets(m->subject, ts, view, sayAt, /*sayFirst=*/true);
         if (m->arms)
-            for (auto& a : *m->arms)
-                if (a) if (SharedExpression av = matchArmValue(*a)) {
+            for (auto& a : *m->arms) {
+                const ArmSources from(*this, a);
+                for (const SharedExpression& av : from.values) {
                     // The arm's payload bindings are out of scope where the hold begins: a use of one nothing redirects
                     // is refused (armNameReached), never held as nothing. A block arm's own local is refused by the arm
-                    // rule (refuseArmViewOfLocal) before any hold is taken.
+                    // rule (refuseArmViewOfLocal) before any hold is taken, a view's aside, which is held in what it was
+                    // given.
                     std::vector<std::string> gone;
                     if (a->bindings)
                         for (size_t i = 0; i < a->bindings->size(); ++i)
@@ -43023,6 +43063,7 @@ void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts
                     if (!armBindingTargets(m, *a, av, ts, view, sayAt)) heldTargets(av, ts, view, sayAt, /*sayFirst=*/true);
                     for (auto& g : gone) _armNames.erase(_armNames.find(g));
                 }
+            }
         return;
     }
     // An element of a view is in what the view reads: `a.vm()[0]` in `a`'s items, `m.pass(v: a.view())[0]` and
@@ -46052,10 +46093,8 @@ bool CEmitter::viewStoragePlaces(SharedExpression e, std::vector<std::vector<std
             bool known = it->second.known;
             out.insert(out.end(), it->second.places.begin(), it->second.places.end());
             if (!_viewStorageResolving.insert(nm).second) return known;   // a store's own narrowing, met again
-            const std::function<void(AssignmentNode*)> stored = [&](AssignmentNode* as) {
-                auto* lid = dynamic_cast<IdentifierNode*>(as->unaryExpression.get());
-                if (lid && lid->value && *lid->value == nm && !(lid->qualifier && !lid->qualifier->empty()))
-                    known = viewStoragePlaces(as->expression, out) && known;
+            const ViewStore stored = [&](const SharedExpression& to, const SharedExpression& v, bool) {
+                if (rootBinding(to) == nm) known = viewStoragePlaces(v, out) && known;
             };
             for (int k = i + 1; k < (int)_scopes.size(); ++k)
                 if (_scopes[k].isLoopBoundary && _scopes[k].loopNode)
@@ -46121,11 +46160,11 @@ bool CEmitter::viewStoragePlaces(SharedExpression e, std::vector<std::vector<std
         bool known = true;
         if (m->arms)
             for (auto& a : *m->arms) {
-                SharedExpression av = a ? matchArmValue(*a) : nullptr;
-                if (!av) continue;   // an arm that diverges yields nothing
+                const ArmSources from(*this, a);   // none for an arm that diverges, which yields nothing
                 std::vector<std::vector<std::string>> got;
-                known = viewStoragePlaces(av, got) && known;
+                for (auto& av : from.values) known = viewStoragePlaces(av, got) && known;
                 for (auto& p : got) {
+                    if (from.place(p)) continue;
                     size_t bi = a->bindings ? a->bindings->size() : 0;
                     for (size_t k = 0; !p.empty() && k < bi; ++k)
                         if ((*a->bindings)[k] && *(*a->bindings)[k] == p[0]) bi = k;
@@ -46174,11 +46213,10 @@ bool CEmitter::viewLocalHost(const std::string& nm, std::vector<std::vector<std:
         if (it == _scopes[i].viewStorage.end()) continue;
         exact = it->second.exact;
         std::vector<std::vector<std::string>> at = it->second.exactAt;
-        const std::function<void(AssignmentNode*)> stored = [&](AssignmentNode* as) {
-            auto* lid = dynamic_cast<IdentifierNode*>(as->unaryExpression.get());
-            if (!lid || !lid->value || *lid->value != nm || (lid->qualifier && !lid->qualifier->empty())) return;
+        const ViewStore stored = [&](const SharedExpression& to, const SharedExpression& v, bool whole) {
+            if (rootBinding(to) != nm) return;
             std::vector<std::string> p;
-            if (exactViewPlace(as->expression, p)) at.push_back(p); else exact = false;
+            if (whole && dynamic_cast<IdentifierNode*>(to.get()) && exactViewPlace(v, p)) at.push_back(p); else exact = false;
         };
         for (int k = i + 1; k < (int)_scopes.size() && exact; ++k)
             if (_scopes[k].isLoopBoundary && _scopes[k].loopNode)
@@ -46621,7 +46659,12 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
         const SharedExpression sub = pastHandoff(m->subject);   // `match (copy x)`: what `x` views
         if (dynamic_cast<InvocationNode*>(sub.get()) || isViewCType(exprClass(sub))) viewRootPlaces(sub, out, named);
         else elemPlaces(sub, out);
-        if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) viewRootPlaces(av, out, named);
+        if (m->arms) for (auto& a : *m->arms) {
+            const ArmSources from(*this, a);
+            std::vector<std::vector<std::string>> got;
+            for (auto& av : from.values) viewRootPlaces(av, got, named);
+            for (auto& p : got) if (!from.place(p)) out.push_back(p);
+        }
         return;
     }
     // A place, an element's (`arr[0]` reads storage `arr[…]` owns), a field of one; an element a program's `operator[]`
@@ -46633,7 +46676,10 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
 // A view an arm yields is read after the arm ends, so it may not read a local the arm declares, which is dropped there:
 // through 0.9.1252 `case A: { DynamicArray<int32> t = …; := t.view(); }` yielded a view of the buffer the arm's end freed
 // (ASan heap-use-after-free), and `{ Shared<G> t = a; := t.view(); }` one no hold could name. Rust refuses both (E0597).
-bool CEmitter::refuseArmViewOfLocal(SharedExpression value, int line)
+// A payload of the subject, or a view local, is a view and owns nothing: the subject was read before the arm, and what a
+// view local may hold is bounded outside it (viewBindingDepth). Through 0.10.8 `case Some(value: p): { := p; }` was
+// refused where `case Some(value: p): p;` built (KR-814).
+bool CEmitter::refuseArmViewOfLocal(SharedExpression value, int line, const SharedMatchArm& a)
 {
     if (!value || !isViewCType(exprClass(value))) return false;
     std::vector<std::vector<std::string>> roots;
@@ -46649,6 +46695,15 @@ bool CEmitter::refuseArmViewOfLocal(SharedExpression value, int line)
              it = _refBindingOperand.find(nm))
             nm = rootBinding(it->second);
         if (nm.empty() || bindingScope(nm) != arm) continue;
+        auto lt = _localTypes.find(nm);
+        if (lt != _localTypes.end() && isViewCType(lt->second)) {
+            const int d = viewBindingDepth(nm);
+            if (d != kViewUnbounded && d < arm) continue;
+            if (a->bindings && std::any_of(a->bindings->begin(), a->bindings->end(), [&](const SharedString& b) { return b && *b == nm; })) continue;
+            std::vector<std::vector<std::string>> of;   // the owner it views, which is what the arm drops
+            viewStoragePlaces(synthId(nm), of);
+            for (auto& p : of) if (!p.empty() && p[0] != nm && bindingScope(p[0]) == arm) { nm = p[0]; break; }
+        }
         unsupported(("`" + unparseExpr(value) + "` views `" + nm + "`, which this arm declares and drops where it ends, "
                      "before the view it yields is read: declare `" + nm + "` before the `match`").c_str(), line);
         return true;
@@ -46764,6 +46819,35 @@ int CEmitter::viewBindingDepth(const std::string& nm) const
     return kViewUnbounded;
 }
 
+// What an arm's value names, for a question about a view asked outside the arm: its payload bindings, at the depth the
+// subject roots, and its block's locals, each view one at what its initializer is. One stored into again may hold whatever
+// every store into it is held to where it is declared, which is what the innermost window open around the `match` allows.
+CEmitter::ArmNames::ArmNames(CEmitter& e, MatchNode* m, const SharedMatchArm& a, int subjectDepth) : em(e)
+{
+    em._scopes.push_back(Scope());
+    auto subj = em._classes.find(em.matchSubjectClassQuiet(m));
+    if (subj != em._classes.end() && subj->second.isVariant) bound = em.bindArmPayloadTypes(subj->second, a);
+    em.bindArmBlockLocals(a, bound);
+    if (a->bindings) for (auto& b : *a->bindings) if (b) em._scopes.back().viewDepths[*b] = subjectDepth;
+    if (a->body || !a->block || !a->block->statements) return;
+    for (auto& st : *a->block->statements) {
+        auto* d = dynamic_cast<LocalVariableDeclaration*>(st.get());
+        for (size_t i = 0; d && d->variables && i < d->variables->size(); ++i) {
+            const SharedVariableDeclarator& v = (*d->variables)[i];
+            if (!v || !v->name || !v->name->value || !v->initializer || !em.isViewCType(em.classifierCType(d->type))) continue;
+            const std::string& nm = *v->name->value;
+            int at = em.viewDepthOf(v->initializer);
+            bool stored = false;
+            em.forEachPlaceUse(a->block, [&](const std::vector<std::string>& p, int) { stored = stored || (!p.empty() && p[0] == nm); },
+                               /*writesOnly=*/true);
+            if (stored) at = std::max(at, em.innermostWindowDepth());
+            em._scopes.back().viewDepths[nm] = at;
+        }
+    }
+}
+
+CEmitter::ArmNames::~ArmNames() { em.restoreLocalBindings(bound); em._scopes.pop_back(); }
+
 int CEmitter::viewDepthOf(SharedExpression init)
 {
     ASTNode* n = init.get();
@@ -46790,7 +46874,9 @@ int CEmitter::viewDepthOf(SharedExpression init)
     // A value-producing `match` yields one of its arms, each read with its payload bindings standing where the subject
     // roots, the depth a `match` statement records for them. Through 0.9.1415 a block arm was passed over, so
     // `case A: { := d.viewMut(); }` over a local `d` was returned, and stored in a local that outlives `d` (ASan
-    // heap-use-after-free).
+    // heap-use-after-free). The arm's names have their types here too: through 0.10.8 `case Some(value: p): second(a: z,
+    // b: p)` was as deep as `z` alone, `p` being no view to a question asked outside the arm, and what `p` viewed was
+    // read after its window closed.
     if (auto* mt = dynamic_cast<MatchNode*>(n)) {
         const int sd = viewDepthOf(mt->subject);
         int d = kViewCaller;
@@ -46798,10 +46884,8 @@ int CEmitter::viewDepthOf(SharedExpression init)
             for (auto& a : *mt->arms) {
                 const SharedExpression av = a ? matchArmValue(*a) : SharedExpression();
                 if (!av) continue;   // it diverges
-                _scopes.push_back(Scope());
-                if (a->bindings) for (auto& b : *a->bindings) if (b) _scopes.back().viewDepths[*b] = sd;
+                const ArmNames names(*this, mt, a, sd);
                 d = std::max(d, viewDepthOf(av));
-                _scopes.pop_back();
             }
         return d;
     }
@@ -46876,6 +46960,25 @@ int CEmitter::viewDepthOf(SharedExpression init)
     return kViewUnbounded;
 }
 
+// A view local covers what it held and what is stored into it now (viewStoragePlaces): whole, into a field of it, or by a
+// method of its own that was handed `v` (`whole` false). Through 0.10.8 only the first was recorded, and with `Two t` over
+// a view parameter `rv`'s rows, `t.v = firstOf(v: rv); rv[0] = mk();` and `t.aim(to: firstOf(v: rv)); …` left `t` to read
+// the freed row.
+void CEmitter::widenViewStorage(const SharedExpression& to, const SharedExpression& v, bool whole)
+{
+    const std::string nm = rootBinding(to);
+    for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+        if (!_scopes[i].viewStorage.count(nm)) continue;
+        std::vector<std::vector<std::string>> now;   // apart from the entry: `y = y.slice(…)` reads it back
+        const bool known = viewStoragePlaces(v, now);
+        Scope::ViewStorage& vs = _scopes[i].viewStorage[nm];
+        vs.known = known && vs.known;
+        vs.places.insert(vs.places.end(), now.begin(), now.end());
+        if (whole && dynamic_cast<IdentifierNode*>(to.get())) noteViewSource(vs, v); else vs.exact = false;
+        return;
+    }
+}
+
 // The store direction of the window rule (KR-225 decision 6): a view binding may hold only what outlives it. Its
 // depth was fixed where it was declared, so a store is judged against that, never against what it held before —
 // which is what keeps the rule independent of order: a loop that reads `x` before a later store cannot see a view
@@ -46903,6 +47006,7 @@ void CEmitter::checkViewStore(SharedExpression lhs, SharedExpression rhs, bool p
         nm = unparseExpr(lhs);
         target = viewDepthOf(fa->expression);
         field = true;
+        if (plainStore) widenViewStorage(lhs, rhs, true);
     } else {
         auto* id = dynamic_cast<IdentifierNode*>(lhs.get());
         if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return;
@@ -46945,19 +47049,7 @@ void CEmitter::checkViewStore(SharedExpression lhs, SharedExpression rhs, bool p
         // A `borrow` of a PLACE writes through to that place, so it is judged as that place is.
         auto op = _refBindingOperand.find(nm);
         target = op != _refBindingOperand.end() ? viewDepthOf(op->second) : viewBindingDepth(nm);
-        // A view local covers what it held and what is stored now (viewStoragePlaces).
-        if (plainStore)
-            for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
-                auto it = _scopes[i].viewStorage.find(nm);
-                if (it == _scopes[i].viewStorage.end()) continue;
-                std::vector<std::vector<std::string>> now;   // apart from the entry: `y = y.slice(…)` reads it back
-                const bool known = viewStoragePlaces(rhs, now);
-                Scope::ViewStorage& vs = _scopes[i].viewStorage[nm];
-                vs.known = known && vs.known;
-                vs.places.insert(vs.places.end(), now.begin(), now.end());
-                noteViewSource(vs, rhs);
-                break;
-            }
+        if (plainStore) widenViewStorage(lhs, rhs, true);
     }
     if (!plainStore && !isViewCType(exprClass(rhs))) return;   // `v += n`: what is stored is the operator's, not `n`
     if (target == kViewUnbounded) return;                      // its declaration was refused already
@@ -48290,6 +48382,8 @@ std::string CEmitter::viewReturnRoot(SharedExpression e) const
             for (auto& a : *mt->arms) {
                 const SharedExpression av = a ? matchArmValue(*a) : SharedExpression();
                 if (!av) continue;
+                auto* self = const_cast<CEmitter*>(this);
+                const ArmNames names(*self, mt, a, self->viewDepthOf(mt->subject));
                 std::string r;
                 auto* bid = dynamic_cast<IdentifierNode*>(av.get());
                 bool payload = false;
@@ -48297,7 +48391,7 @@ std::string CEmitter::viewReturnRoot(SharedExpression e) const
                     for (auto& b : *a->bindings) if (b && *b == *bid->value) payload = true;
                 r = payload ? viewReturnRoot(pastHandoff(mt->subject)) : viewReturnRoot(av);
                 // One that borrows nothing (`Optional::None`) leaves it to the others, as a `?:`'s does.
-                if (r.empty() && const_cast<CEmitter*>(this)->viewDepthOf(av) == kViewCaller) continue;
+                if (r.empty() && self->viewDepthOf(av) == kViewCaller) continue;
                 if (!isSafeViewRoot(r)) return r;
                 if (safe.empty()) safe = r;
             }
@@ -55069,10 +55163,12 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                             if (g.fromMatchWindow && !g.parts.empty()) g.parts.insert(bn);
                     }
                     else _scopes.back().viewDepths[bn] = std::max(innermostWindowDepth(), sd);
-                    // The buffer it covers (KR-487): what a call subject roots at; a payload read out of a value names
-                    // none the compiler can tell apart. A part of a split is rooted by childViewPlace before this is read.
+                    // The buffer it covers (KR-487): what the subject's views do. A payload read out of a value names none
+                    // the compiler can tell apart from another view's, though a write of what the value views ends it:
+                    // through 0.10.8 a payload of `Optional::Some(value: firstOf(v: rv))` held in a local read the row
+                    // `rv[0] = mk()` freed. A part of a split is rooted by childViewPlace before this is read.
                     Scope::ViewStorage vs;
-                    vs.known = dynamic_cast<InvocationNode*>(m->subject.get()) && viewStoragePlaces(m->subject, vs.places);
+                    vs.known = viewStoragePlaces(m->subject, vs.places) && dynamic_cast<InvocationNode*>(m->subject.get());
                     vs.exact = false;   // a payload: somewhere in what the subject covers
                     _scopes.back().viewStorage[bn] = vs;
                     _moveState[bn] = MoveState::NotMoved;   // live from here, as a view local is (KR-704)
@@ -55310,7 +55406,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     // A DIVERGING arm (`return`/`break`/`continue`) yields nothing — it's allowed (the value
                     // comes from the other arms); e.g. `T v = match (r) { case Ok(x): := give x; case Err(e): return … }`.
                     if (armv) {
-                        if (!refuseArmViewOfLocal(armv->value, armv->line))
+                        if (!refuseArmViewOfLocal(armv->value, armv->line, a))
                             emitOwnedValueInto(*resultTemp, _matchTargetCType, armv->value, armv->line, depth + 2, kMatchArm);
                     }
                     else if (bodyDiverges(st)) emitStatement(st, depth + 2);   // never completes: a jump, a `panic`, a loop with no way out (KR-194)
@@ -55744,7 +55840,7 @@ void CEmitter::emitMatchPlainEnum(MatchNode* m, const std::string& enumTy, const
                     // A DIVERGING arm (`return`/`break`/`continue`) yields nothing — it's allowed (the value
                     // comes from the other arms); e.g. `T v = match (r) { case Ok(x): := give x; case Err(e): return … }`.
                     if (armv) {
-                        if (!refuseArmViewOfLocal(armv->value, armv->line))
+                        if (!refuseArmViewOfLocal(armv->value, armv->line, a))
                             emitOwnedValueInto(*resultTemp, _matchTargetCType, armv->value, armv->line, depth + 2, kMatchArm);
                     }
                     else if (bodyDiverges(st)) emitStatement(st, depth + 2);   // never completes: a jump, a `panic`, a loop with no way out (KR-194)
@@ -72522,7 +72618,8 @@ void CEmitter::emitHoleSpec(const std::string& fv, SharedExpression hole, const 
 // (operatorReadsThis); a method's `const fn` does. `recvSaid` is the diagnostic count before the receiver's own rules.
 void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver, const std::string& cls,
                                  const std::string& mcls, MethodInfo* rmi, const std::string& method,
-                                 const MethodInfo* opMi, long recvSaid, LaterSay& recvMoved)
+                                 const MethodInfo* opMi, long recvSaid, LaterSay& recvMoved,
+                                 std::vector<SharedExpression>* kept)
 {
     // A contract's operator has no MethodInfo, only its member's name (emitContractOperator).
     const bool op = opMi != nullptr || method.compare(0, 8, "kama_op_") == 0;
@@ -72558,6 +72655,7 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
                 const int ad = viewDepthOf(a->expression);
                 if (ad <= rd) {
                     refuseHandedStore(a->expression, unparseExpr(receiver), bindingScope(rootBinding(receiver)), call->line);
+                    if (kept) kept->push_back(a->expression); else widenViewStorage(receiver, a->expression, false);
                     continue;
                 }
                 unsupported(("`" + m + "` may store `" + ps->name + "` into `" + unparseExpr(receiver) + "`, which "
@@ -72954,6 +73052,12 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     SharedExpression receiver = recv->expression;
     if (refuseMatchReceiver(receiver, "." + method + (call->args && !call->args->empty() ? "(…)" : "()"), call->line))
         return "0";
+    // The views the method may keep, which the receiver covers once the call is over: what the call itself writes, making
+    // an argument or in its body, comes before what the method leaves there.
+    struct Kept {
+        CEmitter& e; SharedExpression to; std::vector<SharedExpression> views;
+        ~Kept() { for (auto& v : views) e.widenViewStorage(to, v, false); }
+    } kept{ *this, receiver, {} };
     // A method takes NO turbofish. There is exactly one way to name a type argument on a call, and it is
     // on the callee: a free fn (`decode::<T>(…)`) or a type (`Type::<Arg>.ctor(…)`). `r.deserialize::<T>()`
     // used to be an exception, lowered through a `__kamaDeserialize<T>` trampoline; it was pure sugar for
@@ -73152,7 +73256,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                     noteSubjectWrite(receiver, call->line, /*method=*/true, frozen);
                     break;
                 }
-        judgeReceiverArgs(call, receiver, cls, mcls, rmi, method, nullptr, recvSaid, recvMoved);
+        judgeReceiverArgs(call, receiver, cls, mcls, rmi, method, nullptr, recvSaid, recvMoved, &kept.views);
         // The receiver is lent to the call as its arguments are, so a `ref` contract argument may be pointed at it (KR-686).
         // A `const fn` reads its receiver, so it stores nothing of it into a writable contract variable.
         std::vector<ParamSig> ips;

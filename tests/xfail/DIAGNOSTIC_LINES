@@ -703,8 +703,9 @@ contract_kind_gate_resource	contract_kind_gate_resource.kama:4:0
 contract_kind_gate_view	contract_kind_gate_view.kama:4:0 contract_kind_gate_view.kama:6:4
 contract_label_mismatch	contract_label_mismatch.kama:12:0
 contract_local_copy	contract_local_copy.kama:11:4
-contract_local_holds_move	contract_local_holds_move.kama:23:100 contract_local_holds_move.kama:24:93 contract_local_holds_move.kama:25:87 contract_local_holds_move.kama:26:85 contract_local_holds_move.kama:28:136 contract_local_holds_move.kama:33:91 contract_local_holds_move.kama:37:120 contract_local_holds_move.kama:38:134 contract_local_holds_move.kama:39:132 contract_local_holds_move.kama:40:106 contract_local_holds_move.kama:40:127 contract_local_holds_move.kama:43:15 contract_local_holds_move.kama:48:11
+contract_local_holds_move	contract_local_holds_move.kama:23:100 contract_local_holds_move.kama:24:93 contract_local_holds_move.kama:25:87 contract_local_holds_move.kama:26:85 contract_local_holds_move.kama:28:136 contract_local_holds_move.kama:33:91 contract_local_holds_move.kama:37:120 contract_local_holds_move.kama:38:134 contract_local_holds_move.kama:39:132 contract_local_holds_move.kama:40:106 contract_local_holds_move.kama:40:127 contract_local_holds_move.kama:42:11 contract_local_holds_move.kama:48:11
 contract_local_match_value	contract_local_match_value.kama:25:46
+contract_local_moved_before_break	contract_local_moved_before_break.kama:11:11
 contract_local_nested_store_dead	contract_local_nested_store_dead.kama:16:48 contract_local_nested_store_dead.kama:21:55 contract_local_nested_store_dead.kama:26:77 contract_local_nested_store_dead.kama:31:65 contract_local_nested_store_dead.kama:36:80 contract_local_nested_store_dead.kama:41:80 contract_local_nested_store_dead.kama:46:77 contract_local_nested_store_dead.kama:51:97 contract_local_nested_store_dead.kama:56:80
 contract_local_nonconforming	contract_local_nonconforming.kama:13:4
 contract_local_over_box_deref	contract_local_over_box_deref.kama:10:4
@@ -1211,6 +1212,7 @@ handback_shared_chain	handback_shared_chain.kama:17:0
 handle_clause_immutable_get	handle_clause_immutable_get.kama:15:4
 handle_field_give	handle_field_give.kama:16:36 handle_field_give.kama:17:72 handle_field_give.kama:19:143 handle_field_give.kama:20:111 handle_field_give.kama:23:46
 handle_for_misuse	handle_for_misuse.kama:3:0 handle_for_misuse.kama:4:0 handle_for_misuse.kama:5:0 handle_for_misuse.kama:6:0
+handle_object_pointer_element	handle_object_pointer_element.kama:13:4
 handle_private_field	handle_private_field.kama:7:24
 handoff_cross_allocator	handoff_cross_allocator.kama:9:4
 handoff_fresh	handoff_fresh.kama:4:18
@@ -1494,7 +1496,7 @@ mask_index	mask_index.kama:8:13
 match_alias_after_subject_write	match_alias_after_subject_write.kama:10:86
 match_alias_store_after_subject_write	match_alias_store_after_subject_write.kama:17:12 match_alias_store_after_subject_write.kama:28:12
 match_alias_subject_write_branch	match_alias_subject_write_branch.kama:7:101
-match_alias_subject_write_loop	match_alias_subject_write_loop.kama:7:4
+match_alias_subject_write_loop	match_alias_subject_write_loop.kama:7:63
 match_alias_subject_write_method	match_alias_subject_write_method.kama:11:64
 match_alias_subject_write_ref_arg	match_alias_subject_write_ref_arg.kama:8:54
 match_arm_bare_binding	match_arm_bare_binding.kama:4:15
@@ -1504,6 +1506,7 @@ match_arm_handle_view_temp	match_arm_handle_view_temp.kama:16:23
 match_arm_member_type_mismatch	match_arm_member_type_mismatch.kama:17:26
 match_arm_stale_target	match_arm_stale_target.kama:10:35 match_arm_stale_target.kama:9:35
 match_arm_view_of_local	match_arm_view_of_local.kama:12:0
+match_arm_view_outlives	match_arm_view_outlives.kama:13:8 match_arm_view_outlives.kama:22:8 match_arm_view_outlives.kama:28:8 match_arm_view_outlives.kama:34:4 match_arm_view_outlives.kama:34:73 match_arm_view_outlives.kama:34:8
 match_bad_variant	match_bad_variant.kama:7:13
 match_block_no_value	match_block_no_value.kama:6:13
 match_block_view_arg_write	match_block_view_arg_write.kama:14:23
@@ -1523,7 +1526,7 @@ match_element_assign_in_arm	match_element_assign_in_arm.kama:10:114
 match_element_receiver_in_arm	match_element_receiver_in_arm.kama:12:79
 match_element_ref_arg_in_arm	match_element_ref_arg_in_arm.kama:10:68
 match_element_subject_grow	match_element_subject_grow.kama:9:113
-match_element_write_in_loop	match_element_write_in_loop.kama:9:0
+match_element_write_in_loop	match_element_write_in_loop.kama:9:83
 match_empty_arm	match_empty_arm.kama:8:48
 match_expr_break_falls_out	match_expr_break_falls_out.kama:11:23 match_expr_break_falls_out.kama:14:33 match_expr_break_falls_out.kama:17:21 match_expr_break_falls_out.kama:8:40
 match_give_call_result	match_give_call_result.kama:13:16
@@ -1541,6 +1544,7 @@ match_nonexhaustive	match_nonexhaustive.kama:5:19
 match_operand_types	match_operand_types.kama:10:4 match_operand_types.kama:4:13 match_operand_types.kama:5:4 match_operand_types.kama:6:13 match_operand_types.kama:7:14 match_operand_types.kama:8:18 match_operand_types.kama:9:26
 match_owned_receiver_in_arm	match_owned_receiver_in_arm.kama:12:71
 match_partial_move	match_partial_move.kama:15:4
+match_payload_gone_after_loop	match_payload_gone_after_loop.kama:16:126 match_payload_gone_after_loop.kama:23:119 match_payload_gone_after_loop.kama:30:133 match_payload_gone_after_loop.kama:43:59 match_payload_gone_after_loop.kama:57:70 match_payload_gone_after_loop.kama:77:23 match_payload_gone_after_loop.kama:93:39
 match_place_call_give_payload	match_place_call_give_payload.kama:20:33
 match_receiver_untyped	match_receiver_untyped.kama:8:43
 match_replace_element_in_arm	match_replace_element_in_arm.kama:9:161
@@ -1548,7 +1552,7 @@ match_statement_no_semicolon	match_statement_no_semicolon.kama:5:0
 match_subject_not_enum	match_subject_not_enum.kama:11:14
 match_ternary_arg_kind	match_ternary_arg_kind.kama:6:26 match_ternary_arg_kind.kama:7:26
 match_ternary_arg_narrow	match_ternary_arg_narrow.kama:10:26 match_ternary_arg_narrow.kama:9:26
-match_unmarked_ref_in_loop	match_unmarked_ref_in_loop.kama:9:4
+match_unmarked_ref_in_loop	match_unmarked_ref_in_loop.kama:9:91
 match_window_binding_mint	match_window_binding_mint.kama:14:88 match_window_binding_mint.kama:23:84 match_window_binding_mint.kama:31:84 match_window_binding_mint.kama:39:87 match_window_binding_mint.kama:48:88
 match_window_frozen_write	match_window_frozen_write.kama:17:50
 match_window_give_root	match_window_give_root.kama:17:50
@@ -1877,7 +1881,7 @@ override_return_mismatch	override_return_mismatch.kama:15:0
 own_form_binding_raw	own_form_binding_raw.kama:16:16 own_form_binding_raw.kama:17:16 own_form_binding_raw.kama:18:16 own_form_binding_raw.kama:19:16 own_form_binding_raw.kama:20:16 own_form_binding_raw.kama:21:16
 own_index_element	own_index_element.kama:20:58 own_index_element.kama:27:85 own_index_element.kama:32:51 own_index_element.kama:39:54 own_index_element.kama:50:37 own_index_element.kama:62:40 own_index_element.kama:67:37 own_index_element.kama:70:36 own_index_element.kama:84:43 own_index_element.kama:90:36
 owned_contract_string_bare	owned_contract_string_bare.kama:7:4
-owned_handoff_paren_receiver	owned_handoff_paren_receiver.kama:14:4
+owned_handoff_paren_receiver	owned_handoff_paren_receiver.kama:13:4
 owned_iface_nonimpl	owned_iface_nonimpl.kama:7:4
 owned_inline_elem_arm_move	owned_inline_elem_arm_move.kama:15:4
 package_extern_foreign_header	panel.kama:4:0
@@ -1989,6 +1993,8 @@ pin_twice	pin_twice.kama:3:0
 pkg_undeclared_import	-
 place_return_signedness	place_return_signedness.kama:3:46
 place_store_bare	place_store_bare.kama:6:4
+place_store_bare_const	place_store_bare_const.kama:5:93
+place_store_bare_moved	place_store_bare_moved.kama:8:23
 platform_include_no_header	-
 platform_packager_kama_packaged	-
 platform_packager_no_manifest	-
@@ -2688,7 +2694,7 @@ view_arg_match_expr	view_arg_match_expr.kama:12:23
 view_arg_overlap_through_fn	view_arg_overlap_through_fn.kama:15:23
 view_args_through_window	view_args_through_window.kama:105:15 view_args_through_window.kama:109:58 view_args_through_window.kama:117:70 view_args_through_window.kama:118:74 view_args_through_window.kama:120:58 view_args_through_window.kama:122:63 view_args_through_window.kama:130:60 view_args_through_window.kama:139:67 view_args_through_window.kama:23:38 view_args_through_window.kama:26:69 view_args_through_window.kama:34:87 view_args_through_window.kama:39:40 view_args_through_window.kama:40:43 view_args_through_window.kama:41:46 view_args_through_window.kama:48:36 view_args_through_window.kama:62:11 view_args_through_window.kama:67:46 view_args_through_window.kama:73:48 view_args_through_window.kama:82:66 view_args_through_window.kama:85:57 view_args_through_window.kama:89:38 view_args_through_window.kama:94:38 view_args_through_window.kama:99:15
 view_argument_made_by_call	view_argument_made_by_call.kama:21:11 view_argument_made_by_call.kama:24:11 view_argument_made_by_call.kama:27:11 view_argument_made_by_call.kama:31:55 view_argument_made_by_call.kama:38:52 view_argument_made_by_call.kama:43:19 view_argument_made_by_call.kama:49:38
-view_argument_writes_elements	view_argument_writes_elements.kama:104:57 view_argument_writes_elements.kama:116:38 view_argument_writes_elements.kama:129:35 view_argument_writes_elements.kama:135:35 view_argument_writes_elements.kama:138:70 view_argument_writes_elements.kama:142:44 view_argument_writes_elements.kama:152:34 view_argument_writes_elements.kama:156:90 view_argument_writes_elements.kama:160:40 view_argument_writes_elements.kama:166:4 view_argument_writes_elements.kama:30:38 view_argument_writes_elements.kama:38:38 view_argument_writes_elements.kama:47:83 view_argument_writes_elements.kama:56:84 view_argument_writes_elements.kama:64:65 view_argument_writes_elements.kama:69:64 view_argument_writes_elements.kama:75:49 view_argument_writes_elements.kama:85:50 view_argument_writes_elements.kama:94:56
+view_argument_writes_elements	view_argument_writes_elements.kama:104:57 view_argument_writes_elements.kama:116:38 view_argument_writes_elements.kama:129:35 view_argument_writes_elements.kama:135:35 view_argument_writes_elements.kama:138:70 view_argument_writes_elements.kama:142:44 view_argument_writes_elements.kama:152:34 view_argument_writes_elements.kama:156:90 view_argument_writes_elements.kama:160:40 view_argument_writes_elements.kama:166:81 view_argument_writes_elements.kama:30:38 view_argument_writes_elements.kama:38:38 view_argument_writes_elements.kama:47:83 view_argument_writes_elements.kama:56:84 view_argument_writes_elements.kama:64:65 view_argument_writes_elements.kama:69:64 view_argument_writes_elements.kama:75:49 view_argument_writes_elements.kama:85:50 view_argument_writes_elements.kama:94:56
 view_block_arm_returned	view_block_arm_returned.kama:13:8 view_block_arm_returned.kama:8:4
 view_block_arm_stored	view_block_arm_stored.kama:9:67
 view_call_local_loop	view_call_local_loop.kama:12:46
@@ -2767,6 +2773,7 @@ view_ref_operator	view_ref_operator.kama:8:4
 view_ref_param	view_ref_param.kama:12:4 view_ref_param.kama:7:0
 view_ref_this_operator	view_ref_this_operator.kama:8:4
 view_ref_this_param	view_ref_this_param.kama:8:0
+view_reseated_then_freed	view_reseated_then_freed.kama:19:11 view_reseated_then_freed.kama:24:11 view_reseated_then_freed.kama:27:11 view_reseated_then_freed.kama:31:95 view_reseated_then_freed.kama:39:11 view_reseated_then_freed.kama:44:52 view_reseated_then_freed.kama:44:82
 view_return_contract_optional	view_return_contract_optional.kama:12:34
 view_return_fresh_receiver	view_return_fresh_receiver.kama:9:47
 view_return_name_of_earlier_param	view_return_name_of_earlier_param.kama:12:27
