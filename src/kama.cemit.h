@@ -3279,7 +3279,8 @@ private:
                    // A loop's condition or a `for`'s update is being emitted here, and this is what it is: a `break` or
                    // `continue` there landing on a loop at or below this scope is refused (LoopHead, KR-628).
                    const char* loopHead = nullptr;
-                   const ASTNode* loopHeadNode = nullptr;   // ...and the loop it is of
+                   const StatementNode* loopHeadNode = nullptr;   // ...and the loop it is of
+                   SharedExpression loopTest;   // ...and the test itself, where it runs before the body (a `while`'s, a `for`'s)
                    bool frameRoot = false;   // the root its body's frame unlinks at (KR-502), not an inner root a fill opens
                    int landSpan = -1;        // a loop body's land span, which its end and each `continue` check (F5)
                    // A loop body's `break` lands just past the C loop — unless a `match` arm's C `switch`
@@ -5376,7 +5377,8 @@ private:
     std::vector<std::string> contractsToEmitFor(const ClassInfo& ci) const;
     bool contractIsStaticOnlyFor(const ClassInfo& ci, const std::string& itf) const;   // itf on `cls` or any base
     std::string handleContractOf(const std::string& c, const std::string& itf);
-    std::map<std::string, int> condMoves(const std::map<std::string, MoveState>& before, int line) const;
+    std::map<std::string, int> condMoves(const std::map<std::string, MoveState>& before, int line,
+                                         const StatementNode* loop = nullptr, const SharedExpression& test = nullptr);
     // KR-261 — a consuming method (`give fn`); see the block above lvalueMoveKey.
     std::string consumingFieldKey(SharedExpression e);
     bool consumingFieldIsParam(const std::string& key);
@@ -6410,10 +6412,11 @@ private:
     static std::string ctFlowLeavesInit(const char* keyword);   // one refusal, from the check walk and the interpreter
     int _ctInitFloor = -1;   // the check walk is in a compile-time initializer: `_scopes`' size where it began, else -1
     struct LoopHead {   // marks the current scope as holding a loop's condition, or a `for`'s update, while it is emitted
-        CEmitter& m; size_t at; const char* prev; const ASTNode* prevNode;
-        LoopHead(CEmitter& e, const char* what, const ASTNode* loop) : m(e), at(e._scopes.size()), prev(nullptr), prevNode(nullptr)
-        { if (at) { Scope& s = e._scopes[at - 1]; prev = s.loopHead; prevNode = s.loopHeadNode; s.loopHead = what; s.loopHeadNode = loop; } }
-        ~LoopHead() { if (at && at <= m._scopes.size()) { m._scopes[at - 1].loopHead = prev; m._scopes[at - 1].loopHeadNode = prevNode; } }
+        CEmitter& m; size_t at; const char* what; const StatementNode* node; SharedExpression test;
+        LoopHead(CEmitter& e, const char* w, const StatementNode* loop, SharedExpression t = nullptr) : m(e), at(e._scopes.size()), what(w), node(loop), test(t)
+        { if (at) swap(); }
+        ~LoopHead() { if (at && at <= m._scopes.size()) swap(); }
+        void swap() { Scope& s = m._scopes[at - 1]; std::swap(s.loopHead, what); std::swap(s.loopHeadNode, node); std::swap(s.loopTest, test); }
     };
     bool ctEnumProto(const std::string& ct, CTValue& proto);   // a payload-less enum: its declared width, and its type
     bool ctResolveConst(SharedIdentifier id, CTValue& out);                       // module/type comptime const -> CTValue
@@ -6741,6 +6744,8 @@ private:
                          bool writesOnly = false, SharedExpression alsoExpr = nullptr, const ASTNode* after = nullptr,
                          const ViewStore* onStore = nullptr);
     int usedInLoop(const std::string& nm, int at);
+    int useLine(const std::string& nm, const StatementNode* s, const SharedExpression& e);
+    bool testReadsRebound(const std::string& nm, const StatementNode* loop, const SharedExpression& test);
     bool endsWithItsPlace(const std::string& nm) const;
     // View-return escape check (B4): the root a returned view ultimately BORROWS. `viewReturnRoot`
     // dispatches on the return form (view ctor / chained call / bare place); `borrowArgRoot` traces a

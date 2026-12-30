@@ -8561,7 +8561,9 @@ element is in, a payload binding's subject) leaves the local moved, `const` or n
 refused (`const Counter c = l; eat(x: give l); c.get(k: 1)`), as is a move while a use of it is in flight
 (`c.get(k: eat(x: give l))`) or inside a loop that uses it, and a use after a loop a `break` left with it moved. <!-- xfail: contract_local_moved_before_break -->
 A local used before the move, ended by its block, or bound <!-- test: contract_local_scope_move -->
-again first lets the object move.
+again first lets the object move. A `while`'s or a `for`'s test runs before the body, so after a move there, or a write
+there that ends a view, the body may bind the name again and use it: `while (eat(x: give l) > 0) { l = Leaf.make(); <!-- test: loop_test_ends_borrow -->
+c = l; … }`. Where the test reads the name itself, the body must bind it again on every path back to the test. <!-- xfail: loop_test_reads_what_it_ended -->
 A widened scalar (`Formattable f = 5`) is a copy, not a <!-- test: contract_param_temporary, iface_arg_inline_ctor -->
 borrow. Rust and C++ would keep the temporary alive to the end of the block, a hidden owner; kama writes the owner
 down. Mutating a local through <!-- xfail: contract_local_over_element, contract_static -->

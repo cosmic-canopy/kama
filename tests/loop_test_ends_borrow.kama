@@ -1,0 +1,47 @@
+// A `while`'s or a `for`'s test runs before the body, so what the test wrote or gave away ends a borrow of it for the
+// body only until the body binds the name again, and the next test reads what the body bound. Each of these reads a live
+// value on every pass. Returns 42.
+import { std::collections::DynamicArray, std::collections::View };
+type contract Counter for resource { const fn int32 get(int32 k); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+fn int32 eat(Leaf x) { return 2; }
+fn DynamicArray<int32> mk(int32 v) { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: v); } return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn int32 zap(View<DynamicArray<int32>> p) { p[0] = mk(v: 9); return 1; }
+
+fn int32 contractInWhile() {
+    Leaf l = Leaf.make(v: 1); Counter c = l; int32 i = 0; int32 r = 0;
+    while (eat(x: give l) > 0 && i < 2) { l = Leaf.make(v: 4 + i); c = l; r = r + c.get(k: 1); i = i + 1; }
+    return r;   // 5 + 6
+}
+fn int32 contractInFor() {
+    Leaf l = Leaf.make(v: 1); Counter c = l; int32 r = 0;
+    for (int32 i = 0; eat(x: give l) > 0 && i < 2; i++) { l = Leaf.make(v: 4 + i); c = l; r = r + c.get(k: 1); }
+    return r;   // 5 + 6
+}
+fn int32 contractReadByTest() {
+    Leaf l = Leaf.make(v: 1); Counter c = l; int32 i = 0; int32 r = 0;
+    while (c.get(k: 0) + eat(x: give l) > 0 && i < 2) { l = Leaf.make(v: 5); c = l; r = r + 5; i = i + 1; }
+    return r;   // 10
+}
+fn int32 viewInWhile(View<int32> z, View<DynamicArray<int32>> rows) {
+    View<int32> w = firstOf(v: rows); int32 i = 0; int32 r = 0;
+    while (zap(p: rows) > 0 && i < 2) { w = z; r = r + w[0]; i = i + 1; }
+    return r;   // 2 * 1
+}
+fn int32 viewReadByTest(View<int32> z, View<DynamicArray<int32>> rows) {
+    View<int32> w = firstOf(v: rows); int32 r = 0;
+    for (int32 i = 0; w[0] + zap(p: rows) > 0 && i < 8; i++) { w = z; r = r + 1; }
+    return r;   // 8
+}
+fn uint8 main() {
+    DynamicArray<int32> b = mk(v: 1);
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty();
+    rows.add(item: mk(v: 1));
+    return cast<uint8>(contractInWhile() + contractInFor() + contractReadByTest()
+                       + viewInWhile(z: b.viewMut(), rows: rows.viewMut()) + viewReadByTest(z: b.viewMut(), rows: rows.viewMut()));
+}

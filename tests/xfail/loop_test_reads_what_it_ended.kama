@@ -1,0 +1,41 @@
+// A loop's test that reads a view or a contract local and then writes or gives away what it borrows reads it again on
+// the next pass, so the body must bind it again on every path back to the test. Through 0.10.7 the views
+// were refused as "given away inside this loop", which no one had, and the contract local was not refused at all.
+import { std::collections::DynamicArray, std::collections::View };
+type contract Counter for resource { const fn int32 get(int32 k); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+fn int32 eat(Leaf x) { return 2; }
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 21); } return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn int32 zap(View<DynamicArray<int32>> p) { p[0] = mk(); return 1; }
+fn int32 somePaths(View<int32> z, View<DynamicArray<int32>> rows) {
+    View<int32> w = firstOf(v: rows); int32 i = 0;
+    while (w[0] + zap(p: rows) > 0 && i < 2) { if (i == 0) { w = z; } i = i + 1; }   // ERROR: not bound again on the second pass
+    return i;
+}
+fn int32 byContinue(View<int32> z, View<DynamicArray<int32>> rows) {
+    View<int32> w = firstOf(v: rows); int32 i = 0;
+    while (w[0] + zap(p: rows) > 0 && i < 2) { i = i + 1; if (i == 1) { continue; } w = z; }   // ERROR
+    return i;
+}
+fn int32 never(View<DynamicArray<int32>> rows) {
+    View<int32> w = firstOf(v: rows); int32 i = 0;
+    while (w[0] + zap(p: rows) > 0 && i < 2) { i = i + 1; }   // ERROR
+    return i;
+}
+fn int32 contractLocal() {
+    Leaf l = Leaf.make(); Counter c = l; int32 i = 0;
+    while (c.get(k: 0) + eat(x: give l) > 0 && i < 2) { l = Leaf.make(); if (i == 0) { c = l; } i = i + 1; }   // ERROR
+    return i;
+}
+fn uint8 main() {
+    DynamicArray<int32> b = mk();
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty();
+    rows.add(item: mk());
+    return cast<uint8>(somePaths(z: b.viewMut(), rows: rows.viewMut()) + byContinue(z: b.viewMut(), rows: rows.viewMut())
+                       + never(rows: rows.viewMut()) + contractLocal());
+}

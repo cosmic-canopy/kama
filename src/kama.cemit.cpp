@@ -16234,11 +16234,11 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         const std::map<std::string, MoveState> preCond = _moveState;
         std::string cond;
         Scope::ContractFlow headFlow;   // the loop's, as every pass runs it
-        { LoopHead lh(*this, "a `while` condition", w); HeadFlow hf(*this, &headFlow);
+        { LoopHead lh(*this, "a `while` condition", w, w->booleanExpression); HeadFlow hf(*this, &headFlow);
           cond = emitCondition(w->booleanExpression, "a `while` condition"); }
         _nextLoopFlow = std::move(headFlow);
         refuseCondFills(preCond, w->line, "this `while` condition");
-        _nextLoopCondMoves = condMoves(preCond, w->line);   // the body must give each a new value before the next test
+        _nextLoopCondMoves = condMoves(preCond, w->line, w, w->booleanExpression);   // the body must give each a new value before the next test
         _nextLoopExitsNormally = !alwaysTrue(w->booleanExpression);   // for settleLoopExit
         _nextLoopNode = w;
         if (_hoisted.empty()) {                                   // fast path — unchanged
@@ -16366,10 +16366,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         const std::map<std::string, MoveState> preCond = _moveState;
         std::string cond, iter;
         Scope::ContractFlow headFlow;   // the loop's, as every pass runs the condition and the update in the C header
-        { LoopHead lh(*this, "a `for` condition", f); HeadFlow hf(*this, &headFlow);
+        { LoopHead lh(*this, "a `for` condition", f, f->booleanExpression); HeadFlow hf(*this, &headFlow);
           cond = emitCondition(f->booleanExpression, "a `for` condition"); }
         refuseCondFills(preCond, f->line, "this `for` condition");
-        std::map<std::string, int> forCondMoves = condMoves(preCond, f->line);
+        std::map<std::string, int> forCondMoves = condMoves(preCond, f->line, f, f->booleanExpression);
         const std::map<std::string, MoveState> preIter = _moveState;
         if (!tail) { LoopHead lh(*this, "a `for` loop's update", f); HeadFlow hf(*this, &headFlow);
                      iter = emitForClause(f->iteratorStatements); }
@@ -17837,13 +17837,14 @@ bool CEmitter::emitDiscardedValue(SharedExpression e, int depth, bool explicitDi
 // and the loop boundary are tracked correctly.
 // The values a loop's condition just moved: each one that held a value before it (NotMoved in `before`) and holds
 // none now. The condition runs before EVERY pass, so each is a move per pass (`while (eat(b: give w)) {}` moved `w` again
-// on the second test, and was accepted). A contract local the condition left stale is among them, so the loop's exit
-// state has it stale (settleLoopExit); it is never given, so nothing asks it to be re-armed (checkRearmed).
-std::map<std::string, int> CEmitter::condMoves(const std::map<std::string, MoveState>& before, int line) const
+// on the second test, and was accepted). A name that owns nothing (endsWithItsPlace) is among them only where the test
+// reads it and the body binds it again, which it must on every path back to the test (usedInLoop).
+std::map<std::string, int> CEmitter::condMoves(const std::map<std::string, MoveState>& before, int line,
+                                               const StatementNode* loop, const SharedExpression& test)
 {
     std::map<std::string, int> moved;
     for (auto& kv : before)
-        if (kv.second == MoveState::NotMoved && !endsWithItsPlace(kv.first)) {
+        if (kv.second == MoveState::NotMoved && (!endsWithItsPlace(kv.first) || (test && testReadsRebound(kv.first, loop, test)))) {
             auto it = _moveState.find(kv.first);
             if (it != _moveState.end() && it->second != MoveState::NotMoved) moved[kv.first] = line;
         }
@@ -17863,18 +17864,43 @@ bool CEmitter::endsWithItsPlace(const std::string& nm) const
 }
 
 // `nm`, a name of that kind declared in scope `at`, is over here: the line of a use of it in the outermost loop it was
-// declared outside of, which comes round again and reads what replaced its storage, or 0.
+// declared outside of, which comes round again and reads what replaced its storage, or 0. A `while`'s or a `for`'s test
+// runs before the body, which the move tracker judges in the order it runs in, so there only the test's own uses come
+// round: in `while (eatL(x: give l) > 0) { l = Leaf.make(); c = l; r = c.get(k: 2); }` the body binds `c` again first.
 int CEmitter::usedInLoop(const std::string& nm, int at)
 {
-    for (int k = at; k < (int)_scopes.size(); ++k)
-        for (const ASTNode* n : { k > at && _scopes[k].isLoopBoundary ? _scopes[k].loopNode : nullptr, _scopes[k].loopHeadNode })
-            if (auto* loop = dynamic_cast<StatementNode*>(const_cast<ASTNode*>(n))) {
-                int used = 0;
-                forEachPlaceUse(SharedStatement(SharedStatement(), loop), [&](const std::vector<std::string>& p, int ln) {
-                    if (!used && !p.empty() && p[0] == nm) used = ln; });
-                return used;   // one inside it that uses `nm` is a use in it
+    for (int k = at; k < (int)_scopes.size(); ++k) {
+        const Scope& s = _scopes[k];
+        for (const StatementNode* loop : { k > at && s.isLoopBoundary ? dynamic_cast<const StatementNode*>(s.loopNode) : nullptr, s.loopHeadNode })
+            if (loop) {   // one inside it that uses `nm` is a use in it
+                const bool test = loop == s.loopHeadNode && s.loopTest;
+                return test && testReadsRebound(nm, loop, s.loopTest) ? 0 : useLine(nm, test ? nullptr : loop, test ? s.loopTest : nullptr);
             }
+    }
     return 0;
+}
+
+// The line of the first use of `nm` in a statement or an expression, or 0.
+int CEmitter::useLine(const std::string& nm, const StatementNode* s, const SharedExpression& e)
+{
+    int used = 0;
+    forEachPlaceUse(SharedStatement(SharedStatement(), const_cast<StatementNode*>(s)),
+                    [&](const std::vector<std::string>& p, int ln) { if (!used && !p.empty() && p[0] == nm) used = ln; }, false, e);
+    return used;
+}
+
+// `loop`'s test reads `nm`, and its body binds `nm` again somewhere: `while (w[0] + zap(p: p) > 0) { w = z; … }`.
+bool CEmitter::testReadsRebound(const std::string& nm, const StatementNode* loop, const SharedExpression& test)
+{
+    if (!useLine(nm, nullptr, test)) return false;
+    bool bound = false;
+    const ViewStore store = [&](const SharedExpression& to, const SharedExpression&, bool whole) {
+        auto* id = dynamic_cast<IdentifierNode*>(to.get());
+        bound = bound || (whole && id && id->value && *id->value == nm);
+    };
+    forEachPlaceUse(SharedStatement(SharedStatement(), const_cast<StatementNode*>(loop)), [](const std::vector<std::string>&, int) {},
+                    /*writesOnly=*/true, nullptr, nullptr, &store);
+    return bound;
 }
 
 void CEmitter::emitBody(SharedStatement stmt, int depth, bool loopBoundary)
@@ -32253,11 +32279,14 @@ void CEmitter::checkRearmed(const Scope& loop, int line, const char* where)
 {
     for (const auto& r : loop.rearm) {
         if (loop.fillFirst.count(r.first)) continue;   // a hole at the pass's start, filled and then given: checkRefilled
-        // A contract local a condition left stale is no move of its own (KR-622): a use of it is refused as one.
-        auto lt = _localTypes.find(r.first);
-        if (lt != _localTypes.end() && isInterface(lt->second)) continue;
         auto ms = _moveState.find(r.first);
         if (ms != _moveState.end() && ms->second != MoveState::NotMoved) {
+            if (endsWithItsPlace(r.first)) {   // never given: the test ended it, and reads it again (condMoves)
+                unsupported(("this loop's test (line " + std::to_string(r.second) + ") reads `" + r.first + "` and then writes or "
+                             "gives away what it borrows, and `" + r.first + "` is not bound again before " + where + " — the "
+                             "next test would read what is gone. Bind `" + r.first + "` again on every path back to the test").c_str(), line);
+                continue;
+            }
             unsupported(("`" + r.first + "` is given away inside this loop (line " + std::to_string(r.second) + ") and is "
                          "not assigned again before " + where + " — the next pass would move it a second time. "
                          "Give it a new value on every path back to the top of the loop, or move a value "

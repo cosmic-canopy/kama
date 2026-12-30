@@ -703,7 +703,7 @@ contract_kind_gate_resource	contract_kind_gate_resource.kama:4:0
 contract_kind_gate_view	contract_kind_gate_view.kama:4:0 contract_kind_gate_view.kama:6:4
 contract_label_mismatch	contract_label_mismatch.kama:12:0
 contract_local_copy	contract_local_copy.kama:11:4
-contract_local_holds_move	contract_local_holds_move.kama:23:100 contract_local_holds_move.kama:24:93 contract_local_holds_move.kama:25:87 contract_local_holds_move.kama:26:85 contract_local_holds_move.kama:28:136 contract_local_holds_move.kama:33:91 contract_local_holds_move.kama:37:120 contract_local_holds_move.kama:38:134 contract_local_holds_move.kama:39:132 contract_local_holds_move.kama:40:106 contract_local_holds_move.kama:40:127 contract_local_holds_move.kama:42:11 contract_local_holds_move.kama:48:11
+contract_local_holds_move	contract_local_holds_move.kama:23:100 contract_local_holds_move.kama:24:93 contract_local_holds_move.kama:25:87 contract_local_holds_move.kama:26:85 contract_local_holds_move.kama:28:136 contract_local_holds_move.kama:33:91 contract_local_holds_move.kama:37:120 contract_local_holds_move.kama:38:134 contract_local_holds_move.kama:39:132 contract_local_holds_move.kama:40:106 contract_local_holds_move.kama:40:127 contract_local_holds_move.kama:48:11
 contract_local_match_value	contract_local_match_value.kama:25:46
 contract_local_moved_before_break	contract_local_moved_before_break.kama:11:11
 contract_local_nested_store_dead	contract_local_nested_store_dead.kama:16:48 contract_local_nested_store_dead.kama:21:55 contract_local_nested_store_dead.kama:26:77 contract_local_nested_store_dead.kama:31:65 contract_local_nested_store_dead.kama:36:80 contract_local_nested_store_dead.kama:41:80 contract_local_nested_store_dead.kama:46:77 contract_local_nested_store_dead.kama:51:97 contract_local_nested_store_dead.kama:56:80
@@ -1484,6 +1484,7 @@ loop_cond_move_after	loop_cond_move_after.kama:6:102
 loop_cond_move_dowhile	loop_cond_move_dowhile.kama:6:42
 loop_cond_move_for	loop_cond_move_for.kama:6:42
 loop_head_jump	loop_head_jump.kama:13:64 loop_head_jump.kama:19:44 loop_head_jump.kama:25:48 loop_head_jump.kama:32:55 loop_head_jump.kama:38:66
+loop_test_reads_what_it_ended	loop_test_reads_what_it_ended.kama:17:4 loop_test_reads_what_it_ended.kama:22:72 loop_test_reads_what_it_ended.kama:27:18 loop_test_reads_what_it_ended.kama:32:4
 main_called	main_called.kama:6:20 main_called.kama:6:27
 main_exported	main_exported.kama:6:0
 main_int32	main_int32.kama:4:0
