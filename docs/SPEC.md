@@ -3978,6 +3978,46 @@ A library that starts a process where it can puts that code in a file gated `fil
 its `import` of `Command` lives, beside a twin gated `!CHILD_PROCESSES`: an `import` takes no gate of its own, and
 `kama check` analyzes both sides.
 
+**A request to stop (`std::process`).** The system asks a program to stop and then waits for it: `docker stop`, systemd and
+Kubernetes send SIGTERM, a terminal's Ctrl+C sends SIGINT. A program that does not listen ends there and then, with no
+destructor run. `stopRequest() -> Result<Receiver<StopRequest>, IoError>` hears the first one, as the one item of a channel:
+
+```kama
+import { core::println, std::process::StopRequest, std::process::stopRequest, std::concurrent::Receiver, std::io::IoError,
+         std::time::Duration, std::time::sleep };
+
+fn void work() { sleep(d: Duration.fromSecs(s: 2)); println(s: "worked"); }
+
+fn uint8 main() {
+    Result<Receiver<StopRequest>, IoError> r = stopRequest();
+    Receiver<StopRequest> stop = match (give r) { case Ok(value: v): { := give v; } case Err(error: e): { return 1; } };
+    scope {
+        spawn fiber work();
+        match (stop.recv()) { case Some(value: why): println(s: "stopping"); case None: {} };
+    }   // the work ends first, and every destructor runs
+    return 0;
+}
+```
+
+It waits in every way a `Receiver` does: `recv` parks a fiber, whose isolate runs its others on, or blocks a thread;
+`recvTimeout`, `tryRecv` and `wakeOnSend` are as on any channel, and after the one item it answers `None`. `StopRequest` is
+`Terminate` (SIGTERM) or `Interrupt` (SIGINT), and `@nonExhaustive`. A wait elsewhere in the program goes on as if no signal
+had come. The rules: <!-- test: proc_stop_request -->
+
+- **A second request ends the program at once**, by that signal, whichever of the two it is. So does the first one once the
+  `Receiver` is dropped: a program can always be ended by asking.
+- **A second call is `IoErrorKind::AlreadyExists`.** One place in a program decides how it stops. <!-- test: stop_request -->
+- **A signal ignored when the program starts stays ignored** (`nohup`, a script's `server &`), and a program
+  that stops its children hears none of what it sends them (`tools/check-stop-request.sh` holds both).
+- **`Unsupported` where no request can arrive**: on the web, on Windows for now, and in a library, `--shared` or static, whose
+  signals belong to the program that loaded it.
+
+As PID 1 of a container a program that does not listen ignores SIGTERM, since the kernel gives PID 1 no default action, and is
+killed when the grace period ends; one that listens stops in its own time. A phone's app is stopped through `std::app`'s
+`Lifecycle`, not by a signal.
+
+A child starts with no signal held back, whichever thread starts it, so `terminate()` reaches one that a job started. <!-- test: proc_terminate_in_job -->
+
 **An `ExitStatus` is each platform's own type, as `main`'s status is.** On POSIX a child either exits, with the one byte
 the platform keeps, or is killed by a signal: `@nonExhaustive type enum ExitStatus { Exited(uint8 code),
 Signaled(int32 signal) }`. On Windows it only exits, with all 32 bits: `Exited(uint32 code)`. Portable code reads a

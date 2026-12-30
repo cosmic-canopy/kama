@@ -1,0 +1,37 @@
+file @compileFor(HOSTED);
+// A request to stop, heard. The system asks a program to stop and then waits: `docker stop`, systemd and Kubernetes send
+// SIGTERM, a terminal's Ctrl+C sends SIGINT. A program that does not listen ends there and then, with no destructor run.
+// One that listens gets the request as the one item of a `Receiver`, and stops in its own time:
+//
+//     Receiver<StopRequest> stop = match (stopRequest()) { case Ok(value: r): { := give r; } case Err(error: e): { return 1; } };
+//     scope {
+//         spawn fiber work();
+//         match (stop.recv()) { case Some(value: why): println(s: "stopping"); case None: {} };
+//     }
+//
+// A `Receiver` waits in every way a program does: `recv` parks a fiber or blocks a thread, `recvTimeout` has a limit,
+// `tryRecv` looks between two pieces of work, and `wakeOnSend` ends a `Poller`'s wait. After the one item it answers `None`.
+import { std::concurrent::Channel, std::concurrent::Receiver, std::io::IoError, std::io::IoErrorKind, std::io::lastError };
+
+export { StopRequest, stopRequest };
+
+extern "kama_stop.h";
+extern fn int32 kama_stop_listen(UnsafePtr ch);   // 0 listening, 1 somebody listens already, 2 unsupported, -1 errno
+
+// Who asked: `Terminate` is SIGTERM, `Interrupt` is SIGINT. kama_stop.h sends these by number.
+@nonExhaustive
+type enum StopRequest : uint8 implements Sendable { Terminate = 0, Interrupt = 1 }
+
+// Hear the first request to stop. From here on a SECOND request ends the program at once, and so does the first once the
+// `Receiver` is dropped. A signal that was ignored when the program started stays ignored.
+//
+// `AlreadyExists` when it was called before: one place in a program decides how it stops. `Unsupported` where no request
+// can arrive (the web), and in a library, whose signals belong to the program that loaded it.
+unsafe fn Result<Receiver<StopRequest>, IoError> stopRequest() {
+    Channel<StopRequest> ch = Channel.bounded(capacity: 1);
+    Receiver<StopRequest> stop = ch.receiver();
+    int32 r = kama_stop_listen(ch: ch.handle);
+    if (r == 0) { return Result::Ok(value: give stop); }
+    if (r < 0) { return Result::Err(error: lastError()); }
+    return Result::Err(error: IoError.make(kind: r == 1 ? IoErrorKind::AlreadyExists : IoErrorKind::Unsupported));
+}

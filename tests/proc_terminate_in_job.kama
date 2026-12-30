@@ -1,0 +1,21 @@
+// A child started inside a job is ended by `terminate()`, as one started anywhere else is. A job's thread takes no signals,
+// and the child was given that thread's signal mask, so SIGTERM never reached it and `wait()` waited for it to end by itself.
+// Returns 42.
+import { core::env::envOr, std::process::Command, std::process::Process, std::process::ProcessGroup, std::io::IoError };
+
+unsafe fn int32 child() {
+    Command c = Command.make(program: envOr(name: "KAMA_PROCUTIL", dflt: "procutil"));
+    c.arg(a: "sleep"); c.arg(a: "3000");
+    c.processGroup(group: ProcessGroup::New);
+    Result<Process, IoError> r = c.start();
+    Process p = match (give r) { case Ok(value: v): { := give v; } case Err(error: e): { return 1; } };
+    if (!p.terminate().isOk()) { return 2; }
+    return match (p.wait()) { case Ok(value: s): s.success() ? 3 : 10; case Err(error: e): 4; };
+}
+
+fn uint8 main() {
+    InlineArray<int32>#(8) got = [0; 8];
+    parallel_for (ref int32 g in got, chunks: 8) { g = child(); }
+    foreach (int32 g in got) { if (g != 10) { return cast<uint8>(g); } }
+    return 42;
+}

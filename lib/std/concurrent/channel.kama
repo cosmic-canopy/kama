@@ -315,6 +315,7 @@ type resource Receiver<T: Sendable> implements Sendable {
 // Sendable: each is one thread-safe handle, which is the whole point of them.
 type resource Channel<T: Sendable> implements Sendable {
     UnsafePtr handle;
+    friend std::process::stopRequest[handle];   // C sends to it, once a signal asks the program to stop
 
     public unsafe ctor bounded(usize capacity) {
         this.handle = kama_channel_new(elemSize: sizeof(T), cap: capacity);

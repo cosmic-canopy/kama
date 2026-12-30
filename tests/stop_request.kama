@@ -1,0 +1,31 @@
+// `stopRequest()` on every host (KR-802): a program listens once, and a second call is `AlreadyExists`; the web, where no
+// request can arrive, answers `Unsupported`. What a program hears is tests/proc_stop_request.kama's. Returns 42.
+import { std::process::StopRequest, std::process::stopRequest, std::concurrent::Receiver, std::io::IoError, std::io::IoErrorKind };
+
+fn int32 answer(const ref Result<Receiver<StopRequest>, IoError> r) {
+    return match (r) {
+        case Ok(value: v): 0;
+        case Err(error: e): match (e.kind()) { case AlreadyExists: 1; case Unsupported: 2; case _: 3; };
+    };
+}
+
+@compileFor(!ARCH_WASM32, !WIN32)
+comptime int32 FIRST = 0;
+@compileFor(!ARCH_WASM32, !WIN32)
+comptime int32 SECOND = 1;
+@compileFor(ARCH_WASM32)
+comptime int32 FIRST = 2;
+@compileFor(ARCH_WASM32)
+comptime int32 SECOND = 2;
+@compileFor(WIN32)
+comptime int32 FIRST = 2;
+@compileFor(WIN32)
+comptime int32 SECOND = 2;
+
+fn uint8 main() {
+    Result<Receiver<StopRequest>, IoError> first = stopRequest();
+    if (answer(r: first) != FIRST) { return 1; }
+    Result<Receiver<StopRequest>, IoError> second = stopRequest();
+    if (answer(r: second) != SECOND) { return 2; }
+    return 42;
+}

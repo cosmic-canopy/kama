@@ -1,0 +1,140 @@
+// A program hears a request to stop (KR-802): `stopRequest()` gives it as the one item of a `Receiver`. The program starts
+// itself as the child, `KAMA_STOP_CASE` naming the case, waits for its first line, and asks it to stop. Returns 42, or the
+// number of the case that failed (its tens) and of the check in it.
+//   1  on a fiber: the isolate's other fiber runs to its end, destructors run, and the child exits 0
+//   2  off one: the same, with the thread blocked in `recv`
+//   3  a second request, while the first is being answered, ends it at once
+//   4  the `Receiver` dropped: the request ends the program, as if it had never listened
+//   5  a second call is `AlreadyExists`, and the first still hears
+//   6  a `Poller` that waits on the receiver has one event, and `tryRecv` the request
+//   7  after the one item, `recv` answers `None`
+//   8  the program that starts the children listens too, and hears none of the requests it sends them
+import { core::println, core::env::env, core::env::programPath, std::process::Command, std::process::Process,
+         std::process::ProcessGroup, std::process::ExitStatus, std::process::Stdio, std::process::StopRequest,
+         std::process::stopRequest, std::concurrent::Receiver, std::concurrent::RecvError, std::concurrent::Waker,
+         std::net::Poller, std::net::Interest, std::net::Event, std::net::Events, std::io::BufReader, std::io::IoError,
+         std::io::IoErrorKind, std::fs::File, std::time::Duration, std::time::sleep };
+
+// ---- the child ----
+
+type resource Loud {
+    public ctor make() {}
+    ~Loud() { println(s: "dropped"); }
+}
+
+fn void work() { sleep(d: Duration.fromMillis(ms: 400)); println(s: "worked"); }
+
+fn string nameOf(Optional<StopRequest> r) {
+    return match (r) {
+        case Some(value: why): match (why) { case Terminate: "terminate"; case Interrupt: "interrupt"; case _: "other"; };
+        case None: "none";
+    };
+}
+
+unsafe fn uint8 polled(ref Receiver<StopRequest> stop) {
+    Result<Poller, IoError> pr = Poller.open();
+    Poller p = match (give pr) { case Ok(value: v): { := give v; } case Err(error: e): { return 2; } };
+    Result<Waker, IoError> wr = p.waker(token: 7);
+    Waker w = match (give wr) { case Ok(value: v): { := give v; } case Err(error: e): { return 3; } };
+    stop.wakeOnSend(waker: give w);
+    println(s: "up");
+    Events ev = Events.withCapacity(capacity: 4);
+    int32 n = match (p.wait(events: ev, timeoutMs: 10000)) { case Ok(value: k): k; case Err(error: e): -1; };
+    if (n != 1) { return 4; }
+    foreach (Event e in ev) { if (e.token != 7) { return 5; } }
+    println(s: match (stop.tryRecv()) { case Ok(value: r): nameOf(r: Optional::Some(value: r)); case Err(error: e): "empty"; });
+    return 0;
+}
+
+unsafe fn uint8 child(string which) {
+    Loud loud = Loud.make();
+    Result<Receiver<StopRequest>, IoError> r = stopRequest();
+    if (which == "dropped") {
+        match (give r) { case Ok(value: gone): {} case Err(error: e): { return 1; } };
+        println(s: "up");
+        sleep(d: Duration.fromSecs(s: 10));
+        return 0;
+    }
+    Receiver<StopRequest> stop = match (give r) { case Ok(value: v): { := give v; } case Err(error: e): { return 1; } };
+    if (which == "poller") { return polled(stop: ref stop); }
+    if (which == "again") {
+        bool second = match (stopRequest()) { case Ok(value: v): false; case Err(error: e): match (e.kind()) { case AlreadyExists: true; case _: false; }; };
+        if (!second) { return 6; }
+    }
+    if (which == "fiber") {
+        scope {
+            spawn fiber work();
+            println(s: "up");
+            println(s: nameOf(r: stop.recv()));
+        }
+        return 0;
+    }
+    println(s: "up");
+    println(s: nameOf(r: stop.recv()));
+    if (which == "once") { println(s: nameOf(r: stop.recv())); }
+    if (which == "second") { sleep(d: Duration.fromSecs(s: 10)); }
+    return 0;
+}
+
+// ---- the program that asks ----
+
+unsafe fn Result<Process, IoError> begin(string which) {
+    Command c = Command.make(program: match (programPath()) { case Some(value: p): give p; case None: ""; });
+    c.env(key: "KAMA_STOP_CASE", val: give which);
+    c.stdout(s: Stdio::Piped);
+    c.processGroup(group: ProcessGroup::New);
+    return c.start();
+}
+
+fn string line(ref BufReader<File> r) {
+    return match (r.readLine()) { case Ok(value: o): match (give o) { case Some(value: s): give s; case None: "(end)"; }; case Err(error: e): "(error)"; };
+}
+
+// Start `which`, wait until it is up, ask once, and compare what it says and how it ends. 0, or the failed check.
+unsafe fn int32 asked(string which, string says, bool clean) {
+    bool twice = which == "second";
+    Result<Process, IoError> sr = begin(which: give which);
+    Process p = match (give sr) { case Ok(value: v): { := give v; } case Err(error: e): { return 1; } };
+    BufReader<File> out = BufReader.make(inner: p.takeStdout());
+    if (line(r: ref out) != "up") { return 2; }
+    if (!p.terminate().isOk()) { return 3; }
+    string got = "";
+    while (true) {
+        string l = line(r: ref out);
+        if (l == "(end)") { break; }
+        got = got + l + ",";
+        if (twice) { twice = false; if (!p.terminate().isOk()) { return 4; } }
+    }
+    if (got != says) { println(s: "said ${got} not ${says}"); return 5; }
+    return match (p.wait()) { case Ok(value: s): s.success() == clean ? 0 : 6; case Err(error: e): 7; };
+}
+
+unsafe fn int32 run() {
+    Result<Receiver<StopRequest>, IoError> r = stopRequest();
+    Receiver<StopRequest> mine = match (give r) { case Ok(value: v): { := give v; } case Err(error: e): { return 90; } };
+    int32 a = asked(which: "fiber", says: "terminate,worked,dropped,", clean: true);     if (a != 0) { return 10 + a; }
+    int32 b = asked(which: "thread", says: "terminate,dropped,", clean: true);           if (b != 0) { return 20 + b; }
+    int32 c = asked(which: "second", says: "terminate,", clean: false);                  if (c != 0) { return 30 + c; }
+    int32 d = asked(which: "dropped", says: "", clean: false);                           if (d != 0) { return 40 + d; }
+    int32 e = asked(which: "again", says: "terminate,dropped,", clean: true);            if (e != 0) { return 50 + e; }
+    int32 f = asked(which: "poller", says: "terminate,dropped,", clean: true);           if (f != 0) { return 60 + f; }
+    int32 g = asked(which: "once", says: "terminate,none,dropped,", clean: true);        if (g != 0) { return 70 + g; }
+    // Asked the moment they start, before they are the program they will be.
+    int32 i = 0;
+    while (i < 40) {
+        Result<Process, IoError> sr = begin(which: "dropped");
+        Process p = match (give sr) { case Ok(value: v): { := give v; } case Err(error: x): { return 81; } };
+        if (!p.terminate().isOk()) { return 82; }
+        if (match (p.wait()) { case Ok(value: s): s.success(); case Err(error: x): true; }) { return 83; }
+        i = i + 1;
+    }
+    bool quiet = match (mine.tryRecv()) { case Ok(value: x): false; case Err(error: x): match (x) { case Empty: true; case Closed: false; }; };
+    return quiet ? 42 : 84;
+}
+
+@compileFor(!WIN32)
+fn uint8 main() {
+    return match (env(name: "KAMA_STOP_CASE")) { case Some(value: which): child(which: copy which); case None: cast<uint8>(run()); };
+}
+@compileFor(WIN32)
+fn uint8 main() { return 42; }

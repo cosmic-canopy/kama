@@ -3795,6 +3795,7 @@ static inline int32_t kama_pipe(int32_t parentWrites, int32_t* outRd, int32_t* o
 extern int setpgid(pid_t, pid_t);
 extern pid_t setsid(void);
 extern int killpg(pid_t, int);         // <signal.h>'s, likewise past ISO C
+#if !defined(__EMSCRIPTEN__)   // no `fork` there: `CHILD_PROCESSES` keeps `Command` out of a wasm build, so nothing calls it
 static inline int32_t kama_proc_spawn(void* argv, void* envp, const char* cwd,
                                       int32_t inFd, int32_t outFd, int32_t errFd, int32_t group, int32_t pgid,
                                       ptrdiff_t* outHandle, int32_t* outPid, ptrdiff_t* outJob) {
@@ -3805,11 +3806,28 @@ static inline int32_t kama_proc_spawn(void* argv, void* envp, const char* cwd,
     int32_t syncRd = -1, syncWr = -1;
     if (group == 3 && kama_pipe(0, &syncRd, &syncWr) != 0) return -1;   // before the gate: kama_pipe may take it
     kama__fork_gate_close();                               // no descriptor half-made in another isolate (KR-174)
+    // Signals are held across the fork. Until its exec the child has the parent's handlers, so one it was sent that soon
+    // ran in the child as the parent's: a parent that listens for a request to stop (kama_stop.h) heard its child's.
+    sigset_t all, was;
+    sigfillset(&all);
+    sigprocmask(SIG_SETMASK, &all, &was);
     int pid = fork();
-    if (pid != 0) kama__fork_gate_open();                  // the parent, or a failed fork; the child execs or exits
+    if (pid != 0) {                                        // the parent, or a failed fork; the child execs or exits
+        sigprocmask(SIG_SETMASK, &was, NULL);
+        kama__fork_gate_open();
+    }
     if (pid < 0) { if (syncRd >= 0) { close(syncRd); close(syncWr); } return -1; }
     if (pid == 0) {                                        // ---- child (async-signal-safe only) ----
         if (syncRd >= 0) close(syncRd);                    // the write end stays, until exec closes it
+        static const int asks[2] = { SIGTERM, SIGINT };    // back to the default, unless ignored: `nohup` reaches a child
+        for (int i = 0; i < 2; ++i) {
+            struct sigaction had;
+            if (sigaction(asks[i], NULL, &had) == 0 && had.sa_handler != SIG_IGN) (void)signal(asks[i], SIG_DFL);
+        }
+        // None held, whichever thread started it: a job's holds every one, and a child given that mask never heard
+        // `terminate()`. (Rust's std starts a child so too.)
+        sigemptyset(&all);
+        sigprocmask(SIG_SETMASK, &all, NULL);
         // SIGPIPE at its default, which is what an exec'd program expects: an ignored signal survives exec, so a
         // `head` or `yes` spawned from here would otherwise get EPIPE where it expects to be stopped.
         { extern int kama__sigpipe_owned; if (kama__sigpipe_owned) (void)signal(SIGPIPE, SIG_DFL); }
@@ -3848,6 +3866,7 @@ static inline int32_t kama_proc_spawn(void* argv, void* envp, const char* cwd,
     *outHandle = (ptrdiff_t)pid; *outPid = (int32_t)pid;   // ---- parent (POSIX: handle == pid) ----
     return 0;
 }
+#endif
 // Signal a whole process group (KR-170) — every process in it, the leader's children included. `job` is Windows'.
 static inline int32_t kama_group_signal(ptrdiff_t job, int32_t pgid, int32_t sig) {
     (void)job;
