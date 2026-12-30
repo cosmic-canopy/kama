@@ -1,0 +1,77 @@
+// A handle over a contract, counted or moved into a temporary for a call's argument, a variant's payload or an array
+// literal's element, is held in flight as every other owner is: a later operand that panics under an `@onPanic(recover:)`,
+// or a `match` arm that leaves the expression, drops it. Through 0.10.13 only a handle over a concrete type was, and
+// each of these leaked its object. Each runs both ways, landing and not: an owner dropped twice would leave the pool's
+// count below 0. Returns 42.
+import { std::concurrent::Atomic, std::memory::Owned, std::memory::Shared, std::memory::Weak };
+// A counting pool: `liveBlocks()` is the number of blocks handed out and not yet returned.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(65536) storage;
+    Atomic<usize> bumped;
+    Atomic<isize> live;
+    public const fn isize liveCount() { return this.live.load(); }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        usize slot = this.bumped.fetchAdd(delta: 1);
+        if (slot >= 512 || bytes > 1024) { return Optional::None; }
+        this.live.fetchAdd(delta: 1);
+        UnsafePtr<const uint64> p = addr(of: this.storage[0]);
+        return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
+    }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { this.live.fetchSub(delta: 1); }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+fn isize liveBlocks() { return global::<Pool>().liveCount(); }
+
+type contract Paint for resource { const fn int32 shade(); }
+type resource Coat implements Paint { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 shade() { return this.n; } }
+type enum Counted { Pair(Shared<Paint> h, int32 k), None }
+type enum Sole { Pair(Owned<Paint> h, int32 k), None }
+type enum Watched { Pair(Weak<Paint> h, int32 k), None }
+
+fn int32 at(int32 k) { InlineArray<int32>#(2) a = [0, 1]; return a[k]; }   // panics on 9
+fn Shared<Paint> made(int32 k) { return new Coat.make(n: k); }
+fn int32 shared1(Shared<Paint> h, int32 b) { return b * h.shade(); }
+fn int32 shared2(Shared<Paint> h, Shared<Paint> g, int32 b) { return b * h.shade() * g.shade(); }
+fn int32 sole(Owned<Paint> h, int32 b) { return b * h.shade(); }
+fn int32 watched(Weak<Paint> h, int32 b) { return b; }
+fn int32 held(Counted t) { return match (t) { case Pair(h: h, k: k): k; case None: 0; }; }
+
+@onPanic(recover: 7) fn int32 row(int32 how, int32 k) {
+    Shared<Paint> s = new Coat.make(n: 1);
+    Owned<Paint> o = new Coat.make(n: 1);
+    Weak<Paint> w = s.downgrade();
+    if (how == 0) { return shared1(h: s, b: at(k: k)); }
+    if (how == 1) { return shared1(h: give s, b: at(k: k)); }
+    if (how == 2) { return shared2(h: s, g: copy s, b: at(k: k)); }
+    if (how == 3) { return sole(h: o, b: at(k: k)); }
+    if (how == 4) { return watched(h: w, b: at(k: k)); }
+    if (how == 5) { return held(t: Counted::Pair(h: s, k: at(k: k))); }
+    if (how == 6) { return held(t: Counted::Pair(h: give s, k: at(k: k))); }
+    if (how == 7) { Sole t = Sole::Pair(h: give o, k: at(k: k)); return 1; }
+    if (how == 8) { Watched t = Watched::Pair(h: w, k: at(k: k)); return 1; }
+    if (how == 9) { InlineArray<Shared<Paint>>#(2) a = [s, made(k: at(k: k))]; return a[1].shade(); }
+    InlineArray<Shared<Paint>>#(2) a = [copy s, made(k: at(k: k))];
+    return a[1].shade();
+}
+fn int32 leaves(Optional<int32> k) {
+    Shared<Paint> s = new Coat.make(n: 1);
+    InlineArray<Shared<Paint>>#(2) a = [copy s, made(k: match (k) { case Some(value: v): v; case None: { return 7; } })];
+    return a[1].shade();
+}
+
+fn uint8 main() {
+    for (int32 how = 0; how < 11; how++) {
+        if (row(how: how, k: 1) != 1 || liveBlocks() != 0) { return cast<uint8>(1 + how); }
+        if (row(how: how, k: 9) != 7 || liveBlocks() != 0) { return cast<uint8>(21 + how); }
+    }
+    if (leaves(k: Optional::Some(value: 1)) != 1 || liveBlocks() != 0) { return 12; }
+    if (leaves(k: Optional::None) != 7 || liveBlocks() != 0) { return 32; }
+    return 42;
+}

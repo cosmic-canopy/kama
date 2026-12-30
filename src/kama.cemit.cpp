@@ -30726,7 +30726,7 @@ std::string CEmitter::arrayElemHandoff(const SharedExpression& el, const std::st
             if (!_hoistOK) return needsSlot();
             const std::string t = "kama_aelt" + std::to_string(_tempCounter++);
             _hoisted.push_back(cls + " " + t + "; " + elemCopyStmt(cls, t, emitPlace(v), true));
-            return t;
+            return holdInFlight(t, cls);
         }
         if (!payloadCopyable(cls)) {
             unsupported(notCopyableMessage(cls, "use `give` to move it").c_str(), line);
@@ -43633,8 +43633,10 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
         // time. No fixture reaches it (the ISO `-pedantic-errors` gate confirms zero GNU
         // extensions across the whole suite).
         if (_hoistOK) {
+            // ...where it is an owner in flight until the call takes it, as any other: through 0.10.13 a later argument that
+            // panicked under an `@onPanic` leaked it.
             _hoisted.push_back(p.className + " " + t + " = (" + val + "); " + side);
-            s += t;
+            s += holdInFlight(t, p.className);
         } else {
             s += "({ " + p.className + " " + t + " = (" + val + "); " + side + " " + t + "; })";
         }
@@ -56489,7 +56491,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                                           : t + ".kama_ctrl->" + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;";   // not the source again (KR-801)
                 if (doGive) side += noteHandleGive(argExpr);
                 _hoisted.push_back(fcls + " " + t + " = (" + val + "); " + side);
-                field = t;
+                field = holdInFlight(t, fcls);
             } else if (isMoveOnlyValue(argCls) && isNamedValue(argExpr.get())) {
                 // A named `resource` value handed into a union field. `give` MOVES it (mark the source
                 // moved, dtor suppressed); `copy` deep-copies (source survives); a BARE arg follows the
