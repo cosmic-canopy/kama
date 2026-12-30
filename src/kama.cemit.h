@@ -5715,6 +5715,7 @@ private:
     HeldValue   holdStoreValue(const std::string& value, const std::string& cls);
     std::string storeHeldValue(const HeldValue& h, const std::string& place, bool simple);
     std::string placeOnce(const std::string& place, int depth);   // a place a drop and a store both write, reached once
+    std::string hoistPlaceOnce(const std::string& place);         // ...its address taken in the hoisted run
     std::string emitInterpolation(InterpolatedStringNode* is);   // `"a ${x} b"` -> a hoisted Formatter build
     std::string emitTaggedInterpolation(InterpolatedStringNode* is);   // `tag"a ${x} b"` -> a Template + a `<tag>(ref Template)` call
     std::string emitInvocation(InvocationNode* call);

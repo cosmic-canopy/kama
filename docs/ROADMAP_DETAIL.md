@@ -3723,6 +3723,10 @@ The review of `0.9.1295`–`0.9.1297` (2026-12-22) found the two orders with an 
 local or a field of a value, and in `d[2]` over a `DynamicArray` (probe `c29`, `0.9.1293` and `0.9.1297`). It is memory
 safe, since a value that writes the collection holding the array is refused.
 
+A sixth site beside the five that ask `storeValueFirst` (*2026-12-29, `0.9.1400`*): a store that widens or boxes its value into
+a handle (the `intoHandleKind` arm) asks nothing. It runs the value first, except that a name given away is moved after
+the place is reached, so the place may read it (`slots[x.id()] = give x`). `widen_store_once` does not say which of the index and the value runs first.
+
 **What other languages do** (read 2026-12-21):
 
 - Rust (Reference, *Assignment expressions*): "The assigned value operand is evaluated first, followed by the assignee
@@ -4395,7 +4399,8 @@ a bare `Shared<Leaf> v = d[0];` build, and each takes a count. Over a contract:
 | `Shared<Eat> v = s;`, `Shared<Eat> v = copy d[0];`, `t.add(item: d[0]);`, `this.s = o.s;` | builds and counts |
 
 What works: `Shared<Eat> v = copy d[0]; t[0] = give v;`. **Cause:** the declaration's
-is KR-758's, `isSmartPtrLValue`; the element store's is not read. **Fix:** both take the count as the working forms do.
+is KR-758's, `isSmartPtrLValue`; the element store's asks `isCopyable(et)` alone, which a handle over a contract is not.
+**Fix:** both take the count as the working forms do.
 A fixture under the sanitizer leg. **Size:** S.
 
 <a id="s2-immutable-generic"></a>
@@ -5751,50 +5756,6 @@ control block, its `BaseUpcast` and `RefineUpcast` arms more often. A source wit
 **Fix:** where the source is named and its C runs code (`cTextCalls`), put its address in a temporary once, in `_hoisted`, and
 let the arms read `se` as `(*kama_srcN)`; nothing after that line changes. Two arms need it, since `ContractUpcast` and
 `BaseUpcast` share one. Until then, copy into a handle of the element's own type and widen that. **Size:** S.
-
-**Where it starts (read in the code and run 2026-12-29 on `0.9.1397`; the fix is not built).**
-
-1. **KR-798 first:** it is the smaller, and its helper exists.
-2. **Then KR-797, in `emitIntoHandle`.** `placeOnce` does this for a store, but it writes to the output at once, and here
-   the address must go to `_hoisted`, ahead of the statement that reads it. Keep the cast the `isConstReceiver` arm puts on
-   the place (`const_handle_widen_place` holds it). `RefineUpcast` spells its source with `emitExpression`, which reads an
-   `InlineArray`'s element by value: spell it with `emitPlace`, as the other two do, or there is no address to take.
-3. **The fixtures.** One for each defect, every row counting `next`'s calls and the drops, so that an answer is right only if
-   both are; the san leg proves them. Of the table above, the first row, a local, an argument, no marker, the `InlineArray` and the
-   last two rows were run again on `0.9.1397` and answer as written; the others are `0.9.1390`'s.
-4. **What is near and not ours.** The Mac holds KR-758, KR-759 and KR-676. KR-759 is `ys[0] = copy p` with `p` a `Shared<Paint>`
-   already, refused in the element store *below* the one KR-798 changes, where `copyable` is asked of `isCopyable(et)` alone.
-   KR-676 moves a store's index ahead of its value at the five sites that ask `storeValueFirst`; the widening store is a sixth, which
-   asks nothing and runs value first, so its fixture for KR-798 should not pin which of the two runs first.
-
-<a id="s2-widen-into-element"></a>
-### A handle widened into an element runs the element's index twice, and into an `InlineArray` its C is refused (KR-798)
-
-**Found 2026-12-29 on `0.9.1331`,** beside KR-797, over its `Coat`, `Paint` and `next`; every row run on `0.9.1397`. `a` is a
-`Shared<Coat>`, `b` a `Dab` (a `type value` that implements `Paint`), and `coat` and `paint` are functions that return a
-`Shared<Coat>` and a `Shared<Paint>`. All pass `kama check`:
-
-| the store | `ys[next(…)]`, a `DynamicArray<Shared<Paint>>` | `ys[0]`, an `InlineArray<Shared<Paint>>#(2)` |
-|---|---|---|
-| `= coat(n: 5)`, `= give a`, `= copy a`, `= b` | `next` runs twice; the read of `ys[0]` after it is a SIGSEGV | clang: "cannot take the address of an rvalue", "expression is not assignable" |
-| `= paint(n: 5)` | once, 3 drops of 3 | runs, 3 drops of 3 |
-| `Shared<Paint> q = copy a; ys[0] = give q;` | | runs, 3 drops of 3 |
-
-A place a method hands back (`k.at(i: next(…)) = coat(n: 5)`, `at` a `fn ref`) crashes the same way, and a `Shared<Leaf>` into a
-`DynamicArray<Shared<Base>>` runs `next` twice.
-
-**Why.** The store that widens (the `intoHandleKind(lty0, …)` arm of the assignment statement) writes the place's C out twice,
-for the old value's drop and for the new value:
-
-    Shared_Paint__dtor(&(*op_index(&ys, next(&calls))));
-    (*op_index(&ys, next(&calls))) = kama_into1;
-
-So element 0 is dropped and left empty, and element 1 is overwritten undropped. `emitExpression` is also what makes an
-`InlineArray`'s element a value there. Every other store that drops takes its place through `placeOnce`, which `0.9.1286` added
-for this defect in `loc[nx()].name = mk()`; this arm was missed.
-
-**Fix:** spell the place with `emitPlace`, and pass it through `placeOnce` after `flushHoisted`, before the drop. What the place
-hoists must still be flushed ahead of it, as now. A fixture for each row, `placeOnce`'s own (`loc[nx()].name`) beside it. **Size:** S.
 
 <a id="s2-derived-ctor-base-const"></a>
 

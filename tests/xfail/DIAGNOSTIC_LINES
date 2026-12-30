@@ -2615,6 +2615,7 @@ when_unknown_bound	when_unknown_bound.kama:10:35 when_unknown_bound.kama:12:67 w
 when_unknown_param	when_unknown_param.kama:7:0 when_unknown_param.kama:9:0
 when_value_method_owning	when_value_method_owning.kama:10:14
 widen_local	widen_local.kama:1:31
+widen_store_moved_in_place	widen_store_moved_in_place.kama:18:7
 window_through_alias	window_through_alias.kama:15:34 window_through_alias.kama:24:35 window_through_alias.kama:34:34 window_through_alias.kama:44:35 window_through_alias.kama:55:36
 withcapacity_custom_alloc	withcapacity_custom_alloc.kama:12:46
 worklet_target_assets	-

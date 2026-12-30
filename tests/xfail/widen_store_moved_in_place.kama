@@ -1,0 +1,20 @@
+// A store that widens or boxes its value runs the value first, as any plain `=` does (store_value_moved_in_place), so a
+// place that reads what the value gave away is refused. Through 0.9.1399 the place was emitted first, which hid the move:
+// the store built, and `slot` read the `x` that `remade` had freed (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+type contract Paint for resource { const fn int32 shade(); }
+type resource Coat implements Paint {
+    DynamicArray<isize> n;
+    public ctor of(isize n) { this.n = DynamicArray.empty(); this.n.add(item: n); }
+    public const fn int32 shade() { return cast<int32>(this.n[0]); }
+    public const fn isize slot() { return this.n[0]; }
+}
+fn Shared<Coat> remade(Coat c) { return new Coat.of(n: 42); }
+fn uint8 main() {
+    DynamicArray<Shared<Paint>> ys = DynamicArray.empty();
+    Shared<Paint> a = new Coat.of(n: 3);
+    ys.add(item: a);
+    Coat x = Coat.of(n: 0);
+    ys[x.slot()] = remade(c: give x);
+    return cast<uint8>(ys[0].shade());
+}

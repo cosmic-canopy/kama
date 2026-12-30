@@ -15963,18 +15963,39 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     if (ms != _moveState.end() && ms->second == MoveState::Moved) noteHoleFill(*id->value, n->line);
                 }
         // A value into a handle it is not (`e = DeError.make(…)` at an `Owned<Error> e`, `s = sq` at a `Shared<Shape>`
-        // or a `Shared<Base>`): the conversion every by-value position makes (emitIntoHandle). It is built first — it
-        // may read the old value — then the old value is released and the new one stored.
+        // or a `Shared<Base>`): the conversion every by-value position makes (emitIntoHandle). It is built into a
+        // temporary first, since it may read the old value, and the place is emitted after it (holdStoreValue) and
+        // reached once, for the drop and the store (placeOnce). Through 0.9.1399 the place was emitted first and written
+        // out twice, and a box was built where it was stored: `ys[next()] = coat()` ran `next` twice, emptying one element
+        // and leaking another; `p = dab(n: p.tint())` dropped `p` and then called through it; `ys[x.at()] = remade(c:
+        // give x)` read the `x` that `remade` had freed; and an `InlineArray`'s element, read by value, was no C.
+        // A name given away (`slots[x.id()] = give x`) runs nothing that can move the place, so there the place goes
+        // first, and may read the name.
         if (as->token == EQ) {
             const std::string lty0 = exprClass(as->unaryExpression);
             if (intoHandleKind(lty0, as->expression) != IntoHandle::None) {
                 checkConstWrite(as->unaryExpression, n->line);
-                std::string b = emitExpression(as->unaryExpression);
-                line(n->line);
+                auto* h = nodeCast<HandoffNode*>(as->expression.get());
+                const SharedExpression v = h ? h->value : as->expression;
+                const std::string vc = exprClass(v);
+                const bool moves = argIsPlainRead(v)
+                                && (h ? h->isGive : isSmartPtrClass(vc) || (isMoveOnlyValue(vc)
+                                                    && !(isCopyable(vc) && _classes[vc].bareDefault == COPY)));
                 bool ph = _hoistOK; _hoistOK = true;
-                std::string e = emitIntoHandle(lty0, as->expression, 0, n->line);
+                std::string b = moves ? hoistPlaceOnce(emitPlace(as->unaryExpression)) : std::string();
+                const size_t refusedAt = _heldRefused.size();
+                const InFlightMark flying = inFlightMark();
+                const std::string cv = emitIntoHandle(lty0, as->expression, 0, n->line);
+                inFlightTaken(flying);   // the temporary below takes the handle, and is in flight itself
+                const std::string e = holdStoreValue(cv, lty0).read;
+                if (!moves) {
+                    const PlaceAfterValue pav(*this, refusedAt);
+                    b = emitPlace(as->unaryExpression);
+                }
                 _hoistOK = ph;
+                line(n->line);
                 flushHoisted(depth);
+                b = placeOnce(b, depth);
                 if (storeTargetLive(lvalueMoveKey(as->unaryExpression), n->line)) { indent(depth); *_out << kamaMember(lty0, "dtor") << "(&" << b << ");\n"; }
                 indent(depth); *_out << b << " = " << e << ";\n";
                 return;
@@ -39217,6 +39238,15 @@ std::string CEmitter::placeOnce(const std::string& place, int depth)
     if (!cTextCalls(place)) return place;
     const std::string p = "kama_sp" + std::to_string(_tempCounter++);
     indent(depth); *_out << "__auto_type " << p << " = &(" << place << ");\n";
+    return "(*" + p + ")";
+}
+
+// ...taken in the hoisted run, ahead of what is hoisted after it.
+std::string CEmitter::hoistPlaceOnce(const std::string& place)
+{
+    if (!cTextCalls(place)) return place;
+    const std::string p = "kama_sp" + std::to_string(_tempCounter++);
+    _hoisted.push_back("__auto_type " + p + " = &(" + place + ");");
     return "(*" + p + ")";
 }
 

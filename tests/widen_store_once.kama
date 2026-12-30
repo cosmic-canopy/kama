@@ -1,0 +1,130 @@
+// A store that converts a value into a handle, widened from another or boxed, reaches its place once, builds the value
+// before the old one is dropped, and drops the old one once. Through `0.9.1399` the place was written out for the drop
+// and again for the store, so `ys[next()] = coat()` emptied one element and leaked the other (a null call at the next
+// read); an `InlineArray`'s element there was no C; and a box was built after the drop, so `p = dab(n: p.tint())`
+// called through the handle it had just dropped, into a local too. Every step answers its own number when it fails, on
+// the elements, on how often `next` ran or on the drops. Which of the index and the value runs first is not asked here.
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray };
+
+static int32 drops = 0;
+static int32 calls = 0;
+fn isize next() { isize i = cast<isize>(calls); calls = calls + 1; return i; }
+
+type contract Paint for resource { const fn int32 shade(); }
+type contract Gloss for resource implements Paint { const fn int32 shine(); }
+type contract Tint for value { const fn int32 tint(); }
+type value Dab implements Tint { int32 n; public ctor of(int32 n) { this.n = n; } public const fn int32 tint() { return this.n; } }
+type resource Coat implements Paint {
+    DynamicArray<int32> n;
+    public ctor of(int32 n) { this.n = DynamicArray.empty(); this.n.add(item: n); }
+    public const fn int32 shade() { return this.n[0]; }
+    public const fn isize slot() { return cast<isize>(this.n[0] % 2); }
+    ~Coat() { drops = drops + 1; }
+}
+type resource Lac implements Gloss {
+    int32 n;
+    public ctor of(int32 n) { this.n = n; }
+    public const fn int32 shade() { return this.n; }
+    public const fn int32 shine() { return this.n; }
+    ~Lac() { drops = drops + 1; }
+}
+type virtual(maxDepth: 1) resource Base {
+    int32 b;
+    friend Leaf[b];
+    public ctor make(int32 b) { this.b = b; }
+    public const fn int32 id() { return this.area(); }
+    protected virtual const fn int32 area() { return 0; }
+    ~Base() { drops = drops + 1; }
+}
+type final resource Leaf extends Base {
+    public ctor of(int32 n) { this.base = Base.make(b: n); }
+    protected override const fn int32 area() { return this.b; }
+}
+
+fn Shared<Coat> coat(int32 n) { return new Coat.of(n: n); }
+fn Shared<Paint> paint(int32 n) { return new Coat.of(n: n); }
+fn Owned<Coat> sole(int32 n) { return new Coat.of(n: n); }
+fn Shared<Leaf> leaf(int32 n) { return new Leaf.of(n: n); }
+fn Coat bare(int32 n) { return Coat.of(n: n); }
+fn Dab dab(int32 n) { return Dab.of(n: n); }
+fn DynamicArray<Shared<Paint>> two() {
+    DynamicArray<Shared<Paint>> ys = DynamicArray.empty();
+    ys.add(item: paint(n: 10));
+    ys.add(item: paint(n: 20));
+    return ys;
+}
+type resource Shelf {
+    DynamicArray<Shared<Paint>> ys;
+    Shared<Tint> t;
+    public ctor of() { this.ys = two(); this.t = Dab.of(n: 1); }
+    public fn ref Shared<Paint> at(isize i) { return this.ys[i]; }
+    public fn void deepen() { this.t = dab(n: this.t.tint() + 1); }
+    public const fn int32 tone() { return this.t.tint(); }
+}
+
+// Each stores a 5 at element 0 of a `[10, 20]`: 25 while the list lives, `next` run once.
+fn int32 fresh()   { calls = 0; DynamicArray<Shared<Paint>> ys = two(); ys[next()] = coat(n: 5); return ys[0].shade() + ys[1].shade() + calls; }
+fn int32 given()   { calls = 0; DynamicArray<Shared<Paint>> ys = two(); Shared<Coat> a = coat(n: 5); ys[next()] = give a; return ys[0].shade() + ys[1].shade() + calls; }
+fn int32 copied()  { calls = 0; DynamicArray<Shared<Paint>> ys = two(); Shared<Coat> a = coat(n: 5); ys[next()] = copy a; return ys[0].shade() + ys[1].shade() + calls + a.shade() - 5; }
+fn int32 boxed()   { calls = 0; DynamicArray<Shared<Paint>> ys = two(); ys[next()] = bare(n: 5); return ys[0].shade() + ys[1].shade() + calls; }
+fn int32 arms(bool c) { calls = 0; DynamicArray<Shared<Paint>> ys = two(); ys[next()] = c ? coat(n: 5) : coat(n: 6); return ys[0].shade() + ys[1].shade() + calls; }
+fn int32 place()   { calls = 0; Shelf k = Shelf.of(); k.at(i: next()) = coat(n: 5); return k.at(i: 0).shade() + k.at(i: 1).shade() + calls; }
+fn int32 inlined() { calls = 0; InlineArray<Shared<Paint>>#(2) ys = [paint(n: 10), paint(n: 20)]; ys[next()] = coat(n: 5); return ys[0].shade() + ys[1].shade() + calls; }
+fn int32 refined() { calls = 0; DynamicArray<Shared<Paint>> ys = two(); Shared<Gloss> g = new Lac.of(n: 5); ys[next()] = give g; return ys[0].shade() + ys[1].shade() + calls; }
+fn int32 toBase()  {
+    calls = 0;
+    DynamicArray<Shared<Base>> ys = DynamicArray.empty();
+    ys.add(item: leaf(n: 10)); ys.add(item: leaf(n: 20));
+    ys[next()] = leaf(n: 5);
+    return ys[0].id() + ys[1].id() + calls;
+}
+
+// A value read from the handle it replaces.
+fn int32 local()    { Shared<Tint> p = Dab.of(n: 1); p = dab(n: p.tint() + 1); p = Dab.of(n: p.tint() + 1); return p.tint(); }        // 3
+fn int32 owned()    { Owned<Paint> p = Coat.of(n: 1); p = bare(n: p.shade() + 1); p = sole(n: p.shade() + 1); return p.shade(); } // 3
+fn int32 chosen()   { Shared<Tint> p = Dab.of(n: 1); p = p.tint() > 0 ? dab(n: p.tint() + 2) : dab(n: 0); return p.tint(); }           // 3
+fn int32 stepped()  { Shared<Tint> p = Dab.of(n: 0); int32 i = 0; for (; i < 3; p = dab(n: p.tint() + 1)) { i = i + 1; } return p.tint(); }   // 3
+fn int32 field()    { Shelf k = Shelf.of(); k.deepen(); k.deepen(); return k.tone(); }                                                // 3
+fn int32 element()  { DynamicArray<Shared<Paint>> ys = two(); ys[0] = bare(n: ys[0].shade() + 1); ys[1] = coat(n: ys[0].shade() - 8); return ys[1].shade(); }   // 3
+
+// An index read from the name the store takes: `slot` is 1 for an odd number.
+fn int32 ownSlot()  { DynamicArray<Shared<Paint>> ys = two(); Shared<Coat> x = coat(n: 5); ys[x.slot()] = give x; return ys[0].shade() + ys[1].shade(); }       // 15
+fn int32 boxSlot()  { DynamicArray<Shared<Paint>> ys = two(); Coat x = Coat.of(n: 5); ys[x.slot()] = give x; return ys[0].shade() + ys[1].shade(); }            // 15
+fn int32 bareSlot() {
+    DynamicArray<Owned<Paint>> ys = DynamicArray.empty();
+    ys.add(item: new Coat.of(n: 10)); ys.add(item: new Coat.of(n: 20));
+    Owned<Coat> x = new Coat.of(n: 5);
+    ys[x.slot()] = x;
+    return ys[0].shade() + ys[1].shade();                                                                                             // 15
+}
+fn int32 refineSlot() { DynamicArray<Shared<Paint>> ys = two(); Shared<Gloss> x = new Lac.of(n: 1); ys[cast<isize>(x.shade())] = give x; return ys[0].shade() + ys[1].shade(); }   // 11
+
+// The index leaves the function while the value waits to be stored: the value is dropped, once.
+fn int32 leaves(Optional<int32> o) {
+    DynamicArray<Shared<Paint>> ys = two();
+    ys[match (o) { case Some(value: v): cast<isize>(v); case None: { return 7; } }] = coat(n: 5);
+    return ys[0].shade() + ys[1].shade();
+}
+
+static int32 step = 0;
+fn bool is(int32 got, int32 want, int32 dropped) {
+    step = step + 1;
+    bool ok = got == want && drops == dropped;
+    drops = 0;
+    return ok;
+}
+fn uint8 main() {
+    bool ok = is(got: fresh(), want: 26, dropped: 3) && is(got: given(), want: 26, dropped: 3)
+        && is(got: copied(), want: 26, dropped: 3) && is(got: boxed(), want: 26, dropped: 3)
+        && is(got: arms(c: true), want: 26, dropped: 3) && is(got: place(), want: 26, dropped: 3)
+        && is(got: inlined(), want: 26, dropped: 3) && is(got: refined(), want: 26, dropped: 3)
+        && is(got: toBase(), want: 26, dropped: 3)
+        && is(got: local(), want: 3, dropped: 0) && is(got: owned(), want: 3, dropped: 3)
+        && is(got: chosen(), want: 3, dropped: 0) && is(got: stepped(), want: 3, dropped: 0)
+        && is(got: field(), want: 3, dropped: 2) && is(got: element(), want: 3, dropped: 4)
+        && is(got: ownSlot(), want: 15, dropped: 3) && is(got: boxSlot(), want: 15, dropped: 3)
+        && is(got: bareSlot(), want: 15, dropped: 3) && is(got: refineSlot(), want: 11, dropped: 3)
+        && is(got: leaves(o: Optional::Some(value: 0)), want: 25, dropped: 3)
+        && is(got: leaves(o: Optional::None), want: 7, dropped: 3);
+    return cast<uint8>(ok ? 42 : 100 + step);
+}
