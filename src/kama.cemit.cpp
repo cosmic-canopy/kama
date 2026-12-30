@@ -54223,13 +54223,13 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                 // writable handle `const` — the subject's own constness, which a call's fresh value hides from the rule
                 // above. `_constBindingSource` keeps where it came from, so a `const fn` may still hand it back.
                 // KR-532's R3: a typed raw pointer read so is the read-only pointer, and binds `const` the same way.
-                // A payload whose type has a read-only form is a handle whatever it writes through: a raw pointer is what
-                // `regionInputReason` leaves to `unsafe`, and through 0.9.1490 a payload over one was bound writable.
+                // A payload that can be copied and writes through what it holds has a read-only form, so the form is what is
+                // asked; through 0.9.1490 one over a raw pointer was bound writable. One that cannot be copied is an alias
+                // of its place, read-only by the rule above.
                 // S4-6: so does a subject typed as a type's own read-only form, whatever handed it over. A payload typed
                 // read-only needs none of it, and a fresh one may be given away.
                 if (!discard && !_constLocals.count(bn) && (constDerived(m->subject) || ownFormTyped(m->subject))) {
-                    std::set<std::string> seen;
-                    if (isTypedMutRawCType(bcty) || _constFormOf.count(bcty) || !regionInputReason(bcty, bn, seen, /*definite=*/true).empty()) { _constLocals.insert(bn); _constBindingSource[bn] = m->subject; }
+                    if (isTypedMutRawCType(bcty) || _constFormOf.count(bcty)) { _constLocals.insert(bn); _constBindingSource[bn] = m->subject; }
                 } else if (_constLocals.count(bn) && !_refBindingOperand.count(bn)) _constBindingSource[bn] = m->subject;
                 _localTypes[bn] = (isClass(bcty) || isInterface(bcty) || isSigType(bcty)) ? bcty : "";
                 // …and the TYPE NODE, which `_localTypes` deliberately drops (it keeps classes only, so a
