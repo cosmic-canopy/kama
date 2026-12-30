@@ -73153,9 +73153,12 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     // call runs, after its arguments, as any receiver is (KR-644).
     if (isSmartPtrClass(cls) || isInterface(cls)) {
         const HeldScope held(*this, receiver, "the receiver of `." + method + "()`");
+        // An intrinsic takes the handle's address, so an element is read where it lies: through 0.10.6 `ws[0].tryUpgrade()`
+        // on an `InlineArray<Weak<Src>>` took that of the copy a read hands back, which clang refused.
         if (isSmartPtrClass(cls))
-            return emitSmartPtrCall(cls, isCRvalue(receiver) ? indexReceiverPlace(receiver, cls, call->line, method, /*call=*/true)
-                                                             : emitExpression(receiver),
+            return emitSmartPtrCall(cls, isCRvalue(receiver) || _classes[cls].methods.count(method)
+                                             ? indexReceiverPlace(receiver, cls, call->line, method, /*call=*/true)
+                                             : emitExpression(receiver),
                                     method, call->args, call->line, recv->identifier.get(), receiver);
         return emitInterfaceDispatch(emitExpression(receiver), cls, method, call->args, call->line, "",
                                      recv->identifier.get(), receiver);

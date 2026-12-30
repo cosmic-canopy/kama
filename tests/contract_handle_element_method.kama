@@ -1,0 +1,27 @@
+// A handle's own method called on an element: `downgrade()` and `tryUpgrade()` read the handle where it lies, in a fixed
+// array as in a list, for a handle over a contract as for one over a class. Through 0.10.6 a fixed array's element over a
+// contract passed `kama check` and its C was refused, "cannot take the address of an rvalue".
+import { std::collections::DynamicArray, std::memory::Shared, std::memory::Weak };
+static int32 live = 0;
+type contract Src for resource { const fn int32 get(); }
+type resource R implements Src { int32 n; public ctor of(int32 n) { this.n = n; live += 1; } ~R() { live -= 1; } public const fn int32 get() { return this.n; } }
+type resource H {
+    InlineArray<Shared<Src>>#(2) s; InlineArray<Weak<Src>>#(2) w;
+    public ctor of(Shared<Src> a, Shared<Src> b) { this.w = [a.downgrade(), b.downgrade()]; this.s = [a, b]; }
+    public const fn int32 at(int32 i) { return match (this.w[i].tryUpgrade()) { case Some(value: v): v.get(); case None: 0; }; }
+    public fn Weak<Src> weak(int32 i) { return this.s[i].downgrade(); }
+}
+fn int32 run() {
+    Shared<Src> a = new R.of(n: 10); Shared<Src> b = new R.of(n: 5); Shared<R> c = new R.of(n: 1);
+    InlineArray<InlineArray<Weak<Src>>#(1)>#(1) deep = [[a.downgrade()]];
+    InlineArray<Weak<R>>#(1) cls = [c.downgrade()];
+    DynamicArray<Weak<Src>> list = DynamicArray.empty(); list.add(item: b.downgrade());
+    H h = H.of(a: a, b: b);
+    int32 n = h.at(i: 0) + h.at(i: 1);                                                              // 15
+    n += match (deep[0][0].tryUpgrade()) { case Some(value: v): v.get(); case None: 0; };            // 25
+    n += match (list[0].tryUpgrade()) { case Some(value: v): v.get(); case None: 0; };               // 30
+    n += match (cls[0].tryUpgrade()) { case Some(value: v): v.get(); case None: 0; };                // 31
+    n += match (h.weak(i: 0).tryUpgrade()) { case Some(value: v): v.get(); case None: 0; };          // 41
+    return live == 3 && cls[0].tryUpgrade().isSome() ? n + 1 : 1;
+}
+fn uint8 main() { int32 n = run(); return cast<uint8>(live == 0 ? n : 2); }
