@@ -1798,7 +1798,8 @@ is used the same way — so on such a machine zig compiles *every* build, not ju
 
 **Yes — because it *is* clang.** zig bundles LLVM and exposes `zig cc` as a drop-in clang driver, so
 the optimizer and code generator are the same ones; `zig cc --version` reports a clang version. kama
-passes both compilers identical flags (`-O3 -DNDEBUG -ffunction-sections -fdata-sections` in release)
+passes both compilers identical flags (in release `-O3 -DNDEBUG -ffunction-sections -fdata-sections`, the last two not on
+Windows' GNU ABI, see [platforms/windows.md](platforms/windows.md))
 and **no** `-march`/`-mcpu`, so neither tunes for a specific CPU — both target the architecture's
 generic baseline.
 

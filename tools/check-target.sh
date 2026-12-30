@@ -127,6 +127,17 @@ reject MACOS   " -s "            "ld64 warns that -s is obsolete"
 want   LINUX   -Wl,--gc-sections "GNU ld/lld spell section GC --gc-sections"
 want   WINDOWS -Wl,--gc-sections "a mingw target links with a GNU-style linker"
 
+#     ...and a section for each function and constant is what it drops by, but not in kama's own C for a mingw target: a
+#     release is one object, COFF takes three sections a function, and GNU ld reads a section's number as a signed 16 bits, so
+#     past 32,767 of them it refused every reference into a later one, "relocation truncated to fit" (measured `0.9.1399`,
+#     46,020 sections). A package's C keeps them, and the MSVC linker counts higher.
+want   LINUX   "-ffunction-sections -fdata-sections" "a release is pruned by the section"
+reject WINDOWS -ffunction-sections "GNU ld cannot read an object of more than 32,767 sections"
+reject WINDOWS -fdata-sections     "GNU ld cannot read an object of more than 32,767 sections"
+ccline WINDOWS "$ROOT/tests/csources_basic.d/kama.json" > "$tmp/csrc.line"
+grep -F -- "-ffunction-sections -fdata-sections" "$tmp/csrc.line" | grep -qF "/csrc/" \
+    || { echo "check-target: FAIL — a package's C lost its sections on WINDOWS:" >&2; sed "s/^/    /" "$tmp/csrc.line" >&2; exit 1; }
+
 # 2b. RUNTIME LINKAGE — a Windows program must not depend on a runtime DLL it cannot ship.
 #     Windows' threads, locks and condvars are Win32's own (KR-462 decision 4, 0.9.1052), so a threaded
 #     Windows program links no thread library at all. Through 0.9.1051 they were mingw's winpthreads, and a
@@ -687,7 +698,7 @@ msvcreject() {   # msvcreject <label> <line> <flag...> — each flag absent (a n
 }
 for _a in x86_64 aarch64; do
     ml=$(msvcline "msvc$_a" "$FIXTURE" --target "$_a-windows-msvc")
-    msvcwant   "msvc$_a" "$ml" "-Wl,/STACK:8388608" "-Wl,/OPT:REF" "-D_CRT_SECURE_NO_WARNINGS" "-lws2_32"
+    msvcwant   "msvc$_a" "$ml" "-Wl,/STACK:8388608" "-Wl,/OPT:REF" "-ffunction-sections -fdata-sections" "-D_CRT_SECURE_NO_WARNINGS" "-lws2_32"
     msvcreject "msvc$_a" "$ml" "--stack" "--gc-sections" " -s " "--subsystem" "-Bstatic"
 done
 want LINUX " -lm " "a program using std::math links libm" "$MATHFIXTURE"

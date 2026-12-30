@@ -462,6 +462,13 @@ Worth knowing before debugging, because each of these produced a confident wrong
   and channels moved onto Win32's own threads and locks and the library went; the C++ runtime's tail
   (`-static-libgcc -Wl,-Bstatic`) is the same lesson. `docs/targets.md` § *Runtime linkage* is the
   user-facing half.
+- **GNU `ld` cannot read an object of more than 32,767 sections.** It takes a section's number as a signed 16 bits (measured on
+  binutils 2.47), so a reference into a later one fails to link, `relocation truncated to fit: IMAGE_REL_AMD64_REL32`. COFF spends
+  three sections on a function under `-ffunction-sections` and one on a constant under `-fdata-sections`, and a `--release` is
+  one C file, so through `0.9.1403` a program of about 11,000 functions did not link. kama now leaves both flags off its own C on this
+  ABI: it compiles only what a program reaches, so they had little to drop (0 to 2% of the `.exe`, over seven programs). A
+  package's vendored C keeps them, since it is an object a file. The MSVC ABI's
+  linker links 24,000 functions with the flags on, some 96,000 sections.
 - **winpthreads committed a thread's whole stack.** Through `0.9.1051` an isolate started through
   winpthreads with its 8 MiB stated stack, and Windows took the size as what to commit, not reserve: 64
   idle isolates held 514.6 MB of private memory. `_beginthreadex` with

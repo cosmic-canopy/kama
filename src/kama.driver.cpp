@@ -20677,6 +20677,8 @@ static int kamaMain(int argc, char** argv)
         // container wasm leg, never in `./dev check`.
         if (wasm) cmd << "-msimd128 ";
         std::string linkGc;                  // the section-GC LINK flags — appended to the link line only
+        const char* const kSections = "-ffunction-sections -fdata-sections ";
+        const bool oneObjectCoff = release && g_target.isWin32() && !g_target.isMsvc();
         // KR-332: a release build compiles AND links at `relLevel`, the root's `release.optimize` or a target's:
         // "speed", -O3, on every target; "size", -Oz. On wasm the link's level also picks emscripten's libc, and an
         // -Oz link brings `libc_optz`'s table-free pow/log/log2. Until 0.9.965 wasm was always -Oz, which took 2.9x as
@@ -20686,8 +20688,12 @@ static int kamaMain(int argc, char** argv)
         if (release) {
             // Optimized, no debug info, asserts off. -ffunction/data-sections + --gc-sections let the linker drop unused
             // (std)library code — the "pay for what you use" pruning lever. Native also strips symbols.
+            // Not kama's own C on Windows' GNU ABI, which is one object: a COFF function takes three sections and a constant one,
+            // and GNU ld (through binutils 2.47) reads a section's number as a signed 16 bits, so a program past 32,767 of them
+            // failed to link, "relocation truncated to fit". kama compiles only what a program reaches, so the flags save
+            // it 0 to 2% there. A package's C keeps them (`prefixFor`): an object a file, and most of a library unreached.
             optAt = (size_t)cmd.tellp();
-            cmd << relLevel << " -DNDEBUG -ffunction-sections -fdata-sections ";
+            cmd << relLevel << " -DNDEBUG " << (oneObjectCoff ? "" : kSections);
             if (!wasm && !stopsAtObject) {   // -Wl,* is link-time; OBJECT/STATIC stop at -c (see below)
                 // ld64 spells section GC differently from GNU ld/lld, and treats `-s` as obsolete (it
                 // warns on every release link), so the strip flag is for the GNU-style linkers only.
@@ -20707,7 +20713,7 @@ static int kamaMain(int argc, char** argv)
             // lets the board's link (`--gc-sections`, or the default link's) drop it, so an unreached `malloc`
             // never becomes an undefined symbol on a target with no libc. Measured: a `--release --target
             // embedded` object importing `std::uuid` carries `U malloc` from bodies nothing reaches.
-            if (embedded || g_noHeap) cmd << "-ffunction-sections -fdata-sections ";
+            if (embedded || g_noHeap) cmd << kSections;
             // Debug: faithful stepping + breakpoints in .kama via #line (DWARF `-g`). We intentionally do
             // NOT pass `-gsource-map` on wasm: it makes the generated JS load a `.wasm.map` at startup via a
             // chain of runtime symbols (`addRunDependency`, `UTF8ArrayToString`, …) that newer emcc (≥6) does
@@ -21038,6 +21044,7 @@ static int kamaMain(int argc, char** argv)
             const bool cxxLang = l == CLang::Cxx || l == CLang::ObjCxx;
             // Splices run from the END of the prefix backwards, so each recorded offset is still valid.
             p.insert(quotePos, quote);   // ahead of every quote folder of the prefix, which are searched in order
+            if (oneObjectCoff && l != CLang::Kama) p.insert(quotePos, kSections);
             if (cxxLang && cflagsCxx != cflagsCc) p.replace(cflagsPos, cflagsEnd - cflagsPos, cflagsCxx);   // KR-483
             p.insert(stdEnd, noStamp(cxxLang ? cxxDriver : compiler));
             if (l != CLang::Kama)
