@@ -11571,6 +11571,10 @@ static bool anyExpr(const SharedExpression& e, const std::function<bool(Expressi
     if (auto* tx = dynamic_cast<TernaryExpressionNode*>(n)) return any(tx->condition) || any(tx->LHS) || any(tx->RHS);
     if (auto* as = dynamic_cast<AssignmentNode*>(n)) return any(as->unaryExpression) || any(as->expression);
     if (auto* is = dynamic_cast<InterpolatedStringNode*>(n)) { for (auto& h : is->holes) if (any(h)) return true; return false; }
+    if (auto* al = dynamic_cast<ArrayLiteralNode*>(n)) {
+        if (al->elements) for (auto& x : *al->elements) if (any(x)) return true;
+        return any(al->fillValue) || any(al->fillCount);
+    }
     if (auto* iv = dynamic_cast<InvocationNode*>(n)) return any(iv->expression) || anyArgs(iv->args);
     if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) return anyArgs(oc->args) || anyArgs(oc->placement) || any(oc->value);
     if (auto* mt = dynamic_cast<MatchNode*>(n)) {
@@ -11613,6 +11617,17 @@ bool CEmitter::forClauseOwns(SharedStatementList list)
             // ...and so is a contract local, which borrows its object as the body's would (KR-622): through 0.9.1307
             // `for (Counter c = l; …)` emitted a C header clang refused, and recorded nothing it borrows.
             if (drops(cType(d->type)) || isInterface(cType(d->type))) return true;
+            // ...and one whose value is made through a temporary that owns, or in statements ahead of it: the C header can
+            // neither drop the one nor hold the other (KR-813). Through 0.10.4 `for (isize i = mk().length(); …)` leaked
+            // the list, `look(r: mk())` was C clang refused, and a `match` or an interpolation was refused.
+            const auto needsStatements = [&](ExpressionNode* x) {
+                if (dynamic_cast<ObjectCreationNode*>(x) || dynamic_cast<InterpolatedStringNode*>(x) || dynamic_cast<MatchNode*>(x))
+                    return true;
+                auto* iv = dynamic_cast<InvocationNode*>(x);
+                if (iv ? invocationReturnsPlace(iv) : !dynamic_cast<BinaryExpressionNode*>(x) && !unaryOperatorValue(x)) return false;
+                return drops(typeOfExpr(SharedExpression(SharedExpression(), x)));
+            };
+            if (d->variables) for (auto& v : *d->variables) if (v && anyExpr(v->initializer, needsStatements)) return true;
         } else if (auto* as = dynamic_cast<AssignmentNode*>(st.get())) {
             if (as->token == EQ && (drops(lvalueCType(as->unaryExpression)) || drops(exprClass(as->unaryExpression))))
                 return true;

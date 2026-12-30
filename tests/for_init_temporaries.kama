@@ -1,0 +1,48 @@
+// A `for`'s initializer is the declaration it reads as: what its value is made through is dropped before the first pass, and
+// it may need statements of its own (KR-813). Through 0.10.4 the declaration was written in the C header, which can hold
+// neither: `for (int32 i = mk(n: 3).get(); …)` never dropped the `R`, `look(r: mk(n: 3))` was C clang refused, and a
+// `match`, an interpolation or a boxed value lent as a contract was refused for want of a statement.
+import { std::collections::DynamicArray, std::memory::Owned };
+static int32 live = 0;
+type contract Src for resource { const fn int32 get(); }
+type resource R implements Src {
+    int32 n;
+    public ctor of(int32 n) { this.n = n; live += 1; }
+    ~R() { live -= 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn R mk(int32 n) { return R.of(n: n); }
+fn Optional<R> maybe(int32 n) { return Optional::Some(value: R.of(n: n)); }
+fn Owned<R> boxed(int32 n) { return new R.of(n: n); }
+fn int32 look(const ref R r) { return r.get(); }
+fn int32 via(Src s) { return s.get(); }
+fn int32 three(InlineArray<int32>#(3) xs) { return xs[0] + xs[1] + xs[2]; }
+fn DynamicArray<R> list(int32 n) { DynamicArray<R> d = DynamicArray.empty(); for (int32 k = 0; k < n; k++) { d.add(item: mk(n: k)); } return give d; }
+
+// Each loop runs 3 passes and finds nothing alive in any of them; a pass that does counts 100.
+fn int32 seen() { return live == 0 ? 1 : 100; }
+fn int32 loops() {
+    int32 n = 0;
+    for (int32 i = mk(n: 3).get(); i > 0; i -= 1) { n += seen(); if (i == 2) { continue; } n += 0; }
+    for (int32 i = look(r: mk(n: 3)); i > 0; i -= 1) { n += seen(); }
+    for (int32 i = look(r: mk(n: look(r: mk(n: 3)))); i > 0; i -= 1) { n += seen(); }
+    for (int32 i = boxed(n: 3).get(); i > 0; i -= 1) { n += seen(); }
+    for (int32 i = via(s: boxed(n: 3)); i > 0; i -= 1) { n += seen(); }
+    for (int32 i = match (maybe(n: 3)) { case Some(value: v): v.get(); case None: 0; }; i > 0; i -= 1) { n += seen(); }
+    for (int32 i = list(n: 4)[3].get(); i > 0; i -= 1) { n += seen(); }
+    for (int32 i = n > 0 ? mk(n: 3).get() : 9; i > 0; i -= 1) { n += seen(); }
+    for (int32 i = three(xs: [mk(n: 1).get(), 1, 1]); i > 0; i -= 1) { n += seen(); }
+    for (isize i = "${n}!".length(); i > 0; i -= 1) { n += seen(); }               // "27!"
+    for (int32 i = 0, k = mk(n: 3).get(); i < k; i++) { n += seen(); }
+    for (int32 i = 0; i < 3; i++) { for (int32 k = mk(n: 1).get(); k > 0; k -= 1) { n += seen(); } }
+    return n;                                                                     // 36
+}
+fn int32 leaves(int32 at) {                                                       // left by `return` and by `break`
+    for (int32 i = mk(n: 3).get(); i > 0; i -= 1) { if (i == at) { return i; } }
+    for (int32 i = mk(n: 3).get(); ; i -= 1) { if (i == 0) { break; } }
+    return 0;
+}
+fn uint8 main() {
+    int32 n = loops() + leaves(at: 2) + leaves(at: 9) + 4;                        // 36 + 2 + 0 + 4
+    return cast<uint8>(live == 0 ? n : 1);
+}

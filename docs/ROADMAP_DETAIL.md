@@ -9586,30 +9586,6 @@ builtin's number. What prints an instance's arguments prints the name.
 **Fix:** give that node the type's name, as a written `int32` has it, or have the printing ask the number where the name is empty. The
 second touches messages only. A `.msg` for `Optional<>` and one for `Pr<, >`. **Size:** S.
 
-<a id="s2-for-init-temp"></a>
-
-### What a `for`'s initializer makes on the way to its value is never dropped (KR-813)
-
-**Found 2026-12-29** (`0.9.1397`, and still on `0.9.1418`), measuring the order of a plain `=` in a `for` clause.
-
-```kama
-import { std::collections::DynamicArray };
-fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 1); return give d; }
-fn int32 loop() { int32 n = 0; for (isize i = mk().length(); i > 0; i -= 1) { n += 1; } return n; }
-fn uint8 main() { int32 n = 0; for (int32 k = 0; k < 50; k++) { n += loop(); } return cast<uint8>(n); }
-```
-
-`leaks --atExit` on macOS, each form run 50 times:
-
-| where `mk().length()` is | leaks |
-|---|---|
-| the initializer | 50, 1600 bytes |
-| the condition (`i < mk().length()`), the step (`i += mk().length()`) | 0 |
-| `isize i = mk().length();` ahead of a `while` | 0 |
-
-**Where to look.** The declaration in the initializer is emitted by a path of its own, which does not close the temporaries of its
-statement as an ordinary local's declaration does (read off the results; the emitter is not read yet). **Size:** S.
-
 <a id="s2-block-arm-own-view"></a>
 
 ### A block arm that yields its payload's view is refused, where the arm that is an expression builds (KR-814)
