@@ -1,0 +1,9 @@
+{
+  "name": "programheadersrequired",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/app.kama",
+  "source": "src",
+  "modules": { ".": { "visibility": "internal" } },
+  "dependencies": { "panel": { "path": "panel" } }
+}

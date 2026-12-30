@@ -1,0 +1,13 @@
+{
+  "name": "panel",
+  "version": "1.0.0",
+  "kind": "library",
+  "source": "src",
+  "csources": ["csrc/panel.c"],
+  "cincludes": ["include"],
+  "programHeaders": {
+    "panel_conf.h": { "required": true, "about": "the size of the screen, `PANEL_W`" },
+    "panel/theme.h": { "about": "colours of its own" }
+  },
+  "modules": { ".": { "visibility": "public" } }
+}

@@ -1,0 +1,7 @@
+// A header the package does not list: a misspelled one would otherwise be a file nothing reads.
+import { panel::width };
+
+fn uint8 main() {
+    if (width() != 40) { return 1; }
+    return 0;
+}

@@ -1066,6 +1066,22 @@ struct ObjectStamps {
         return st.str();
     }
 
+    // The names a `__has_include` in one of `files` spells that neither its own folder nor any of `folders` has.
+    std::vector<std::string> askedInVain(const std::vector<std::string>& files, const std::vector<int>& folders)
+    {
+        std::vector<std::string> out;
+        for (const std::string& f : files) {
+            const int id = headerId(f);
+            for (size_t a = 0; a < headers[id].asked.size(); ++a) {
+                const int n = headers[id].asked[a];
+                bool there = nameIn(n, headers[id].folder) != 0;
+                for (size_t w = 0; !there && w < folders.size(); ++w) there = nameIn(n, folders[w]) != 0;
+                if (!there) out.push_back(names[n]);
+            }
+        }
+        return out;
+    }
+
     // The files a compile listed, from the make rule it wrote: `obj: a.c b.h \` continued over lines. Only the first rule
     // (swiftc writes one per output, each with the same files). A name is quoted as make reads it: `\ ` a space, `\#` a
     // `#`, `$$` a `$`, and backslashes before a space count double. Split at every blank through 0.9.1515, a path with a
@@ -1121,13 +1137,18 @@ struct ObjectStamps {
         return true;
     }
 
-    int folder(const std::string& path) { return folderId(path, false); }
+    // A folder kama itself gives a compile; false if it cannot be listed.
+    bool addFolder(const std::string& path, std::vector<int>& to)
+    {
+        to.push_back(folderId(path, false));
+        return listing(path).opened;
+    }
 
 private:
     struct Entry   { std::string name; char kind; };             // 'f' a file, 'd' a folder, 'l' ask (a link)
     struct Listing { bool opened = false; std::unordered_map<std::string, std::vector<Entry>> byLower; };
     struct Folder  { std::string path; bool framework; };
-    struct Header  { uint64_t hash = 0; bool hidden = false; int folder = 0; std::vector<int> names; std::vector<uint64_t> at; std::vector<char> known; };
+    struct Header  { uint64_t hash = 0; bool hidden = false; int folder = 0; std::vector<int> names, asked; std::vector<uint64_t> at; std::vector<char> known; };
 
     std::map<std::string, Search> searches;
     std::unordered_map<std::string, Listing> listings;
@@ -1273,7 +1294,9 @@ private:
                     if (ask != "__has_include" && ask != "__has_include_next" && ask != "__has_embed") continue;
                     z = line.find_first_not_of(" \t", z);
                     if (z == std::string::npos || line[z] != '(') continue;     // `defined(__has_include)`
+                    const size_t had = h.names.size();
                     if (!nameAt0(line, z + 1, h)) h.hidden = true;              // a macro names it
+                    else if (ask == "__has_include") h.asked.insert(h.asked.end(), h.names.begin() + had, h.names.end());
                 }
             } else i = mark + 1;                                 // no directive of these: the next `#` may be on this line
             if (i == std::string::npos) break;
@@ -1350,25 +1373,27 @@ private:
         if (h.at.size() <= (size_t)folder) { h.at.resize(folderList.size(), 0); h.known.resize(folderList.size(), 0); }
         if (h.known[folder]) return h.at[folder];
         uint64_t all = 0;
-        for (int n : h.names) {
-            std::vector<uint64_t>& at = nameAt[n];
-            if (at.size() <= (size_t)folder) at.resize(folderList.size(), 1);
-            if (at[folder] == 1) {
-                const Folder& f = folderList[folder];
-                std::string found;
-                if (!f.framework) found = findIn(f.path, names[n]);
-                else {                                           // `<A/b.h>` is `A.framework/Headers/b.h`
-                    const size_t cut = names[n].find('/');
-                    if (cut != std::string::npos && cut > 0)
-                        for (const char* in : { ".framework/Headers", ".framework/PrivateHeaders" })
-                            found += findIn(f.path, names[n].substr(0, cut) + in + names[n].substr(cut));
-                }
-                nameAt[n][folder] = found.empty() ? 0 : hash64(names[n] + " " + found) | 2;
-            }
-            if (nameAt[n][folder]) all = (all ^ nameAt[n][folder]) * 1099511628211ULL;
-        }
+        for (int n : h.names) if (const uint64_t found = nameIn(n, folder)) all = (all ^ found) * 1099511628211ULL;
         h.known[folder] = 1;
         return h.at[folder] = all;
+    }
+
+    // What one name finds in one folder, as a number: 0 nothing.
+    uint64_t nameIn(int n, int folder)
+    {
+        std::vector<uint64_t>& at = nameAt[n];
+        if (at.size() <= (size_t)folder) at.resize(folderList.size(), 1);
+        if (at[folder] != 1) return at[folder];
+        const Folder& f = folderList[folder];
+        std::string found;
+        if (!f.framework) found = findIn(f.path, names[n]);
+        else {                                                   // `<A/b.h>` is `A.framework/Headers/b.h`
+            const size_t cut = names[n].find('/');
+            if (cut != std::string::npos && cut > 0)
+                for (const char* in : { ".framework/Headers", ".framework/PrivateHeaders" })
+                    found += findIn(f.path, names[n].substr(0, cut) + in + names[n].substr(cut));
+        }
+        return at[folder] = found.empty() ? 0 : hash64(names[n] + " " + found) | 2;
     }
 
     // When the file or folder last changed in any way, on its own file system's clock; 0 when that cannot be asked.
@@ -4144,6 +4169,12 @@ static void configureEmitter(CEmitter& e, bool foreignWhole = false)
 // reject malformed JSON with a message. Deliberately NOT a general JSON library — the language's own
 // JSON serialization (lib/std/serialization/json) is kama-level runtime code and cannot parse the
 // compiler's own build-time config (different layer).
+
+// A header a package takes from the program that uses it (KR-807): FreeRTOS's `FreeRTOSConfig.h`, LVGL's `lv_conf.h`. A
+// package's C is given none of the program's folders, so the package says which header it wants, in `programHeaders`, and
+// the project being built names the file, on the dependency's entry.
+struct ProgramHeader { bool required = false; std::string about; };
+
 // One `dependencies` entry from `kama.json`. Exactly one source of {path, git, url} is set;
 // `rev`/`integrity`/`version` refine it. The map key (not stored here) names the package, or with
 // `package` set it is the consumer's local name for it (KR-291; depIdentity, depLocalName).
@@ -4162,6 +4193,9 @@ struct DepSpec {
     // is. Not part of what is resolved or locked — a gated-out dependency still installs, so the lock is the same
     // on every platform; what it would add to the C command line does not reach a build that gates it out.
     std::vector<GateLit> gate;
+    // `programHeaders` on the edge (KR-807): the file this project gives for each header the package takes, relative to the
+    // manifest. The build's alone, as `compileFor` is, and applied from the project being built only.
+    std::map<std::string, std::string> programHeaders;
     // Resolver-internal, never read from or written to a manifest: `path` canonicalized against the dir
     // of the manifest that DECLARED it. A path spec is meaningless without its declaring manifest —
     // `../config` from a sibling and `../../libs/config` from the app name the same directory — so
@@ -4735,6 +4769,7 @@ struct BuildSettings {
     BrowserRun browser;       // `browser`: what `kama run` tells the browser; read in every manifest, applied from the root's
     std::vector<std::string> embedFiles, preloadFiles;
     std::vector<SourceEntry> cincludes;               // include DIRECTORIES, likewise relative
+    std::map<std::string, ProgramHeader> programHeaders;   // the headers this package takes from the program (KR-807)
     std::vector<std::pair<std::string, EmValue>> emSettings;
     // The one boolean that travels. `no-heap` and `webgpu` are whole-artifact decisions a dependency
     // must not make for its consumer (one changes what compiles, the other demands an SDK) and are read
@@ -4772,6 +4807,12 @@ static std::set<std::string> g_packageHeadersWritten;
 // `.c` is found through that entry's own directory — this is the structured route for the case in
 // between: a library whose headers live in their own `include/` tree, which is most of them.
 static std::vector<CSourceRef> g_cincludes;
+// Whose headers a package's C may include (KR-807): the packages its manifest depends on in this build, by identity, ""
+// the project. Its C searches its own folders, then theirs and what those depend on, then kama's.
+static std::map<std::string, std::set<std::string>> g_packageUses;
+// The headers each package takes from the program, by identity, and the project's file for each: absolute, "" not given.
+struct GivenHeader { ProgramHeader wants; std::string file; };
+static std::map<std::string, std::map<std::string, GivenHeader>> g_programHeaders;
 // The emscripten pair, resolved and merged across every manifest in the build. Both are inert on a
 // non-wasm target; the SHAPE is still validated everywhere, because the same manifest builds both.
 static std::vector<CSourceRef> g_jsLibraries;
@@ -5152,6 +5193,7 @@ struct ManifestReader {
     std::vector<std::string>* embedFilesOut = nullptr;       // ...`embedFiles` (--embed-file)
     std::vector<std::string>* preloadFilesOut = nullptr;     // ...`preloadFiles` (--preload-file)
     std::vector<SourceEntry>* cincludesOut = nullptr;        // set to capture `cincludes` (include directories)
+    std::map<std::string, ProgramHeader>* programHeadersOut = nullptr;   // set to capture `programHeaders` (KR-807)
     // A VECTOR, not a map: the file's own order is the order a conflict names its settings in, and the
     // order they reach the command line.
     std::vector<std::pair<std::string, EmValue>>* emSettingsOut = nullptr;
@@ -5428,6 +5470,74 @@ struct ManifestReader {
             if (i < s.size() && s[i] == ',') { ++i; ws(); continue; }
             if (i < s.size() && s[i] == '}') { ++i; break; }
             return fail("expected ',' or '}' in `emSettings`");
+        }
+        return true;
+    }
+
+    // A header as the package's C includes it: `lv_conf.h`, or `lwip/lwipopts.h`.
+    bool headerName(std::string& n) {
+        if (!str(n)) return false;
+        bool bad = n.empty() || isAbsolutePath(n) || n.back() == '/';
+        for (const std::string& part : splitPathComponents(n)) if (part == "." || part == "..") bad = true;
+        for (char c : n) if (c == '\\' || c == '"' || c == '<' || c == '>' || (unsigned char)c < 0x20) bad = true;
+        if (bad) return fail("`programHeaders` names `" + n + "`, and a header is named as the package's C includes it: "
+                             "`lv_conf.h`, or `lwip/lwipopts.h`");
+        ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' after the header `" + n + "`");
+        ++i; ws();
+        return true;
+    }
+    // `programHeaders` (KR-807): { "<header>": { "required": <bool>, "about": "<line>" } }, where a package declares them.
+    bool programHeadersObject(std::map<std::string, ProgramHeader>& out) {
+        ws(); if (i >= s.size() || s[i] != '{') return fail("`programHeaders` must be a JSON object, a header's name to "
+                                                            "`{ \"required\": true, \"about\": \"…\" }`");
+        ++i; ws(); if (i < s.size() && s[i] == '}') { ++i; return true; }
+        while (true) {
+            std::string n; if (!headerName(n)) return false;
+            if (out.count(n)) return fail("`programHeaders` names `" + n + "` twice");
+            ProgramHeader& p = out[n];
+            if (i < s.size() && s[i] == '"')
+                return fail("`programHeaders` gives `" + n + "` a file, and here a package declares the headers it takes from the "
+                            "program that uses it: `\"" + n + "\": { \"required\": true }`. A program gives its file on the "
+                            "dependency's own entry");
+            if (i >= s.size() || s[i] != '{') return fail("the header `" + n + "` in `programHeaders` is declared with an object");
+            ++i; ws();
+            if (i < s.size() && s[i] == '}') ++i;
+            else while (true) {
+                std::string f; if (!str(f)) return false;
+                ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' in the header `" + n + "`");
+                ++i; ws();
+                if (f == "required")   { if (!boolean(p.required)) return false; }
+                else if (f == "about") { if (!str(p.about))        return false; }
+                else return fail("unknown key `" + f + "` in the header `" + n + "`, which takes `required` and `about`");
+                ws();
+                if (i < s.size() && s[i] == ',') { ++i; ws(); continue; }
+                if (i < s.size() && s[i] == '}') { ++i; break; }
+                return fail("expected ',' or '}' in the header `" + n + "`");
+            }
+            ws();
+            if (i < s.size() && s[i] == ',') { ++i; ws(); continue; }
+            if (i < s.size() && s[i] == '}') { ++i; break; }
+            return fail("expected ',' or '}' in `programHeaders`");
+        }
+        return true;
+    }
+    // ...and on a dependency's entry, where the program gives its file for each: { "<header>": "<path>" }.
+    bool givenHeadersObject(std::map<std::string, std::string>& out, const std::string& dep) {
+        if (i >= s.size() || s[i] != '{')
+            return fail("`programHeaders` in dependency '" + dep + "' must be an object, a header's name to this project's file "
+                        "for it: `{ \"lv_conf.h\": \"config/lv_conf.h\" }`");
+        ++i; ws(); if (i < s.size() && s[i] == '}') { ++i; return true; }
+        while (true) {
+            std::string n; if (!headerName(n)) return false;
+            if (out.count(n)) return fail("`programHeaders` in dependency '" + dep + "' names `" + n + "` twice");
+            if (i >= s.size() || s[i] != '"')
+                return fail("`programHeaders` in dependency '" + dep + "' gives `" + n + "` no file: a path relative to this "
+                            "kama.json. What a package takes is declared in the package's own kama.json");
+            if (!str(out[n]) || !validRelPath(out[n], "programHeaders")) return false;
+            ws();
+            if (i < s.size() && s[i] == ',') { ++i; ws(); continue; }
+            if (i < s.size() && s[i] == '}') { ++i; break; }
+            return fail("expected ',' or '}' in `programHeaders`");
         }
         return true;
     }
@@ -6090,6 +6200,12 @@ struct ManifestReader {
                 if (k == "compileFor") {
                     if (!gateArray(spec.gate, "dependency '" + name + "'")) return false;
                     if (topKeysOut) topKeysOut->insert("dependencies.compileFor");
+                } else if (k == "programHeaders") {
+                    if (section != DepSection::Consumer)
+                        return fail("`programHeaders` in '" + name + "': only a project's own `dependencies` entry gives a "
+                                    "package its headers");
+                    if (!givenHeadersObject(spec.programHeaders, name)) return false;
+                    if (topKeysOut) topKeysOut->insert("dependencies.programHeaders");
                 } else if (k == "package" && section == DepSection::Override) {
                     return fail("`package` in the override '" + name + "' — an override names the package it stands in "
                                 "for by its key, so it takes no `package`");
@@ -6100,7 +6216,8 @@ struct ManifestReader {
                                        : k == "package" ? &spec.package : nullptr;
                     if (!field)
                         return fail("unknown key `" + k + "` in dependency '" + name + "' — a dependency takes `package`, "
-                                    "`path`, `git`, `url`, `rev`, `integrity`, `version`, `registry` and `compileFor`");
+                                    "`path`, `git`, `url`, `rev`, `integrity`, `version`, `registry`, `compileFor` and "
+                                    "`programHeaders`");
                     if (k == "package" && topKeysOut) topKeysOut->insert("dependencies.package");
                     if (i >= s.size() || s[i] != '"')
                         return fail("`" + k + "` in dependency '" + name + "' must be a string");
@@ -6638,6 +6755,10 @@ struct ManifestReader {
                 std::vector<SourceEntry>& into = cincludesOut ? *cincludesOut : scratch;
                 if (!sourceEntries(into, "cincludes")) return false;
                 for (const SourceEntry& e : into) if (!validRelPath(e.path, "cincludes")) return false;
+            }
+            else if (key == "programHeaders") {
+                std::map<std::string, ProgramHeader> scratch;
+                if (!programHeadersObject(programHeadersOut ? *programHeadersOut : scratch)) return false;
             }
             else if (key == "emSettings") {
                 std::vector<std::pair<std::string, EmValue>> scratch;
@@ -7976,6 +8097,7 @@ static bool loadManifestProjectFlags(const std::string& path, BuildSettings& out
     r.linkOut = &out.link; r.cflagsOut = &out.cflags; r.ldflagsOut = &out.ldflags;
     r.cxxflagsOut = &out.cxxflags; r.objcflagsOut = &out.objcflags;
     r.csourcesOut = &out.csources; r.jsLibrariesOut = &out.jsLibraries; r.cincludesOut = &out.cincludes;
+    r.programHeadersOut = &out.programHeaders;
     r.emSettingsOut = &out.emSettings;
     r.shellFileOut = &out.shellFile; r.embedFilesOut = &out.embedFiles; r.preloadFilesOut = &out.preloadFiles;
     r.browserOut = &out.browser;
@@ -8770,6 +8892,16 @@ static bool checkPackagerInputs(std::map<std::string, TargetSpec>& targets, cons
     return true;
 }
 
+// What a package takes from the program, for a refusal to list (KR-807).
+static std::string headersTaken(const std::map<std::string, ProgramHeader>& takes)
+{
+    std::string out;
+    for (const auto& h : takes)
+        out += std::string(out.empty() ? "" : "; ") + "`" + h.first + "`" + (h.second.required ? " (required)" : "")
+             + (h.second.about.empty() ? "" : ": " + h.second.about);
+    return out.empty() ? "its kama.json declares no `programHeaders`" : "it takes " + out;
+}
+
 static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResult& out, std::string& err)
 {
     BuildConfigRequest req = asked;
@@ -8790,6 +8922,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
     g_rootSettings = BuildSettings();
     g_app = AppSettings();
     g_csources.clear(); g_depsWithKama.clear(); g_jsLibraries.clear(); g_cincludes.clear(); g_emSettings.clear();
+    g_packageUses.clear(); g_programHeaders.clear();
     g_depEmSettings.clear(); g_depPermissions.clear(); g_depReproFloat.clear();
     g_embedFiles.clear(); g_preloadFiles.clear(); g_shellFile.clear();
     g_assetDirs.clear(); g_assetNames.clear(); g_assetFrom.clear();
@@ -9301,10 +9434,11 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
         // can still be imported: the code that uses them is gated, as the code calling a gated `csources` entry
         // is. What it would add to the C command line — sources, include paths, libraries, flags — stays out.
         std::set<std::string> reached, reachedActive;
+        std::map<std::string, std::map<std::string, std::string>> given;   // `programHeaders` on this project's own entries
         {
-            struct Visit { std::string manifest; bool active; };
+            struct Visit { std::string manifest, owner; bool active; };
             std::vector<Visit> work;
-            work.push_back({ req.manifest, true });
+            work.push_back({ req.manifest, "", true });
             std::set<std::pair<std::string, bool>> seen;
             while (!work.empty()) {
                 const Visit v = work.back(); work.pop_back();
@@ -9324,9 +9458,11 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
                         on = on && v.active;
                         reached.insert(n);
                         if (on) reachedActive.insert(n);
+                        if (on) g_packageUses[v.owner].insert(n);
+                        if (root) given[n].insert(kv.second.programHeaders.begin(), kv.second.programHeaders.end());
                         for (const std::string& view : views) {
                             const std::string dm = joinPathLexical(view, n) + "/kama.json";
-                            if (fileExists(dm)) { work.push_back({ dm, on }); break; }
+                            if (fileExists(dm)) { work.push_back({ dm, n, on }); break; }
                         }
                     }
             }
@@ -9404,7 +9540,28 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
                     if (req.strictDeps) { err = derr; return false; }
                     continue;
                 }
+                // The project's file for each header the package takes (KR-807): one the package declares, and there. A
+                // dependency's own entries give none here: they are for a build of that package alone, as its `browser` is.
+                std::string badHeader;
+                for (const auto& g : given[n]) {
+                    const std::string file = joinPathLexical(projDir, g.second);
+                    const std::string sets = req.manifest + ": dependency '" + n + "' is given the header `" + g.first + "`";
+                    if (!bs.programHeaders.count(g.first))
+                        badHeader = sets + ", which the package does not take: " + headersTaken(bs.programHeaders);
+                    else if (!fileExists(file) || dirExists(file))
+                        badHeader = sets + " from '" + g.second + "', and there is no file '" + file + "'";
+                    if (!badHeader.empty()) break;
+                }
+                if (!badHeader.empty()) {
+                    if (req.strictDeps) { err = badHeader; return false; }
+                    continue;
+                }
                 if (reached.count(n) && !reachedActive.count(n)) continue;   // gated out of this build (above)
+                for (const auto& h : bs.programHeaders) {
+                    auto g = given[n].find(h.first);
+                    g_programHeaders[n][h.first] = { h.second, g == given[n].end() ? std::string()
+                                                                                  : absolutePath(joinPathLexical(projDir, g->second)) };
+                }
                 // Each entry's gate is judged by the package that wrote it, below, once the lists have merged.
                 for (auto* l : { &bs.cflags, &bs.ldflags, &bs.cxxflags, &bs.objcflags }) for (FlagArg& f : *l) f.owner = n;
                 for (SourceEntry& e : bs.link) e.owner = n;
@@ -9584,6 +9741,31 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
     return true;
 }
 
+static bool packageUnreached(const std::string& owner)
+{
+    return g_depsWithKama.count(owner) && !g_reachedPackages.count(owner) && owner != g_target.fromPackage;
+}
+
+// Each header a package requires from the program is given (KR-807), asked by `kama check` and a build once the program
+// has loaded: a package it reaches nothing of adds no C, and wants nothing.
+static bool programHeadersGiven(std::string& err)
+{
+    for (const auto& pkg : g_programHeaders) {
+        if (packageUnreached(pkg.first)) continue;
+        for (const auto& h : pkg.second) {
+            if (!h.second.wants.required || !h.second.file.empty()) continue;
+            err = "`" + pkg.first + "` needs the header `" + h.first + "` from the program that uses it"
+                + (h.second.wants.about.empty() ? "" : " (" + h.second.wants.about + ")") + ", and this project gives none. "
+                + (g_packageUses[""].count(pkg.first) ? "Name its file on the dependency's entry in kama.json"
+                                                      : "The package comes in through another one: add it to this project's own "
+                                                        "`dependencies`, and name the file there")
+                + ": `\"programHeaders\": { \"" + h.first + "\": \"config/" + h.first + "\" }`";
+            return false;
+        }
+    }
+    return true;
+}
+
 // What the program reaches decides what its dependencies add to the C command line (KR-437, KR-443). The merge above
 // runs before the program loads, because loading judges file gates on the merged flag set; so every entry keeps the
 // package it came from, and this runs once `loadProgramUnits` has said which packages the program reaches. A package
@@ -9595,9 +9777,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
 // False, with `err`, on an `emSettings` conflict among what remains.
 static bool applyReach(std::string& err)
 {
-    auto unreached = [](const std::string& owner) {
-        return g_depsWithKama.count(owner) && !g_reachedPackages.count(owner) && owner != g_target.fromPackage;
-    };
+    auto unreached = packageUnreached;
     for (std::vector<CSourceRef>* l : { &g_csources, &g_cincludes, &g_jsLibraries, &g_embedFiles, &g_preloadFiles })
         l->erase(std::remove_if(l->begin(), l->end(), [&](const CSourceRef& e) { return unreached(e.owner); }), l->end());
     for (std::vector<FlagArg>* l : { &g_target.cflags, &g_target.ldflags, &g_target.cxxflags, &g_target.objcflags })
@@ -10324,6 +10504,15 @@ static void sweepPackageHeaders(const std::string& dir, const std::set<std::stri
     removeDirIfEmpty(dir);
 }
 
+// The folder of the headers the project gives `package` (KR-807), beside the package's own header; "" when it gives none.
+static std::string givenHeadersDir(const std::string& package)
+{
+    auto it = g_programHeaders.find(package);
+    if (it == g_programHeaders.end() || g_packageHeaderRoot.empty()) return "";
+    for (const auto& h : it->second) if (!h.second.file.empty()) return g_packageHeaderRoot + "/" + package + "/program";
+    return "";
+}
+
 // The header a host includes to call this program's `expose fn`s (CEmitter::writeHostHeader), written when the
 // program exposes anything. A header this build does NOT write is removed if an earlier build wrote it — a
 // program that stopped exposing a function must not leave a prototype a host can still compile against.
@@ -10335,8 +10524,8 @@ static void sweepPackageHeaders(const std::string& dir, const std::set<std::stri
 // the include path, so the project's was never read (KR-438). One an earlier build left would still be found first,
 // so it is removed, if kama wrote it.
 //
-// Then each reached package's own header (`g_packageHeaders`), by the same two rules, and a sweep of any an earlier
-// build wrote that this one does not.
+// Then each reached package's own header (`g_packageHeaders`), by the same two rules, a header for each the project gives
+// it (`programHeaders`), and a sweep of any an earlier build wrote that this one does not.
 static int writeHostHeaderIfExposed(CEmitter& emitter)
 {
     if (g_hostHeaderPath.empty()) return 0;
@@ -10364,6 +10553,19 @@ static int writeHostHeaderIfExposed(CEmitter& emitter)
         if (!err.empty()) { fprintf(stderr, "kama: error: %s\n", err.c_str()); return 1; }
         if (writeKamaHeader(pkg.second, ptext.str(), pwrote, "package `" + pkg.first + "` exposes functions") != 0) return 1;
         if (pwrote) { g_packageHeadersWritten.insert(pkg.first); kept.insert(pkg.second); }
+    }
+    // An `#include` of the project's file, not a copy, so an error in it names the file a person can edit.
+    for (const auto& pkg : g_programHeaders) {
+        const std::string dir = givenHeadersDir(pkg.first);
+        if (dir.empty() || packageUnreached(pkg.first)) continue;
+        for (const auto& g : pkg.second) {
+            if (g.second.file.empty()) continue;
+            const std::string path = dir + "/" + g.first;
+            if (writeKamaHeader(path, "/* " + baseName(path) + " — generated by kama. This project's `" + g.first + "` for the package `"
+                                      + pkg.first + "` (its kama.json's `programHeaders`). */\n#include \"" + g.second.file + "\"\n",
+                                true, "package `" + pkg.first + "` takes `" + g.first + "` from the program") != 0) return 1;
+            kept.insert(path);
+        }
     }
     if (!g_packageHeaderRoot.empty() && dirExists(g_packageHeaderRoot)) sweepPackageHeaders(g_packageHeaderRoot, kept);
     return 0;
@@ -12496,6 +12698,8 @@ static const struct { const char* key; const char* since; } kManifestKeySince[] 
     { "select.TARGET.platformInclude", "0.9.1095" },
     // …and the folder of a platform's packager, which packages a build and starts it, and what it takes (KR-463).
     { "select.TARGET.packager", "0.9.1103" }, { "select.TARGET.packagerInputs", "0.9.1103" },
+    // …and the headers a package takes from the program, and the program's file for each (KR-807).
+    { "programHeaders", "0.9.1518" }, { "dependencies.programHeaders", "0.9.1518" },
 };
 
 // Does the `kama` range `req` exclude every compiler older than each key in `keys` that the table lists? The
@@ -19753,6 +19957,8 @@ static int kamaMain(int argc, char** argv)
                         fprintf(stderr, "kama: %s did not load under [%s] (above)\n", subject.c_str(), config.c_str());
                     return false;
                 }
+                std::string herr;
+                if (!programHeadersGiven(herr)) { fprintf(stderr, "kama: error: %s\n", herr.c_str()); return false; }
                 CEmitter idx(src);                   // analysis mode: no output stream
                 configureEmitter(idx);
                 { Stopwatch sw(&timing().analyze); idx.analyze(units); }
@@ -20785,7 +20991,7 @@ static int kamaMain(int argc, char** argv)
         // A package's C goes with its kama (KR-437), and so does everything else it adds to the command line (KR-443).
         {
             std::string rerr;
-            if (!applyReach(rerr)) { fprintf(stderr, "kama: error: %s\n", rerr.c_str()); return 2; }
+            if (!programHeadersGiven(rerr) || !applyReach(rerr)) { fprintf(stderr, "kama: error: %s\n", rerr.c_str()); return 2; }
         }
 
         // Emit in a CANONICAL order, not the order the units happened to load in. `loadProgramUnits` walks
@@ -21288,31 +21494,80 @@ static int kamaMain(int argc, char** argv)
         // `cincludes`, std's own folders further down. Bazel draws the same line (a package on `-iquote`, its
         // declared `includes` on `-I`); Cargo's `cc` and CMake add no source folder at all.
         //
-        // `-iquote` folders are searched in the order written, so the order is the precedence: a reached
-        // package's own header folder first (spliced in at `quotePos` for that package's C alone, see
-        // `prefixFor`), then the project's folders, then the `csources` folders, so a first-party header still
-        // shadows a dependency's.
+        // `-iquote` folders are searched in the order written, so the order is the precedence. What is written into the
+        // prefix here is for the C kama generates, one program that names every package's headers: the project's folders,
+        // then the `csources` folders, so a first-party header still shadows a dependency's. A `csources` entry is one
+        // owner's, and gets that owner's folders in this block's place (KR-807, `foldersOf`).
         // A platform port's hooks (KR-463 decision C): its `kama_platform.h`, which kama_runtime.h reads first under the
         // macro, on every unit kama compiles, the package's own C among them.
-        if (!g_target.platformInclude.empty())
-            cmd << "-I\"" << g_target.platformInclude << "\" -DKAMA_PLATFORM_HEADER ";
-        cmd << "-I\"" << runtimeDir << "\" ";
-        const size_t quotePos = (size_t)cmd.tellp();
-        cmd << "-iquote \"" << dirName(absolutePath(input)) << "\" -iquote . ";
-        if (!headerDir.empty()) cmd << "-iquote \"" << headerDir << "\" ";   // the shared generated header
+        std::string kamaFolders;
+        if (!g_target.platformInclude.empty()) kamaFolders += "-I\"" + g_target.platformInclude + "\" -DKAMA_PLATFORM_HEADER ";
+        kamaFolders += "-I\"" + runtimeDir + "\" ";
+        const size_t foldersAt = (size_t)cmd.tellp();
+        cmd << kamaFolders;
+        // A header the project gives a package comes before any folder: a package's header that includes it must find here
+        // the one the package's own C finds.
+        for (const auto& pkg : g_programHeaders) {
+            const std::string dir = givenHeadersDir(pkg.first);
+            if (!dir.empty() && dirExists(dir)) cmd << "-iquote \"" << dir << "\" -I\"" << dir << "\" ";
+        }
+        std::string projectFolders = "-iquote \"" + dirName(absolutePath(input)) + "\" -iquote . ";
+        if (!headerDir.empty()) projectFolders += "-iquote \"" + headerDir + "\" ";   // the shared generated header
         if (headerDir != genDir && fileExists(g_hostHeaderPath))
-            cmd << "-iquote \"" << genDir << "\" ";   // the host header, for the project's own `csources` (KR-52)
+            projectFolders += "-iquote \"" + genDir + "\" ";   // the host header, for the project's own `csources` (KR-52)
+        cmd << projectFolders;
         // Each `csources` entry's own folder, so a header BESIDE the .c is found by the kama file that
         // `extern "shim.h";`s it. A package whose own `<…>` must reach one names it in `cincludes`.
         SpillList incList;   // the one part of the prefix that grows with a package — see fitCommand
         incList.rsp = genDir + "/" + baseName(stripExtension(outPath)) + ".includes.rsp";
-        {
-            std::set<std::string> seenDirs;
-            for (const CSourceRef& cs : g_csources) {
-                std::string d = dirName(cs.path);
-                if (!d.empty() && seenDirs.insert(d).second) incList.add("-iquote \"" + d + "\" ");
+        // `list` gets the folders `owners` give, in that order: first each one's quoted, then each one's `cincludes`. A folder
+        // that is both an entry's and a `cincludes` is on both paths.
+        auto addFolders = [&](SpillList& list, const std::vector<std::string>& owners, bool given) {
+            std::set<std::string> seen;
+            auto add = [&](const char* flag, const std::string& d) {
+                if (!d.empty() && seen.insert(flag + d).second) list.add(std::string(flag) + "\"" + d + "\" ");
+            };
+            for (const std::string& o : owners) {
+                if (given) add("-iquote ", givenHeadersDir(o));
+                for (const CSourceRef& cs : g_csources) if (cs.owner == o) add("-iquote ", dirName(cs.path));
             }
-            seenDirs.clear();   // a folder that is both an entry's and a `cincludes` is on both paths
+            for (const std::string& o : owners) {
+                if (given) add("-I", givenHeadersDir(o));
+                for (const CSourceRef& inc : g_cincludes) if (inc.owner == o) add("-I", inc.path);
+            }
+        };
+        // Every owner of C in the build, the project first.
+        std::vector<std::string> allOwners = { "" };
+        for (const std::vector<CSourceRef>* l : { &g_csources, &g_cincludes })
+            for (const CSourceRef& c : *l)
+                if (std::find(allOwners.begin(), allOwners.end(), c.owner) == allOwners.end()) allOwners.push_back(c.owner);
+        for (const auto& pkg : g_programHeaders)
+            if (!givenHeadersDir(pkg.first).empty() && std::find(allOwners.begin(), allOwners.end(), pkg.first) == allOwners.end())
+                allOwners.push_back(pkg.first);
+        // The folders one owner's C is given (KR-807). The project's sees its own, then every package's. A package's sees its
+        // own, then those of the packages it depends on, nearest first, and none of the project's: a `config.h` in the
+        // project's `src/`, or in a package this one does not name, was read in place of its own through 0.9.1517, and
+        // nothing was said. Cargo's `cc`, Zig and Bazel give a package's C no more than that either. kama's own come last.
+        std::map<std::string, SpillList> ownerFolders;
+        auto foldersOf = [&](const std::string& owner) -> SpillList& {
+            auto it = ownerFolders.find(owner);
+            if (it != ownerFolders.end()) return it->second;
+            SpillList& l = ownerFolders[owner];
+            l.rsp = genDir + "/" + baseName(stripExtension(outPath)) + "." + (owner.empty() ? std::string("self") : CEmitter::mangleNs(owner))
+                  + ".includes.rsp";
+            if (owner.empty()) { l.add(projectFolders); addFolders(l, allOwners, true); return l; }
+            // Its own header (KR-440), ahead of the program's of one name, when the program is named as the package is.
+            if (g_packageHeadersWritten.count(owner)) l.add("-iquote \"" + dirName(g_packageHeaders[owner]) + "\" ");
+            std::vector<std::string> sees = { owner };
+            for (size_t i = 0; i < sees.size(); ++i)
+                for (const std::string& d : g_packageUses[sees[i]])
+                    if (std::find(sees.begin(), sees.end(), d) == sees.end()) sees.push_back(d);
+            for (const char* ours : { "std", "android" })            // C kama itself adds to a build
+                if (std::find(sees.begin(), sees.end(), ours) == sees.end()) sees.push_back(ours);
+            addFolders(l, sees, true);
+            return l;
+        };
+        {
             // `cincludes` — a package's own include tree, resolved against its manifest, on `-I`: `"…"` reaches
             // it after every quote folder above, so the shadowing order holds. A directory that is not there is
             // named by kama (with the package that declared it) rather than silently skipped by the C
@@ -21327,10 +21582,11 @@ static int kamaMain(int argc, char** argv)
                         inc.owner.empty() ? "" : (inc.owner + "`)").c_str());
                     return 2;
                 }
-                if (seenDirs.insert(inc.path).second) incList.add("-I\"" + inc.path + "\" ");
             }
         }
+        addFolders(incList, allOwners, false);
         cmd << incList.text;
+        const size_t foldersEnd = (size_t)cmd.tellp();
         if (wasm && webgpu) cmd << "--use-port=emdawnwebgpu ";   // emscripten WebGPU port
         // Native --webgpu: find wgpu-native's webgpu.h / wgpu.h. (wasm gets its header from the port above.)
         if (!wasm && webgpu) cmd << "-I\"" << wgpuDir << "/include\" ";
@@ -21420,7 +21676,7 @@ static int kamaMain(int argc, char** argv)
         // `level`: the level this input compiles at when it is not the build's own (`-O3` or `-Oz`), else empty.
         // `module`: a Swift input's module name, the package's (KR-410).
         // `quote`: a reached package's own header folder, for its C alone, first on the quote path (see `prefixFor`).
-        struct CcInput { std::string tok, obj; CLang lang = CLang::Kama; std::string level; std::string module, quote; };
+        struct CcInput { std::string tok, obj; CLang lang = CLang::Kama; std::string level; std::string module, owner; };
         std::vector<CcInput> ccInputs;
         // KR-128 — the root manifest's `debug.optimize`: a debug build compiles the packages or modules it names at
         // the level a release build gives them. A DSP is ~95x slower at -O0, and a dependency's `cflags` reach the
@@ -21509,12 +21765,8 @@ static int kamaMain(int argc, char** argv)
                     case CLang::ObjCxx: tok = "-x objective-c++ "; flags(g_target.cxxflags, cxxDriver); flags(g_target.objcflags, cxxDriver); break;
                     default:            tok = "-x c "; break;
                 }
-                // Its package's own header, searched for `#include "…"` before every other folder: so ahead of the
-                // program's header of the same name, when the program is named as the package is.
-                const std::string quote = g_packageHeadersWritten.count(cs.owner)
-                    ? "-iquote \"" + dirName(g_packageHeaders[cs.owner]) + "\" " : std::string();
                 ccInputs.push_back({ tok + "\"" + cs.path + "\" ", obj, lang,
-                                     levelFor(cs.owner.empty() ? rootProject : cs.owner, std::string()), std::string(), quote });
+                                     levelFor(cs.owner.empty() ? rootProject : cs.owner, std::string()), std::string(), cs.owner });
             }
         }
 
@@ -21536,12 +21788,13 @@ static int kamaMain(int argc, char** argv)
             return g_target.isWin32() && ccFamily(driver) == CcFamily::Clang
                 ? std::string("-mno-incremental-linker-compatible ") : std::string();
         };
-        auto prefixFor = [&](const std::string& prefix, CLang l, const std::string& quote) {
+        // `folders`, unless null, stands in for the block of include folders above: a `csources` entry's owner's.
+        auto prefixFor = [&](const std::string& prefix, CLang l, const std::string* folders) {
             std::string p = prefix;
             const bool cxxLang = l == CLang::Cxx || l == CLang::ObjCxx;
             // Splices run from the END of the prefix backwards, so each recorded offset is still valid.
-            p.insert(quotePos, quote);   // ahead of every quote folder of the prefix, which are searched in order
-            if (oneObjectCoff && l != CLang::Kama) p.insert(quotePos, kSections);
+            if (folders) p.replace(foldersAt, foldersEnd - foldersAt, *folders);
+            if (oneObjectCoff && l != CLang::Kama) p.insert(foldersAt, kSections);
             if (cxxLang && cflagsCxx != cflagsCc) p.replace(cflagsPos, cflagsEnd - cflagsPos, cflagsCxx);   // KR-483
             p.insert(stdEnd, noStamp(cxxLang ? cxxDriver : compiler));
             if (l != CLang::Kama)
@@ -22098,21 +22351,27 @@ static int kamaMain(int argc, char** argv)
         const bool useCache = !noCache && !runTemp && !stopsAtObject && !ccVersion.empty();
         const std::string& cacheDir = genDir;   // the build's own directory (KR-586), made above
         ObjectStamps made;
+        const std::string noFolders;
         // What one input's object is stamped with before its list of files, and the folders its headers are looked for in.
-        // The compiler is asked once per language: a package's own header folder is added here, and a `-O` level or C's
-        // `-std` moves no folder.
+        // The compiler is asked once per language, for the folders beyond those kama gives, which are added here: they
+        // differ by owner, and a `-O` level or C's `-std` moves none.
         auto stampHead = [&](const CcInput& in, const std::string& command, std::vector<int>& folders) {
             const std::string tail = "cmd " + command + "\nfiles\n";
             if (in.lang == CLang::Swift) return "kama-object 2\n" + ccVersion + "\n" + tail;
             const bool cxxLang = in.lang == CLang::Cxx || in.lang == CLang::ObjCxx;
             const std::string flags = in.tok.substr(0, in.tok.rfind('"', in.tok.size() - 3));   // `-x c++ <flags> "file" `
             const ObjectStamps::Search& s = made.searchOf(cxxLang ? cxxDriver : compiler, fitCommand(
-                prefixFor(baseAt(std::string()), in.lang == CLang::C ? CLang::Kama : in.lang, std::string())
-                + (flags.empty() ? std::string("-x c ") : flags), { &incList }, genFiles));
+                prefixFor(baseAt(std::string()), in.lang == CLang::C ? CLang::Kama : in.lang, &noFolders)
+                + (flags.empty() ? std::string("-x c ") : flags), {}, genFiles));
             if (!s.ok) return std::string();
-            folders = s.folders;
-            const size_t q = in.quote.find('"');
-            if (q != std::string::npos) folders.push_back(made.folder(in.quote.substr(q + 1, in.quote.rfind('"') - q - 1)));
+            SpillList given;
+            if (in.lang == CLang::Kama) given.add(base.substr(foldersAt, foldersEnd - foldersAt));
+            else { given.add(kamaFolders); given.add(foldersOf(in.owner).text); }
+            for (const std::string& a : given.args) {
+                if (a == "-iquote" || a.compare(0, 2, "-D") == 0) continue;
+                if (!made.addFolder(a.compare(0, 2, "-I") == 0 ? a.substr(2) : a, folders)) return std::string();
+            }
+            folders.insert(folders.end(), s.folders.begin(), s.folders.end());
             return "kama-object 2\n" + s.head + tail;
         };
         // Compile each input on its own `-c` job, `jobs` at a time, appending its object to `objs`.
@@ -22143,9 +22402,33 @@ static int kamaMain(int argc, char** argv)
                 if (!dirExists(swiftModules)) makeDirs(swiftModules);
                 break;
             }
+        // A package's C that asks for a header only the project has is told so (KR-807): it was given the project's folders
+        // through 0.9.1517, and one that asks with `__has_include` would otherwise go its other way without a word.
+        std::set<std::string> notedHeaders;
+        auto noteProjectHeader = [&](const std::string& owner, const std::string& name, const char* asks) {
+            std::vector<std::string> dirs = { dirName(absolutePath(input)), "." };
+            for (const CSourceRef& cs : g_csources) if (cs.owner.empty()) dirs.push_back(dirName(cs.path));
+            for (const CSourceRef& inc : g_cincludes) if (inc.owner.empty()) dirs.push_back(inc.path);
+            for (const std::string& d : dirs) {
+                const std::string file = d == "." ? name : d + "/" + name;
+                if (name.empty() || isAbsolutePath(name) || !fileExists(file) || dirExists(file)) continue;
+                if (!notedHeaders.insert(owner + " " + name).second) return;
+                const std::string root = absolutePath(g_buildConfigRequest.manifest.empty() ? "." : dirName(g_buildConfigRequest.manifest));
+                const std::string shown = relativePath(root, absolutePath(file));
+                const bool takes = g_programHeaders.count(owner) && g_programHeaders[owner].count(name);
+                fprintf(stderr, "kama: note: the C of `%s` %s `%s`, and is not given this project's '%s': a package's C sees its own "
+                                "folders and its dependencies', and none of the program's. %s: `\"programHeaders\": { \"%s\": \"%s\" }`\n",
+                        owner.c_str(), asks, name.c_str(), shown.c_str(),
+                        takes ? "To hand it over, name it on the dependency's entry in kama.json"
+                              : "If it is meant for the package, the package lists it in its own `programHeaders`, and this "
+                                "project names it on the dependency's entry",
+                        name.c_str(), shown.c_str());
+                return;
+            }
+        };
         auto compileEach = [&](const std::vector<const CcInput*>& inputs, int jobs,
                                std::vector<std::string>& objs) {
-            std::vector<std::string> cmds, mine, stamps, deps, heads;
+            std::vector<std::string> cmds, mine, stamps, deps, heads, owners;
             std::vector<std::vector<int>> searched;
             if (useCache) made.begin(cacheDir + "/.began", { genDir, headerDir.empty() ? genDir : headerDir });
             // A compile-only job needs `-c`, which the flags already carry for OBJECT/STATIC.
@@ -22164,13 +22447,16 @@ static int kamaMain(int argc, char** argv)
                 // `--cc echo` (the measurement instrument) writes to stdout while a compiler writes to
                 // stderr. They live beside the object, in the directory that already takes generated files.
                 const std::string obj = toolPath(objPath);   // the object AND cmd's two redirections (see toolPath)
+                const std::string theirs = in->lang == CLang::Kama || in->lang == CLang::Swift ? std::string()
+                                                                                              : foldersOf(in->owner).text + kamaFolders;
                 const std::string cmdStr = in->lang == CLang::Swift
                     ? swiftCommand(*in) + (useCache ? "-emit-dependencies " : "") + "-o \"" + obj + "\""
                       + " >\"" + obj + ".out\" 2>\"" + obj + ".err\""
-                    : fitCommand(prefixFor(baseAt(in->level), in->lang, in->quote) + dashC
+                    : fitCommand((in->lang == CLang::Kama ? prefixFor(baseAt(in->level), in->lang, nullptr)
+                                                          : prefixFor(baseAt(in->level), in->lang, &theirs)) + dashC
                                + (useCache ? "-MD -MF \"" + toolPath(dep) + "\" " : "")
                                + in->tok + "-o \"" + obj + "\""
-                               + " >\"" + obj + ".out\" 2>\"" + obj + ".err\"", { &incList }, genFiles);
+                               + " >\"" + obj + ".out\" 2>\"" + obj + ".err\"", { in->lang == CLang::Kama || in->lang == CLang::Swift ? &incList : &foldersOf(in->owner) }, genFiles);
                 // A HIT is the previous build's stamp still describing this one (`ObjectStamps`). A miss takes the stamp
                 // away first: a compile that ends without its own (interrupted, or refused below) would leave the last
                 // one beside an object it does not describe, to match again once the edit was undone.
@@ -22179,6 +22465,8 @@ static int kamaMain(int argc, char** argv)
                 if (!head.empty() && fileExists(objPath) && made.holds(readFileText(stamp), head, folders)) continue;
                 if (useCache) remove(osp(stamp).c_str());
                 heads.push_back(head);
+                owners.push_back(in->lang == CLang::Kama || in->lang == CLang::Swift || in->owner == "std" || in->owner == "android"
+                                     ? std::string() : in->owner);
                 searched.push_back(folders);
                 mine.push_back(objPath);
                 deps.push_back(dep);
@@ -22191,12 +22479,25 @@ static int kamaMain(int argc, char** argv)
             // they go regardless of --keep-c.
             for (size_t i = 0; i < cmds.size(); ++i) {
                 if (rcs[i] < 0) { remove(osp(mine[i] + ".out").c_str()); remove(osp(mine[i] + ".err").c_str()); continue; }
+                // The header a failed compile could not find, as clang and gcc say it.
+                std::string absent;
+                if (rcs[i] != 0 && !owners[i].empty()) {
+                    const std::string said = readFileText(mine[i] + ".err");
+                    for (const char* t : { "' file not found", ": No such file or directory" }) {
+                        const size_t at = said.find(t);
+                        const size_t from = at == std::string::npos ? at : said.find_last_of("' ", at - 1);
+                        if (from != std::string::npos) { absent = said.substr(from + 1, at - from - 1); break; }
+                    }
+                }
                 replayAndRemove(mine[i] + ".out", stdout);
                 replayAndRemove(mine[i] + ".err", stderr);
+                if (!absent.empty()) noteProjectHeader(owners[i], absent, "includes");
                 // Stamp only what actually compiled, and only where the compiler wrote a dependency list:
                 // no stamp means the next build recompiles, which is the safe direction to fail in.
                 if (rcs[i] == 0 && !stamps[i].empty()) {
                     const std::vector<std::string> files = ObjectStamps::readDepFile(deps[i]);
+                    if (!owners[i].empty())
+                        for (const std::string& name : made.askedInVain(files, searched[i])) noteProjectHeader(owners[i], name, "asks whether there is a");
                     const std::string text = made.still(files, searched[i]) ? made.stampText(heads[i], files, searched[i]) : std::string();
                     if (FILE* f = text.empty() ? nullptr : fopen(osp(stamps[i]).c_str(), "wb")) { fwrite(text.data(), 1, text.size(), f); fclose(f); }
                 }

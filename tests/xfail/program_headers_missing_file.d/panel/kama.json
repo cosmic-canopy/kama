@@ -1,0 +1,9 @@
+{
+  "name": "panel",
+  "version": "0.1.0",
+  "kind": "library",
+  "source": "src",
+  "csources": ["csrc/panel.c"],
+  "programHeaders": { "panel_conf.h": { "required": true, "about": "the size of the screen, `PANEL_W`" } },
+  "modules": { ".": { "visibility": "public" } }
+}

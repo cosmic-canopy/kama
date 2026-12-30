@@ -1,0 +1,9 @@
+{
+  "name": "programheadersshape",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/app.kama",
+  "source": "src",
+  "modules": { ".": { "visibility": "internal" } },
+  "programHeaders": { "panel_conf.h": "config/panel_conf.h" }
+}

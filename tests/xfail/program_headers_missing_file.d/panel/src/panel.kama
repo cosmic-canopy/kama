@@ -1,0 +1,4 @@
+export { width };
+
+extern fn int32 panel_width();
+unsafe fn int32 width() { return panel_width(); }

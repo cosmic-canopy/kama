@@ -1,0 +1,14 @@
+{
+  "name": "ownheaders",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "source": "src",
+  "csources": ["csrc/own.c"],
+  "dependencies": {
+    "alpha": { "path": "./vendor/alpha" },
+    "beta":  { "path": "./vendor/beta" },
+    "panel": { "path": "./vendor/panel", "programHeaders": { "panel_conf.h": "config/panel_conf.h" } }
+  },
+  "modules": { ".": { "visibility": "internal" } }
+}

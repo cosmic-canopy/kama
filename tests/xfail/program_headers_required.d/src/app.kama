@@ -1,0 +1,8 @@
+// The package cannot be built without a header of the program's, and this program names none. Refused before any C is
+// compiled, naming the header, what the package says it is for, and the line that gives it.
+import { panel::width };
+
+fn uint8 main() {
+    if (width() != 40) { return 1; }
+    return 0;
+}

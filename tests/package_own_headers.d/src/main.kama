@@ -1,0 +1,17 @@
+// Each owner's C reads its own `config.h`, whoever else has one: a package's sees its own folders, then those of the
+// packages it depends on, and none of the project's. Through 0.9.1517 one path served all four, the project's first, and
+// each package read 9. A header a package takes from the program is declared by the package and named by the project
+// (`programHeaders`), and every C file that includes it reads the same one.
+import { alpha::alphaUnit, beta::betaUnit, panel::width, panel::widthHere };
+extern "own.h";
+extern fn int32 own_unit();
+unsafe fn int32 ownUnit() { return own_unit(); }
+
+fn uint8 main() {
+    if (alphaUnit() != 1) { return 1; }
+    if (betaUnit() != 23) { return 2; }         // its own `config.h`, and the header of the package it depends on
+    if (width() != 40) { return 3; }
+    if (widthHere() != 40) { return 4; }
+    if (ownUnit() != 9) { return 5; }
+    return 42;
+}

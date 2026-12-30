@@ -1,0 +1,9 @@
+{
+  "name": "alpha",
+  "version": "1.0.0",
+  "kind": "library",
+  "source": "src",
+  "csources": ["csrc/impl/alpha.c"],
+  "cincludes": ["csrc/pub", "csrc/inc"],
+  "modules": { ".": { "visibility": "public" } }
+}

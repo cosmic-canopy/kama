@@ -1,0 +1,3 @@
+// The program names its file on the entry of the dependency that takes the header. At the top of a manifest the key is a
+// package's, which declares the headers it takes and has no file for them.
+fn uint8 main() { return 0; }

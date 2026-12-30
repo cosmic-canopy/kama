@@ -18436,17 +18436,16 @@ trust a time that falls in the same tick as its manifest, since a second write i
      with the project's folder taken out, and the C compiler as in 1.
    - A path dependency stays the project's, since it is being edited.
    - *What clears it:* what 5 days did not use, looked for at most once a day (Go's numbers), and `rm -r` is always safe.
-   - KR-807 comes first. Until then a package's C can pick up a header from the project's folders, and an object that did is
-     wrong for every other project.
+   - A package's C reads no header of the project's (`0.9.1518`), so its object is as right in another project. One that takes a header
+     from the program (`programHeaders`) has the hash of that file in its key.
 3. **`kama run` of a page already built: yes, the page as it is.** `kama run out/app.html` opens the page `kama build` wrote, with nothing
    compiled, prints what the program prints and ends with its exit status. The runner adds its script as it serves the page, and the file is
    never touched, so no user is shipped a test's code. Cargo hands its runner the executable it built, and Vite's dev server and
    `wasm-bindgen`'s test runner add their script as they serve. Emscripten's `emrun` wants it in the page (`--emrun` at the link), and without
    it has neither the output nor the status. `kama run --target WASM` then runs the page the build wrote, the one that ships, where today it runs a
    private copy. A page the script cannot reach is refused by name, not left to time out.
-4. **KR-807's rule: yes.** A package's C sees its own folders, its dependencies' and kama's, and none of the project's.
 
-**Order:** KR-807 (a defect), KR-812, then 1, 3 and 2. **Size:** M, S and M. Web objects stay KR-782. Analysis kept between builds
+**Order:** KR-812, then 1, 3 and 2. **Size:** M, S and M. Web objects stay KR-782. Analysis kept between builds
 is a further step, put off on 2026-12-27: the whole-program walks (heap use, locks, re-entry) need facts from every body, so a cache
 would have to hold those too.
 
@@ -18475,37 +18474,33 @@ the edges of a header's functions depend on the program at all (`scanCBodies` is
 
 <a id="s9-package-own-headers"></a>
 
-### A package's C reads another folder's header in place of its own (KR-807)
+### Two packages whose kama says `extern "shim.h"` share one of the two headers (KR-807)
 
-A package with `"csources": ["csrc/impl/shim.c"]` and `"cincludes": ["csrc", "csrc/inc"]`, whose `shim.c` says `#include "config.h"`
-for its own `csrc/inc/config.h`. Measured 2026-12-29 on `0.9.1406`, where the right answer is 21:
+What is left of KR-807. A package's own C has searched that package's folders since `0.9.1518` (targets.md, *`csources`*). The C kama
+generates has not: an `extern "shim.h"` in any file is written `#include "shim.h"`, and all of it searches one path, the project's
+folders first and then each package's. Measured 2026-12-30, two packages that each have a `csrc/shim.h` with a `UNIT` of
+their own and a `static inline` that returns it, where 90 is right:
 
-| the program also has | answer |
+| the program has | answer |
 |---|---|
-| nothing of the name | 21 |
-| a `config.h` in the project's `src/` | 41 |
-| a `config.h` in the project's root | 61 |
-| a second package with a `config.h` in its own `csrc/inc` | the other package's value |
+| the two packages | does not build: `call to undeclared function 'beta_unit'` |
+| a `shim.h` in the project's `src/` too, which declares the same names | 123, the project's value for both, and nothing is said |
 
-Nothing is said in any of them. One include path serves every file of the build: the entry's folder and `.` on `-iquote`, then every
-`csources` entry's folder, then every package's `cincludes` on `-I`. A header beside the `.c` is safe, since C looks there first; one in a
-`cincludes` folder comes last, and one package's wins for all of them. The order was chosen so that a program's header
-shadows a dependency's, which is right for the program's own files and wrong for the package's. `config.h` is the name most C libraries use.
+A file of its own per module is not enough to tell them apart: a generic of one package is compiled in another's file, the shared header
+includes what every file needs, and a native release build is one C file.
 
-**The others:** Cargo's `cc` and Zig compile a package's C with that package's folders alone, Bazel with those of its declared
-dependencies. A header a program hands to a library is then declared: a flag, an option, an environment variable.
+**What the others do:** cgo compiles each package's C with that package's folders alone, and no C file holds two packages'. Rust's
+`bindgen` reads the header when the bindings are made and the generated code includes none.
 
-**Ruled 2026-12-30:** a package's C searches its own folders first, then its dependencies', then kama's, and none of the project's.
+**Recommended:** the generated C names the package, `#include "kama-pkg/window/shim.h"`, and the build writes that file under
+`.kama-headers/`, one line that includes the package's own by its whole path. What a header is found as is decided by the
+folders of the package whose file says `extern`, as for its C. The path of this machine stays in the forwarding file, so the generated
+C is the same on every machine. The project's own `extern "x.h"`, a system `<x.h>` and a header kama ships are written as today.
+*Not recommended:* the whole path in the generated C (the text would differ between machines, which `check-c-reproducible` forbids),
+or refusing two headers of one name (nobody can rename a file in a package that is not theirs). Two headers with the same include
+guard still cannot share a C file. That is C's rule, it is loud, and kama can say it by name.
 
-**Ruled the same day, for the libraries that take a header from the program** (FreeRTOS's `FreeRTOSConfig.h`, lwIP's `lwipopts.h`, LVGL's
-`lv_conf.h`), which a package may rely on today:
-
-1. *Declared and set by name.* The package lists the header, `"programHeaders": { "lv_conf.h": { "required": true, "about": "…" } }`, and
-   the program names its file on the dependency's entry, `"programHeaders": { "lv_conf.h": "config/lv_conf.h" }`: the shape `packagerInputs`
-   has. kama refuses one that is required and not set, or set and not declared, by name, before the C compiler runs.
-2. *Only the project being built sets it.* A program that reaches the package through another one adds it to its own dependencies to set it.
-
-**Size:** S, with `programHeaders`.
+**Decision to rule:** the spelling. **Size:** S.
 
 <a id="s9-web-objects"></a>
 

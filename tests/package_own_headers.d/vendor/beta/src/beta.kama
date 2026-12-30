@@ -1,0 +1,5 @@
+export { betaUnit };
+
+extern "beta.h";
+extern fn int32 beta_unit();
+unsafe fn int32 betaUnit() { return beta_unit(); }

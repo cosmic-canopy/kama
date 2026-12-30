@@ -1996,6 +1996,10 @@ prim_ctor_bare_user	prim_ctor_bare_user.kama:8:14
 prim_ctor_missing	prim_ctor_missing.kama:7:14
 prim_member_read	prim_member_read.kama:4:14
 private_operator_index	private_operator_index.kama:11:34 private_operator_index.kama:11:69 private_operator_index.kama:11:95
+program_headers_missing_file	-
+program_headers_required	-
+program_headers_shape	-
+program_headers_undeclared	-
 protected_on_value	protected_on_value.kama:2:67
 protected_on_value_operator	protected_on_value_operator.kama:6:0 protected_on_value_operator.kama:7:0
 ptr_arithmetic	ptr_arithmetic.kama:5:11

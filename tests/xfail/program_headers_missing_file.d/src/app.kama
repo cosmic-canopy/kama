@@ -1,0 +1,7 @@
+// The file named is not there, said at kama.json, not by the C compiler inside the package.
+import { panel::width };
+
+fn uint8 main() {
+    if (width() != 40) { return 1; }
+    return 0;
+}

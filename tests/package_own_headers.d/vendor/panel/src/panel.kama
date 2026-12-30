@@ -1,0 +1,7 @@
+export { width, widthHere };
+
+extern "panel.h";
+extern fn int32 panel_width();
+extern fn int32 panel_width_here();
+unsafe fn int32 width() { return panel_width(); }
+unsafe fn int32 widthHere() { return panel_width_here(); }

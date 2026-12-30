@@ -1,0 +1,5 @@
+export { alphaUnit };
+
+extern "alpha.h";
+extern fn int32 alpha_unit();
+unsafe fn int32 alphaUnit() { return alpha_unit(); }

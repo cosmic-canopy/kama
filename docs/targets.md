@@ -1103,11 +1103,17 @@ no C++ spelling kama knows, name one: `--cxx <compiler>` beside `--cc`, or `"cxx
 
 Paths are **relative to the manifest that declares them**, and each entry's directory goes on the
 quoted include path (`-iquote`), so a header sitting beside the source is found both from that source and
-from the kama file that `extern "adder.h";`s it. So do the entry file's folder and the one the build runs in.
-None of them is searched for `<…>`, so a `math.h` in one never stands in for the C library's, in the package's
+from the kama file that `extern "adder.h";`s it. The project's own C finds the headers in the entry file's folder
+and the one the build runs in too. None of them is searched for `<…>`, so a `math.h` in one never stands in for the C library's, in the package's
 C or anyone else's (`0.9.1078`; Bazel draws the same line). A folder that `<…>` must reach is a
 [`cincludes`](#cincludes--a-packages-include-tree) entry. <!-- test: csources_folder_quoted -->
 A C++ header shared with kama wants the usual `extern "C"` guard.
+
+**A package's C sees its own folders, then those of the packages it depends on**, itself or through another, then kama's.
+It sees none of the project's, nor those of a package it does not depend on, so a `config.h` in your `src/` or in another
+package never stands in for its own. <!-- test: package_own_headers --> Cargo and Bazel draw the same line. When a
+package's C asks for a header that only your project has, by `#include` or `__has_include`, the build says so and says
+what hands one over: [`programHeaders`](#programheaders--a-header-a-package-takes-from-the-program).
 
 A dependency's `csources` are compiled too, which is what lets a package that wraps a C library ship
 the shim that binds it. Two packages that both ship `csrc/shim.c` are fine — the object is named after
@@ -1265,13 +1271,40 @@ which is most of them — names the tree:
 }
 ```
 
-Each entry is a directory, **relative to the manifest that declares it**, put on the include path for
-every translation unit of the build — the package's own C and the kama file that `extern "foo/foo.h";`s
-it alike. A dependency's `cincludes` reach its consumer's build the way its `csources` do, which is what
-lets a package vendor a C library whole. The same three refusals as `csources` (absolute, escaping with
+Each entry is a directory, **relative to the manifest that declares it**, put on the include path of that manifest's own C,
+of the C of every package and project that depends on it, and of the kama file that `extern "foo/foo.h";`s it. That is
+what lets a package vendor a C library whole. The same three refusals as `csources` (absolute, escaping with
 `..`, not there — a missing directory is named by kama, with the package that declared it, rather than
 surfacing as a missing header three steps later). This is the structured route for what a raw `-I` in a
 dependency's `cflags` cannot say, and why that is refused below.
+
+### `programHeaders` — a header a package takes from the program
+
+Some C libraries are configured by a header the program writes: LVGL's `lv_conf.h`, lwIP's `lwipopts.h`, FreeRTOS's
+`FreeRTOSConfig.h`. The package that wraps one lists the header, named as its C includes it, with whether it is `required`
+and an `about`, the line kama prints when it is missing. The project names its file on the dependency's own entry:
+
+```json
+"programHeaders": { "lv_conf.h": { "required": true, "about": "LVGL's settings; start from its lv_conf_template.h" } }
+```
+```json
+"dependencies": { "lvgl": { "version": "^9.0", "programHeaders": { "lv_conf.h": "config/lv_conf.h" } } }
+```
+
+The file is relative to the project's kama.json and stays inside its folder. The package's C includes it by the listed name, and
+so does whatever sees the package's own headers, so every C file of the build reads one `lv_conf.h`. An edit of it compiles
+again the files that read it. <!-- test: package_own_headers --> kama refuses, in `kama check` as in a build:
+
+- a `required` header that is not set, for a package the program reaches; <!-- xfail: program_headers_required -->
+- one the package does not list; <!-- xfail: program_headers_undeclared -->
+- one whose file is not there. <!-- xfail: program_headers_missing_file -->
+
+One that is not `required` and not set is not there for the package's C either, which can ask with `__has_include`.
+
+**Only the project being built gives a package its headers**, as only it sets the package's flags. A package's own entries are
+for a build of that package alone, its tests say, and count for nothing in a program that depends on it. A project that
+reaches the package through another one adds it to its own `dependencies` to name the file. At the top of a manifest the
+key declares, and holds no file. <!-- xfail: program_headers_shape -->
 
 ### A package carries sources, not binaries
 
@@ -1596,6 +1629,7 @@ What a dependency **cannot** do is redefine your build:
 | | `shellFile` — the page your program runs in |
 | `reproducible-float` — its own arithmetic and math are what your program runs | `no-heap` — it changes what compiles, program-wide |
 | | `webgpu` — it selects an SDK, and could make your build demand a download |
+| | a file for another package's [`programHeaders`](#programheaders--a-header-a-package-takes-from-the-program) |
 | | `release`, and an `-O` in any flag key — how your program is optimized is your call |
 | its own `flags` and `select` groups — names in your build's one flag universe, at its own `default` ([SPEC](SPEC.md#conditional-compilation--compileforflag-)) | setting a flag, its own or another's — your `kama.json`, `kama.local.json` and command line set them; values under `TARGET`, `BUILD_TYPE` or `OUTPUT` |
 
