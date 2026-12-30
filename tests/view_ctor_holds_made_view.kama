@@ -1,0 +1,34 @@
+// A view's constructor may hold a view it makes from what it was handed: `Wn.of(w: v)` roots where `v` does, and
+// `Wn.none()` nowhere, in a field or in an enum case, its type arguments written or not. Through 0.9.1410 each was refused
+// as a view over a local, except in an enum case with the arguments inferred, which nothing judged. 42 is every read right.
+import { std::collections::DynamicArray, std::collections::View };
+type view Wn<T> {
+    Optional<View<T>> w;
+    public ctor none() { this.w = Optional::None; }
+    public ctor of(View<T> w) { this.w = Optional::Some(value: w); }
+    public const fn int32 n() { return match (this.w) { case Some(value: v): cast<int32>(v.length()); case None: 1; }; }
+}
+type view Pk {
+    Optional<Wn<int32>> a; Optional<Wn<int32>> b; Wn<int32> c; Wn<int32> d;
+    public ctor full(View<int32> v, View<int32> w) {
+        this.a = Optional::Some(value: Wn.of(w: v));
+        this.b = Optional::Some(value: Wn.none());
+        this.c = Wn.of(w: w.slice(from: 0, count: 2));
+        this.d = Wn.none();
+    }
+    public ctor empty() {
+        this.a = Optional::Some(value: Wn::<int32>.none());
+        this.b = Optional::None;
+        this.c = Wn.none();
+        this.d = Wn::<int32>.none();
+    }
+    public fn int32 n() { return one(o: this.a) * 1000 + one(o: this.b) * 100 + this.c.n() * 10 + this.d.n(); }
+}
+fn int32 one(Optional<Wn<int32>> o) { return match (o) { case Some(value: w): w.n(); case None: 0; }; }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 1); a.add(item: 2); a.add(item: 3);
+    DynamicArray<int32> b = DynamicArray.empty(); b.add(item: 4); b.add(item: 5);
+    int32 full = Pk.full(v: a.viewMut(), w: b.viewMut()).n();   // 3121
+    int32 empty = Pk.empty().n();                               // 1011
+    return full == 3121 && empty == 1011 ? 42 : 1;
+}

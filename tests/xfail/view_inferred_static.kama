@@ -1,0 +1,21 @@
+// An enum that holds a view, made inside an enum case by a call that waits for its type: a static (`Bx::mk(v: …)`), a
+// method of a case written in place (`Bx::Full(v: …).me()`). Either is the view it was handed. Through 0.9.1410 no view
+// rule asked about it, so this built and read freed memory (ASan heap-use-after-free), where `Bx::<int32>::mk(v: …)`
+// was refused (KR-775).
+import { std::collections::DynamicArray, std::collections::View };
+type enum Bx<T> { Full(View<T> v), Emp;
+    public static fn Bx<T> mk(View<T> v) { return Bx::Full(v: v); }
+    public fn Bx<T> me() { return this; }
+}
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { d.add(item: i); } return give d; }
+fn int32 grow(ref DynamicArray<int32> a) { for (int32 i = 0; i < 5000; i++) { a.add(item: i); } return 1; }
+fn int32 rd(Bx<int32> b, int32 k) { return match (b) { case Full(v: q): q[9] + k; case Emp: k; }; }
+fn int32 take(Optional<Bx<int32>> o, int32 k) { return match (o) { case Some(value: v): rd(b: v, k: k); case None: k; }; }
+fn Optional<Bx<int32>> st(ref DynamicArray<int32> a) { DynamicArray<int32> d = mk(); return Optional::Some(value: Bx::mk(v: d.viewMut())); }
+fn Optional<Bx<int32>> me(ref DynamicArray<int32> a) { DynamicArray<int32> d = mk(); return Optional::Some(value: Bx::Full(v: d.viewMut()).me()); }
+fn uint8 main() {
+    DynamicArray<int32> a = mk();
+    int32 r = take(o: Optional::Some(value: Bx::mk(v: a.viewMut())), k: grow(a: ref a));
+    r += take(o: Optional::Some(value: Bx::Full(v: a.viewMut()).me()), k: grow(a: ref a));
+    return cast<uint8>(r + take(o: st(a: ref a), k: 0) + take(o: me(a: ref a), k: 0));
+}

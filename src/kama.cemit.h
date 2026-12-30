@@ -2141,6 +2141,7 @@ private:
     std::map<std::string, NsCtx>              _genericTypeInstCtx;  // instance -> registration (use-site) ctx, so a
                                                                     // prelude template's user-type args resolve at emit time
     std::map<std::string, GenericTypeInst>    _genericTypeInsts;    // mangled name -> instantiation (dedup)
+    std::map<std::string, std::vector<std::string>> _enumsHolding;  // an enum -> the instances with it for a payload, not yet views
     std::map<std::string, std::string>        _genericTypeInstOf;   // mangled name -> template name (construction)
     std::vector<std::string>                  _genericTypeInstOrder;// registration order (inner-first; struct-typedef emit)
     // Instances (a generic type's, or a generic function's) whose type argument was REFUSED by a bound.
@@ -6271,6 +6272,7 @@ private:
     int viewDepthOf(SharedExpression e);
     bool refuseArmViewOfLocal(SharedExpression value, int line);   // a block arm's `:=` view of a local it declares
     bool isVariantLiteral(SharedExpression e);   // `Optional::None`, `Result::Ok(value: v)` — an enum case written in place
+    bool carriesView(const SharedExpression& e);   // a view, or a case or an inferred view constructor that holds one
     int innermostWindowDepth() const;                       // where a binding declared HERE is bounded
     int aliasWindowDepth(const std::string& alias) const;   // the window a `borrow` alias belongs to, or -2
     int viewBindingDepth(const std::string& name) const;    // a view local's or parameter's recorded depth

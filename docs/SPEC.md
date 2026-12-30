@@ -727,7 +727,9 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   an arm over a local is refused. A `?:` of values that own nothing is a copy the statement holds, and a value a <!-- xfail: ternary_return_view_arm_local, ternary_return_view_copy -->
   call hands back is dropped when the function returns, so a view of either is refused: <!-- xfail: view_return_fresh_receiver -->
   `(c ? this.b : this.a).view()` over two `InlineArray` fields, `this.mk().view()`. To hand back data you own,
-  copy into a `DynamicArray`.
+  copy into a `DynamicArray`. A view is judged by what it views however it is wrapped, whether or not its type arguments
+  are written: `Optional::Some(value: Wg.of(w: d.viewMut()))`, `Wg<T>` a generic view and `d` a local, is refused as <!-- xfail: view_inferred_returned, view_inferred_arm_local, view_inferred_stored, view_inferred_constructor -->
+  `Wg::<int32>.of(w: d.viewMut())` is, and as an argument it is held, or refused, as the view it holds is. <!-- xfail: view_inferred_argument, view_inferred_method_argument, view_inferred_payload, view_inferred_two_views, view_inferred_static, view_enum_named_by_its_method --> <!-- test: view_inferred_in_case, view_enum_named_by_its_method, trap/view_inferred_shared, trap/view_inferred_static_shared -->
 - **A view may not be passed by `ref`/`out`** — it is already a borrow, and the only thing the extra <!-- xfail: view_ref_param, view_out_param -->
   indirection adds is the power to reseat the caller's view at storage the caller never named. Pass it by
   value (it is two words) or return one. The ban covers contract members too, where a bodiless signature

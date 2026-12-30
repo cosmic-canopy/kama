@@ -4210,40 +4210,6 @@ Optional::Some(value: w.viewMut()); }`) builds with. **Fix (recommended):** root
 is rooted, in its `ref` and view arguments, and read a value `match`'s arm that builds an enum case as `return` of that case is
 read. **Size:** S.
 
-<a id="s2-view-inferred-ctor-variant"></a>
-
-### A view of a local leaves in an enum case, wrapped by a generic view whose arguments are inferred (KR-775)
-
-Found 2026-12-27 on the Mac, by the second review of the hand-back change; `0.9.1370` reads the freed list too.
-
-```kama fragment
-type view Wg<T> { View<T> w; public ctor of(View<T> w) { this.w = w; } public const fn const ref T at(isize i) { return this.w[i]; } }
-fn Optional<Wg<int32>> next() { DynamicArray<int32> d = mk(); return Optional::Some(value: Wg.of(w: d.viewMut())); }   // ASan
-```
-
-The view rules look inside a call's arguments for the ones that carry a view, and ask each for its type. `Wg.of(…)` with its
-argument inferred has none until its destination gives it one, so the walk passes it by and finds no local. Written
-`Wg::<int32>.of(…)`, or returned outside the enum case, the same view is refused.
-
-A whole program, since a caller may not keep what a plain function returns this way: the function is an iterator's `next`, and a `foreach` reads
-it (`0.9.1386`, ASan: heap-use-after-free; with `Wg::<int32>.of(…)` it is refused).
-
-```kama fragment
-type view Wins implements Iterator<Wg<int32>> {
-    int32 n; public ctor make() { this.n = 0; }
-    public fn Optional<Wg<int32>> next() {
-        if (this.n == 1) { return Optional::None; }
-        this.n = 1; DynamicArray<int32> d = mk(); return Optional::Some(value: Wg.of(w: d.viewMut()));
-    }
-}
-@viewable type contract Walks for resource { fn Wins walk(); }     // `Bag` implements it, handing back `Wins.make()`
-foreach (Wg<int32> v in bag.walk()) { r = r + v.at(i: 9); }
-```
-
-**Fix (recommended):** one question, "does this argument carry a view", answered also by the name of a generic `type view`, in place
-of the two tests that about ten sites in `kama.cemit.cpp` now make side by side (`viewReturnRoot`, `viewDepthOf`, `viewRootPlaces`,
-`heldTargets` and the call's own checks). A fixture for each site, since each is a way to lose the root. **Size:** M.
-
 <a id="s2-ref-return-view-element"></a>
 
 ### An element of a view a method hands back is refused as a returned place (KR-776)

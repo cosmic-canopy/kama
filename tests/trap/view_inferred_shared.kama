@@ -1,0 +1,15 @@
+// A view with its type arguments inferred, inside an enum case, is held as any view a call is handed: two handles reach one
+// bag, and the later argument grows it through the other. Through 0.9.1410 it was held in nothing, and `take` read the
+// buffer the growth freed (ASan heap-use-after-free, KR-775).
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type view Wg<T> { View<T> w; public ctor of(View<T> w) { this.w = w; } public const fn const ref T at(isize i) { return this.w[i]; } }
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { d.add(item: i); } return give d; }
+fn int32 grow(ref DynamicArray<int32> a) { for (int32 i = 0; i < 5000; i++) { a.add(item: i); } return 1; }
+fn int32 take(Optional<Wg<int32>> o, int32 k) { return match (o) { case Some(value: v): v.at(i: 9) + k; case None: k; }; }
+type resource Bag {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = mk(); }
+    public fn int32 grow() { return grow(a: ref this.xs); }
+    public fn View<int32> all() { return this.xs.viewMut(); }
+}
+fn uint8 main() { Shared<Bag> a = new Bag.make(); Shared<Bag> b = copy a; return cast<uint8>(take(o: Optional::Some(value: Wg.of(w: a.all())), k: b.grow())); }

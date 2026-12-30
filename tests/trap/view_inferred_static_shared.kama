@@ -1,0 +1,14 @@
+// An enum holding a view, made inside an enum case by a call that waits for its type, is held as any view a call is
+// handed: two handles reach one bag, and the later argument grows it through the other. Through 0.9.1410 it was held in
+// nothing, and `take` read the buffer the growth freed (ASan heap-use-after-free, KR-775).
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type enum Bx<T> { Full(View<T> v), Emp; public static fn Bx<T> mk(View<T> v) { return Bx::Full(v: v); } }
+fn int32 rd(Bx<int32> b, int32 k) { return match (b) { case Full(v: q): q[0] + k; case Emp: k; }; }
+fn int32 take(Optional<Bx<int32>> o, int32 k) { return match (o) { case Some(value: v): rd(b: v, k: k); case None: k; }; }
+type resource Bag {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 1); }
+    public fn int32 grow() { for (int32 i = 0; i < 5000; i++) { this.xs.add(item: i); } return 1; }
+    public fn View<int32> all() { return this.xs.viewMut(); }
+}
+fn uint8 main() { Shared<Bag> a = new Bag.make(); Shared<Bag> b = copy a; return cast<uint8>(take(o: Optional::Some(value: Bx::mk(v: a.all())), k: b.grow())); }

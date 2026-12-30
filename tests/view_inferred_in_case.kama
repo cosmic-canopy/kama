@@ -1,0 +1,36 @@
+// A view with its type arguments inferred, inside an enum case (`Optional::Some(value: Wg.of(w: v))`), where the rules
+// allow it: over a window, over a mint made for the call, in a `?:` and a value `match`, stored in a binding of the same
+// window, and handed out of an iterator over what the caller holds. The refusals are xfail/view_inferred_*. Returns 45.
+import { std::collections::DynamicArray, std::collections::View };
+type view Wg<T> { View<T> w; public ctor of(View<T> w) { this.w = w; } public const fn const ref T at(isize i) { return this.w[i]; } }
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { d.add(item: i); } return give d; }
+fn int32 grow(ref DynamicArray<int32> a) { for (int32 i = 0; i < 5000; i++) { a.add(item: i); } return 1; }
+fn int32 take(Optional<Wg<int32>> o, int32 k) { return match (o) { case Some(value: v): v.at(i: 9) + k; case None: k; }; }
+type view Once implements Iterator<Wg<int32>> {
+    View<int32> s; bool done;
+    public ctor over(View<int32> s) { this.s = s; this.done = false; }
+    public fn Optional<Wg<int32>> next() {
+        if (this.done) { return Optional::None; }
+        this.done = true;
+        return Optional::Some(value: Wg.of(w: this.s));
+    }
+}
+@viewable type contract Walks for resource { fn Once walk(); }
+type resource Bag implements Walks {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = mk(); }
+    public fn Once walk() { return Once.over(s: this.xs.viewMut()); }
+}
+fn uint8 main() {
+    DynamicArray<int32> a = mk(); DynamicArray<int32> b = mk(); DynamicArray<int32> other = mk();
+    bool c = a[0] == 0;
+    Optional<int32> s = Optional::Some(value: 1);
+    int32 r = 0;
+    borrow a.viewMut() as v { Optional<Wg<int32>> o = Optional::None; o = Optional::Some(value: Wg.of(w: v)); r += take(o: o, k: 0); }   // 9
+    r += take(o: Optional::Some(value: Wg.of(w: a.viewMut())), k: grow(a: ref other)) - 1;                                             // 18
+    r += take(o: Optional::Some(value: c ? Wg.of(w: a.viewMut()) : Wg.of(w: b.viewMut())), k: 0);                                      // 27
+    r += take(o: Optional::Some(value: match (s) { case Some(value: _): Wg.of(w: a.viewMut()); case None: Wg.of(w: b.viewMut()); }), k: 0);   // 36
+    Bag bag = Bag.make();
+    foreach (Wg<int32> w in bag.walk()) { r += w.at(i: 9); }                                                                           // 45
+    return cast<uint8>(r);
+}

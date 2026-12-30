@@ -1,0 +1,11 @@
+// `Wg.of(w: …)` with its arguments inferred, inside an enum case, has no type until its destination gives it one, and it
+// is a view all the same (KR-775). Through 0.9.1410 no view rule asked about it, so this built and read freed memory
+// (ASan heap-use-after-free), where `Wg::<int32>.of(w: …)` was refused.
+// Here a second view of the same list, written, rides beside it. Two views of one buffer in one call are held apart.
+import { std::collections::DynamicArray, std::collections::View };
+type view Wg<T> { View<T> w; public ctor of(View<T> w) { this.w = w; } public const fn const ref T at(isize i) { return this.w[i]; } }
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { d.add(item: i); } return give d; }
+fn int32 grow(ref DynamicArray<int32> a) { for (int32 i = 0; i < 5000; i++) { a.add(item: i); } return 1; }
+fn int32 take(Optional<Wg<int32>> o, int32 k) { return match (o) { case Some(value: v): v.at(i: 9) + k; case None: k; }; }
+fn int32 two(Optional<Wg<int32>> a, View<int32> b) { b[9] = 5; return match (a) { case Some(value: v): v.at(i: 9); case None: 0; }; }
+fn uint8 main() { DynamicArray<int32> a = mk(); int32 r = 0; borrow a.viewMut() as v { r = two(a: Optional::Some(value: Wg.of(w: v)), b: v); } return cast<uint8>(r); }

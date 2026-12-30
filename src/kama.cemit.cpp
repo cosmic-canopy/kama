@@ -22918,7 +22918,21 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
                                  "can't be an `enum` payload (`" + demangleForDisplay(ci.name) + "`) — it lives only as the "
                                  "alias of the `borrow` that minted it").c_str(), line);
                 _classes[mangled].isBorrow = true;
+            } else if (f.type && !_classes[mangled].isBorrow) {
+                auto pc = _classes.find(cType(f.type));
+                if (pc != _classes.end() && pc->second.isVariant) _enumsHolding[pc->first].push_back(mangled);
             }
+    // An enum registered while this one's members were scanned (`Optional<Bx<T>>`, which a method of `Bx<T>` returns)
+    // asked before this one was known to be a view. Unmarked, `take(o: Optional::Some(value: Bx::Full(v: a.viewMut())),
+    // k: grow(a: ref a))` built, and read the buffer `grow` freed.
+    if (_classes[mangled].isBorrow)
+        for (std::vector<std::string> marked{ mangled }; !marked.empty(); ) {
+            std::vector<std::string> holders;
+            holders.swap(_enumsHolding[marked.back()]);
+            marked.pop_back();
+            for (const std::string& h : holders)
+                if (!_classes[h].isBorrow) { _classes[h].isBorrow = true; marked.push_back(h); }
+        }
 
     // `@generate(...)` on the TEMPLATE, applied here — this is the only place a generic type's fields
     // have concrete types to walk, which is why the four "not a generic" refusals this replaces existed.
@@ -39742,7 +39756,7 @@ void CEmitter::placeNames(SharedExpression e, std::set<std::string>& out)
     if (inv->args)
         for (auto& a : *inv->args)
             if (a && a->expression && ((a->name && a->name->value && byRef.count(*a->name->value))
-                                       || isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression)))
+                                       || carriesView(a->expression)))
                 placeNames(a->expression, out);
 }
 
@@ -40002,7 +40016,7 @@ std::set<int> CEmitter::paramsUnder(SharedExpression place)
 {
     std::set<int> out;
     std::vector<std::vector<std::string>> in;
-    if (isViewCType(exprClass(place))) viewRootPlaces(place, in); else elemPlaces(place, in);
+    if (carriesView(place)) viewRootPlaces(place, in); else elemPlaces(place, in);
     addStorageOf(in);
     for (auto& q : in) {
         if (q.empty()) continue;
@@ -40366,7 +40380,7 @@ void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts
                 for (auto& a : *inv->args) {
                     if (!a || !a->expression) continue;
                     if (a->name && a->name->value && byRef.count(*a->name->value)) handed(a->expression);
-                    else if (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression))
+                    else if (carriesView(a->expression))
                         heldTargets(a->expression, ts, true, sayAt, sayFirst);
                 }
             return;
@@ -40415,17 +40429,16 @@ void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts
             for (auto& a : *inv->args) {
                 if (!a || !a->expression) continue;
                 if (a->name && a->name->value && byRef.count(*a->name->value)) handed(a->expression);
-                else if (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression))
+                else if (carriesView(a->expression))
                     heldTargets(a->expression, ts, true, sayAt, sayFirst);
             }
     };
     if (auto* inv = dynamic_cast<InvocationNode*>(place.get())) {
         auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
-        const std::string rc = exprClass(place);
-        if (invocationReturnsPlace(inv) || isViewCType(rc) || closesWindowCType(rc)) {
+        if (invocationReturnsPlace(inv) || carriesView(place) || closesWindowCType(exprClass(place))) {
             handsArgs(inv);
             if (!ma || !ma->expression) return;
-            if (isViewCType(exprClass(ma->expression))) { heldTargets(ma->expression, ts, true, sayAt, sayFirst); return; }
+            if (carriesView(ma->expression)) { heldTargets(ma->expression, ts, true, sayAt, sayFirst); return; }
         } else if (!ma) return;
     }
     // ...and so is a place reached through one: through 0.9.1370 `itemsOf(b: o)[50]` and `borrow itemsOf(b: o).view() as v`
@@ -43384,7 +43397,7 @@ bool CEmitter::viewStoragePlaces(SharedExpression e, std::vector<std::vector<std
                     std::vector<std::vector<std::string>> got;
                     elemPlaces(programIndexWhole(a->expression), got);
                     for (auto& p : got) known = storageOfPlace(p, out) && known;
-                } else if (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression))
+                } else if (carriesView(a->expression))
                     known = viewStoragePlaces(a->expression, out) && known;
             }
         return known;
@@ -43787,8 +43800,7 @@ bool CEmitter::forwardsHandedPlace(SharedExpression e)
     const std::set<std::string> byRef = byRefArgNames(inv);
     for (auto& a : *inv->args) {
         if (!a || !a->expression) continue;
-        if ((a->name && a->name->value && byRef.count(*a->name->value)) || isViewCType(exprClass(a->expression))
-            || isVariantLiteral(a->expression)) return true;
+        if ((a->name && a->name->value && byRef.count(*a->name->value)) || carriesView(a->expression)) return true;
     }
     return false;
 }
@@ -43883,7 +43895,7 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
                 if (!a || !a->expression) continue;
                 if (a->name && a->name->value && (byRef.count(*a->name->value) || (split && *a->name->value == "separator")))
                     elemPlaces(programIndexWhole(a->expression), out);
-                else if (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression))
+                else if (carriesView(a->expression))
                     viewRootPlaces(a->expression, out, named);
             }
         return;
@@ -43999,6 +44011,33 @@ bool CEmitter::isVariantLiteral(SharedExpression e)
     return false;
 }
 
+// Does `e` hand its reader a view, or a value holding one? By its type; and by how it is written, where its type waits
+// for a destination and `exprClass` has none to give: an enum case, and a constructor of a generic `type view` whose
+// arguments are inferred (`Wg.of(w: d.viewMut())`). Through 0.9.1410 the second was asked about nowhere, so inside an
+// enum case, whose arms no parameter types, it was no view to any rule here: returned, stored, lent beside a write of
+// what it views and held through a `Shared` alike, it read the buffer that was freed (KR-775).
+bool CEmitter::carriesView(const SharedExpression& e)
+{
+    if (!e) return false;
+    if (isViewCType(exprClass(e)) || isVariantLiteral(e)) return true;
+    if (auto* h = dynamic_cast<HandoffNode*>(e.get())) return carriesView(h->value);
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) return carriesView(t->LHS) || carriesView(t->RHS);
+    if (auto* m = dynamic_cast<MatchNode*>(e.get())) {
+        if (m->arms) for (auto& a : *m->arms) if (a && carriesView(matchArmValue(*a))) return true;
+        return false;
+    }
+    auto* inv = dynamic_cast<InvocationNode*>(e.get());
+    if (!inv) return false;
+    auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+    if (ma && namesViewType(std::dynamic_pointer_cast<IdentifierNode>(ma->expression))) return true;
+    // Any other call that waits for its type (`Bx::mk(v: d.viewMut())`, `Bx::Full(v: w).me()`) may hand back a view it
+    // was handed.
+    if (!typeOfExpr(e).empty()) return false;
+    if (ma && carriesView(ma->expression)) return true;
+    if (inv->args) for (auto& a : *inv->args) if (a && carriesView(a->expression)) return true;
+    return false;
+}
+
 // A binding declared here can hold only what outlives the innermost window open here — or, with none open, what
 // the caller holds. A `foreach`, a `spawn`ed child, an in-place `match` and a `borrow` of a PLACE freeze storage
 // too, but none of them hands out a view, so none of them is a window a view can be bounded by.
@@ -44043,7 +44082,7 @@ int CEmitter::viewDepthOf(SharedExpression init)
             int d = kViewCaller;
             if (vl->args)
                 for (auto& a : *vl->args)
-                    if (a && a->expression && (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression)))
+                    if (a && a->expression && carriesView(a->expression))
                         d = std::max(d, viewDepthOf(a->expression));
             return d;
         }
@@ -44126,7 +44165,7 @@ int CEmitter::viewDepthOf(SharedExpression init)
             for (auto& a : *inv->args) {
                 if (!a || !a->expression) continue;
                 if (a->name && a->name->value && byRef.count(*a->name->value)) return kViewUnbounded;
-                if (!isViewCType(exprClass(a->expression)) && !isVariantLiteral(a->expression)) continue;
+                if (!carriesView(a->expression)) continue;
                 sawView = true;
                 d = std::max(d, viewDepthOf(a->expression));
             }
@@ -45334,16 +45373,18 @@ SharedParameterList CEmitter::viewCtorParams(IdentifierNode* typeId, const std::
 {
     if (!typeId || !typeId->value) return nullptr;
     auto* self = const_cast<CEmitter*>(this);   // resolveUserName/findMethod are non-const; this query is not
+    const auto none = std::make_shared<ParameterList>();   // one that takes nothing, which the parser leaves null
     const std::string key = self->resolveUserName(*typeId->value, typeId->qualifier);
     if (self->_classes.count(key)) {
         ClassInfo* owner = nullptr;
         if (MethodInfo* mi = self->findMethod(&self->_classes[key], method, &owner))
-            if (mi->node) return mi->node->params;
+            if (mi->node) return mi->node->params ? mi->node->params : none;
     }
     auto gt = _genericTypes.find(key);
     if (gt != _genericTypes.end()) {
         auto mit = gt->second.methods.find(method);
-        if (mit != gt->second.methods.end() && mit->second.node) return mit->second.node->params;
+        if (mit != gt->second.methods.end() && mit->second.node)
+            return mit->second.node->params ? mit->second.node->params : none;
     }
     return nullptr;
 }
@@ -45452,7 +45493,7 @@ std::string CEmitter::viewReturnRoot(SharedExpression e) const
             if (inv->args)
                 for (auto& a : *inv->args) {
                     if (!a || !a->expression) continue;
-                    if (!isViewCType(self->exprClass(a->expression)) && !self->isVariantLiteral(a->expression)) continue;
+                    if (!self->carriesView(a->expression)) continue;
                     const std::string r = viewReturnRoot(a->expression);
                     if (!isSafeViewRoot(r)) return r;
                     if (safe.empty()) safe = r;
@@ -45488,7 +45529,7 @@ std::string CEmitter::viewReturnRoot(SharedExpression e) const
                             if (!a || !a->expression) continue;
                             std::string ar;
                             if (a->name && a->name->value && byRef.count(*a->name->value)) ar = rootBinding(a->expression);
-                            else if (isViewCType(self->exprClass(a->expression))) ar = viewReturnRoot(a->expression);
+                            else if (self->carriesView(a->expression)) ar = viewReturnRoot(a->expression);
                             else continue;
                             if (!isSafeViewRoot(ar)) return ar;
                         }
@@ -47107,14 +47148,7 @@ void CEmitter::placeTargets(SharedExpression place, std::vector<AccessTarget>& t
     ScopedBool _all(_holdAll, true), _whole(_holdWhole, true);
     // An enum case built in place is typed by where it goes, and a `match` on one goes nowhere: what it holds, it holds all
     // the same (`match (Optional::Some(value: h.all()))`).
-    std::vector<SharedExpression> arms{ place };
-    bool view = isViewCType(exprClass(place));
-    for (size_t i = 0; i < arms.size() && !view; ++i) {
-        if (auto* t = dynamic_cast<TernaryExpressionNode*>(arms[i].get())) { arms.push_back(t->LHS); arms.push_back(t->RHS); }
-        else if (auto* h = dynamic_cast<HandoffNode*>(arms[i].get())) arms.push_back(h->value);
-        else view = arms[i] && isVariantLiteral(arms[i]);
-    }
-    heldTargets(place, ts, view, line, /*sayFirst=*/true);
+    heldTargets(place, ts, carriesView(place), line, /*sayFirst=*/true);
 }
 
 // A lasting access for the innermost scope (KR-211): a window over `place`, begun here and ended by the scope's
@@ -48553,18 +48587,32 @@ void CEmitter::checkViewCtorEscape(ClassInfo& owner, ClassMethodDeclarationNode*
     // payloads root — or nowhere, which is safe: a case with no view payload borrows nothing (KR-225 decision 4).
     static const std::string kNoBorrow = "\x01no borrow";
     auto safeRoot = [&](const std::string& r) { return r == kNoBorrow || params.count(r) > 0; };
+    // A view a constructor makes (`Wn.of(w: v)`) re-holds what it is handed, so it roots where each argument that can carry
+    // a borrow does, and nowhere without one. Through 0.9.1410 it rooted at its type's name, and was refused.
     std::function<std::string(SharedExpression)> storeRoot = [&](SharedExpression e) -> std::string {
-        if (!isVariantLiteral(e)) return borrowArgRoot(e);
+        auto* inv = dynamic_cast<InvocationNode*>(e.get());
+        auto* ma = inv ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr;
+        auto made = ma ? std::dynamic_pointer_cast<IdentifierNode>(ma->expression) : SharedIdentifier();
+        if (!namesViewType(made)) made = nullptr;
+        if (!made && !isVariantLiteral(e)) return borrowArgRoot(e);
+        std::set<std::string> carriers;   // the constructor's parameters that can carry a borrow
+        if (made) {
+            const SharedParameterList ps = viewCtorParams(made.get(), ma->identifier && ma->identifier->value ? *ma->identifier->value : "");
+            if (!ps) return "";
+            ScopedClassHome home(*this, resolveUserName(*made->value, made->qualifier));   // read where it was written
+            for (auto& p : *ps)
+                if (p && p->identifier && p->identifier->value && paramCanCarryBorrow(p.get(), std::string()))
+                    carriers.insert(*p->identifier->value);
+        }
         std::string first = kNoBorrow;
-        if (auto* vl = dynamic_cast<InvocationNode*>(e.get()))
-            if (vl->args)
-                for (auto& a : *vl->args) {
-                    if (!a || !a->expression) continue;
-                    if (!isViewCType(exprClass(a->expression)) && !isVariantLiteral(a->expression)) continue;
-                    const std::string r = storeRoot(a->expression);
-                    if (!safeRoot(r)) return r;
-                    if (first == kNoBorrow) first = r;
-                }
+        if (inv && inv->args)
+            for (auto& a : *inv->args) {
+                if (!a || !a->expression) continue;
+                if (made ? !a->name || !a->name->value || !carriers.count(*a->name->value) : !carriesView(a->expression)) continue;
+                const std::string r = storeRoot(a->expression);
+                if (!safeRoot(r)) return r;
+                if (first == kNoBorrow) first = r;
+            }
         return first;
     };
 
@@ -51550,7 +51598,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                             if (ma && ma->expression && !overPlaces(ma->expression)) return false;
                             if (inv->args)
                                 for (auto& arg : *inv->args)
-                                    if (arg && arg->expression && isViewCType(exprClass(arg->expression))
+                                    if (arg && arg->expression && carriesView(arg->expression)
                                         && !overPlaces(arg->expression)) return false;
                             return true;
                         }
@@ -52702,11 +52750,11 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                         if (isViewCType(exprClass(x)) || !inv) { inner.push_back(x); return; }
                         if (inv->args)
                             for (auto& a : *inv->args)
-                                if (a && a->expression && (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression)))
+                                if (a && a->expression && carriesView(a->expression))
                                     viewsOf(a->expression);
                     };
                     viewsOf(ax);
-                    if (inner.size() == 1 && isViewCType(exprClass(inner[0]))) vx = inner[0];
+                    if (inner.size() == 1 && carriesView(inner[0])) vx = inner[0];
                 }
                 if (SharedExpression inb = !heldAtRunTime(vx, true) ? inlineViewBase(vx) : nullptr) {
                     if (!placeCanMove(inb, in, box, false, &own, &strict)) continue;   // in place: no write moves it (KR-641)

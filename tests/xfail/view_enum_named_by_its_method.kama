@@ -1,0 +1,14 @@
+// `Optional<Bx<T>>`, named by a method of `Bx<T>`, is built while `Bx<int32>` still is, before it is known to hold a view.
+// Through 0.9.1410 it was then no view to any rule: the argument here read the buffer the later one grew (ASan
+// heap-use-after-free), and without the method `os` the same program was refused (KR-775).
+import { std::collections::DynamicArray, std::collections::View };
+type enum Bx<T> { Full(View<T> v), Emp;
+    public static fn Optional<Bx<T>> os(View<T> v) { return Optional::Some(value: Bx::Full(v: v)); }
+}
+fn int32 grow(ref DynamicArray<int32> a) { for (int32 i = 0; i < 5000; i++) { a.add(item: i); } return 1; }
+fn int32 rd(Bx<int32> b, int32 k) { return match (b) { case Full(v: q): q[0] + k; case Emp: k; }; }
+fn int32 take(Optional<Bx<int32>> o, int32 k) { return match (o) { case Some(value: v): rd(b: v, k: k); case None: k; }; }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 1);
+    return cast<uint8>(take(o: Optional::Some(value: Bx::Full(v: a.viewMut())), k: grow(a: ref a)));
+}

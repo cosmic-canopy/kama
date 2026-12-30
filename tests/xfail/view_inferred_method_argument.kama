@@ -1,0 +1,16 @@
+// `Wg.of(w: …)` with its arguments inferred, inside an enum case, has no type until its destination gives it one, and it
+// is a view all the same (KR-775). Through 0.9.1410 no view rule asked about it, so this built and read freed memory
+// (ASan heap-use-after-free), where `Wg::<int32>.of(w: …)` was refused.
+// Here a method that hands back a view is given it, over a list the caller drops.
+import { std::collections::DynamicArray, std::collections::View };
+type view Wg<T> { View<T> w; public ctor of(View<T> w) { this.w = w; } public const fn const ref T at(isize i) { return this.w[i]; } }
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { d.add(item: i); } return give d; }
+fn int32 grow(ref DynamicArray<int32> a) { for (int32 i = 0; i < 5000; i++) { a.add(item: i); } return 1; }
+fn int32 take(Optional<Wg<int32>> o, int32 k) { return match (o) { case Some(value: v): v.at(i: 9) + k; case None: k; }; }
+type view Sl { View<int32> v; public ctor of(View<int32> v) { this.v = v; }
+    public fn Sl join(Optional<Wg<int32>> o) { return this; } }
+type view It implements Iterator<Sl> { View<int32> v; int32 n; public ctor over(View<int32> v) { this.v = v; this.n = 0; }
+    public fn Optional<Sl> next() { if (this.n == 1) { return Optional::None; } this.n = 1; DynamicArray<int32> d = mk(); return Optional::Some(value: Sl.of(v: this.v).join(o: Optional::Some(value: Wg.of(w: d.viewMut())))); } }
+@viewable type contract Walks for resource { fn It walk(); }
+type resource Hs implements Walks { DynamicArray<int32> xs; public ctor make() { this.xs = mk(); } public fn It walk() { return It.over(v: this.xs.viewMut()); } }
+fn uint8 main() { Hs b = Hs.make(); int32 r = 0; foreach (Sl v in b.walk()) { r = r + 1; } return cast<uint8>(r); }

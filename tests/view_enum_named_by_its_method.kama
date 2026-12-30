@@ -1,0 +1,18 @@
+// `Optional<Bx<T>>`, named by a method of `Bx<T>`, is built while `Bx<int32>` still is, and is a view once that is known
+// to be one, as is `Optional<Optional<Bx<int32>>>`. Through 0.9.1410 neither was, so `take(o: p, …)` below was refused as
+// a copy of a writable view out of a `const` place, where it hands on a view (KR-775). 42 is every read right.
+import { std::collections::DynamicArray, std::collections::View };
+type enum Bx<T> { Full(View<T> v), Emp;
+    public static fn Bx<T> mk(View<T> v) { return Bx::Full(v: v); }
+    public static fn Optional<Bx<T>> os(View<T> v) { return Optional::Some(value: Bx::Full(v: v)); }
+}
+fn int32 rd(Bx<int32> b, int32 k) { return match (b) { case Full(v: q): q[0] + k; case Emp: k; }; }
+fn int32 take(Optional<Bx<int32>> o, int32 k) { return match (o) { case Some(value: v): rd(b: v, k: k); case None: k; }; }
+fn int32 two(Optional<Optional<Bx<int32>>> o, int32 k) { return match (o) { case Some(value: p): take(o: p, k: k); case None: k; }; }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 10);
+    int32 r = take(o: Optional::Some(value: Bx::mk(v: a.viewMut())), k: 1);
+    r += two(o: Optional::Some(value: Optional::Some(value: Bx::Full(v: a.viewMut()))), k: 2);
+    r += take(o: Bx::<int32>::os(v: a.viewMut()), k: 9);
+    return cast<uint8>(r);
+}
