@@ -9,19 +9,14 @@ fn int32 answer(const ref Result<Receiver<StopRequest>, IoError> r) {
     };
 }
 
-@compileFor(!ARCH_WASM32, !WIN32)
+@compileFor(!ARCH_WASM32)
 comptime int32 FIRST = 0;
-@compileFor(!ARCH_WASM32, !WIN32)
+@compileFor(!ARCH_WASM32)
 comptime int32 SECOND = 1;
 @compileFor(ARCH_WASM32)
 comptime int32 FIRST = 2;
 @compileFor(ARCH_WASM32)
 comptime int32 SECOND = 2;
-@compileFor(WIN32)
-comptime int32 FIRST = 2;
-@compileFor(WIN32)
-comptime int32 SECOND = 2;
-
 fn uint8 main() {
     Result<Receiver<StopRequest>, IoError> first = stopRequest();
     if (answer(r: first) != FIRST) { return 1; }

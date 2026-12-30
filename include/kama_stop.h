@@ -2,7 +2,7 @@
 #define KAMA_STOP_H
 // kama_stop.h — a request to stop, as one item on a channel: `std::process::stopRequest()` (lib/std/process/stop.kama).
 //
-// A signal handler may do almost nothing, so it writes the signal's number to a pipe. A detached thread waits on the pipe,
+// On POSIX a signal handler may do almost nothing, so it writes the signal's number to a pipe. A detached thread waits on the pipe,
 // sends the item and ends, and every way a `Receiver` waits is the channel's own. (A `Waker` is no way out of a handler:
 // `kevent` is not on POSIX's list of what one may call.)
 //
@@ -19,8 +19,38 @@
 #define KAMA__STOP_TAKEN       1      /* somebody listens already */
 #define KAMA__STOP_UNSUPPORTED 2
 
-#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) || (defined(_WIN32) && !KAMA__WIN_DESKTOP)
 static inline int32_t kama_stop_listen(void* ch) { (void)ch; return KAMA__STOP_UNSUPPORTED; }
+#elif defined(_WIN32)
+// Windows: the console calls this on a thread of its own, so it sends the item itself. FALSE hands the event to the next
+// handler, and the last of them, the system's, ends the process: that is the second request, and the one with nobody to
+// receive it. Ctrl+C is `Interrupt`; Ctrl+Break, which is what `terminate()` sends, is `Terminate`, and so are the console
+// closing, a logoff and a shutdown. After one of those three Windows ends the process as soon as this returns, or a few
+// seconds on, so this does not return: the program's own end is what ends the wait. A Ctrl+C the process was started
+// without (a group of its own) stays unheard, as an ignored signal does elsewhere.
+static int   kama__stop_taken;
+static int   kama__stop_seen;
+static void* kama__stop_ch;
+static BOOL WINAPI kama__stop_on(DWORD what) {
+    if (__atomic_fetch_add(&kama__stop_seen, 1, __ATOMIC_ACQ_REL) != 0) return FALSE;
+    const uint8_t item = what == CTRL_C_EVENT;   // `StopRequest`: Terminate 0, Interrupt 1
+    if (kama_channel_try_send(kama__stop_ch, &item) != 0) return FALSE;
+    if (kama_channel_close_sender(kama__stop_ch)) kama_channel_free((kama_channel_t*)kama__stop_ch);
+    if (what != CTRL_C_EVENT && what != CTRL_BREAK_EVENT) Sleep(INFINITE);
+    return TRUE;
+}
+static inline int32_t kama_stop_listen(void* ch) {
+    if (!kama_argv) return KAMA__STOP_UNSUPPORTED;
+    if (__atomic_exchange_n(&kama__stop_taken, 1, __ATOMIC_ACQ_REL)) return KAMA__STOP_TAKEN;
+    kama__stop_ch = ch;
+    kama_channel_add_sender(ch);
+    if (SetConsoleCtrlHandler(kama__stop_on, TRUE)) return 0;
+    const DWORD e = GetLastError();
+    (void)kama_channel_close_sender(ch);         // the caller's channel stays its own
+    __atomic_store_n(&kama__stop_taken, 0, __ATOMIC_RELEASE);
+    kama__os_fail(e, EINVAL);
+    return KAMA__STOP_FAILED;
+}
 #else
 #include <pthread.h>
 #include <signal.h>

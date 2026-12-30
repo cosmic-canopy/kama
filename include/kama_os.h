@@ -2787,11 +2787,32 @@ static inline int32_t kama_proc_spawn(void* argv, void* envp, const char* cwd,
     *outJob    = (ptrdiff_t)job;
     return 0;
 }
-// Signal a whole group (KR-170): its Job Object ends every process in it, as `kama_kill` ends one — any signal is
-// termination on Windows. Ending an empty job is not an error.
+// Ask a child to stop: Ctrl+Break, the one console event a parent can send to a child and not to itself, and only to a child
+// in a group of its own on the same console. (Ctrl+C reaches every process on the console, whatever group is named.) It goes
+// to the whole group; a program that does not hear it ends. ENOTSUP where it cannot be sent: no group of the child's own,
+// or a parent with no console.
+static inline int32_t kama__group_ask(int32_t pgid) {
+    if (pgid <= 0) { kama__os_fail(0, ENOTSUP); return -1; }
+    if (!GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, (DWORD)pgid)) {
+        const DWORD e = GetLastError();
+        kama__os_fail(e, e == ERROR_INVALID_HANDLE ? ENOTSUP : EINVAL);
+        return -1;
+    }
+    return 0;
+}
+// Signal a whole group (KR-170): `terminateGroup()`'s 15 asks, and any other ends every process in its Job Object, as
+// `kama_kill` ends one. Ending an empty job is not an error; asking one is ESRCH, as on POSIX, and is never sent, since the
+// group's id may be another process's by then.
 static inline int32_t kama_group_signal(ptrdiff_t job, int32_t pgid, int32_t sig) {
-    (void)pgid; (void)sig;
     if (!job) { kama__os_fail(0, EINVAL); return -1; }
+    if (sig == 15) {
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION in;
+        if (!QueryInformationJobObject((HANDLE)job, JobObjectBasicAccountingInformation, &in, sizeof in, NULL)) {
+            kama__os_fail(GetLastError(), EINVAL); return -1;
+        }
+        if (in.ActiveProcesses == 0) { kama__os_fail(0, ESRCH); return -1; }
+        return kama__group_ask(pgid);
+    }
     if (!TerminateJobObject((HANDLE)job, 1)) { kama__os_fail(GetLastError(), EINVAL); return -1; }
     return 0;
 }
@@ -2830,9 +2851,13 @@ static inline int32_t kama_cpu_time(int64_t* outUser, int64_t* outSys) {
 }
 // No wait-status bit-packing on Windows: the status int IS the 32-bit exit code (a child is never "signalled"), which
 // std::process's Windows `ExitStatus` reads with a `bitcast<uint32>` — so there are no WIF* accessors to stub.
-// No POSIX signals: any signal maps to TerminateProcess (documented in process.kama). Exit code 1.
-static inline int32_t kama_kill(ptrdiff_t handle, int32_t sig) {
-    (void)sig;
+// No POSIX signals: 15, `terminate()`'s, asks the child to stop, and any other ends it, with exit code 1. A child that has
+// ended already is asked nothing, and is no error, as a signal to one not yet waited for is none on POSIX.
+static inline int32_t kama_kill(ptrdiff_t handle, int32_t pgid, int32_t sig) {
+#if KAMA__WIN_DESKTOP
+    if (sig == 15) return pgid > 0 && WaitForSingleObject((HANDLE)handle, 0) == WAIT_OBJECT_0 ? 0 : kama__group_ask(pgid);
+#endif
+    (void)pgid; (void)sig;
     if (!TerminateProcess((HANDLE)handle, 1)) { kama__os_fail(GetLastError(), EINVAL); return -1; }
     return 0;
 }
@@ -2844,7 +2869,7 @@ static inline void kama_proc_detach(ptrdiff_t handle) {
     CloseHandle(h);
 }
 static inline int32_t kama_WNOHANG(void) { return 1; }     // a private sentinel; kama_proc_wait tests flags&1
-static inline int32_t kama_SIGKILL(void) { return 9; }     // ignored by kama_kill on Windows (any => Terminate)
+static inline int32_t kama_SIGKILL(void) { return 9; }     // any number but 15 ends the child (kama_kill)
 static inline int32_t kama_SIGTERM(void) { return 15; }
 static inline void    kama_sleep_ms(int32_t ms) { Sleep((DWORD)ms); }
 static inline int32_t kama_open_null_read(void)  { return (int32_t)_wopen(L"NUL", _O_RDONLY | _O_BINARY | _O_NOINHERIT); }
@@ -3904,7 +3929,7 @@ static inline int32_t kama_proc_exited(int32_t st)      { return WIFEXITED(st)  
 static inline uint8_t kama_proc_exit_code(int32_t st)   { return (uint8_t)WEXITSTATUS(st); }   // POSIX keeps one byte
 static inline int32_t kama_proc_signaled(int32_t st)    { return WIFSIGNALED(st) ? 1 : 0; }
 static inline int32_t kama_proc_term_signal(int32_t st) { return (int32_t)WTERMSIG(st); }
-static inline int32_t kama_kill(ptrdiff_t handle, int32_t sig) { return (int32_t)kill((int)handle, (int)sig); }
+static inline int32_t kama_kill(ptrdiff_t handle, int32_t pgid, int32_t sig) { (void)pgid; return (int32_t)kill((int)handle, (int)sig); }
 // ---- detached-child reaper -------------------------------------------------
 // POSIX has NO "detach" for a child. A Process dropped before its child exits leaves a ZOMBIE in this
 // process's table until the PARENT exits — reparenting to init happens on parent death, not on handle

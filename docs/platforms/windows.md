@@ -617,6 +617,13 @@ Worth knowing before debugging, because each of these produced a confident wrong
   one macOS and Linux produce (`check-packages` 26i), and a committed CR and Ctrl-Z ship intact (26n). Only 26n can
   tell — against a compiler built with `"r"` every other publish case passed, the golden included, and 26n failed,
   because a text-mode read folds CRLF to LF and stops at 0x1A.
+- **A request to stop is a console event, and a parent can send a child exactly one of them** (`0.9.1409`).
+  `GenerateConsoleCtrlEvent` takes a process GROUP: Ctrl+Break reaches the group named, and Ctrl+C cannot be limited to one.
+  So `terminate()` is Ctrl+Break, only for a child in a group of its own, and `Unsupported` for another or from a parent with no
+  console. kama never sends it to a group it has seen end, whose id may be another's by then. A handler
+  (`SetConsoleCtrlHandler`) runs on a thread the system makes, and for a close, a logoff or a shutdown its return ends the
+  process, so kama's does not return from those. mingw 11's `werapi.h` does not compile on its own, so a cross build with
+  Debian's mingw needs a stand-in for that one header; msys2's is fine.
 - **`rmdir /s /q` cannot delete a FILE,** where POSIX's `rm -rf` deletes either — and the driver's `rmRfCmd` is
   exactly that here. Twelve call sites handed it a file, so until `0.9.455` every url or registry install left its
   download (`.tmp-<pid>-<name>.tgz`) in the package store, and every `kama publish --key` its `.sig` beside the

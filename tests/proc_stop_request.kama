@@ -9,6 +9,8 @@
 //   6  a `Poller` that waits on the receiver has one event, and `tryRecv` the request
 //   7  after the one item, `recv` answers `None`
 //   8  the program that starts the children listens too, and hears none of the requests it sends them
+//   9  `terminateGroup()` asks the same, and a group with nobody left in it is `ProcessNotFound`
+//  10  Windows, which can ask only a child in a group of its own: for another `terminate()` is `Unsupported`, and it runs on
 import { core::println, core::env::env, core::env::programPath, std::process::Command, std::process::Process,
          std::process::ProcessGroup, std::process::ExitStatus, std::process::Stdio, std::process::StopRequest,
          std::process::stopRequest, std::concurrent::Receiver, std::concurrent::RecvError, std::concurrent::Waker,
@@ -78,11 +80,11 @@ unsafe fn uint8 child(string which) {
 
 // ---- the program that asks ----
 
-unsafe fn Result<Process, IoError> begin(string which) {
+unsafe fn Result<Process, IoError> begin(string which, ProcessGroup group) {
     Command c = Command.make(program: match (programPath()) { case Some(value: p): give p; case None: ""; });
     c.env(key: "KAMA_STOP_CASE", val: give which);
     c.stdout(s: Stdio::Piped);
-    c.processGroup(group: ProcessGroup::New);
+    c.processGroup(group: group);
     return c.start();
 }
 
@@ -93,11 +95,12 @@ fn string line(ref BufReader<File> r) {
 // Start `which`, wait until it is up, ask once, and compare what it says and how it ends. 0, or the failed check.
 unsafe fn int32 asked(string which, string says, bool clean) {
     bool twice = which == "second";
-    Result<Process, IoError> sr = begin(which: give which);
+    bool whole = which == "whole";
+    Result<Process, IoError> sr = begin(which: give which, group: ProcessGroup::New);
     Process p = match (give sr) { case Ok(value: v): { := give v; } case Err(error: e): { return 1; } };
     BufReader<File> out = BufReader.make(inner: p.takeStdout());
     if (line(r: ref out) != "up") { return 2; }
-    if (!p.terminate().isOk()) { return 3; }
+    if (whole ? !p.terminateGroup().isOk() : !p.terminate().isOk()) { return 3; }
     string got = "";
     while (true) {
         string l = line(r: ref out);
@@ -106,12 +109,45 @@ unsafe fn int32 asked(string which, string says, bool clean) {
         if (twice) { twice = false; if (!p.terminate().isOk()) { return 4; } }
     }
     if (got != says) { println(s: "said ${got} not ${says}"); return 5; }
-    return match (p.wait()) { case Ok(value: s): s.success() == clean ? 0 : 6; case Err(error: e): 7; };
+    int32 end = match (p.wait()) { case Ok(value: s): s.success() == clean ? 0 : 6; case Err(error: e): 7; };
+    if (end != 0 || !whole) { return end; }
+    return match (p.terminateGroup()) { case Ok(value: u): 8; case Err(error: e): match (e.kind()) { case ProcessNotFound: 0; case _: 9; }; };
+}
+
+// Asked the moment they start, before they are the program they will be. (On Windows a child still starting may miss it.)
+@compileFor(!WIN32)
+unsafe fn int32 early() {
+    int32 i = 0;
+    while (i < 40) {
+        Result<Process, IoError> sr = begin(which: "dropped", group: ProcessGroup::New);
+        Process p = match (give sr) { case Ok(value: v): { := give v; } case Err(error: x): { return 1; } };
+        if (!p.terminate().isOk()) { return 2; }
+        if (match (p.wait()) { case Ok(value: s): s.success(); case Err(error: x): true; }) { return 3; }
+        i = i + 1;
+    }
+    return 0;
+}
+@compileFor(!WIN32)
+unsafe fn int32 ungrouped() { return 0; }
+
+@compileFor(WIN32)
+unsafe fn int32 early() { return 0; }
+@compileFor(WIN32)
+unsafe fn int32 ungrouped() {
+    Result<Process, IoError> sr = begin(which: "dropped", group: ProcessGroup::Inherit);
+    Process p = match (give sr) { case Ok(value: v): { := give v; } case Err(error: x): { return 1; } };
+    BufReader<File> out = BufReader.make(inner: p.takeStdout());
+    if (line(r: ref out) != "up") { return 2; }
+    int32 no = match (p.terminate()) { case Ok(value: u): 3; case Err(error: e): match (e.kind()) { case Unsupported: 0; case _: 4; }; };
+    bool runs = match (p.tryWait()) { case Ok(value: o): o.isNone(); case Err(error: e): false; };
+    if (!p.kill().isOk()) { return 5; }
+    Result<ExitStatus, IoError> w = p.wait();
+    return no != 0 ? no : runs ? 0 : 6;
 }
 
 unsafe fn int32 run() {
     Result<Receiver<StopRequest>, IoError> r = stopRequest();
-    Receiver<StopRequest> mine = match (give r) { case Ok(value: v): { := give v; } case Err(error: e): { return 90; } };
+    Receiver<StopRequest> mine = match (give r) { case Ok(value: v): { := give v; } case Err(error: e): { return 110; } };
     int32 a = asked(which: "fiber", says: "terminate,worked,dropped,", clean: true);     if (a != 0) { return 10 + a; }
     int32 b = asked(which: "thread", says: "terminate,dropped,", clean: true);           if (b != 0) { return 20 + b; }
     int32 c = asked(which: "second", says: "terminate,", clean: false);                  if (c != 0) { return 30 + c; }
@@ -119,22 +155,14 @@ unsafe fn int32 run() {
     int32 e = asked(which: "again", says: "terminate,dropped,", clean: true);            if (e != 0) { return 50 + e; }
     int32 f = asked(which: "poller", says: "terminate,dropped,", clean: true);           if (f != 0) { return 60 + f; }
     int32 g = asked(which: "once", says: "terminate,none,dropped,", clean: true);        if (g != 0) { return 70 + g; }
-    // Asked the moment they start, before they are the program they will be.
-    int32 i = 0;
-    while (i < 40) {
-        Result<Process, IoError> sr = begin(which: "dropped");
-        Process p = match (give sr) { case Ok(value: v): { := give v; } case Err(error: x): { return 81; } };
-        if (!p.terminate().isOk()) { return 82; }
-        if (match (p.wait()) { case Ok(value: s): s.success(); case Err(error: x): true; }) { return 83; }
-        i = i + 1;
-    }
+    int32 h = early();                                                                   if (h != 0) { return 80 + h; }
     bool quiet = match (mine.tryRecv()) { case Ok(value: x): false; case Err(error: x): match (x) { case Empty: true; case Closed: false; }; };
-    return quiet ? 42 : 84;
+    if (!quiet) { return 84; }
+    int32 i = asked(which: "whole", says: "terminate,dropped,", clean: true);            if (i != 0) { return 90 + i; }
+    int32 j = ungrouped();                                                               if (j != 0) { return 100 + j; }
+    return 42;
 }
 
-@compileFor(!WIN32)
 fn uint8 main() {
     return match (env(name: "KAMA_STOP_CASE")) { case Some(value: which): child(which: copy which); case None: cast<uint8>(run()); };
 }
-@compileFor(WIN32)
-fn uint8 main() { return 42; }

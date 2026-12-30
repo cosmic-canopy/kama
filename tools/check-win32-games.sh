@@ -143,7 +143,7 @@ import {
     std::fs::Metadata, std::fs::Permissions, std::fs::stat, std::fs::writeText, std::fs::readText, std::fs::remove,
     std::fs::setPermissions, std::fs::symlink, std::io::IoError, std::io::IoErrorKind, std::process::currentUser,
     std::process::temporaryDirectory, std::process::processCpuTime, std::process::CpuTime, std::path::join,
-    std::path::separator,
+    std::path::separator, std::process::StopRequest, std::process::stopRequest, std::concurrent::Receiver,
 };
 
 fn bool unsupported(const ref IoError e) { return match (e.kind()) { case Unsupported: true; case _: false; }; }
@@ -166,6 +166,7 @@ unsafe fn uint8 run() {
     if (separator() != "\\") { return 16ui8; }
     CpuTime t = processCpuTime();                                                // the console derives CPU_TIME (KR-272)
     if (t.total() < t.user()) { return 17ui8; }
+    match (stopRequest()) { case Ok(value: r): { return 18ui8; } case Err(error: e): { if (!unsupported(e: e)) { return 19ui8; } } };
     _ = remove(path: p);
     return 0ui8;
 }
@@ -202,4 +203,4 @@ if [ "$rc" -ne 140 ]; then
     echo "check-win32-games: FAIL — kama run exited $rc, where the packager answers the program's 0 plus 40 plus 100:" >&2
     sed -n '1,12p' "$tmp/krun.log" | sed 's/^/    /' >&2; exit 1
 fi
-echo "check-win32-games: OK (the runtime's headers under WINAPI_FAMILY_GAMES; an x86_64-xbox-msvc program ran its 17 checks inside the platform's run hook, and its packager packaged it with its gameConfig and ran it)"
+echo "check-win32-games: OK (the runtime's headers under WINAPI_FAMILY_GAMES; an x86_64-xbox-msvc program ran its 19 checks inside the platform's run hook, and its packager packaged it with its gameConfig and ran it)"

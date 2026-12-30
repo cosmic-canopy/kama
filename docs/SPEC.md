@@ -4009,14 +4009,21 @@ had come. The rules: <!-- test: proc_stop_request -->
 - **A second call is `IoErrorKind::AlreadyExists`.** One place in a program decides how it stops. <!-- test: stop_request -->
 - **A signal ignored when the program starts stays ignored** (`nohup`, a script's `server &`), and a program
   that stops its children hears none of what it sends them (`tools/check-stop-request.sh` holds both).
-- **`Unsupported` where no request can arrive**: on the web, on Windows for now, and in a library, `--shared` or static, whose
+- **`Unsupported` where no request can arrive**: on the web, on the Xbox, and in a library, `--shared` or static, whose
   signals belong to the program that loaded it.
 
 As PID 1 of a container a program that does not listen ignores SIGTERM, since the kernel gives PID 1 no default action, and is
 killed when the grace period ends; one that listens stops in its own time. A phone's app is stopped through `std::app`'s
 `Lifecycle`, not by a signal.
 
-A child starts with no signal held back, whichever thread starts it, so `terminate()` reaches one that a job started. <!-- test: proc_terminate_in_job -->
+**On Windows** the console carries the request. Ctrl+C is `Interrupt`; Ctrl+Break is `Terminate`, and so are the console
+closing, a logoff and a shutdown, after which Windows gives the program a few seconds. `Process.terminate()` sends Ctrl+Break,
+which Windows delivers only to a child in a group of its own (`ProcessGroup::New`) on the parent's console, and to the whole
+of that group. For any other child it is `Unsupported`, and the child runs on: `kill()` ends one whatever its group. (Through
+`0.9.1408` it ended the child, so no child could hear it.) `signal(sig: 15)` is `terminate()` there, and any other number
+ends the child. A child asked while it is still starting may miss the request. <!-- test: proc_stop_request -->
+
+On POSIX a child starts with no signal held back, whichever thread starts it, so `terminate()` reaches one that a job started. <!-- test: proc_terminate_in_job -->
 
 **An `ExitStatus` is each platform's own type, as `main`'s status is.** On POSIX a child either exits, with the one byte
 the platform keeps, or is killed by a signal: `@nonExhaustive type enum ExitStatus { Exited(uint8 code),

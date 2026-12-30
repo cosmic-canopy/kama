@@ -18,7 +18,8 @@ export { StopRequest, stopRequest };
 extern "kama_stop.h";
 extern fn int32 kama_stop_listen(UnsafePtr ch);   // 0 listening, 1 somebody listens already, 2 unsupported, -1 errno
 
-// Who asked: `Terminate` is SIGTERM, `Interrupt` is SIGINT. kama_stop.h sends these by number.
+// Who asked: `Terminate` is SIGTERM, `Interrupt` is SIGINT. On Windows `Interrupt` is Ctrl+C, and `Terminate` is Ctrl+Break,
+// a closed console, a logoff or a shutdown. kama_stop.h sends these by number.
 @nonExhaustive
 type enum StopRequest : uint8 implements Sendable { Terminate = 0, Interrupt = 1 }
 
