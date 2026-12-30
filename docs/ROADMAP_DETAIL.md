@@ -14333,6 +14333,29 @@ visible run's screenshot or the browser's console over BiDi. The fix is then tha
 `--disable-infobars` is for Chromium. Prior art to read: the preferences Firefox's own automation sets
 (`remote/shared/RecommendedPreferences.sys.mjs`).
 
+<a id="s10-test-left-process"></a>
+
+### A process a test started was found after the run, once, on Windows (KR-800)
+
+**Found 2026-12-29** in CI #731 (`85ec6c50`, the compiler of `0.9.1397`), on the windows-x64 leg:
+
+    check-test-command: FAIL — a process a test started was still running after the run
+
+The two commits since CI #729, where that leg passed, change the roadmap alone. **Not reproduced, and not diagnosed:** the
+log holds that one line. What is known is read from the code:
+
+- **The test** (`eHangs`, `timeout: 1`) starts `ping -n 300`, writes its process id to `child.pid` and spins until the
+  runner ends it. After the run the guard asks `tasklist` for that id, up to 50 times, 0.1 s apart.
+- **The runner** (`src/kama.testrun.cpp`) starts each test suspended, puts it in a job that kills its processes when it is
+  closed, then lets it go; a test that is over has its job terminated and closed. It does not look at what
+  `SetInformationJobObject` and `AssignProcessToJobObject` answer: a test that never got into its job would leave its
+  child behind in silence.
+- **The guard** knows the process by its id alone. Windows hands an ended process's id to a new one, and about 140 guards
+  start processes beside this one, so another process may have had the id.
+
+**First step:** make the guard say what it found, the image's name and when it started, and make the runner report a job
+it could not set up. The next failure then says which of the two it was, and the guard can hold the name against `ping`.
+
 <a id="s10-test-wasm-snap"></a>
 
 ### `check-test-wasm` fails where kama's browser is a snap (KR-795)

@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-800**
+**Next id: KR-801**
 
 **Four machines work this list** (the Mac, an M4; the M6 Mac; a Linux box and a Windows box). A row one of them is building starts with *Claimed: <machine>, <date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is released.
 
@@ -113,6 +113,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-795 | **`check-test-wasm` fails where the browser kama picks is a snap** — its last step stops a run once the run's first report appears under the guard's own `$TMPDIR`, and a snap browser's run directory is `~/snap/<snap>/common/kama-test-<pid>` (`docs/targets.md`), so on Ubuntu with snap Firefox the wait lasts its whole minute, the run has ended by itself and the guard dies on its own `kill` ("No such process", exit 1, after 186 s); its closing checks that a stopped run left no file and no browser look for the guard's own directory too. The Linux box's wasm leg is red by it under origin's own compiler (`0.9.1390`) | S | [§10](ROADMAP_DETAIL.md#s10-test-wasm-snap) |
 | KR-797 | *Claimed: M6 Mac, 2026-12-29.* **A handle widened out of a place runs the place's calls more than once, and pairs one object with another's count** — `Shared<Paint> q = copy xs[next(calls: ref calls)]`, `xs` a `DynamicArray<Shared<Coat>>` and `Coat` a `Paint`, runs `next` twice: `q` holds element 0's object and element 1's control block, so the list frees the object under `q` (ASan: heap-use-after-free, in safe code). A widening to a base, or to a contract that the source's own refines, runs it four times. The same `copy` into a `Shared<Coat>` runs it once (measured `0.9.1331` to `0.9.1397`) | S | [§2](ROADMAP_DETAIL.md#s2-widen-place-once) |
 | KR-798 | *Claimed: M6 Mac, 2026-12-29, with KR-797.* **A handle widened into an element runs the element's index twice, and into an `InlineArray` its C is refused** — `ys[next(calls: ref calls)] = coat(n: 5)`, `ys` a `DynamicArray<Shared<Paint>>` and `coat` a call that returns a `Shared<Coat>`, drops element 0 and stores into element 1: element 0 is left empty and its next read is a null dereference (SIGSEGV, in safe code), and what element 1 held leaks. A `Shared<Paint>` stored there runs `next` once. Over an `InlineArray`, `ys[0] = coat(n: 5)` passes `kama check` and clang refuses it ("expression is not assignable") (measured `0.9.1397`) | S | [§2](ROADMAP_DETAIL.md#s2-widen-into-element) |
+| KR-800 | *Claimed: Windows box, 2026-12-29.* **On Windows, `check-test-command` once found a process a test had started still running after the run** — CI #731's windows-x64 leg, on `0.9.1397`, which had passed the same guard hours before; the only failure of 4,794. Either `kama test` left the process behind, or the guard met another process under the same id | S? | [§10](ROADMAP_DETAIL.md#s10-test-left-process) |
 
 ## NOW — the next features, in build order
 
