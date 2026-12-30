@@ -1,0 +1,31 @@
+// A field read through a handle a call hands back: the statement holds the handle until the field is read, and drops it.
+// Through 0.10.12 `mk(k: 1).k` passed `kama check` and the C compiler refused the address of the call's result.
+// Returns 42.
+import { std::memory::Owned, std::memory::Shared };
+static int32 live = 0;
+type value Pt { public int32 x; public ctor at(int32 x) { this.x = x; } }
+type value Node { public Pt p; public ctor make(int32 k) { this.p = Pt.at(x: k); } }
+type resource Rack {
+    friend main[...]; friend inReturn[...];
+    int32 k; string s;
+    public ctor make(int32 k) { this.k = k; this.s = "ab"; live += 1; }
+    ~Rack() { live -= 1; }
+}
+fn Shared<Rack> share(int32 k) { return new Rack.make(k: k); }
+fn Owned<Rack> own(int32 k) { return new Rack.make(k: k); }
+fn Shared<Node> node(int32 k) { return new Node.make(k: k); }
+fn int32 inReturn() { return share(k: 7).k; }
+fn uint8 main() {
+    int32 r = share(k: 1).k + own(k: 2).k;      // 3
+    if (live != 0) { return 1; }
+    r += node(k: 4).p.x;                        // 7
+    r += inReturn();                            // 14
+    if (live != 0) { return 2; }
+    string s = copy share(k: 1).s;
+    r += cast<int32>(s.length());               // 16
+    int32 i = 0;
+    while (share(k: i).k < 3) { i += 1; }
+    r += i;                                     // 19
+    if (live != 0) { return 3; }
+    return cast<uint8>(r + 23);
+}

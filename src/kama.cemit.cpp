@@ -70185,8 +70185,9 @@ std::string CEmitter::emitFieldPlace(MemberAccessNode* ma, bool covered)
                 checkFieldAccess(fo, field, ma->line);
                 recordFieldRef(fo, field, ma->identifier.get());
                 if (dref) {
-                    // The handle is reached as a place: an `InlineArray` element's by-value `__get` has no address (KR-649).
-                    std::string p = "&(" + emitPlace(ma->expression) + ")";
+                    // The handle is reached as a place: an `InlineArray` element's by-value `__get` has no address (KR-649),
+                    // nor has a handle a call hands back, which the statement holds: `mk().k` reached clang through 0.10.12.
+                    std::string p = "&(" + indexReceiverPlace(ma->expression, cls, ma->line, field) + ")";
                     if (!derefChainC(chain, p)) return "0";
                     return p + "->" + bp + kMember(*fo, field);
                 }
