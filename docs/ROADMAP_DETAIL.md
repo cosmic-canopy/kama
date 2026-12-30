@@ -7774,42 +7774,137 @@ no-op, since a handler spinning on a lock `main` holds never returns on one core
 
 ### A program cannot hear a request to stop (KR-802)
 
-**Filed 2026-12-29. Verdict: scheduled; it wants a brief, and no machine has claimed it.** A server, a worker and a command-line
-tool are all asked to stop by the system: `docker stop`, systemd and Kubernetes send SIGTERM and wait, a terminal sends SIGINT. kama
-can send the request (`Process.terminate()`, `terminateGroup()`) and cannot receive it.
-
-**Measured on `0.9.1402`, macOS:** a child holds a resource whose destructor prints and sleeps on a fiber inside a `scope`. Left
-alone it prints and exits 0. After the parent's `terminate()` the destructor never runs, and `wait()` answers `Signaled(15)`. A
-program can only answer it today through C of its own, in `csources`.
+**Filed 2026-12-29, briefed 2026-12-30. Next on the M6 Mac, once decisions 1–8 are ruled.** A server, a worker and a command-line tool
+are all asked to stop by the system: `docker stop`, systemd and Kubernetes send SIGTERM and wait, and a terminal sends SIGINT. kama can
+send the request (`Process.terminate()`, `terminateGroup()`) and cannot receive it.
 
 **Done when** a child that waits for the request finishes its work, runs its destructors and exits 0, on a fiber (the isolate's other
 fibers keep running) and off one; and a second request while it finishes ends it at once.
 
-**What others do.** Go delivers to a channel (`signal.Notify`), or cancels a context (`signal.NotifyContext`). tokio has
-`signal::ctrl_c()` and `unix::signal(SignalKind::terminate())`, each awaited. Node emits `process.on('SIGTERM')`. .NET has
-`PosixSignalRegistration`, on Windows too. Rust's std has nothing, and the `ctrlc` and `signal-hook` crates fill it.
+**Today** (`0.9.1402`, macOS): a child holds a resource whose destructor prints, and sleeps on a fiber inside a `scope`. After the
+parent's `terminate()` the destructor never runs, and `wait()` answers `Signaled(15)`. As PID 1 of a Linux container the same program
+ignores SIGTERM altogether, since the kernel does not apply a default action to PID 1. `docker stop` then waits out its grace period
+and kills it.
 
-**What the brief decides:**
+**The recommended shape.** The request is one item on a channel:
 
-1. **The shape.** One call that waits for "stop" on every platform, or a value that is registered first and waited on after. A
-   request that lands before the first wait must not be lost, which favors the value. Whether SIGINT and SIGTERM are told apart, and
-   whether SIGHUP is a stop or its own event.
-2. **The wait.** A handler may do almost nothing, so it writes to a pipe or an `eventfd` that the wait parks on. (`Waker`
-   has an `eventfd` on Linux, but on kqueue a user event, and `kevent` is not on POSIX's list of what a handler may call.) Linux's `signalfd` and kqueue's `EVFILT_SIGNAL` need no handler, but the first needs the signal blocked on every thread. The job
-   pool's threads already block every asynchronous signal (`kama_pool.h`); a program's own C threads need not.
-3. **The second request.** The first one restores the default action, so the next ends the program with no code of kama's run.
-4. **Windows.** `SetConsoleCtrlHandler` hears Ctrl+C, Ctrl+Break, and the console's close, logoff and shutdown events. It is called on a
-   thread of its own, and for the last three Windows ends the process once it returns or after a few seconds, so it must hold until `main`
-   is done. A parent has no way to ask: `terminate()` is `TerminateProcess`, which nothing can hear. `GenerateConsoleCtrlEvent` can send
-   Ctrl+Break to a child started in a group of its own (`ProcessGroup::New`) on the same console. So either `terminate()` changes there,
-   or a new method asks and `terminate()` stays what ends.
-5. **A child.** A handler does not survive `exec`, but a blocked signal does, so `Command.start` has to hand on the default mask, as it
-   already resets SIGPIPE.
-6. **Elsewhere.** A `--shared` library must not take its host's signals. On the web and on a phone the system stops an app by its
-   lifecycle events, which `std::app` reports.
+```kama
+Receiver<StopRequest> stop = match (stopRequest()) { case Ok(value: r): { := give r; } case Err(error: e): { return 1; } };
+scope {
+    spawn fiber work();
+    match (stop.recv()) { case Some(value: why): println(s: "stopping"); case None: {} };
+}
+```
 
-Ending the fibers that are still parked once the request has arrived is KR-296, and this row does not wait for it: a program that closes
-its own listener and lets its work run out needs only the request. **Size:** M.
+`Receiver` already waits in every way kama has: `recv` parks a fiber or blocks a thread, `recvTimeout` takes a limit, `tryRecv` looks
+between two pieces of work, and `wakeOnSend` ends a `Poller`'s wait. It is `Sendable`, so any isolate may hold it. Nothing about waiting
+is added.
+
+**How.** A signal handler may do almost nothing, so it writes one byte to a pipe. A detached thread of 64 KiB reads that byte, sends the
+item and ends. (`kevent` is not on POSIX's list of what a handler may call, so `Waker`'s kqueue arm cannot be used from one.) On Windows
+the console already calls its handler on a thread of its own, which can send directly. `kama test` does the same on both systems
+(`Watch` in `src/kama.testrun.cpp`).
+
+**The prototype, measured 2026-12-30** (macOS arm64, and Linux arm64 in the container; a throwaway worktree, not kept):
+
+| probe | result |
+|---|---|
+| SIGTERM while `main` waits in a `scope` beside a fiber | the fiber runs on to its end, destructors run, exit 0 |
+| a second SIGTERM, or SIGINT then SIGTERM | ends at once by that signal |
+| SIGTERM during `sleep`, `recvTimeout`, `Atomic.waitUntil`, `Command.run`, `Process.wait`, `accept` and `Poller.wait`, each on a fiber and off one | all 14 waits run their full time and answer as they would without it, the handler seen to run on the program's own thread |
+| the `Receiver` dropped, then SIGTERM | ends by the signal, as if the program never listened |
+| a `Poller` loop with `stop.wakeOnSend(waker)` | one event, and `tryRecv` has the request |
+| a fiber server: hear, connect to its own port to wake `accept`, stop accepting | the open connection finishes, exit 0 |
+| PID 1 in a container: one SIGTERM, then a second | exit 0, then exit 143 at once |
+| a parent that listens starts a child and calls `terminate()` straight away | **the parent hears the child's request**, by the second child at the latest |
+| the same, the handler comparing `getpid()` with the listener's | still heard in 25 of 40 runs of 400 children on a loaded Mac, though in none of 3 quiet ones |
+| the same, signals held across the `fork` and the child's handlers reset before they are let through | none in 60 loaded runs of 400, half on each system |
+| what listening costs (release, macOS) | about 10 µs once, and 16 KiB |
+
+**A start holds signals back.** `kama_proc_spawn` blocks every signal before `fork`. The parent restores its mask after, and the child sets
+SIGTERM and SIGINT to their default, then restores the mask, then execs. Go's runtime does the same. Until its `exec` a child has the
+parent's handler and the parent's pipe, which is how the parent heard its request. A process-id check looks enough and is not: on macOS
+`getpid()` seems to answer the parent's id for a moment after the fork (inferred from the numbers, not read in Apple's source). It
+stays in the handler for a `fork` in a program's own C.
+
+The handler:
+
+```c
+static void kama__stop_on(int sig) {
+    const int e = errno;
+    if (getpid() != kama__stop_pid) kama__stop_die(sig);   // a fork in the program's own C: the pipe is the parent's
+    if (__atomic_fetch_add(&kama__stop_seen, 1, __ATOMIC_RELAXED) != 0) kama__stop_die(sig);   // a second request
+    const uint8_t b = (uint8_t)sig; (void)!write(kama__stop_wr, &b, 1);
+    errno = e;
+}
+// kama__stop_die: SIG_DFL, unblock, kill(getpid(), sig), then _exit(128 + sig), which is what ends PID 1.
+```
+
+It is installed with `SA_RESTART | SA_ONSTACK`. A fiber's stack is small, and `kama_fiber.h` already gives each thread that runs
+fibers an alternate one.
+
+**Not run: Windows.** Everything about it here is Microsoft's documentation. This Mac cannot run it, and CI's Windows jobs run on a push
+to `dev`.
+
+**What others do.** Go delivers to a channel (`signal.Notify`) or cancels a context (`NotifyContext`), and its `Stop` restores the
+default. tokio awaits `ctrl_c()` or `unix::signal(…)`, and never restores the default once a listener has existed. .NET has
+`PosixSignalRegistration`. Node emits `process.on('SIGTERM')`. Rust's std has nothing.
+
+**Decisions:**
+
+1. **What the call gives back.** *Recommended:* a `Receiver<StopRequest>` that yields one item and then `None`. A type of its own would
+   repeat `Receiver`'s four waits, and a callback would run on a thread that owns none of the program's data.
+2. **The names.** *Recommended:* `std::process::stopRequest()` and `StopRequest { Terminate, Interrupt }`, `@nonExhaustive`. SIGTERM is
+   `Terminate` and SIGINT is `Interrupt`. SIGHUP keeps its default, which ends the program: some daemons take it as "read your
+   settings again", so it can become a case later.
+3. **The second request.** *Recommended:* it ends the program at once, whichever of the two signals it is.
+4. **A dropped `Receiver`.** *Recommended:* the program is back to the default, so a request ends it. It falls out of `send` answering
+   that nobody is left. tokio's rule would leave a program that nothing but SIGKILL can end.
+5. **A second call.** *Recommended:* `Err(AlreadyExists)`. One place in a program decides how it stops, and passes that on by its own means.
+6. **A signal ignored when the program starts** (`nohup`, or `server &` in a script, where the shell ignores SIGINT). *Recommended:* it stays
+   ignored, as `kama test` leaves it. Go's `Notify` takes it over, and so did the prototype.
+7. **Asking on Windows.** `terminate()` there is `TerminateProcess`, the same as `kill()`, and a child cannot hear it. Ctrl+Break is the one
+   event a parent can send to one child, and only to a child in a group of its own (`ProcessGroup::New`) on the same console; Ctrl+C
+   cannot be limited to a group. *Recommended:* `terminate()` and `terminateGroup()` send Ctrl+Break, and answer `Unsupported` where the child
+   has no group of its own; `kill()` and `killGroup()` stay what ends. The other choice keeps `terminate()` and adds a method, which leaves
+   two names for one act everywhere else. **This changes what existing code does, on Windows only:** a `terminate()` on a child in the
+   parent's group kills it today, and would be refused.
+   - Heard there: Ctrl+C is `Interrupt`. Ctrl+Break and closing the console are `Terminate`, as are logoff and shutdown where Windows
+     reports them. After a close Windows ends the process within 5 seconds, or as soon as the handler returns, so the handler holds on.
+8. **Where it cannot work.** *Recommended:* the call exists on every hosted target and answers `Err(Unsupported)` on the web, on the Xbox
+   and in a `--shared` library, whose signals belong to its host (the emitter knows which it builds, as it does for SIGPIPE). iOS and Android take the
+   POSIX arm; an app there is stopped through `std::app`'s `Lifecycle`, not by a signal.
+
+**Steps, one commit each:**
+
+1. The POSIX arm: `include/kama_stop.h`, `lib/std/process/stop.kama` (gated `HOSTED`, not `CHILD_PROCESSES`), the held signals in
+   `kama_proc_spawn`, and a way for std to hand a `Sender`'s channel to C. The thread starts with asynchronous signals blocked, as the
+   job pool's do.
+2. The Windows arm, and `terminate()` as decision 7 rules it.
+3. KR-806, `kama run`.
+4. SPEC: the call, and what `terminate()` does on each system.
+
+**Fixtures.** A program that starts itself as the child (`programPath()`, and an environment variable that names the case): on a
+fiber, off one, the second request, the dropped receiver, the second call, an inherited ignore, a `Poller`, and 400 children stopped
+the moment they start. They run on Windows too, except the ignore and the 400. Two are run by hand: PID 1, which needs a container,
+and the 400 ten at a time, since a quiet run passes with the wrong fix. **Size:** M.
+
+Ending fibers that are parked when the request arrives is KR-296. This row does not wait for it: the server above drains without it.
+
+<a id="s5-run-orphan"></a>
+
+### SIGTERM to `kama run` leaves its program running (KR-806)
+
+**Found 2026-12-30 on `0.9.1402`, macOS,** while probing KR-802. `kama run plain.kama`, then SIGTERM to that `kama`: the launcher ends by
+the signal at once, the program runs on with no parent, and `$TMPDIR/kama-run-<pid>` stays behind. A supervisor, or a container whose
+command is `kama run`, therefore stops the launcher and not the program. Ctrl+C is right today, since a terminal sends it to both.
+
+**Why.** A native run is `system()` (`runCmd`), which ignores SIGINT while it waits and does nothing about SIGTERM. The launcher
+cannot `exec` the program in its place, because it removes the folder afterwards. `kama test` starts its children itself and handles all three.
+
+**Fix (recommended):** start the program with `fork` and `exec`, pass SIGTERM and SIGHUP on to it, wait, remove the folder, and end with
+the program's own status. SIGINT is not passed on: from a terminal the program already has it, and a second one would end a program that
+is finishing (KR-802, decision 3). A guard that stops a run and looks for both the program and the folder. **Size:** S.
 
 <a id="s5-file-watch-macos"></a>
 
