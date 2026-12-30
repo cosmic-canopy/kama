@@ -212,6 +212,10 @@ move pass {X} {X} passOn{N}(x: {E})
   decl fn T passOn{N}<T: Copyable<T>>(const ref T x) { return copy x; }
 move passval {X} {X} passVal{N}(x: copy {E})
   decl fn T passVal{N}<T: Copyable<T>>(T x) { return x; }
+# A generic builds another type around its `T`, and the chain names it by the plain one (2026-12-29): `T` is the value's
+# read-only form, and an `Optional<Shared<T>>` of it is read-only in that part alone. Through 0.9.1495 the plain one took it.
+move rebox {X} {X} Optional<Shared<{T}>> k{V} = maybe{N}(x: copy {E}); match (k{V}) { case Some(value: h{V}): { borrow h{V}.derefMut() as {V} { {REST} } } case None: { } };
+  decl fn Optional<Shared<T>> maybe{N}<T>(T x) { Shared<T> h = new give x; return Optional::Some(value: give h); }
 move downgrade Shared<{X}> Weak<{X}> {E}.downgrade()
 # A shallow form built straight over a read-only place's address, and the handle read back out of it (`r11`)
 move reform Shared<{X}> Shared<{X}> reform{N}(x: {{|ref }}{E})

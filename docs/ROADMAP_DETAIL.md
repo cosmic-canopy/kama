@@ -3377,54 +3377,6 @@ The brief says how, as typing.
 5, 6 (beyond a local and a parameter) and 8, the immutable-replacement row's derived rule, the audit's matrix over the new positions,
 messages that print `const X`, and point h.
 
-#### What the arc needs of a body written only once it is reached
-
-Since `0.9.1377` a generic instance's body is written when a finished text names it, a conformance's table since `0.9.1388`, and
-every body of std's and of a fetched package's since `0.9.1397`. The arc needs that more than this tree does, with two conditions
-(Linux box, 2026-12-27, where the arc is held as `0.9.1421` over `56a34fc64`).
-
-The arc checks bodies it does not write. A `Shared<const Leaf>` has the struct and the C of a `Shared<Leaf>`, so its bodies are walked
-for what they refuse and the text is dropped, and a call through one names the plain function. A generic's `const fn` is walked a
-second time, as a writable caller sees it, and that text is dropped too. So the finished C never names a read-only instance's body.
-Found by reading the C alone it is never walked, and a write through `const` that its walk refuses is accepted. The conditions:
-
-- **(a) A read-only instance's body is walked when its plain one's is written.**
-- **(b) Text that is checked and dropped is read for names first.** A read-only instance's method may call a generic function whose
-  `const` instance has a C name of its own, and nothing but the dropped text names it.
-
-Measured on the arc with a throwaway build, for methods, constructors and generic functions; destructors and derived members were
-always written:
-
-| instances' bodies once reached | refusal programs accepted, of 2,387 | `const` matrix cells that become holes, of 2,357 |
-|---|---|---|
-| as this tree has it | 2 | 6 |
-| with (a) | 0 | 1 |
-| with (a) and (b) | 0 | 0, every other cell as today |
-
-With both, the 383 accepted fixtures tried are still accepted. The arc's generator of `const` chains was not run on it, nor were the
-tables, std's and packages' ordinary bodies, or std's generics no longer being checked as written in every program (`0.9.1389`).
-
-- **What there is for it:** `bodyReached(cName, root)` says whether a body has been reached, and `readNames(text)` reads a finished
-  text. (a) goes in `noteNamed`, which marks a body as named: mark the read-only twin with the plain one. (b) is `readNames` on a
-  text before it is dropped. The question is asked through `HeldBody`, one body's own stream, at the head of `emitGenericInst`, for a type's
-  members in `emitClassDefinitions` ahead of each one's set-up, and in `emitModuleContent` for a unit that is not the author's. It is
-  not at the head of `emitMethodOrCtorBody`, as was asked: a derived member, a destructor and an enum's copy are bodies too, and none
-  of them passes there. A body's temporaries are numbered from 0, so its text does not depend on what was written before it.
-- **Nothing is checked and dropped in this tree today,** so its own gate cannot see either condition missing; the arc's matrix does.
-- **What it is worth to the arc.** `kama check`, CPU ms, minimum of 7, the Linux box; the last column is one pass over the bodies
-  the rounds settled on (some 1,820, in four rounds), without the cost of finding them:
-
-  | 100 types, each in a `DynamicArray` of its own | `0.9.1369` | the arc | the arc, bodies only when reached |
-  |---|---|---|---|
-  | each an `int32` | 2,596 | 2,877 | 1,121 |
-  | each holding a `Shared` | 2,727 | 7,124 | 2,550 |
-
-- **A table:** a read-only handle converted to a contract names the plain type's table. Reading the text finds it; a hook at the
-  conversion has to ask by the plain type.
-- **What only a type argument decides** is refused where the member is called, and that opens nothing: whoever calls a member, both walks
-  of it are made, so what `const` refuses for one argument is still refused wherever the member is called at all.
-- **A read-only instance sharing its plain one's C** is not the shared body that is a non-goal above: one struct, no table, no cost
-  at run time.
 <a id="s2-const-point-h"></a>
 
 #### Point h, briefed (2026-12-16): what a generic may do with a `T` it reads through `const`
@@ -5050,6 +5002,28 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **`0.9.1495`: a C struct over a typed writable pointer has a read-only form,** ruled 2026-12-29 (*A C struct's read-only form*). With `0.9.1493` and `0.9.1494` under it: native 4,863 with no failure, the matrix's 3,252 cells (twelve for
   C's structs), the generator's 27,433 chains, std's check, and against `0.9.1494` the C of 1,732 programs byte for byte, 5,312 fixture verdicts and the twelve packages unmoved. The rest is the gate's.
 - **`kama check` against origin's `0.9.1392`:** 27.3 s of CPU against 24.3 over 144 fixtures; 0.84 against 0.74 on `v.kama`, 1.92 against 0.84 on `h.kama`, the second walk's cost as measured before.
+- **Replayed a second time the same day, onto origin's `7577c892f`, renumbered by five** (`0.9.1421` on), for its `0.9.1397`: an ordinary body of std's or of a fetched package's is written once the program reaches it, as an instance's
+  is. The two conditions the arc puts on that (a read-only form's body is walked when its plain one is written, and text that is checked and dropped is read for names first) hold for those bodies with no new code, so the section origin kept
+  for the arc is gone. Three stops by hand, two of them in `src/`: origin's line with the arc's inside it. Across the replay no verdict or message of 5,313 fixtures moved, no package, none of the 27,433 chains and no cell. The C `kama transpile` writes for the
+  corpus fell from 10.2 to 7.7 million lines, no function in it is new, and the 35 programs whose text differs elsewhere differ in a marker's number. Recovery is origin's over 844 programs but for the same one body.
+  **`kama check` costs 3% more CPU than origin's**, where it was 12% before (72 fixtures; `v.kama` 0.92 s against 0.80, `h.kama` 2.28 against 1.07).
+- **`0.9.1496`: a type that is read-only in one part alone stays read-only there.** Found while looking at the one good program the matrix listed as refused (`plain.made.trybox.local.read`), and no row had it: the plain type beside it was
+  *accepted*, and wrote. What a generic makes of a value read through `const` is over that value's read-only form, and the hand-off's last word compared two instances with their forms taken off, trusting a rule before it that knew
+  only a type read-only all through. So an `Optional<Shared<Frame>>`, a list, a `Result` or a pair with one such half went into a writable one at every sink. The other way round, a writable handle inside another type went where `T` is the form.
+  The rule is SPEC's own, *never inside another type*, asked of every argument, and a value that is a `T` itself narrows to it.
+  - *Tried and thrown away, each by a program that ran:* a plain value allowed by value wherever no marked handle holds it (a user's own `Hs<T>` over a `Shared<T>` is not marked, and three writes went through), and a type's whole read-only form as
+    the measure (a move-only type's form changes only its arguments).
+  - 36 matrix cells (`plain.part.*`), of whose 29 writes the old compiler accepts every one, and a step for the generator, `rebox`, where a generic builds another type around its `T`: 40 holes in 240 chains on the old compiler at 2 moves, none now. That was the axis
+    neither instrument had. 84 programs written against the rule are refused. The refusal of `trybox.local.read` is right, and its message names the spelling that works, `const Optional<Shared<Fr>>`.
+- **Two defects met on the way are origin's and not `const`,** filed there on the maintainer's word, each a row of its own. A field reached through a handle is sometimes looked up on the handle alone: found as `Shared`'s private `p` and `c` hiding the
+  value's own (a `Shared` over a `type value` with an `UnsafePtr<int32> p` does not compile), and wider when measured, since a `Shared` read out of such a field is handed over uncounted, a use after free. And a message prints a type taken from a bare literal
+  as nothing (`Pr<, Shared<Fr>>`).
+- **The whole gate,** on `0.9.1496`: native 4,867 with no failure and its 145 guards, the compiler under ASan among them; sanitizers 4,867 and one failure (`shared_operands_bound`, KR-780), wasm 4,705 and one failure (`check-test-wasm`, KR-795), both
+  origin's rows; the generator at 3 moves, 401,733 chains, 864 minimal and all explained, as in the thirtieth session. `rebox` came after that run started: with it 29,677 chains at 2 moves, the 84,465 chains
+  that go through it at 3 moves, run by themselves, with no hole the list does not explain (the guard's rule that every step is in an accepted chain does not hold on a part, so that run reads as failed; the full 3 moves with the step are the next gate's).
+- **That run found a third defect of origin's, not `const`,** put to the maintainer and not filed: a correct program panics, "a `Shared` value is mutated while a borrow into it is live", where a `match` on an enum a `Shared` holds writes through its payload
+  (`match (h.derefMut()) { case Some(value: p): { p.bump(); } … }`, `h` a `Shared<Optional<Leaf>>`) and the program also holds a `Shared<Leaf>` anywhere. The `match` records the part it hands out with no class, so where the payload is as large as the
+  enum's union the run-time check takes the payload for its container. The probes are 20 programs, the same on origin's `0.9.1425`.
 
 **Done in a thirtieth session (2026-12-28).**
 - **Replayed twice: onto origin's `7b70d1dda`, renumbered by nine, and an hour later onto its `a4cb8060d`, renumbered by one** (the held range is `0.9.1421` on). The first
@@ -6404,10 +6378,9 @@ as before the replay, and the bodies that run with recovery off are origin's, ov
 over a form, the copy constructor's second check, the form of a value over a typed writable pointer, and the mark on a cloned type node. The whole gate ran on `0.9.1488` and found
 the last (*Done in a thirtieth session*): native 4,992 with its 141 guards, sanitizers 4,851 and one failure (`shared_operands_bound`, KR-780), every guard but the compiler under
 ASan, the generator at 3 moves (401,733 chains, 864 minimal, all explained), recovery as origin's over 842 programs. On `0.9.1489`: that guard to its end, native 4,851, wasm
-4,690 and one failure (`check-test-wasm`), and no verdict, package, chain or line of corpus C moved against `0.9.1488`. **Origin has moved since: it is at `68ad78c11`,
-`0.9.1390`,** six commits past the held base: four of origin's own (`0.9.1388` to `0.9.1390`) and this box's two filings of 2026-12-29. So the session opens with a replay
-renumbered by three at least, over emitter changes (*What is next*, 1). Nothing is left running and nothing red is left but those two failures, both origin's rows. macOS and
-Windows were not run. **`./dev test all` stops at its first red leg:** while KR-780 is open the wasm leg is run by itself, and a step is not gated until
+4,690 and one failure (`check-test-wasm`), and no verdict, package, chain or line of corpus C moved against `0.9.1488`. In a thirty-first session, onto origin's `0d727c89b`
+and then its `7577c892f`, renumbered by five each time, with `0.9.1490` to `0.9.1496` on top (*Done in a thirty-first session*, the last of them the head the whole gate ran on). Nothing is left running, and nothing red is left but those two failures,
+both origin's rows. macOS and Windows were not run. **`./dev test all` stops at its first red leg:** while KR-780 is open the wasm leg is run by itself, and a step is not gated until
 `tools/check-compiler-asan.sh` has run on it.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -6427,18 +6400,8 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
    that is none.
 
-**What is next: the replay, the old copy rule's leftovers with SPEC's *Immutability*, then the push.** Decisions 1 and 2 of *What a copy shares* (under
-[KR-543](#s2-const-raw-copy); ruled 2026-12-28) are built and gated (`0.9.1484` to `0.9.1488`, *Done in a thirtieth session*). In this order:
-1. **The replay onto origin's `992f2fad9` or later, and its whole gate.** Origin issued `0.9.1388` to `0.9.1390` on 2026-12-28, so the held range is renumbered by
-   three at least. Two of those commits change what the arc's second walks stand on, so read both before resolving a stop: std's own generic bodies are checked by
-   std's check, and a conformance's table is written where something converts.
-2. **The old copy rule's leftovers.** Each piece of `checkConstCopy` and of its exceptions that typing now covers is deleted only after the instruments show it
-   redundant on that head: the matrix, the generator, the suite, and attack programs written against the deletion. A deletion is probed as an addition is.
-3. **SPEC's *Immutability* gets its one sentence,** *`const` is given up only by a `cast` in `unsafe` code*, with the copy constructor's second check and the form
-   of a value over a pointer under it. Every negative claim it makes has a refusal fixture in the same commit.
-4. **The refusal the matrix lists as open** (`plain.made.trybox.local.read`): the handle a generic makes over a type's own form is not the `Shared<const Fr>` a
-   program writes, so its `Optional` goes into no typed local, and the refusal prints the two types alike. One type, or a narrowing.
-5. **The push,** a session of its own: the whole gate here, macOS and Windows on their own boxes, the packages moved.
+**What is next: the push,** a session of its own, on the maintainer's word: a replay if origin moved, the whole gate here, macOS and Windows on their own boxes, the packages moved. The replay is the opening's first step, and what origin changed under
+the arc's second walks is read before a stop is resolved. Built and gated since the last list: decisions 1 and 2 of *What a copy shares*, the read-only form of a view and of a C struct, the old copy rule deleted, and SPEC's one sentence.
 
 After the push: decision 3 of KR-543, and KR-791, which the move-only member raised in weight (*Done in a thirtieth session*). The prototype stays on
 `proto/kr532-copies` (tip `e86a20a7c`) as the reference for what was ruled. S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
