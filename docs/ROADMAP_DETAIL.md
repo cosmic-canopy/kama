@@ -7774,7 +7774,7 @@ no-op, since a handler spinning on a lock `main` holds never returns on one core
 
 ### A program cannot hear a request to stop (KR-802)
 
-**Filed 2026-12-29, briefed 2026-12-30. Next on the M6 Mac, once decisions 1–8 are ruled.** A server, a worker and a command-line tool
+**Filed 2026-12-29, briefed and ruled 2026-12-30: decisions 1–8 as recommended. Being built on the M6 Mac.** A server, a worker and a command-line tool
 are all asked to stop by the system: `docker stop`, systemd and Kubernetes send SIGTERM and wait, and a terminal sends SIGINT. kama can
 send the request (`Process.terminate()`, `terminateGroup()`) and cannot receive it.
 
@@ -7874,6 +7874,17 @@ default. tokio awaits `ctrl_c()` or `unix::signal(…)`, and never restores the 
 8. **Where it cannot work.** *Recommended:* the call exists on every hosted target and answers `Err(Unsupported)` on the web, on the Xbox
    and in a `--shared` library, whose signals belong to its host (the emitter knows which it builds, as it does for SIGPIPE). iOS and Android take the
    POSIX arm; an app there is stopped through `std::app`'s `Lifecycle`, not by a signal.
+
+**Ruled 2026-12-30: all eight as recommended.** `terminateGroup()` keeps the `InvalidInput` it already answers for a child with no
+group of its own, on every system; `terminate()` on Windows answers `Unsupported` for one.
+
+**Corrections, from reading the code before building:**
+
+- Whether this is a program is `kama_argv != NULL`, which kama's `main` sets. It covers a static library and an object beside
+  `--shared`, and an Android app counts as a program.
+- C needs no new way to a `Sender`: `Channel` befriends `stopRequest`, and the C registers a sender with `kama_channel_add_sender`.
+- The child asks `sigaction` and resets SIGTERM and SIGINT unless ignored, so an inherited ignore survives.
+- The thread's stack is at least `PTHREAD_STACK_MIN`, which is 128 KiB on Linux arm64.
 
 **Steps, one commit each:**
 
