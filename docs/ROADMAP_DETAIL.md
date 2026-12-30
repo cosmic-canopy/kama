@@ -5004,7 +5004,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Three gaps in origin's recovery rule, met on the way and not `const`,** put to the maintainer. A method whose writes in two steps are refused under `@onPanic(recover:)` when written plainly is accepted when it lends the cell's list by `ref` to a function that makes them (two `swap`s: the program
   runs on with one done), and when it reads the pointer out of a copy of the cell's object (`const Pt m = this.p;`, then through `m.d`).
   The third is deterministic too: a step is filed under the node of the syntax tree it was read from (`_cellSiteId`), and `take(t: h.first())` files two under one, the value handed on and what `first` writes through `h`, so the second is dropped. A cell whose two writes are both made so runs on half written, and the same calls
-  each in a statement of its own are stopped. The same key is why two dumps of the corpus with one compiler differ in ten files: a node that lowering made is freed, the next one gets its address, and the two share a number or not by where the heap puts them. No C but the numbers' comments differed. All three run so on origin's `0.9.1402`.
+  each in a statement of its own are stopped. The same key is why two dumps of the corpus with one compiler differ in ten files: a node that lowering made is freed, the next one gets its address, and the two share a number or not by where the heap puts them. No C but the numbers' comments differed. All three run so on origin's `0.9.1402` and `0.9.1437`.
 - **The whole gate,** on `0.9.1499`: native and the recovery frames 4,897 programs each, none failed (the frames' first run under the arc). Sanitizers 4,897 and one failed, `shared_operands_bound` (KR-780); wasm 4,735 and one failed, `check-test-wasm` (KR-795). All 145 guards, the compiler under
   the address sanitizer among them. The generator at 3 moves with `rebox`: 486,198 chains, 1,174 minimal, each explained by a filed row. Two of its programs aborted and their chains were asked again alone: that is KR-805, whose panic needs another chain in the program to name a `Shared` of the payload's type.
 
@@ -6427,9 +6427,15 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
    that is none.
 
-**What is next: the push,** a session of its own, on the maintainer's word. The replay and its gate are done (*Done in a thirty-second session*). In order:
-1. Fetch. If origin moved, replay as the opening's first step says, and read what origin changed under the arc's second walks before a stop is resolved: a clean merge kept 43 bodies from recovering, and only a comparison of which bodies run with recovery off, against
-   origin's own compiler, showed it. A docs-only move needs the renumbering and the docs guards; anything else needs the gate again.
+**What is next: one more replay, its gate and the push, in one session,** on the maintainer's word. The gate ran on the head replayed onto `5b24af38a` (*Done in a thirty-second session*), and origin gained 22 commits while it did, about ten of them in the emitter. In order:
+1. Fetch, replay as the opening's first step says, and gate. What it takes was measured on 2026-12-30 by a trial merge of origin's `56d7c9bae`, built and run:
+   - **The shift is 17:** origin issued up to its `0.9.1437`, so the held range starts at the number after it.
+   - **No conflict in the emitter.** Five files stop: `VERSION`, `ROADMAP.md`, this one, `tests/write_beside_held_order.kama` (origin's text, respelled) and `tests/xfail/DIAGNOSTIC_LINES` (both sides' lines; for `store_value_moves_collection` origin's six places, and
+     the two fixtures origin deleted go). Four of origin's fixtures name a type the arc retires and are respelled.
+   - **The native suite, 4,958 programs, fails only on those two test files, and passes with them so resolved.** The matrix's 3,310 cells are unmoved, `check-onpanic-disarm` passes, and recovery is origin's over 853 programs but for the one known body. Run that comparison again on the replay itself: a clean merge once kept
+     43 bodies from recovering, and nothing else showed it.
+   - Origin's note for the rebase is in the section *What a plain `=` and a handle's copy take from `const`*, which arrives with it: an arm that stores an owner takes three things now. Its row is this box's, after the arc lands and before the release. On the trial its `sneak` is refused where it is declared, and a generic that copies an `Optional<T>` with no bound is still accepted.
+   - A replay and a gate take about four hours and origin moved 22 commits in that time, so the push wants the other machines' pushes to `dev` held for that long.
 2. macOS and Windows, each on its own box.
 3. The push, fast-forward, once origin's CI on its tip has finished.
 4. The packages, each in its own repo, once a release carries the spelling. Three substitutions, and nothing in twelve packages needed a fourth: `UnsafeConstPtr<T>` is `UnsafePtr<const T>`, bare it is `UnsafePtr<const void>`, and `ConstView<T>` is `View<const T>`, with one import of `View`.
@@ -7641,7 +7647,7 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   **Again at session 31's end (2026-12-30):** those leftovers, *Immutability* and the whole gate are done, and origin moved eleven commits, 800 lines of them in the emitter. Two more: the replay with the whole gate again, one;
   the push, macOS and Windows and the packages, one. One if the replay is clean and origin holds still, three if it finds something, as most have. The packages are the unmeasured part: 12 of them spell a retired name in 165 files, which
   the rename's script respells and each package's own tests then have to pass. After the push, and holding nothing up: decision 3 of KR-543 and KR-791, one or two.
-  **Again at session 32's end (2026-12-30):** one, the push. The replay is done and its gate has run, and the packages are measured: they respell by script, and one needs 32 getters answered by hand. Two if origin moves in the emitter before it.
+  **Again at session 32's end (2026-12-30):** one, with a replay and a gate in it. The packages are measured: they respell by script, and one needs 32 getters answered by hand. Two if origin moves again while that gate runs.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
