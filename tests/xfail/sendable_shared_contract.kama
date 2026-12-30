@@ -1,0 +1,32 @@
+// A `Shared` or a `Weak` over a contract never crosses an isolate: which object it holds is known only by the contract,
+// no contract makes its implementors `immutable`, and the count is not atomic. Requiring `Sendable` lets an `Owned<Job>`
+// cross, which is the object's one owner. Through 0.10.11 each of these built: two children that
+// each bumped one `Count` 100,000 times left it at 110,676, and the count of handles raced the same way (ThreadSanitizer).
+import { std::concurrent::Isolate, std::memory::Shared, std::memory::Weak };
+type contract Job for resource implements Sendable { fn void bump(); const fn int32 at(); }
+type resource Count implements Sendable, Job {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n += 1; }
+    public const fn int32 at() { return this.n; }
+}
+type contract Tone for resource implements Sendable, Immutable { const fn int32 shade(); }
+type immutable resource Paint implements Sendable, Tone {
+    int32 t;
+    public ctor make(int32 t) { this.t = t; }
+    public const fn int32 shade() { return this.t; }
+}
+fn void run(Shared<Job> j) { for (int32 i = 0; i < 1000; i++) { j.bump(); } }
+fn void churn(Shared<Tone> p) { for (int32 i = 0; i < 1000; i++) { Shared<Tone> q = copy p; } }
+fn void peek(Weak<Job> w) { }
+type resource Holder implements Sendable { Shared<Job> j; public ctor make(Shared<Job> j) { this.j = j; } }   // ERROR
+fn uint8 main() {
+    Shared<Job> j = new Count.make();
+    Shared<Tone> t = new Paint.make(t: 9);
+    scope {
+        spawn run(j: copy j);              // ERROR
+        spawn churn(p: copy t);            // ERROR: `immutable` implementors, and a count that still is not atomic
+        spawn peek(w: j.downgrade());      // ERROR
+    }
+    return cast<uint8>(j.at());
+}

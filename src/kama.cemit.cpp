@@ -36231,7 +36231,8 @@ bool CEmitter::contractRequiresSendable(const std::string& name) const
 //   - `UnsafePtr<T>` and an extern struct: the C seam, stated here rather than hidden
 //   - `InlineArray<T>`/`Simd<T>`: iff `T` is (a comptime-sized value with no declaration site of its own)
 //   - a boxed contract (`Owned<C>`, the type-erased fat handle): iff `C` refines `Sendable`
-//     (`type contract C implements Sendable`), which makes every implementor declare it and be verified
+//     (`type contract C implements Sendable`), which makes every implementor declare it and be verified; a
+//     `Shared<C>`/`Weak<C>` never, since no contract makes its implementors `immutable`
 // and what never answers yes: a `BindableFunctionPtr`, whose type names a signature and cannot show
 // whether it retains a `Shared` receiver — the erasure hole the old structural walk could not see.
 // A library generic instance (`DynamicArray<T, A>`, `Shared<T, A>`) is judged NOMINALLY like a user type:
@@ -36285,6 +36286,12 @@ std::string CEmitter::unsendableReason(const std::string& cls)
                 // registerGenericTypeInst); a concrete element is an ordinary library instance, judged below.
                 const std::string& elem = ci.collElemClass;
                 if (isInterface(elem) || _genericContracts.count(elem)) {
+                    // Only the box that is its one owner: a `Shared` crosses where its object cannot change, which no
+                    // contract asks of its implementors, and its count is not atomic. Through 0.10.11 a `Shared<Job>`
+                    // over a contract that requires `Sendable` crossed, and two isolates raced on both.
+                    if (ci.collKind != CollKind::Owned)
+                        return "it shares an object known only by its contract `" + elem + "`, which may change under another "
+                               "isolate, and its count is not atomic: hand over an `Owned`, or a `Shared` of an `immutable` type";
                     if (contractRequiresSendable(elem)) return "";
                     return "it boxes contract `" + elem + "`, which does not require `Sendable` of its "
                            "implementors (`type contract " + elem + " implements Sendable`)";

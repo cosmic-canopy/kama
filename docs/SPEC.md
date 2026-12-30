@@ -10558,6 +10558,9 @@ A boxed contract `Owned<C>` erases the concrete type behind it, so it is Sendabl
 **requires** it of every implementor — `type contract Job for resource implements Sendable` — after which <!-- xfail: sendable_boxed_contract, sendable_contract_refine_bad -->
 each `implements Job` must declare `Sendable` too and is verified like any other; that is what lets a job
 queue of `Owned<Job>` cross. <!-- test: sendable_contract_refine -->
+A `Shared<C>` or a `Weak<C>` never crosses, whatever `C` requires: no contract makes its implementors `immutable`, so <!-- xfail: sendable_shared_contract -->
+the object may change under another isolate, and only a handle of an `immutable` type counts atomically. Send an
+`Owned<C>`, or share a concrete `immutable` type.
 A `view` and a bare `contract` value need no rule here: neither can be a field at all, so neither ever
 crosses inside a value. <!-- xfail: view_field, iface_field -->
 **The stdlib's I/O vocabulary is Sendable**, because a descriptor, a socket and a process handle are process-wide <!-- test: net_stream_to_isolate -->
