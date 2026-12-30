@@ -14971,8 +14971,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     // A field, an element or a place a call hands back is a source as a local is, whose owner keeps its handle
                     // unless it is a consuming method's own field (KR-742's rule, for a declaration): through 0.9.1414 only a
                     // bare name was, so `= d[0]` over a contract asked for a marker where one over a class takes a count, and
-                    // `= copy d[0]` of an `Owned` reached clang (KR-758, KR-759).
-                    if (isSmartPtrClass(ty) && isSmartPtrExpr(init) && isNamedValue(init.get())) {
+                    // `= copy d[0]` of an `Owned` reached clang (KR-758, KR-759). What a raw pointer reaches has no class to read,
+                    // and a marked `copy` of it is a copy all the same: from 0.9.1415 to 0.9.1419 it was stored uncounted, a use
+                    // after free, and an `Owned` was copied.
+                    if (isSmartPtrClass(ty) && isNamedValue(init.get()) && (isSmartPtrExpr(init) || handoff == 2)) {
                         CollKind k = smartKind(ty);
                         // Default: Owned -> give(move), Shared/Weak -> copy(retain). A marker overrides.
                         bool doGive = (handoff == 1) || (handoff == 0 && k == CollKind::Owned);

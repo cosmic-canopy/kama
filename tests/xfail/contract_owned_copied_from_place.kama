@@ -1,5 +1,6 @@
 // An `Owned` over a contract is no more copied from an element or a field than from a local (KR-758): through 0.9.1414
 // `kama check` passed the first two lines, and clang refused a call to a copy function nothing writes.
+// Nor from what a raw pointer reaches: from 0.9.1415 to 0.9.1419 `behind` was accepted, and the object was freed twice.
 import { std::collections::DynamicArray, std::memory::Owned };
 type contract Eat for value, resource { const fn int32 n(); }
 type resource A implements Eat { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 n() { return this.v; } }
@@ -14,3 +15,4 @@ fn uint8 main() {
     d[0] = copy k;
     return cast<uint8>(k.n());
 }
+unsafe fn int32 behind(UnsafePtr<Owned<Eat>> p) { Owned<Eat> k = copy p[0]; return k.n(); }

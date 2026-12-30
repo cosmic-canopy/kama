@@ -1,0 +1,49 @@
+// A `Shared` or a `Weak` over a contract, copied by a declaration out of what a raw pointer reaches, takes a count, as one
+// copied from an element does. From 0.9.1415 to 0.9.1419 the handle was stored and nothing counted, so the first holder to
+// go dropped the object under the others: `FixedArray.filled` copies so, which let a program with no `unsafe` in it read
+// freed memory. `alive` is read while the list still holds its object, so a missing count shows without a sanitizer.
+// Returns 42.
+import { std::collections::DynamicArray, std::collections::FixedArray, std::memory::Shared, std::memory::Weak };
+
+static int32 alive = 0;
+type contract Eat for resource { const fn int32 n(); }
+type resource A implements Eat {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; alive += 1; }
+    ~A() { alive -= 1; }
+    public const fn int32 n() { return this.v; }
+}
+
+unsafe fn int32 shared(UnsafePtr<Shared<Eat>> p) { Shared<Eat> k = copy p[0]; return k.n(); }
+unsafe fn int32 generic<T: Copyable<T>>(UnsafePtr<T> p) { T k = copy p[0]; T m = copy p[0]; return 1; }
+unsafe fn int32 weak(UnsafePtr<Weak<Eat>> p) {
+    Weak<Eat> k = copy p[0];
+    match (k.tryUpgrade()) { case Some(value: u): { return u.n(); } case None: { return 0; } };
+}
+
+unsafe fn int32 pointers() {
+    DynamicArray<Shared<Eat>> d = DynamicArray.empty(); d.add(item: new A.make(v: 5));
+    DynamicArray<Weak<Eat>> w = DynamicArray.empty(); w.add(item: d[0].downgrade());
+    int32 r = shared(p: d.dataPtrMut());                                        // 5
+    if (alive != 1) { return 100; }
+    r += generic(p: d.dataPtrMut());                                            // 1
+    if (alive != 1) { return 101; }
+    r += weak(p: w.dataPtrMut()) + weak(p: w.dataPtrMut());                     // 10
+    r += generic(p: w.dataPtrMut());                                            // 1
+    return r + d[0].n() + weak(p: w.dataPtrMut());                              // 10
+}
+
+fn int32 filled() {
+    Shared<Eat> s = new A.make(v: 7);
+    { FixedArray<Shared<Eat>> a = FixedArray.filled(size: 2, value: s); if (a[0].n() + a[1].n() != 14) { return 102; } }
+    if (alive != 1) { return 103; }
+    return s.n() + 7;                                                           // 14
+}
+
+fn uint8 main() {
+    int32 r = 0;
+    r = pointers();                                                             // 27
+    if (alive != 0) { return 104; }
+    r += filled();                                                              // 14
+    return cast<uint8>(r + (alive == 0 ? 1 : 100));
+}
