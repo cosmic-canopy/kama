@@ -6672,10 +6672,11 @@ std::string CEmitter::constantTempCType(SharedExpression e)
 // A unary operator's value: on a user type it is its operator's by-value result, fresh as a call's is, so a temporary of it
 // that owns is the statement's to drop. Through 0.9.1296 only a binary operator's was: `(-a).get()`, `(++a).get()` and the
 // statement `++rs[0];` on a resource whose operator returns one leaked it. On a primitive it is no class, and owns nothing.
+// An `.as<T>()`'s `Optional<T>` holds a copy, made there too: through 0.10.10 `mk().as<Tag>().isSome()` leaked it.
 static bool unaryOperatorValue(const ASTNode* n)
 {
     return dynamic_cast<const SimpleUnaryExpressionNode*>(n) || dynamic_cast<const PreIncrDecrNode*>(n)
-        || dynamic_cast<const PostIncrDecrNode*>(n);
+        || dynamic_cast<const PostIncrDecrNode*>(n) || dynamic_cast<const AsDowncastNode*>(n);
 }
 
 // A READ-ONLY place (a `const ref T` call, `cv[i]` through a const `operator[]`) is a `T const*` in C, and every member
@@ -39629,11 +39630,16 @@ std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpressio
             unsupported(("a temporary cannot be borrowed as " + what
                          + " here — bind it to a local first, then pass that").c_str(), line);
     }
-    if (!hc.empty()) {
-        // The handle IS the contract value plus its ownership: lend its {obj, vtbl}, or the refined parent's slot.
-        if (hc == iface) return "(" + iface + "){ (" + val + ").kama_obj, (" + val + ").kama_vtbl }";
-        return "(" + iface + "){ (" + val + ").kama_obj, (" + val + ").kama_vtbl->" + upSlot(iface) + " }";
-    }
+    // The handle IS the contract value plus its ownership: lend its {obj, vtbl}, or the refined parent's slot. A place found
+    // by a call is read once, into a copy that owns nothing: through 0.10.10 `look(p: ps[next()])` ran `next()` for the
+    // object and again for its vtable, and `Small`'s method was called on a `Big`.
+    auto lend = [&](const std::string& slot) {
+        const bool calls = cTextCalls(val);
+        const std::string h = calls ? "kama_lh" + std::to_string(_tempCounter++) : "(" + val + ")";
+        const std::string fat = "(" + iface + "){ " + h + ".kama_obj, " + h + ".kama_vtbl" + slot + " }";
+        return calls ? "__extension__ ({ __auto_type " + h + " = " + val + "; " + fat + "; })" : fat;
+    };
+    if (!hc.empty()) return lend(hc == iface ? std::string() : "->" + upSlot(iface));
     if (dtImpl) {
         if (!readOnly) recordDerefWrite(dchain, line);
         // `encode(v: sharedRoot)`: a `Shared`/`Owned<T>` whose pointee `T` implements the contract
@@ -39671,7 +39677,7 @@ std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpressio
         // this one, and was handed to clang as a struct of the wrong type.
         const std::vector<std::string> up = refinedAncestors(c);
         if (std::find(up.begin(), up.end(), iface) != up.end())
-            return "(" + iface + "){ (" + val + ").kama_obj, (" + val + ").kama_vtbl->" + upSlot(iface) + " }";
+            return lend("->" + upSlot(iface));
         if (!_constSink && rejectConstWiden(iface, c, what.c_str(), line)) return val;   // a contract read through `const` (KR-532)
         unsupported((aOrAn(demangleForDisplay(c)) + " value is not " + aOrAn(demangleForDisplay(iface)) + " — `"
                      + demangleForDisplay(c) + "` does not refine it, so " + what + " cannot take it").c_str(), line);
@@ -54132,18 +54138,18 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
     // The object: a library `Owned`/`Shared` over a CONCRETE type — the method is `Type::method` on that
     // type, so a contract handle (`Owned<I>`) has no method to name. A `Weak` doesn't keep the object alive,
     // so it can't be bound. `retain` = shared ownership (bump the count); else MOVE.
-    std::string objCls = exprClass(objArg);
+    const SharedExpression obj = pastHandoff(objArg);            // `give s`, `copy s`: the handle handed over
+    std::string objCls = exprClass(obj);
     std::string T      = heapOwnerTarget(objCls);               // library heap-owner pointee ("" otherwise)
     if (T.empty()) {
         unsupported("BindableFunctionPtr obj: must be an Owned<T> or Shared<T> over a concrete type (the "
                     "method is `T::method`)", ln); return;
     }
     bool retain = isCopyable(objCls);
-    std::string objE = emitExpression(objArg);
     {   // KR-763: a bound method is called where nothing follows its object
         std::vector<CellPtrSource> from;
-        if (_usesOnPanic) cellSources(objArg, from);
-        noteCellGiven(objArg, from, objCls, std::string(), std::string());
+        if (_usesOnPanic) cellSources(obj, from);
+        noteCellGiven(obj, from, objCls, std::string(), std::string());
     }
 
     // The method: a `Type::method` unbound reference.
@@ -54193,17 +54199,17 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
     // through a `const` place (KR-532's R3), binds only onto a `const fnptr`, to which only a `const fn` binds. Its type
     // says so, as the copy rule says it of anything else read through `const`. Through 0.9.1172 `bind(obj: s, …)`
     // retained a `const Shared` and ran a method that wrote its object.
-    if (!_sigs.at(sigCName).isConst && _constInstOf.count(exprClass(objArg)))
-        unsupported(("`" + unparseExpr(objArg) + "` is a `" + demangleForDisplay(exprClass(objArg)) + "`, read-only, and a "
+    if (!_sigs.at(sigCName).isConst && _constInstOf.count(exprClass(obj)))
+        unsupported(("`" + unparseExpr(obj) + "` is a `" + demangleForDisplay(exprClass(obj)) + "`, read-only, and a "
                      "`BindableFunctionPtr` keeps the object it binds and calls through it, so the handle stays read-only "
                      "only on a `const fnptr` signature, to which only a `const fn` binds. Bind it onto one, or take the "
                      "writable handle where the object is held mutably").c_str(), ln);
-    else noteConstHandOff(objArg, _sigs.at(sigCName).isConst);
+    else noteConstHandOff(obj, _sigs.at(sigCName).isConst);
     noteNoParksBind(sigCName, mi->cName, "method '" + cls + "::" + *mid->value + "'", ln);
     // KR-395: a `shared fn` bound over a `Shared` is called on the object that handle holds, and the bindable keeps the
     // handle for as long as it can be called, so the bind passes the call rule. Over an `Owned` it does not.
     const bool sharedBind = isSharedMethod(mi);
-    if (sharedBind && !sharedReceiverOk(mi, *mid->value, cls, objCls, objArg, ln)) return;
+    if (sharedBind && !sharedReceiverOk(mi, *mid->value, cls, objCls, obj, ln)) return;
 
     // The release: give the object back to the handle it came from. A thunk rebuilds that library owner from
     // (obj, ctrl) and runs ITS destructor, so the bindable never re-derives how the object is dropped (a
@@ -54238,18 +54244,20 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
                            "    " + kamaMember(objCls, "dtor") + "(&h);\n"
                            "}\n");
     }
+    // The handle is handed over as it is to a local of its type (a `Shared` counts, an `Owned` moves, a call's value is
+    // taken), into a temporary the bindable then keeps. Through 0.10.10 the handle's place was written twice, so
+    // `bind(obj: ps[next()], …)` bound one object and counted another, and a call's handle reached the C compiler.
+    const std::string held = "kama_bo" + std::to_string(_tempCounter++);
+    indent(depth); *_out << objCls << " " << held << ";\n";
+    emitOwnedValueInto(held, objCls, objArg, ln, depth, "the object a `BindableFunctionPtr` binds");
     // The receiver pointer comes from `deref()` (T*); the refcount block is the library `.c`, whose `Ctrl`
     // layout is `kama_ctrl`-compatible (`usize` counts for this).
-    indent(depth); *_out << nm << ".kama_obj = (void*)" << derefFnName(objCls, true) << "(&(" << objE << "));\n";
-    if (retain) { indent(depth); *_out << nm << ".kama_ctrl = (kama_ctrl*)(" << objE << ").k_c;\n"; }
+    indent(depth); *_out << nm << ".kama_obj = (void*)" << derefFnName(objCls, true) << "(&" << held << ");\n";
+    if (retain) { indent(depth); *_out << nm << ".kama_ctrl = (kama_ctrl*)" << held << ".k_c;\n"; }
     const std::string direct = (sharedBind ? "/*kama:sh*/" : "") + mi->cName;
     const std::string hands = retain && sharedHandleKind(objCls) ? bindHands(sigCName, direct, owner ? owner->name : T, T) : std::string();
     indent(depth); *_out << nm << ".kama_fn = (void (*)(void))" << (hands.empty() ? direct : hands) << ";\n";
     indent(depth); *_out << nm << ".kama_release = " << releaseFn << ";\n";
-    // Ownership transfer: a shared owner RETAINS (bump strong); a unique owner MOVES — consume the source at
-    // COMPILE time so its dtor is skipped (the bindable now owns the pointee and releases it).
-    if (retain) { indent(depth); *_out << "if (" << nm << ".kama_ctrl) " << nm << ".kama_ctrl->kama_strong++;\n"; }
-    else { std::string mv = moveOnlySource(objArg, ln); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); } }
 }
 
 // A method bound to a `Shared` that returns a view of its object: whoever calls the bindable cannot name that object, which the
@@ -71744,13 +71752,31 @@ std::string CEmitter::emitAsDowncast(AsDowncastNode* ad)
         return "0";
     }
     std::string optC = cType(optionalTypeNode(ad->type));
-    std::string op = "(" + emitExpression(ad->operand) + ")";   // side-effect-free (a binding / field access)
+    // The operand is read once, whatever finds it: through 0.10.10 `es[next()].as<Tag>()` ran `next()` for each half of the
+    // test and for the copy, and `mk().as<Tag>()` made up to four boxes and dropped none. A box a call hands back is the
+    // statement's to drop, as a receiver is; a place found by a call is read into a copy that owns nothing.
+    std::string src = emitExpression(ad->operand), pre;
+    if (isSmartPtrClass(opCls) && !isNamedValue(ad->operand.get())) {
+        if (_hoistOK) {
+            const std::string t = "kama_box" + std::to_string(_tempCounter++);
+            _hoisted.push_back(opCls + " " + t + " = " + src + ";");
+            recordDestructibleLocal(t, opCls);
+            src = t;
+        } else
+            unsupported("`.as<T>()` on a box a call hands back has nowhere to hold it here — bind it to a local first", ad->line);
+    } else if (cTextCalls(src)) {
+        const std::string t = "kama_box" + std::to_string(_tempCounter++);
+        pre = "__auto_type " + t + " = " + src + "; ";
+        src = t;
+    }
+    const std::string op = "(" + src + ")";
     const std::string held = "(*(" + enumC + "*)" + op + ".kama_obj)";
     const std::string out = tc->second.destructible ? copyCall(enumC, held) : held;   // the box keeps its own
-    return "((" + op + ".kama_vtbl == &" + kamaMember(enumC, "as_" + contract) + " || kama_type_name_eq(" + op
+    const std::string got = "((" + op + ".kama_vtbl == &" + kamaMember(enumC, "as_" + contract) + " || kama_type_name_eq(" + op
          + ".kama_vtbl->kama_type, \"" + enumC + "\")) ? "
          + "(" + optC + "){ .kama_tag = " + enumConst(optC, "Some") + ", .kama_u.k_Some = { .k_value = " + out + " } } : "
          + "(" + optC + "){ .kama_tag = " + enumConst(optC, "None") + " })";
+    return pre.empty() ? got : "__extension__ ({ " + pre + got + "; })";
 }
 
 // `bitcast<T>(expr)` — reinterpret the bits of a numeric scalar as an equal-width numeric scalar `T`, with

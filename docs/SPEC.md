@@ -6607,6 +6607,8 @@ fn uint8 main() {
 }
 ```
 
+The object is handed over as a local of its handle's type takes one, so `obj:` may be a call's value, an element, or say <!-- test: handle_place_read_once -->
+`give` or `copy`, and a place found by a call (`ps[next()]`) is found once.
 An `Owned` `obj:` **moves in** (the bindable becomes the sole owner); a `Shared` `obj:` is **retained**
 (refcount; the object lives while any owner holds it). Either way the object is released **by the box it
 came from**: the bindable rebuilds that `Owned`/`Shared` and runs its destructor, so the object's own drop, its
@@ -9924,7 +9926,7 @@ error is boxed: reading data returns `Result<T, Owned<Error>>`, because the form
 error and a type's hand-written `deserialize` may fail with another. `e.message()` reports any of them. To branch <!-- test: as_downcast_value -->
 on one, `e.as<T>()` asks whether the box holds a `T` and answers `Optional<T>`: `Some` with a copy when it does,
 `None` when it holds something else. The copy is of what the box holds, so out of a box read through `const` its handles are read-only. <!-- xfail: const_as_downcast --> It is a checked test, never a reinterpretation, and the box keeps what it
-holds. `T` is any concrete type implementing `Error` — an enum, a value such as `IoError`, a copyable resource such as
+holds. The box may be a call's (`mk().as<T>()`), which the statement drops. <!-- test: handle_place_read_once --> `T` is any concrete type implementing `Error` — an enum, a value such as `IoError`, a copyable resource such as
 `DeError` (the last two have a `kind()`, which is what code branches on). A type that owns something and cannot be copied is refused, since a <!-- xfail: as_downcast_uncopyable -->
 bitwise copy would alias the box's.
 

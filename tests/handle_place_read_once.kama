@@ -1,0 +1,122 @@
+// A handle found through a call is found once: lent to a contract parameter, asked for its concrete type, or bound with a
+// method. Through 0.10.10 the place was written again for each half of the handle, so `look(p: ps[next()])` called one
+// object's method on another, `es[next()].as<Tag>()` tested one box and copied a second, `bind(obj: ps[next()], …)` bound
+// one object and counted another (heap-use-after-free under ASan), and `mk().as<Tag>()` made boxes nothing dropped.
+// A bind takes its object as a local of the handle's type would: a call's value, a `give`, a `copy`. Returns 42.
+import { std::collections::DynamicArray, std::memory::Owned, std::memory::Shared };
+static int32 calls = 0;
+static int32 live = 0;
+fn isize next() { calls += 1; return cast<isize>(calls - 1); }
+
+type contract Paint for resource { const fn int32 shade(); }
+type contract Gloss for resource implements Paint { const fn int32 shine(); }
+type resource Small implements Gloss {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; live += 1; }
+    ~Small() { live -= 1; }
+    public const fn int32 shade() { return this.n; }
+    public const fn int32 shine() { return this.n + 1; }
+}
+type resource Big implements Gloss {
+    DynamicArray<int32> d;
+    public ctor make(int32 n) { this.d = DynamicArray.empty(); this.d.add(item: n); live += 1; }
+    ~Big() { live -= 1; }
+    public const fn int32 shade() { return this.d[0]; }
+    public const fn int32 shine() { return this.d[0] + 1; }
+}
+fn int32 shadeOf(const Paint p) { return p.shade(); }
+fn int32 shineOf(const Gloss p) { return p.shine(); }
+fn int32 both(const Paint p, const Gloss q) { return p.shade() * 10 + q.shine(); }
+fn int32 lent() {
+    DynamicArray<Shared<Gloss>> ps = DynamicArray.empty();
+    ps.add(item: new Small.make(n: 1)); ps.add(item: new Big.make(n: 2)); ps.add(item: new Small.make(n: 3)); ps.add(item: new Big.make(n: 4));
+    calls = 0;
+    if (shineOf(p: ps[next()]) != 2 || calls != 1) { return 1; }
+    if (shadeOf(p: ps[next()]) != 2 || calls != 2) { return 2; }      // as the contract `Gloss` refines
+    calls = 1;
+    if (both(p: ps[next()], q: ps[next()]) != 24 || calls != 3) { return 3; }
+    Owned<Gloss> a = new Big.make(n: 7); Owned<Gloss> b = new Small.make(n: 8);
+    InlineArray<Owned<Gloss>>#(2) ia = [give a, give b];
+    calls = 0;
+    return shadeOf(p: ia[next()]) == 7 && shadeOf(p: ia[next()]) == 8 && calls == 2 ? 0 : 4;
+}
+
+type resource Tag implements Error, Copyable<This>(bare: copy) {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; live += 1; }
+    public ctor copy(ref Tag source) { this.n = source.n; live += 1; }
+    ~Tag() { live -= 1; }
+    public const fn string message() { return "tag"; }
+    public const fn int32 get() { return this.n; }
+}
+fn Owned<Error> box(int32 n) { calls += 1; return new Tag.make(n: n); }
+fn Shared<Error> share(int32 n) { calls += 1; return new Tag.make(n: n); }
+fn int32 downcast() {
+    calls = 0;
+    int32 v = 0;
+    match (box(n: 5).as<Tag>()) { case Some(value: t): { v = t.get(); } case None: { } };
+    if (v != 5 || calls != 1 || live != 0) { return 11; }
+    bool some = share(n: 6).as<Tag>().isSome();
+    if (!some || calls != 2 || live != 0) { return 12; }
+    int32 passes = 0;
+    while (box(n: 1).as<Tag>().isSome() && passes < 2) { passes += 1; }
+    if (calls != 5 || live != 0) { return 13; }
+    DynamicArray<Owned<Error>> es = DynamicArray.empty();
+    es.add(item: box(n: 3)); es.add(item: box(n: 4));
+    calls = 0;
+    match (es[next()].as<Tag>()) { case Some(value: t): { v = t.get(); } case None: { } };
+    if (v != 3 || calls != 1 || live != 2) { return 14; }
+    Optional<Tag> o = es[next()].as<Tag>();
+    return calls == 2 && live == 3 && o.isSome() ? 0 : 15;
+}
+
+fnptr int32 Get(int32 d);
+type resource Coat {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; live += 1; }
+    ~Coat() { live -= 1; }
+    public fn int32 read(int32 d) { return this.n + d; }
+}
+type resource Rack {
+    Shared<Coat> h;
+    public ctor make(Shared<Coat> h) { this.h = h; }
+    public fn int32 viaField() { BindableFunctionPtr<Get> a = BindableFunctionPtr.bind(obj: this.h, method: Coat::read); return a(d: 1); }
+}
+fn Shared<Coat> shareCoat(int32 n) { return new Coat.make(n: n); }
+fn Owned<Coat> ownCoat(int32 n) { return new Coat.make(n: n); }
+fn int32 bound() {
+    DynamicArray<Shared<Coat>> ps = DynamicArray.empty();
+    ps.add(item: new Coat.make(n: 1)); ps.add(item: new Coat.make(n: 10)); ps.add(item: new Coat.make(n: 20));
+    calls = 0;
+    BindableFunctionPtr<Get> a = BindableFunctionPtr.bind(obj: ps[next()], method: Coat::read);
+    ps.clear();
+    if (a(d: 0) != 1 || calls != 1 || live != 1) { return 21; }       // the one it bound is the one it kept
+    BindableFunctionPtr<Get> b = BindableFunctionPtr.bind(obj: shareCoat(n: 2), method: Coat::read);
+    BindableFunctionPtr<Get> c = BindableFunctionPtr.bind(obj: ownCoat(n: 3), method: Coat::read);
+    if (b(d: 0) + c(d: 0) != 5 || live != 3) { return 22; }
+    Shared<Coat> s = new Coat.make(n: 4);
+    BindableFunctionPtr<Get> d = BindableFunctionPtr.bind(obj: s, method: Coat::read);
+    BindableFunctionPtr<Get> e = BindableFunctionPtr.bind(obj: copy s, method: Coat::read);
+    BindableFunctionPtr<Get> f = BindableFunctionPtr.bind(obj: give s, method: Coat::read);
+    if (d(d: 0) + e(d: 0) + f(d: 0) != 12 || live != 4) { return 23; }
+    Owned<Coat> o = new Coat.make(n: 5); Owned<Coat> q = new Coat.make(n: 6);
+    BindableFunctionPtr<Get> g = BindableFunctionPtr.bind(obj: o, method: Coat::read);
+    BindableFunctionPtr<Get> h = BindableFunctionPtr.bind(obj: give q, method: Coat::read);
+    if (g(d: 0) + h(d: 0) != 11 || live != 6) { return 24; }
+    Shared<Coat> x = new Coat.make(n: 7); Shared<Coat> y = new Coat.make(n: 8);
+    BindableFunctionPtr<Get> i = BindableFunctionPtr.bind(obj: calls > 5 ? x : y, method: Coat::read);
+    InlineArray<Shared<Coat>>#(2) ia = [copy x, copy y];
+    BindableFunctionPtr<Get> j = BindableFunctionPtr.bind(obj: ia[0], method: Coat::read);
+    Rack r = Rack.make(h: x);
+    return i(d: 0) == 8 && j(d: 0) == 7 && r.viaField() == 8 && live == 8 ? 0 : 25;
+}
+
+fn uint8 main() {
+    int32 r = lent();
+    if (r == 0 && live != 0) { r = 5; }
+    if (r == 0) { r = downcast(); }
+    if (r == 0 && live != 0) { r = 16; }
+    if (r == 0) { r = bound(); }
+    if (r == 0 && live != 0) { r = 26; }
+    return r == 0 ? 42 : cast<uint8>(r);
+}
