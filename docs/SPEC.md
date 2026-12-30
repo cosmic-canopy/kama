@@ -9435,7 +9435,9 @@ fn uint8 main() {
   the instance), and needs no declaration, because nothing is erased there. It names the type as a **receiver** too, as `Base` <!-- test: this_receiver -->
   names the base: a constant (`This::K`), a static (`This::f()`) and a constructor (`This.make()`), in a member, a field
   default, a constant's initializer and the type's own `comptime fn`; in a generic type it is the instance, so `Box<K>`
-  names itself with no turbofish, and in an adapter it is the target. Code in no type has no `This`: a module function, <!-- xfail: this_outside_type -->
+  names itself with no turbofish, and in an adapter it is the target, one instance of a generic included. Neither word is <!-- test: this_instance_target -->
+  an import's name, so `import { geo::Box as Crate }` changes nothing about them. <!-- test: import_as_frees_name -->
+  Code in no type has no `This`: a module function, <!-- xfail: this_outside_type -->
   and a free `comptime fn` wherever it is called from. A **contract** <!-- xfail: this_free_comptime_fn -->
   may not name `This` in a signature, bare or inside a type argument (`Result<This, E>`); it declares the <!-- xfail: contract_this_nested -->
   self-type as a **pinned type parameter** instead:
@@ -9952,7 +9954,10 @@ outright — `namespace` is not a keyword and writing one is a syntax error.
 **One `import { … };` block per file, and every entry names a SYMBOL.** `a::b::X` is symbol `X` of module
 `a::b`, always — there is no whole-module import, so the entry is never ambiguous. `as` renames
 (`a::b::X as Y`), and an entry with **no scope** (`X`) names a symbol of this file's own module, because
-there the scope is the only candidate. There is no glob — unqualified-everything is not offered: explicit over implicit, and per-symbol imports are what the LSP's auto-import and closure pruning ride on.
+there the scope is the only candidate. An import binds one name: under `X as Y` the file says `Y`, and `X` is
+free there for a local, a parameter or a declaration of its own, from a sibling file as from another module. <!-- test: import_as_frees_name -->
+Writing `X` for the imported symbol is refused, naming `Y`. <!-- xfail: import_as_old_name -->
+There is no glob — unqualified-everything is not offered: explicit over implicit, and per-symbol imports are what the LSP's auto-import and closure pruning ride on.
 **A module path is written only in an `import`** (KR-87) — every name a file uses is in its import list, and
 every use of it is bare. `geo::area()` is refused in every position, naming the import that fixes it or, for <!-- xfail: module_path_fn_call, module_path_local, module_path_ctor_call, module_path_static_call, module_path_variant_expr, module_path_already_imported -->
 a symbol already imported, the spelling to write. Importing one symbol used to open every export of its

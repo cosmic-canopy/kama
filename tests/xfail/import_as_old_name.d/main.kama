@@ -1,0 +1,2 @@
+import { geo::use };
+fn uint8 main() { return cast<uint8>(use()); }

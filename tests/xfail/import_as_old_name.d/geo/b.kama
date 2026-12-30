@@ -1,0 +1,23 @@
+// An import binds one name, `as`'s where it has one. Through 0.9.1514 each of these uses of the sibling's own name built,
+// but for the constant and the `comptime fn`.
+import { plain as other, Pt as Dot, Hue as Tint, Src as Origin, Box as Crate, idOf as same, twice as dbl, LIMIT as CAP,
+         abs as magnitude };
+export { use };
+
+fnptr int32 F();
+type value S implements Src { public ctor of() {} public fn int32 get() { return 9; } }
+
+comptime int32 SIX = twice(n: 3);
+
+unsafe fn int32 use() {
+    int32 n = plain();
+    F f = plain;
+    Pt p = Dot.of(x: 3);
+    Dot q = Pt.of(x: 3);
+    Tint h = Hue::Blue;
+    n = n + idOf(v: 5);
+    Box<int32> b = Crate::<int32>.of(v: 6);
+    n = n + SIX + LIMIT;
+    n = n + abs(v: n);
+    return n + p.x + q.x + b.v;
+}

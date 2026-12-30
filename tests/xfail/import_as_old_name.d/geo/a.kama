@@ -1,0 +1,13 @@
+export { plain, Pt, Hue, Src, Box, idOf, twice, LIMIT, abs };
+
+extern "<stdlib.h>";
+extern fn int32 abs(int32 v);
+
+fn int32 plain() { return 7; }
+type value Pt { public int32 x; public ctor of(int32 x) { this.x = x; } }
+type enum Hue { Red, Blue }
+type contract Src for value { fn int32 get(); }
+type value Box<T> { public T v; public ctor of(T v) { this.v = v; } }
+fn T idOf<T>(T v) { return v; }
+comptime fn int32 twice(int32 n) { return n * 2; }
+comptime int32 LIMIT = 4;

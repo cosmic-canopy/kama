@@ -18494,10 +18494,17 @@ shadows a dependency's, which is right for the program's own files and wrong for
 **The others:** Cargo's `cc` and Zig compile a package's C with that package's folders alone, Bazel with those of its declared
 dependencies. A header a program hands to a library is then declared: a flag, an option, an environment variable.
 
-**Ruled 2026-12-30:** a package's C searches its own folders first, then its dependencies', then kama's, and none of the project's. **To settle first:**
-the libraries that take a header from the program (FreeRTOS's `FreeRTOSConfig.h`, lwIP's `lwipopts.h`, LVGL's `lv_conf.h`), which a
-package may rely on today. The root's own `cincludes` could stay reachable, last, since it names them on purpose; but `__has_include`
-of such a header leaves no trace in the object's list of files, so KR-768's shared cache would have to leave that package out. **Size:** S.
+**Ruled 2026-12-30:** a package's C searches its own folders first, then its dependencies', then kama's, and none of the project's.
+
+**Ruled the same day, for the libraries that take a header from the program** (FreeRTOS's `FreeRTOSConfig.h`, lwIP's `lwipopts.h`, LVGL's
+`lv_conf.h`), which a package may rely on today:
+
+1. *Declared and set by name.* The package lists the header, `"programHeaders": { "lv_conf.h": { "required": true, "about": "…" } }`, and
+   the program names its file on the dependency's entry, `"programHeaders": { "lv_conf.h": "config/lv_conf.h" }`: the shape `packagerInputs`
+   has. kama refuses one that is required and not set, or set and not declared, by name, before the C compiler runs.
+2. *Only the project being built sets it.* A program that reaches the package through another one adds it to its own dependencies to set it.
+
+**Size:** S, with `programHeaders`.
 
 <a id="s9-object-missing-header"></a>
 

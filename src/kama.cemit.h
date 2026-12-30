@@ -5173,6 +5173,7 @@ private:
     // True when `refFile` may name `key`; `quiet` answers without reporting (checkBindingName asks it).
     bool checkReach(const std::string& key, const std::string& spelled, const char* what, int line,
                     const std::string& refFile, bool qualified, bool quiet = false);
+    std::string importedAs(const std::string& key) const;   // the name an import of this file gives `key`, or ""
     std::string declFileOf(const std::string& key) const;   // declaring unit of a resolved symbol, or ""
     std::string refFilePath() const;                        // the file a reference is written in, or ""
     // False until `_exported` is filled. Collection resolves names too, and the rung cannot be answered

@@ -1,0 +1,29 @@
+import { std::collections::DynamicArray, std::collections::SortedMap as Tree };
+
+// In an adapter over one instance of a generic type, `This` is that instance: a type, and what its constructor is
+// called on. Through 0.9.1514 each was refused as "`This` is not exported by" the file that declares the generic, which
+// exports the generic alone. The second target is imported under another name, and `This` asks nothing of it. Exit 42.
+type contract Fresh for resource { const fn int32 refill(); }
+
+type adapter <DynamicArray<int32>> implements Fresh {
+    public const fn int32 refill() {
+        This other = This.empty();
+        other.add(item: 20);
+        return other[0] + cast<int32>(this.length());                            // 20 + 1
+    }
+}
+type adapter <Tree<int32, int32>> implements Fresh {
+    public const fn int32 refill() {
+        This other = This.empty();
+        other.put(key: 8, value: 9);
+        return 20 * cast<int32>(other.length()) + cast<int32>(this.length());    // 20 + 1
+    }
+}
+
+fn int32 ask<F: Fresh>(const ref F f) { return f.refill(); }
+
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray::<int32>.empty(); a.add(item: 5);
+    Tree<int32, int32> t = Tree::<int32, int32>.empty(); t.put(key: 3, value: 4);
+    return cast<uint8>(ask(f: a) + ask(f: t));
+}

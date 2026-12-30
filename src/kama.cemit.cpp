@@ -1283,8 +1283,13 @@ const std::string& CEmitter::thisTypeHere() const
 // answer, and it matched a generic INSTANCE's key too (`Result_geo__Shown_geo__ShownErr` ends in
 // `ShownErr`), so the hint said `add import { Result_geo::Shown_geo::ShownErr };`; it also named a PRIVATE
 // declaration's module as the import to add, which no import can satisfy.
-static std::string notImportedHere(const std::string& name, const std::string& file)
+//
+// `as` is the name this file's import gave the declaration, when it imports it under another one.
+static std::string notImportedHere(const std::string& name, const std::string& file, const std::string& as)
 {
+    if (!as.empty())
+        return "`" + name + "` is imported here as `" + as + "`, and that is its one name in this file — write `" + as
+             + "`, or import it under its own name";
     return "`" + name + "` is declared in `" + file + "` and this file does not import it — add `import { " + name
          + " };`. A module's files share a name space but not a scope: `export` offers a name and `import` accepts it, so "
            "every name a file uses is written down at its top";
@@ -1304,7 +1309,7 @@ bool CEmitter::reportDeclaredElsewhere(const std::string& noun, const std::strin
     std::string file;
     bool offered = false;
     if (!_nsCtx.module.empty() && _leftOutOfBuild && _leftOutOfBuild(_nsCtx.module, name, &file, &offered)) {
-        unsupported((offered ? notImportedHere(name, file) : notExportedBy(name, file, what)).c_str(), line,
+        unsupported((offered ? notImportedHere(name, file, "") : notExportedBy(name, file, what)).c_str(), line,
                     offered ? name : std::string());
         return true;
     }
@@ -1312,7 +1317,7 @@ bool CEmitter::reportDeclaredElsewhere(const std::string& noun, const std::strin
     if (!_nsCtx.module.empty() && known(_nsCtx.scope + "__" + name)) {
         file = declFileOf(_nsCtx.scope + "__" + name);
         if (!file.empty() && file[0] != '<' && file != _nsCtx.unitPath) {
-            unsupported(notImportedHere(name, file).c_str(), line, name);
+            unsupported(notImportedHere(name, file, importedAs(_nsCtx.scope + "__" + name)).c_str(), line, name);
             return true;
         }
     }
@@ -4937,8 +4942,13 @@ bool CEmitter::checkReach(const std::string& key, const std::string& spelled, co
             const NsCtx* rc = nullptr;
             if (_nsCtx.unitPath == refFile) rc = &_nsCtx;
             else for (auto& kv : _unitCtx) if (kv.second.unitPath == refFile) { rc = &kv.second; break; }
-            if (rc) for (auto& sa : rc->symbolAliases) if (importedExtern(sa.second) == key) return true;   // imported
+            std::string as;
+            if (rc) for (auto& sa : rc->symbolAliases) if (importedExtern(sa.second) == key) {   // imported, under one name
+                if (sa.first == spelled) return true;
+                as = sa.first;
+            }
             if (quiet) return false;
+            if (!as.empty()) { unsupported(notImportedHere(spelled, "", as).c_str(), line, spelled); return false; }
             std::string other;   // a USER file that declares it, when there is one — the prelude's is not importable
             for (auto& f : ext->second) if (!f.empty() && f[0] != '<') { other = f; break; }
             const bool offered = _externExportedBy.count(key) != 0;
@@ -4965,6 +4975,10 @@ bool CEmitter::checkReach(const std::string& key, const std::string& spelled, co
     // judged"); the outbound one did not, so the same instantiation produced a third, impossible copy of a
     // diagnostic it had already reported correctly twice.
     if (!_nsCtx.unitPath.empty() && _nsCtx.unitPath != refFile && declFile == _nsCtx.unitPath) return true;
+    // `This` and `Base` name a type by where they are written, and the declaration they stand in named it already: an
+    // adapter its target (which may be an instance, `<Box<int32>>`, that no file exports), a derived type its base.
+    if (spelled == "This" && key == thisTypeHere()) return true;
+    if (spelled == "Base") { auto it = _classes.find(_thisType); if (it != _classes.end() && it->second.baseName == key) return true; }
     // Module reach (`visibility`, `importsOnly`) is judged once, at the `import`: a module path is written
     // nowhere else (KR-87), so every name from another module arrives through one. Asking again here only
     // repeated a refused import at each use (KR-310).
@@ -4982,10 +4996,19 @@ bool CEmitter::checkReach(const std::string& key, const std::string& spelled, co
     // `_nsCtx` is the file whose imports we are about to consult, and it is NOT always the file being
     // judged — generic instantiation installs the template's context. Only decide when the two agree.
     if (qualified || _nsCtx.unitPath != refFile) return true;
-    for (auto& sa : _nsCtx.symbolAliases) if (sa.second == key) return true;   // per-symbol import (either form)
+    //
+    // An import binds ONE name, `as`'s where it has one: a declaration imported as `other` is not in scope under its own.
+    auto named = _nsCtx.symbolAliases.find(spelled);
+    if (named != _nsCtx.symbolAliases.end() && named->second == key) return true;
     if (quiet) return false;
-    unsupported(notImportedHere(spelled, declFile).c_str(), line, spelled);
+    unsupported(notImportedHere(spelled, declFile, importedAs(key)).c_str(), line, spelled);
     return false;
+}
+
+std::string CEmitter::importedAs(const std::string& key) const
+{
+    for (auto& sa : _nsCtx.symbolAliases) if (sa.second == key) return sa.first;
+    return "";
 }
 
 // Why typing recovers at all: a call's RESULT type is asked for before the call is emitted wherever the

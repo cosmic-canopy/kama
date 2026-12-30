@@ -1,0 +1,32 @@
+// A sibling's name imported under another one is known by that one alone, so its own is free here: for a local, a
+// parameter, a function and a type. Through 0.9.1514 a local `plain` was refused as "the name of a function in scope".
+import { plain as other, Pt as Dot, Hue as Tint, Src as Origin, Box as Crate, idOf as same, twice as dbl, LIMIT as CAP,
+         abs as magnitude, Shape as Figure };
+export { total };
+
+type value S implements Origin { public ctor of() {} public fn int32 get() { return 1; } }
+type value Box { public int32 n; public ctor of(int32 n) { this.n = n; } }
+fn int32 idOf(int32 Pt) { return Pt + 1; }
+comptime int32 SIX = dbl(n: 3);
+unsafe fn int32 size(int32 v) { return magnitude(v: v); }
+
+// `Base` names the base by where it is written, not by its import. `This` in an adapter does the same (main.kama).
+type final resource Square extends Figure {
+    public ctor of(int32 n) { this.base = Base.make(n: n); }
+    protected override fn int32 measure() { return Base::sides() * this.count(); }
+}
+
+fn int32 total() {
+    int32 plain = other();                              // 7
+    int32 LIMIT = CAP;                                  // 4
+    int32 twice = SIX;                                  // 6
+    Dot d = Dot.of(x: same(v: 5));                      // 5
+    Crate<int32> c = Crate::<int32>.of(v: 6);           // 6
+    Box b = Box.of(n: idOf(Pt: 8));                     // 9
+    Tint h = Tint::Blue;
+    int32 hue = match (h) { case Red: 1; case Blue: 2; };
+    S s = S.of();
+    int32 abs = size(v: -3);                            // 3
+    Square q = Square.of(n: 3);
+    return plain + LIMIT + twice + d.x + c.v + b.n + hue + s.get() + abs + q.area();   // 4*3
+}

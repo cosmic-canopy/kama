@@ -1268,6 +1268,7 @@ implements_names_a_type	implements_names_a_type.kama:4:24
 import_after_decl	import_after_decl.kama:4:0
 import_alias_claims_global	import_alias_claims_global.kama:6:9
 import_alias_shadows_project	import_alias_shadows_project.kama:6:9
+import_as_old_name	b.kama:10:21 b.kama:13:14 b.kama:14:4 b.kama:15:4 b.kama:16:12 b.kama:17:18 b.kama:17:4 b.kama:18:12 b.kama:19:4 b.kama:20:18 b.kama:21:12 b.kama:8:24
 import_declared_here	view.kama:5:27
 import_empty_braces	import_empty_braces.kama:3:9
 import_gated_out	main.kama:5:9
