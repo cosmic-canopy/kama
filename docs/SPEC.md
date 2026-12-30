@@ -5433,7 +5433,8 @@ pointee's type whatever names the pointer (a local, a parameter, a field, a call
 judges it as it judges a list's element: `int32 a = q[0];`, `q[0] + 1` and `if (q[0])` over an `UnsafePtr<Pt>` are <!-- xfail: raw_elem_typed -->
 refused. What the element is not is **tracked**: an unmarked store into a slot a local pointer names, `p[i] = v`, is a
 plain store (the old bytes are overwritten, no destructor runs), and `nd[i] = od[i]` is a bitwise relocate, which <!-- test: raw_elem_typed_ok -->
-neither drops the slot's stale bytes nor consumes its source — exactly what a collection's own buffer needs. A **method call** on a raw element
+neither drops the slot's stale bytes nor consumes its source — exactly what a collection's own buffer needs. It runs in a plain `=`'s order: <!-- test: raw_slot_store_order -->
+its index, its value, then the slot. A **method call** on a raw element
 (`p[0].m()`) is not a store: it borrows the element in place, so it resolves, through a local pointer as <!-- test: unsafe_ptr_elem_method -->
 through a field one, a module `static` one, or one a call or a method returns (`pointerTo(p: p)[0].get()`), and a <!-- test: raw_ptr_element_receiver -->
 bounded `T`'s method on a `T` element (`samples[0].abs()` under `T: Real<T>`) the same. Nor is a **member** of the <!-- test: raw_elem_pointee -->

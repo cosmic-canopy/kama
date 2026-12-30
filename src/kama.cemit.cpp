@@ -16740,9 +16740,16 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             if (!tgtField && !marked && !needsTargetType(rhs.get()) && !isVariantCtorExpr(rhs.get())
                 && !dynamic_cast<ArrayLiteralNode*>(rhs.get()) && !isGenericDotCtorCall(rhs.get())) {
                 checkConstWrite(as->unaryExpression, n->line);   // a read-only pointer's slot is never stored through
-                std::string b = emitPlace(as->unaryExpression);
+                std::string b, src;
+                if (!storeValueFirst(as)) b = emitPlace(as->unaryExpression);
                 bool ph = _hoistOK; _hoistOK = true;
-                std::string src = emitExpression(rhs);
+                const size_t refusedAt = _heldRefused.size();
+                src = emitExpression(rhs);
+                if (b.empty()) {   // a value that may act runs before the slot is reached (KR-676): a C assignment promises neither
+                    src = holdStoreValue(src, exprClass(rhs)).read;
+                    const PlaceAfterValue pav(*this, refusedAt);
+                    b = emitPlace(as->unaryExpression);
+                }
                 _hoistOK = ph;
                 line(n->line);
                 flushHoisted(depth);

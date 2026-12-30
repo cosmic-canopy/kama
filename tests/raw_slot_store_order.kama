@@ -1,0 +1,48 @@
+// An unmarked store through a raw pointer a local names runs its index, then its value, then reaches the slot, as every
+// plain `=` does (KR-676), whichever C compiler builds it. It is the one store written bitwise and never tracked, so it has
+// an arm of its own, and a value that reseats the pointer (`q[0] = moved(p: ref q, …)`) went through the old one under gcc
+// and the new one under clang. Returns 42.
+import { std::collections::DynamicArray };
+
+static int32 log = 0;
+fn isize idx(int32 d) { log = log * 10 + d; return 0; }
+fn int32 val(int32 d) { log = log * 10 + d; return d; }
+type value Pt { public int32 x; public int32 y; public ctor make(int32 x) { log = log * 10 + x; this.x = x; this.y = 0; } }
+type resource Tag { DynamicArray<int32> d; public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); } public const fn int32 v() { return this.d[0]; } }
+
+unsafe fn int32 moved(ref UnsafePtr<int32> p, UnsafePtr<int32> to) { p = to; return 7; }
+unsafe fn Pt movedPt(ref UnsafePtr<Pt> p, UnsafePtr<Pt> to) { p = to; return Pt.make(x: 5); }
+unsafe fn Tag movedTag(ref UnsafePtr<Tag> p, UnsafePtr<Tag> to) { p = to; return Tag.make(v: 4); }
+
+unsafe fn bool numbers() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 0); a.add(item: 0);
+    DynamicArray<int32> b = DynamicArray.empty(); b.add(item: 0);
+    UnsafePtr<int32> q = a.dataPtrMut();
+    log = 0; q[idx(d: 1)] = val(d: 2);
+    if (log != 12 || a[0] != 2) { return false; }
+    q[0] = moved(p: ref q, to: b.dataPtrMut());
+    if (a[0] != 2 || b[0] != 7) { return false; }
+    q = a.dataPtrMut(); isize i = 0;
+    q[i + 1] = val(d: 6);
+    return a[1] == 6;
+}
+unsafe fn bool values() {
+    DynamicArray<Pt> a = DynamicArray.empty(); a.add(item: Pt.make(x: 1));
+    DynamicArray<Pt> b = DynamicArray.empty(); b.add(item: Pt.make(x: 1));
+    UnsafePtr<Pt> q = a.dataPtrMut();
+    log = 0; q[idx(d: 1)] = Pt.make(x: 2);
+    if (log != 12 || a[0].x != 2) { return false; }
+    q[0] = movedPt(p: ref q, to: b.dataPtrMut());
+    return a[0].x == 2 && b[0].x == 5;
+}
+// the slot's old value is not dropped, so it is emptied first
+unsafe fn bool owners() {
+    DynamicArray<Tag> a = DynamicArray.empty(); a.add(item: Tag.make(v: 1));
+    DynamicArray<Tag> b = DynamicArray.empty(); b.add(item: Tag.make(v: 1));
+    drop(ptr: b.dataPtrMut());
+    UnsafePtr<Tag> q = a.dataPtrMut();
+    q[0] = movedTag(p: ref q, to: b.dataPtrMut());
+    return a[0].v() == 1 && b[0].v() == 4;
+}
+
+fn uint8 main() { return numbers() && values() && owners() ? 42 : 1; }
