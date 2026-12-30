@@ -4283,6 +4283,9 @@ useP(q: half(v: v), k: set(x: ref v[0]))                                // `set`
 parallel_for (ref int32 e in v, chunks: bump(v: v.slice(from: 0, count: 4)))   // `bump` adds one to an `int32` of `v`
 ```
 
+And in a variant's payload: `use(v: Optional::Some(value: ia.viewMut()), k: set(a: ref ia))`, `ia` a local `InlineArray<int32>` that `set`
+writes one element of. The array is in the frame and stays where it is.
+
 **Fix (recommended):** a write that frees nothing does not meet a view's freeze, exact or not, beside a window or a
 loop: it moves no buffer, and a typed place of plain data cannot alias the pointer or length a view reads. A child's
 and a payload binding's freezes keep refusing it, since there any write races or changes what is read. Then say so in
@@ -4831,6 +4834,8 @@ Not about `const`.
 | `take(v: q[0])`, `take` taking an `int32` | clean | refused |
 | `Pt b = copy p[0];` over `UnsafePtr<Shared<Leaf>> p` | clean | refused |
 | `int32 x = q[0].x;` | clean | builds |
+| `p[0] == mk()` over `UnsafePtr<string> p`, `mk` returning a `string` (either way round, or beside a local) | refused: "operator on `string` requires both operands to be `string`" | |
+| `q[0] = copy h;` over `UnsafePtr<Shared<R>> q`, and `q[0] = h;` | clean | builds, and takes no count: dropping the slot frees `h`'s object (ASan heap-use-after-free) |
 | the first three over a `ref DynamicArray<Pt> xs` (`xs[0]`) | refused at each, "a local is declared `int32`…" | |
 
 - **Why it is wrong.** Two tools disagree: what `kama check` passes, `kama build` cannot compile. Whatever a rule asks
@@ -5240,7 +5245,8 @@ UBSan reports "load of misaligned address" and "store to misaligned address" on 
 `0.9.1249` and `0.9.1253`), and a strict-alignment target, where SPEC places `@packed` as the register-block idiom,
 faults. A method on such a member gets a misaligned `this` the same way (`ps[1].s.length()` on a `string` member,
 `p16`), and so do `rs[1].data++` (`p01`), a `string` member's `+=` (`p13`) and a compound on an element of an
-`InlineArray` member (`bs[1].arr[1] += ten()`, `p14`), each on `0.9.1249` too. A compound on one has reached the member
+`InlineArray` member (`bs[1].arr[1] += ten()`, `p14`), each on `0.9.1249` too. An element of an
+`InlineArray` member reached any other way is misaligned as well: `p.v[1] = 7`, `p.v[1] += 7` and a read of `p.v[1]` (`0.9.1418`). A compound on one has reached the member
 through its packed object since `0.9.1253` (`emitPackedCompound`), which a pointer to a packed type, alignment 1, may
 always do. Rust refuses a reference to a packed field (E0793, "reference to packed field is unaligned"), and its
 answer is a copy: `{ let mut d = r.data; put(&mut d); r.data = d; }`. kama's choice is between refusing a `ref`, a
@@ -5532,6 +5538,170 @@ the container. The `Shared<Leaf>` matters because only a class some `Shared` hol
 union. So everything that lies in a `match`'s part is the payload or inside it, and the record can say so with a mark the scan and
 `kama_access_clean_scan` both read; the class of one case will not do, since the arm is chosen at run time. A second handle that
 replaces the enum under the arm must still panic. A fixture for each row above, beside `tests/shared_borrow_match.kama`. **Size:** S.
+<a id="s2-for-init-temp"></a>
+
+### What a `for`'s initializer makes on the way to its value is never dropped (KR-813)
+
+**Found 2026-12-29** (`0.9.1397`, and still on `0.9.1418`), measuring the order of a plain `=` in a `for` clause.
+
+```kama
+import { std::collections::DynamicArray };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 1); return give d; }
+fn int32 loop() { int32 n = 0; for (isize i = mk().length(); i > 0; i -= 1) { n += 1; } return n; }
+fn uint8 main() { int32 n = 0; for (int32 k = 0; k < 50; k++) { n += loop(); } return cast<uint8>(n); }
+```
+
+`leaks --atExit` on macOS, each form run 50 times:
+
+| where `mk().length()` is | leaks |
+|---|---|
+| the initializer | 50, 1600 bytes |
+| the condition (`i < mk().length()`), the step (`i += mk().length()`) | 0 |
+| `isize i = mk().length();` ahead of a `while` | 0 |
+
+**Where to look.** The declaration in the initializer is emitted by a path of its own, which does not close the temporaries of its
+statement as an ordinary local's declaration does (read off the results; the emitter is not read yet). **Size:** S.
+
+<a id="s2-block-arm-own-view"></a>
+
+### A block arm that yields its payload's view is refused, where the arm that is an expression builds (KR-814)
+
+**Found 2026-12-29** by the review of the rule that a `match`'s block arm names what the view it yields views
+(`refuseArmViewOfLocal`). Every function takes `Optional<View<int32>> o, View<int32> z`, and `w` is
+`View<int32> w = match (o) { case Some(value: p): …; case None: z; };`
+
+| the arm | `kama check` |
+|---|---|
+| `p;` | builds |
+| `{ := p; }` | refused: "`p` views `p`, which this arm declares and drops where it ends, before the view it yields is read" |
+| `{ := p.slice(from: 0, count: 1); }` | refused the same way |
+| `{ View<int32> t = p.slice(from: 0, count: 1); := t; }` | refused, naming `t`, and `w` as a view "that nothing bounds" |
+
+The rule exists for a view of a local that owns its storage: `{ DynamicArray<int32> d = …; := d.view(); }` is a use after free and
+must stay refused. A local or a payload that is itself a view owns nothing. What it views is what the rule has to follow: the
+payload's is the subject's, the local's is its initializer's, as `case …: p;` already resolves it. The message is wrong either way,
+since nothing `p` views is dropped there. **Size:** S.
+
+<a id="s2-generic-copy-wrapped"></a>
+
+### A generic function that copies an `Optional<T>` is accepted with no `Copyable` bound (KR-815)
+
+**Found 2026-12-29** by the review of `match (copy x)`. A generic is checked as written, so its bounds say what a caller must bring.
+
+```kama fragment
+fn T one<T>(const ref T o) { return copy o; }                        // refused: `T` has no `copy` method
+fn Optional<T> twice<T>(const ref Optional<T> o) { return copy o; }  // accepted
+```
+
+Called with an `Optional<R>`, `R` a `resource` that is not `Copyable`, `twice` is refused in its own body: "`Optional<R>` cannot be
+copied: it holds a `R` in its `Some` variant". Nothing unsound is built. The caller is told about a line in someone else's code, and
+a library ships a generic whose bound is missing. **Fix:** a `copy` of a type that holds a parameter asks each parameter it holds the
+question it asks a bare `T`. std's own generics are the ones to check first. **Size:** S.
+
+<a id="s2-handle-arg-inline-array"></a>
+
+### A handle handed out of an `InlineArray`'s element as an argument reaches clang (KR-816)
+
+**Found 2026-12-29** by the review of the `cast` rule, and older than it.
+
+```kama
+import { std::memory::Shared };
+type resource A { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 n() { return this.v; } }
+fn int32 eat(Shared<A> w) { return w.n(); }
+fn uint8 main() { Shared<A> s = new A.make(v: 5); InlineArray<Shared<A>>#(1) u = [copy s]; return cast<uint8>(eat(w: u[0])); }
+```
+
+A handle's bare name is counted when it is handed over by value. The count is taken through the address of what `emitExpression`
+gives, and an `InlineArray`'s element is a value there. A store that widens a handle had the same fault until `0.9.1400`. KR-801's
+argument site counts through the source too, for a handle over a contract, and is the one to fix with it.
+**Fix:** spell the argument with `emitPlace`. **Size:** S.
+
+<a id="s2-extern-value-null-fnptr"></a>
+
+### Safe code gets a null function out of a `type extern value` (wants a ruling) (KR-817)
+
+**Found 2026-12-29** by the review of the rule that a `cast` makes a `fnptr` only in an `unsafe fn`: with that closed, this is the
+way left for safe code to hold a function that is not one.
+
+```kama fragment
+fnptr int32 F(int32 a);
+@generate(zero) type extern value S1 { public F f; public int32 n; }   // S1.zero().f(a: 3): SIGSEGV
+type extern value S2 { public F f; public int32 n; public ctor make() { this.n = 3; } }   // S2.make().f(a: 3): SIGSEGV
+```
+
+Over a `type value`, the constructor is refused ("'f' has no `default` — assign it in the constructor") and `@generate(zero)` is for a
+C struct alone. A C struct's callback is often optional, and null is how C says "none", so refusing both would leave such a
+struct with no way to be built.
+
+**What it needs to decide.** Either (1) a `fnptr` field a constructor or `zero` leaves out is an error, and a C "no callback" is
+written by the type that allows it (SPEC has no nullable `fnptr` type today); or (2) the field may stay null, and a call
+through a `fnptr` read from a `type extern value` checks it and traps; or (3) such a field is called only
+in an `unsafe fn`. **Recommendation:** not made here; it wants the comparison read first (Rust's `Option<extern "C" fn>` is
+answer 1, with the null spelled in the type). **Size:** S once ruled.
+
+<a id="s2-owned-field-of-element"></a>
+
+### A field read through an `Owned` field of a list's element reaches clang (KR-818)
+
+**Found 2026-12-30** by the review of the order of a plain `=`, and older than it.
+
+```kama
+import { std::memory::Owned, std::collections::DynamicArray };
+type value P { public isize k; public ctor of(isize k) { this.k = k; } public const fn isize kk() { return this.k; } }
+type resource M { Owned<P> h; friend main[h]; public ctor make() { Owned<P> x = new P.of(k: 42); this.h = give x; } }
+fn uint8 main() { DynamicArray<M> d = DynamicArray.empty(); d.add(item: M.make()); return cast<uint8>(d[0].h.k); }
+```
+
+| read | answer |
+|---|---|
+| `d[0].h.k`, `h` an `Owned<P>` | clang: "passing 'const …Owned…*' to parameter of type '…Owned…*' discards qualifiers" |
+| `d[0].h.kk()`; `d[0].h.k` with `h` a `Shared<P>`; `d[0].own()`, whose body reads `this.h.k` | builds, 42 |
+| `ia[0].h.k` over an `InlineArray<M>`, `one.h.k` over a local | builds, 42 |
+
+A list's element read is its `const` `operator[]`, so `h` is reached through a `const` pointer, and the field step hands its address to
+a `deref` that takes a plain one. The method step casts it. Until then, a method or a local. **Size:** S.
+
+<a id="s2-sibling-payload-write"></a>
+
+### A write to one payload of a case ends what a nested `match` borrowed from another (KR-819)
+
+**Found 2026-12-30** by the review of the store through a payload's name, and older than it. A false refusal: the program is sound.
+
+```kama fragment
+type enum V { S(string a), N }
+type enum W { In(V v, string b, int32 k), Not }
+case In(v: x, b: y, k: k): { match (x) { case S(a: z): { y = "new"; println(s: "${z}"); } case N: { } }; }   // refused
+```
+
+| in the inner arm | answer |
+|---|---|
+| `y = "new"`, or `g(s: ref y)`, then `z` is read | "`z` borrows the payload of `x`, which the write at line 6 replaced" |
+| `x = V::N`, then `z` is read | the same words, and right |
+| `k = 1`; `y = "new"` after the last read of `z`, or before the inner `match` | builds |
+| `q.b = "new"` with `z` out of `match (q.v)`, two fields of one type | builds |
+
+A binding's write is recorded against the subject of its `match`, and `x` and `y` share one, so a write to either ends every binding
+nested in the other. It wants the case's field in what is recorded, as a type's field already is. Until then, read `z` before the
+write. **Size:** S.
+
+<a id="s2-bare-into-element"></a>
+
+### A bare `Shared` stored into an element is refused, where every other hand-off counts it (KR-820)
+
+**Found 2026-12-30** by the review of the order of a plain `=`, and older than it. SPEC's hand-off paragraph gives one rule for an
+initializer, an assignment, an argument and a `return`: a bare `Shared` or `Weak` retains, and a `Copyable(bare: copy)` resource copies.
+
+| bare, with `Shared<R> v` | answer |
+|---|---|
+| `q = v`; `q = c[0]`; `h.h = v`; `take(s: v)`; `c.add(item: v)`; `Shared<R> l = c[0]` | builds, one more count |
+| `p[0] = v`; `p[0] = c[0]`, `p` a `DynamicArray<Shared<Paint>>` over a contract `R` implements | builds, one more count |
+| `c[0] = v`; an `InlineArray`'s element; `h.xs[0] = v`; `h.at() = v`; a `Weak`; a `Shared<Paint>` into `p[0]` | "an owned hand-off into `c[0]` must say `give` (move) or `copy` (deep)" |
+| `rs[0] = r`, `Res` a `Copyable<This>(bare: copy)`; `r = r2` and `rs.add(item: r)` build | the same |
+| `c[0] = c[1]`; `rs[0] = r` with `r` a `ref` parameter | that, and a second error for the move it then takes it to be |
+
+The element's arm asks only whether the source is named, not what the type's bare hand-off does. **Recommendation:** follow SPEC: the
+arm asks the default the other stores ask, and refuses only a type that has none (`string`, a collection, a resource that says no
+`bare:`), with one error. Until then, `copy`. **Size:** S.
 
 <a id="s2-derived-ctor-base-const"></a>
 
