@@ -28831,6 +28831,17 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
         unsupported("`give`/`copy` apply to a named value — a fresh `new`/constructor/call result needs no marker", line);
         handoff = 0;
     }
+    // The handle a widening reads its fields from. A named one is read where it lies, and through the writable pointer its
+    // accessor's C takes, as every receiver is: an element of a read-only array is a `const` place in C, and one of an
+    // inline array was read by value. Through 0.9.1375 `const Shared<Named> n = copy all[0];`, `all` a `const ref`, was
+    // refused by the C compiler alone. Its place is reached once however many fields are read: through 0.9.1400 `copy
+    // xs[next()]` ran `next` for each, so the handle paired one element's object with another's count.
+    auto widened = [&](const std::string& sc) -> std::string {
+        if (named) return hoistPlaceOnce(isConstReceiver(src) ? "(*(" + sc + "*)&(" + emitPlace(src) + "))" : emitPlace(src));
+        const std::string f = "kama_up" + std::to_string(_tempCounter++), se = emitExpression(src);
+        _hoisted.push_back(sc + " " + f + " = " + se + ";");
+        return f;
+    };
     switch (kind) {
     case IntoHandle::None:
         return std::string();
@@ -28892,12 +28903,7 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
             unsupported("widening a handle here needs a statement slot — bind it to a local first", line);
             return "(" + dstC + "){0}";
         }
-        std::string se = emitExpression(src);
-        if (!named) {
-            const std::string f = "kama_up" + std::to_string(_tempCounter++);
-            _hoisted.push_back(sc + " " + f + " = " + se + ";");
-            se = f;
-        }
+        const std::string se = widened(sc);
         const std::string& contract = _classes[dstC].collElemClass;
         const std::string t = "kama_into" + std::to_string(_tempCounter++);
         std::string st = dstC + " " + t + " = {0}; " + t + ".kama_obj = (" + se + ").kama_obj; " + t + ".kama_vtbl = ("
@@ -28928,16 +28934,7 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
             unsupported("widening a handle here needs a statement slot — bind it to a local first", line);
             return "(" + dstC + "){0}";
         }
-        // A named handle is read where it lies, and through the writable pointer its accessor's C takes, as every receiver
-        // is: an element of a read-only array is a `const` place in C, and one of an inline array was read by value.
-        // Through 0.9.1375 `const Shared<Named> n = copy all[0];`, `all` a `const ref`, was refused by the C compiler alone.
-        std::string se = !named ? emitExpression(src)
-                       : isConstReceiver(src) ? "(*(" + sc + "*)&(" + emitPlace(src) + "))" : emitPlace(src);
-        if (!named) {
-            const std::string f = "kama_up" + std::to_string(_tempCounter++);
-            _hoisted.push_back(sc + " " + f + " = " + se + ";");
-            se = f;
-        }
+        const std::string se = widened(sc);
         const std::string t = "kama_into" + std::to_string(_tempCounter++);
         std::string st = dstC + " " + t + " = {0}; ";
         if (kind == IntoHandle::ContractUpcast) {

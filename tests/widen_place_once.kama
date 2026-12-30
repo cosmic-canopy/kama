@@ -1,0 +1,105 @@
+// A handle widened out of a place, over a contract or a base class, reaches the place once. Through `0.9.1400` the
+// widening spelled the place once for each field it read, so `Shared<Paint> q = copy xs[next()]` ran `next` twice and `q`
+// held the object of one element and the count of the next: the list freed the object under `q` (ASan heap-use-after-free,
+// in safe code). A widening to a base, or to a contract the source's own refines, ran it four times. Each step below
+// takes element 0 of a list that is gone when the handle is read, and answers its own number when the handle, the number
+// of times `next` ran or the drops are not what they should be.
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray };
+
+static int32 drops = 0;
+static int32 calls = 0;
+fn isize next() { isize i = cast<isize>(calls); calls = calls + 1; return i; }
+
+type contract Paint for resource { const fn int32 shade(); }
+type contract Gloss for resource implements Paint { const fn int32 shine(); }
+type resource Coat implements Paint, Copyable<This>(bare: give) {
+    int32 n;
+    public ctor of(int32 n) { this.n = n; }
+    public ctor copy(ref Coat source) { this.n = source.n; }
+    public const fn int32 shade() { return this.n; }
+    ~Coat() { drops = drops + 1; }
+}
+type resource Lac implements Gloss {
+    int32 n;
+    public ctor of(int32 n) { this.n = n; }
+    public const fn int32 shade() { return this.n; }
+    public const fn int32 shine() { return this.n; }
+    ~Lac() { drops = drops + 1; }
+}
+type virtual(maxDepth: 1) resource Base {
+    int32 b;
+    friend Leaf[b];
+    public ctor make(int32 b) { this.b = b; }
+    public const fn int32 id() { return this.area(); }
+    protected virtual const fn int32 area() { return 0; }
+    ~Base() { drops = drops + 1; }
+}
+type final resource Leaf extends Base {
+    public ctor of(int32 n) { this.base = Base.make(b: n); }
+    protected override const fn int32 area() { return this.b; }
+}
+
+fn Shared<Coat> coat(int32 n) { return new Coat.of(n: n); }
+fn Shared<Leaf> leaf(int32 n) { return new Leaf.of(n: n); }
+fn Shared<Gloss> lac(int32 n) { return new Lac.of(n: n); }
+fn DynamicArray<Shared<Coat>> coats() {
+    DynamicArray<Shared<Coat>> xs = DynamicArray.empty();
+    for (int32 i = 7; i < 12; i++) { xs.add(item: coat(n: i)); }
+    return xs;
+}
+type resource Row {
+    Shared<Coat> c;
+    public ctor of(int32 n) { this.c = coat(n: n); }
+    public fn ref Shared<Coat> it() { return this.c; }
+}
+type resource Rows {
+    DynamicArray<Row> r;
+    public ctor of() { this.r = DynamicArray.empty(); this.r.add(item: Row.of(n: 7)); this.r.add(item: Row.of(n: 8)); }
+    public fn ref Row row(isize i) { return this.r[i]; }
+}
+type resource Keep { Shared<Paint> p; public ctor of(ref DynamicArray<Shared<Coat>> xs) { this.p = copy xs[next()]; } public fn Shared<Paint> out() { return copy this.p; } }
+fn int32 shadeOf(Shared<Paint> p) { return p.shade(); }
+
+fn Shared<Paint> marked()   { DynamicArray<Shared<Coat>> xs = coats(); Shared<Paint> q = copy xs[next()]; return give q; }
+fn Shared<Paint> unmarked() { DynamicArray<Shared<Coat>> xs = coats(); Shared<Paint> q = xs[next()]; return give q; }
+fn Shared<Paint> returned() { DynamicArray<Shared<Coat>> xs = coats(); return copy xs[next()]; }
+fn Shared<Paint> field()    { DynamicArray<Shared<Coat>> xs = coats(); Keep k = Keep.of(xs: ref xs); return k.out(); }
+fn Shared<Paint> payload()  { DynamicArray<Shared<Coat>> xs = coats(); Optional<Shared<Paint>> o = Optional::Some(value: copy xs[next()]); return match (give o) { case Some(value: v): give v; case None: coat(n: 0); }; }
+fn Shared<Paint> arm(bool c) { DynamicArray<Shared<Coat>> xs = coats(); Shared<Paint> q = c ? copy xs[next()] : coat(n: 0); return give q; }
+fn Shared<Paint> inlined()  { InlineArray<Shared<Coat>>#(2) xs = [coat(n: 7), coat(n: 8)]; Shared<Paint> q = copy xs[next()]; return give q; }
+fn Shared<Paint> chained()  { Rows r = Rows.of(); Shared<Paint> q = copy r.row(i: next()).it(); return give q; }
+fn Shared<Paint> refined()  { DynamicArray<Shared<Gloss>> xs = DynamicArray.empty(); for (int32 i = 7; i < 12; i++) { xs.add(item: lac(n: i)); } Shared<Paint> q = copy xs[next()]; return give q; }
+fn Shared<Paint> refinedInline() { InlineArray<Shared<Gloss>>#(2) xs = [lac(n: 7), lac(n: 8)]; Shared<Paint> q = copy xs[next()]; return give q; }
+fn Shared<Paint> readOnly(const ref DynamicArray<Shared<Coat>> xs) { const Shared<Paint> q = copy xs[next()]; return coat(n: q.shade()); }
+fn Shared<Paint> box()      { DynamicArray<Coat> xs = DynamicArray.empty(); xs.add(item: Coat.of(n: 7)); xs.add(item: Coat.of(n: 8)); Shared<Paint> q = copy xs[next()]; return give q; }
+fn Shared<Base> toBase()    { DynamicArray<Shared<Leaf>> xs = DynamicArray.empty(); for (int32 i = 7; i < 12; i++) { xs.add(item: leaf(n: i)); } Shared<Base> q = copy xs[next()]; return give q; }
+fn int32 argument()         { DynamicArray<Shared<Coat>> xs = coats(); return shadeOf(p: copy xs[next()]); }
+fn int32 store() {
+    DynamicArray<Shared<Coat>> xs = coats();
+    DynamicArray<Shared<Paint>> ys = DynamicArray.empty();
+    ys.add(item: coat(n: 1));
+    ys[0] = copy xs[next()];
+    return ys[0].shade();
+}
+
+static int32 step = 0;
+// 7 is element 0's; `before` counts what dropped with the list, and the handle's own object is the last.
+fn bool is(int32 got, int32 before, int32 all) {
+    step = step + 1;
+    bool ok = got == 7 && before == all - 1 && drops == all && calls == 1;
+    drops = 0; calls = 0;
+    return ok;
+}
+fn bool last(Shared<Paint> p, int32 all) { int32 got = 0; int32 before = drops; { Shared<Paint> q = give p; got = q.shade(); } return is(got: got, before: before, all: all); }
+fn bool lastBase(Shared<Base> p, int32 all) { int32 got = 0; int32 before = drops; { Shared<Base> q = give p; got = q.id(); } return is(got: got, before: before, all: all); }
+fn bool whole(int32 got, int32 all) { return is(got: got, before: all - 1, all: all); }
+fn bool lent() { DynamicArray<Shared<Coat>> xs = coats(); Shared<Paint> p = readOnly(xs: xs); return p.shade() == 7; }
+
+fn uint8 main() {
+    bool ok = last(p: marked(), all: 5) && last(p: unmarked(), all: 5) && last(p: returned(), all: 5) && last(p: field(), all: 5)
+        && last(p: payload(), all: 5) && last(p: arm(c: true), all: 5) && last(p: inlined(), all: 2) && last(p: chained(), all: 2)
+        && last(p: refined(), all: 5) && last(p: refinedInline(), all: 2) && last(p: box(), all: 3)
+        && lastBase(p: toBase(), all: 5) && whole(got: argument(), all: 5) && whole(got: store(), all: 6);
+    if (ok) { ok = lent(); ok = ok && whole(got: 7, all: 6); }
+    return cast<uint8>(ok ? 42 : 100 + step);
+}

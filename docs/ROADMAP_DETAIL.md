@@ -5714,48 +5714,29 @@ no `new` goes the way every call does, which binds both.
 **Fix:** name that result under the instance's substitution with `This` bound, as the same function already reads the
 box's payload (`fieldCType(target, …)`). A fixture for each row above, all four answering 42. **Size:** S?.
 
-<a id="s2-widen-place-once"></a>
-### A handle widened out of a place runs the place's calls more than once (KR-797)
+<a id="s2-contract-copy-once"></a>
+### A handle over a contract, copied out of a place at its own type, runs the place's calls twice (KR-801)
 
-**Found 2026-12-29 on `0.9.1331`, reproduced on `0.9.1390` and `0.9.1397`,** by a program that copied its handles into a contract's. It
-passes `kama check`, aborts at run time (exit 134), and ASan says heap-use-after-free, the read in `shade`:
+**Found 2026-12-29** beside the widening of `0.9.1401`, which had the same fault; run on `0.9.1397` and `0.9.1401`. `Paint` is a contract, `ps` a
+`DynamicArray<Shared<Paint>>` of five, and `next` answers 0, then 1. Each row passes `kama check`:
 
-    type contract Paint for resource { const fn int32 shade(); }
-    type resource Coat implements Paint {
-        int32 n;
-        public ctor of(int32 n) { this.n = n; }
-        public const fn int32 shade() { return this.n; }
-    }
-    fn isize next(ref int32 calls) { isize i = cast<isize>(calls); calls = calls + 1; return i; }
-    fn Shared<Paint> first(ref int32 calls) {
-        DynamicArray<Shared<Coat>> list = DynamicArray.empty();
-        Shared<Coat> a = new Coat.of(n: 10); list.add(item: give a);
-        Shared<Coat> b = new Coat.of(n: 20); list.add(item: give b);
-        Shared<Paint> q = copy list[next(calls: ref calls)];
-        return give q;
-    }
-    fn uint8 main() { int32 calls = 0; Shared<Paint> p = first(calls: ref calls); return cast<uint8>(p.shade() + calls); }   // 11
+| the program | ASan |
+|---|---|
+| `shadeOf(p: copy ps[next()])`, `shadeOf(p: ps[next()])`, `shadeOf` taking a `Shared<Paint>` by value | heap-use-after-free, also where `ps` is only read after the call |
+| `Optional<Shared<Paint>> o = Optional::Some(value: copy ps[next()]);` | heap-use-after-free |
+| `Shared<Paint> q = c ? copy ps[next()] : paint(n: 0);` | heap-use-after-free |
+| `wk(w: copy ws[next()])`, `ws` a `DynamicArray<Weak<Paint>>` | heap-use-after-free |
+| into a local, a store over a local, a `return`, an array literal | clean, `next` run once |
 
-`q` takes its object from `list[0]` and its control block from `list[1]`, so the count it holds is the wrong object's.
-Over a list that outlives `q`, the call count alone shows it (`next` as above, and the answer is always 11):
+Over a class (`Shared<Coat>`) a copy is a call of std's own copy constructor, which names its source once.
 
-| the source | the destination | answers | `next` runs |
-|---|---|---|---|
-| `copy xs[next(…)]`, a `Shared<Coat>` | `Shared<Coat>` | 11 | once |
-| the same | `Shared<Paint>`: a local, an argument, a `return`, a field, an enum payload | 12 | twice |
-| `xs[next(…)]`, no marker | a `Shared<Paint>` local | 12 | twice |
-| `copy ys[next(…)]`, `ys` an `InlineArray` | a `Shared<Paint>` local | 12 | twice |
-| `copy r.row(i: next(…)).it()`, two `fn ref`s | a `Shared<Paint>` local | 12 | twice |
-| `copy xs[next(…)]`, a `Shared<Leaf>` | `Shared<Base>` | 14 | four times |
-| `copy xs[next(…)]`, a `Shared<Gloss>`, `Gloss` refining `Paint` | `Shared<Paint>` | 14 | four times |
+**Why.** Three sites spell the source twice, once for the handle and once for its count: the by-value argument (`kama_kama_arg`), the
+payload field (`kama_kama_varg`), and the owned arm of a `?:`, which writes `(place).kama_ctrl->kama_strong++, (place)`.
 
-**Why.** `emitIntoHandle` spells the source once for each field it reads: its `ContractUpcast` arm for the object and the
-control block, its `BaseUpcast` and `RefineUpcast` arms more often. A source with no name is put in a temporary first
-(`kama_up`); a named one is read where it lies, and `isNamedValue` holds for a place with a call in it.
-
-**Fix:** where the source is named and its C runs code (`cTextCalls`), put its address in a temporary once, in `_hoisted`, and
-let the arms read `se` as `(*kama_srcN)`; nothing after that line changes. Two arms need it, since `ContractUpcast` and
-`BaseUpcast` share one. Until then, copy into a handle of the element's own type and widen that. **Size:** S.
+**Fix (recommended):** the first two count through the temporary they just filled (`t.kama_ctrl`), as the local's and the
+`return`'s do, with no new code. The arm has no temporary where nothing is hoisted, so it takes the place's address first in a
+statement expression, or through `hoistPlaceOnce` where it may hoist. A `give` spells its source twice at the first two as well, but
+moves only a name, whose C calls nothing. A fixture with a row for each, under the sanitizer leg. **Size:** S.
 
 <a id="s2-derived-ctor-base-const"></a>
 
