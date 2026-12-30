@@ -1,0 +1,11 @@
+// An index's own arithmetic runs before the value of a plain `=` (KR-676), so what traps first is the index: here a division
+// by zero, where the value would trap on a bound. Only the check of the index against the collection comes after the
+// value. Through 0.9.1416 a list ran the value first.
+import { std::collections::DynamicArray };
+fn int32 value(const ref DynamicArray<int32> xs) { return xs[9]; }
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty(); xs.add(item: 1);
+    isize z = xs.length() - 1;
+    xs[1 / z] = value(xs: xs);
+    return 0;
+}

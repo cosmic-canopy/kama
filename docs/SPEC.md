@@ -327,8 +327,8 @@ the Rust-`Vec` model); **indexing is bounds-checked** (a clean trap, not UB). An
 a **place** (an lvalue): you can write a field through it (`a[i].x = v`), index it again
 (`m[i][j] = v`), compound-assign it (`a[i] += x`), or borrow it (`ref a[i]`) — every form stays
 bounds-checked. (Reading `a[i]` still yields a copy.) `[…]` takes one index: two are written `m[i][j]`. <!-- xfail: index_one_expression -->
-The collection is reached before its index runs, so an index that moves what it is in is refused <!-- xfail: index_moves_collection -->
-(`a[0].ia[grow(a: ref a)]`), and one reached through a `Shared` is held while its index runs, as a user <!-- test: shared_hold_builtin_index_sound -->
+The collection is reached before its index runs, save by a plain `=` (*Functions*), so an index that moves what it is <!-- xfail: index_moves_collection -->
+in is refused (`a[0].ia[grow(a: ref a)]`), and one reached through a `Shared` is held while its index runs, as a user <!-- test: shared_hold_builtin_index_sound -->
 `operator[]`'s receiver is: `a.rowAt(i: 0).ia[b.grow()]` traps where `b` shares `a`'s object. <!-- test: shared_hold_builtin_index -->
 One reached through a `Shared` the program finds by running code (`hs[cnt()].rowAt(i: 0).ia[b.grow()]`) is refused, <!-- xfail: index_impure_first_object -->
 as a method receiver reached so is: name the object first. Both are refused in a constructor's or a destructor's <!-- xfail: ctor_impure_first_object -->
@@ -2405,13 +2405,30 @@ argument, a write of an element (`g[0][0] += growRow(r: ref g[0])`), a method re
 The place and the write each stand where the binding or alias they go through does, as if spelled there: under
 `borrow xs[0] as p`, `xs[0][2] += reset(x: ref p)` is refused, and so are `v[0][2] += reset(x: ref xs[0])` in <!-- xfail: alias_write_moves_place -->
 `borrow xs.viewMut() as v`, the same through a split's part, and `useV(v: xs[0].view(), k: reset(x: ref p))`. <!-- xfail: alias_write_moves_place -->
-Compute the right side first: `int32 d = grow(b: ref a); a[0] += d;`. A plain `=` into an element of a built-in
-collection reaches the collection first and the element when it stores, so a value that moves the collection is <!-- xfail: store_value_moves_collection -->
-refused the same way (`rows[0].ia[1] = growR(a: ref rows)`, an `InlineArray` in an element of `rows`), while
-`ia[0] = touch(a: ref ia)` stores into a local `InlineArray`, which stays where it is. A place that cannot move may be <!-- test: shared_hold_builtin_index_sound -->
+Compute the right side first: `int32 d = grow(b: ref a); a[0] += d;`. A place that cannot move may be
 written by its right side: `n += next(n: ref n)` reads `n` after `next` ran, and so does `this.n += this.bump()`. <!-- test: compound_rhs_plain_place -->
 An element of an `InlineArray` is in the array wherever the array is (`ia[0] += touch(a: ref ia)`), and a handle <!-- test: compound_inline_array_element -->
 handed to a parameter of its pointee's type lends the object, not the box (`o.x += setTo(p: ref o)`). <!-- test: compound_owned_field_ref_object -->
+
+**A plain `=` runs its indexes and its value in the order written, then reaches its place and stores**, into every form <!-- test: store_order -->
+of place and with any C compiler: `xs[i()] = f()` calls `i`, then `f`, then checks the bound. The store lands where the <!-- test: store_place_after_value -->
+place is once the value has run, so a value or an index that moves the place builds where the compound is refused <!-- xfail: compound_rhs_grows_element -->
+(`rows[0].ia[1] = growR(a: ref rows)`), and `xs[i] = bump(i: ref i)` stores at the `i` the statement began with. An index
+may read what the value then moves (`t[s.length() - 1] = give s`), and one that traps on its own arithmetic does so <!-- test: trap/store_index_traps_first -->
+before the value runs. One that gives something away has given it by then (`t[idx(k: give s)] = give s` is refused). <!-- xfail: store_index_moved_value -->
+Two things on the way to a place run where they are written, ahead of the value:
+
+- **A call that hands the place back**, and what follows it on the way, a program's `operator[]` included:
+  `h.at(k: i())[j()] = f()` calls `i`, `at`, `j`, the `operator[]` of what `at` hands back, then `f`. The place is
+  reached by then, so it is judged and held as a compound's is: `h.at(k: 0).x = h.grow()` is refused, and so is <!-- xfail: store_value_moves_collection -->
+  `h.at(k: 0) = h.at(k: 1)` where `at` is no `const fn` (read through one that is, or into a local first);
+  `a.at(k: 0).x = b.grow()` traps where `b` shares `a`'s object. <!-- test: trap/store_place_call_shared -->
+- **A program's `operator[]` handed an index that owns, borrows or views something**, as any call takes its argument:
+  `k[copy key] = f()` calls it before `f`. Off those two paths a program's `operator[]` runs after the value.
+
+The new value is in its place before the old one is dropped, so a destructor that reaches the place again finds the new <!-- test: store_old_dropped_last -->
+one. The value a store takes is dropped once when reaching the place panics in an `@onPanic(recover:)` region. <!-- test: store_value_recovered -->
+
 A call's arguments are judged the same way. A place a `ref`, `const ref` or contract argument hands the callee, what
 a view argument reads, and an element receiver are reached where they are written and used once every argument ran,
 so an argument written after one that writes what its place is in is refused: `put(p: ref a[0], v: grow(a: ref a))`, <!-- xfail: arg_place_moved_by_later_arg -->

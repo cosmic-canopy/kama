@@ -2442,7 +2442,6 @@ private:
     std::string copyCall(const std::string& cls, const std::string& lvalue);
     std::string copyFn(const std::string& cls);   // a resource's `ctor copy`, else kama's `T__kama_copy`
     std::string copiedThrough(const std::string& ty, SharedExpression v, int handoff);
-    std::string copyFirst(const std::string& cls, const std::string& src, int depth);
     bool isVariantCtorExpr(ASTNode* e);
     bool declaredCopyable(const SharedIdentifier& ty);
     // Is this type a VALUE — owns nothing, copied as its bytes? The one answer for the `value` bound (`when [T: value]`,
@@ -4424,9 +4423,7 @@ private:
     TernaryExpressionNode* ternaryPlaceIn(SharedExpression e);   // KR-585: the borrowed `?:` a place goes through, or null
     bool        refuseValueTarget(SharedExpression target, int line);              // a write into a value, not a place
     bool        refuseStepKind(SharedExpression target, int token, int line);      // `++`/`--` on a string, a `bool` or a `Simd`
-    // `a[0] += grow(b: ref a)`: the place is reached first. `coll`: a plain `=` into a collection's element, which
-    // reaches the collection first (`rows[0].ia[1] = growR(a: ref rows)`).
-    bool        refuseCompoundRhsWrite(AssignmentNode* v, SharedExpression coll = nullptr);
+    bool        refuseCompoundRhsWrite(AssignmentNode* v);   // `a[0] += grow(b: ref a)`: the place is reached first
     // What a place stands in, and whether a write of that can move it (`box`: the path of the box it is in, when replacing
     // that box is the one way it moves; `boxAt`: that box).
     bool        placeCanMove(SharedExpression target, std::vector<std::vector<std::string>>& in, std::vector<std::string>& box,
@@ -5689,6 +5686,7 @@ private:
     std::string emitLongChain(const std::vector<SharedExpression>& spine);
     // An operator's operands left to right, whatever C's argument order (see argIsConstant's OPERAND ORDER).
     bool operandMayAct(const SharedExpression& e);
+    bool argIsPlainRead(const SharedExpression& e);   // a name or a field chain off one: no call, no move, no trap
     bool leftOperandTakesTemp(const SharedExpression& e);
     bool userOperatorCall(int token, const SharedExpression& lhs, const SharedExpression& rhs);   // KR-655
     std::string emitBinaryInOrder(int token, SharedExpression lhs, SharedExpression rhs, int line);
@@ -5715,14 +5713,29 @@ private:
     std::map<std::string, std::string> _holdRegionEnd;   // a hold -> the marker that closes its park-rule region
     std::string _storeRegionEnd;   // placeBeforeValue's hold's region close, which placeFirst writes after the store
     std::string placeFirst(const std::string& pre, const std::string& store);
-    // A plain `=` whose value may act runs it first, into a temporary, and reaches its place after (KR-676): emitted in
-    // that order, so every rule that follows emission sees the order the store runs in.
+    // A plain `=` runs its indexes and its value in the order written, then reaches its place (KR-676): emitted in that
+    // order, so every rule that follows emission sees the order the store runs in.
+    struct StoreOrder {   // what orderStore put in temporaries, which stand for it until this ends
+        CEmitter& em; std::vector<const ASTNode*> taken; bool span = false;
+        explicit StoreOrder(CEmitter& e) : em(e) {}
+        ~StoreOrder();
+    };
+    bool        orderStore(AssignmentNode* v, StoreOrder& o);
+    bool        indexesBuiltin(ElementAccessNode* ea);
+    bool        storeIndexes(const SharedExpression& t, std::vector<ElementAccessNode*>& ixs);
+    bool        readMayChange(const SharedExpression& e, const std::vector<SharedExpression>& later);
+    std::set<const ASTNode*> _storeTemps;   // evaluated already: a plain read from there on
+    const ASTNode* _storeOrdered = nullptr;           // a store the statement ordered, which the expression arm does not again
     bool        storeValueFirst(AssignmentNode* v);
     struct HeldValue { std::string t, value, read; size_t at = 0, after = 0; bool hoisted = false; };
     HeldValue   holdStoreValue(const std::string& value, const std::string& cls);
     std::string storeHeldValue(const HeldValue& h, const std::string& place, bool simple);
     std::string placeOnce(const std::string& place, int depth);   // a place a drop and a store both write, reached once
     std::string hoistPlaceOnce(const std::string& place);         // ...its address taken in the hoisted run
+    void        storeOwner(const SharedExpression& target, const std::string& place, const std::string& cls,
+                           const std::string& val, bool live, int depth);
+    bool        dropRunsCode(const std::string& cls);
+    bool        storesByName(const SharedExpression& target);
     std::string emitInterpolation(InterpolatedStringNode* is);   // `"a ${x} b"` -> a hoisted Formatter build
     std::string emitTaggedInterpolation(InterpolatedStringNode* is);   // `tag"a ${x} b"` -> a Template + a `<tag>(ref Template)` call
     std::string emitInvocation(InvocationNode* call);

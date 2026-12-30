@@ -1,20 +1,23 @@
-// A plain `=` into a collection's element reaches the collection before its value runs (placeBeforeValue), and the
-// element when it stores. So a value that moves the collection is refused, as a compound's right side is: through
-// 0.9.1284 `rows[0].ia[1] = growR(a: ref rows)`, an `InlineArray` in an element of the array `growR` adds to, stored
-// into the buffer `growR` had freed (ASan heap-use-after-free). A store into a local `InlineArray` whose value writes
-// the array builds, since the array stays where it is (shared_hold_builtin_index_sound's `ia[0] = touch(a: ref ia)`).
+// A place a method hands back is reached when the method runs, before the value written after it (KR-676), so a value that
+// moves what the place is in is refused, as a compound's right side is: a field of the place, an element of an
+// `InlineArray` in it, and the place whole, over a method and a view. A place named by fields and indexes is reached after
+// its value, and builds (tests/store_place_after_value.kama).
 import { std::collections::DynamicArray };
-type value Row { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [42; 4]; } }
+type value Row { public InlineArray<int32>#(4) ia; public int32 x; public ctor make() { this.ia = [42; 4]; this.x = 0; } }
 type resource H { DynamicArray<Row> rows;
     public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); }
     public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public fn Row growRow() { this.grow(); return Row.make(); }
     public fn int32 grow() { for (int32 i = 0; i < 1000; i++) { this.rows.add(item: Row.make()); } return 1; } }
-fn int32 growR(ref DynamicArray<Row> a) { for (int32 k = 0; k < 1000; k++) { a.add(item: Row.make()); } return 1; }
+fn int32 growR(ref DynamicArray<int32> a) { for (int32 k = 0; k < 1000; k++) { a.add(item: k); } return 1; }
 fn uint8 main() {
-    DynamicArray<Row> rows = DynamicArray.empty(); rows.add(item: Row.make());
-    rows[0].ia[1] = growR(a: ref rows);
     H h = H.make();
     h.rowAt(i: 0).ia[2] = h.grow();
-    rows[0] = Row.make();
+    h.rowAt(i: 0).x = h.grow();
+    h.rowAt(i: 0) = h.growRow();
+    h.rowAt(i: 0).ia = [1, 2, 3, h.grow()];
+    h.rowAt(i: 0) = h.rowAt(i: 1);
+    DynamicArray<int32> xs = DynamicArray.empty(); xs.add(item: 1);
+    xs.viewMut()[0] = growR(a: ref xs);
     return 0;
 }

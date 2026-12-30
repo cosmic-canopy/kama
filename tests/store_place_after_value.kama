@@ -1,0 +1,85 @@
+// A plain `=` reaches its place after its indexes and its value ran (KR-676), so either may move what the place is in: the
+// store lands where it is by then. Through 0.9.1416 a built-in array was reached first, and `rows[0].ia[1] = growR(a: ref
+// rows)` and `rows[0].ia[growR(a: ref rows)] = 7` were refused; every other form ran its index after the value, so
+// `xs[bump(i: ref i)]`'s index and a plain `i` were read as the value left them, a `match` payload an index reads was
+// refused as replaced, and `t[grow(x: ref s)] = give s` stored the `s` that `grow` had freed (ASan heap-use-after-free).
+// An index may read what the value then moves, in a generic as written and used, and where a bare name is the move.
+import { std::collections::DynamicArray, std::memory::Owned, std::memory::Shared };
+type value Q { public int32 u; public ctor make(int32 u) { this.u = u; } public const fn int32 kv() { return this.u; } }
+type value Row { public InlineArray<int32>#(4) ia; public Q q; public ctor make() { this.ia = [1; 4]; this.q = Q.make(u: 0); } }
+fn int32 growR(ref DynamicArray<Row> a) { for (int32 k = 0; k < 1000; k++) { a.add(item: Row.make()); } return 1; }
+fn int32 last(ref DynamicArray<int32> xs) { return match (xs.pop()) { case Some(value: v): v; case None: 0; }; }
+fn int32 bump(ref isize i) { i = 2; return 7; }
+fn isize grow(ref DynamicArray<int32> x) { for (int32 i = 0; i < 1000; i++) { x.add(item: 3); } return 0; }
+fn isize take(ref isize i) { isize r = i; i = 0; return r; }
+type resource R { string s; public ctor make() { this.s = "a string long enough to be on the heap, surely"; } public const fn isize idx() { return this.s.length() > 3 ? 1 : 0; } }
+type resource H {
+    DynamicArray<Q> qs;
+    public ctor make() { this.qs = DynamicArray.empty(); this.qs.add(item: Q.make(u: 1)); this.qs.add(item: Q.make(u: 2)); }
+    public fn ref Q at(isize i) { return this.qs[i]; }
+}
+fn void put<T>(ref DynamicArray<DynamicArray<T>> t, DynamicArray<T> s) { t[s.length() - 1] = give s; }
+fn void putUnused<T>(ref DynamicArray<DynamicArray<T>> t, DynamicArray<T> s) { t[s.length() - 1] = give s; }
+type resource N {
+    Owned<Q> h; DynamicArray<N> kids; friend main[h, kids];
+    public ctor make() { Owned<Q> x = new Q.make(u: 3); this.h = give x; this.kids = DynamicArray.empty(); }
+    public fn void grow() { this.kids.add(item: N.make()); this.kids.add(item: N.make()); }
+    public fn void set(Owned<Q> o) { this.kids[cast<isize>(o.u)].h = o; }
+}
+type contract Paint for value, resource { const fn int32 shade(); }
+type resource Coat implements Paint {
+    DynamicArray<int32> n;
+    public ctor of(int32 n) { this.n = DynamicArray.empty(); this.n.add(item: n); }
+    public const fn int32 shade() { return this.n[0]; }
+}
+fn Shared<Coat> remade(Coat c) { return new Coat.of(n: c.shade() + 41); }
+fn Q consume(R r) { return Q.make(u: 42); }
+fn Q growQ(ref DynamicArray<Optional<R>> xs) { for (int32 i = 0; i < 1000; i++) { xs.add(item: Optional::None); } return Q.make(u: 42); }
+fn uint8 main() {
+    DynamicArray<Row> rows = DynamicArray.empty(); rows.add(item: Row.make());
+    rows[0].ia[1] = growR(a: ref rows);
+    if (rows[0].ia[1] != 1 || rows.length() != 1001) { return 1; }
+    rows[0].ia[cast<isize>(growR(a: ref rows))] = 7;
+    if (rows[0].ia[1] != 7) { return 2; }
+    DynamicArray<int32> xs = DynamicArray.empty(); xs.add(item: 1); xs.add(item: 2); xs.add(item: 3);
+    xs[0] = last(xs: ref xs);
+    if (xs[0] != 3 || xs.length() != 2) { return 3; }
+    xs.add(item: 0);
+    isize i = 0;
+    xs[i] = bump(i: ref i);                                  // the index is read before the value runs
+    if (xs[0] != 7 || i != 2) { return 4; }
+    InlineArray<int32>#(3) arr = [0; 3];
+    i = 1;
+    arr[i] = bump(i: ref i);
+    if (arr[1] != 7) { return 5; }
+    i = 1;
+    xs[take(i: ref i)] = cast<int32>(i);                     // ...and a value that runs nothing, after the index
+    if (xs[1] != 0) { return 6; }
+    DynamicArray<DynamicArray<int32>> t = DynamicArray.empty();
+    DynamicArray<int32> s = DynamicArray.empty(); s.add(item: 9); t.add(item: copy s);
+    t[grow(x: ref s)] = give s;
+    if (t[0].length() != 1001 || t[0][0] != 9) { return 7; }
+    H h = H.make();
+    R x = R.make();
+    h.at(i: x.idx()) = consume(r: give x);                   // `at` runs where it is written, before `x` is given
+    if (h.at(i: 1).u != 42) { return 8; }
+    DynamicArray<Optional<R>> os = DynamicArray.empty(); os.add(item: Optional::Some(value: R.make()));
+    match (os[0]) {
+        case Some(value: p): { rows[p.idx()].q = growQ(xs: ref os); }
+        case None: { }
+    };
+    if (rows[1].q.u != 42) { return 9; }
+    DynamicArray<int32> two = DynamicArray.empty(); two.add(item: 5); two.add(item: 6);
+    t.add(item: DynamicArray.empty());
+    put(t: ref t, s: give two);                              // `s.length()` is read before `s` moves
+    if (t[1].length() != 2 || t[1][1] != 6) { return 10; }
+    N n = N.make(); n.grow();
+    n.set(o: new Q.make(u: 1));                              // so is `o.u`, where the bare `o` is a move
+    if (n.kids[1].h.kv() != 1 || n.kids[0].h.kv() != 3) { return 11; }
+    DynamicArray<Shared<Paint>> ps = DynamicArray.empty();
+    ps.add(item: new Coat.of(n: 3)); ps.add(item: new Coat.of(n: 4));
+    Coat c = Coat.of(n: 1);
+    ps[cast<isize>(c.shade())] = remade(c: give c);          // a store that widens its value into the place's handle, too
+    if (ps[1].shade() != 42 || ps[0].shade() != 3) { return 12; }
+    return 42;
+}

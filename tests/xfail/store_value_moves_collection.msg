@@ -1,1 +1,1 @@
-the collection it stores into is reached first
+and the place it writes is reached first

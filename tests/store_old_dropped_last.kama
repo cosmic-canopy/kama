@@ -1,0 +1,41 @@
+// A store of an owner puts the new value in its place before it drops what the place held (KR-676): dropping runs a
+// destructor, which may reach the place again through a handle to what it is in. Each old object here clears the list
+// its handle is stored in. Through 0.9.1416 the old one was dropped where it lay: `t[0] = give o` then stored the new
+// handle past the end of the list the clear had emptied, so nothing dropped it (a leak), and one over a contract wrote
+// through the null the clear had left (ASan SEGV). Live objects are counted, so each row is 0 again after it. Returns 42.
+import { std::collections::DynamicArray, std::memory::Shared, std::memory::Weak };
+static int32 alive = 0;
+type contract Seen for value, resource { const fn int32 n(); }
+type resource Obs implements Seen {
+    Weak<Hold> h; int32 v;
+    public ctor make(Weak<Hold> h, int32 v) { this.h = give h; this.v = v; alive += 1; }
+    ~Obs() { alive -= 1; if (this.v == 9) { match (this.h.tryUpgrade()) { case Some(value: u): { u.clear(); } case None: { } }; } }
+    public const fn int32 n() { return this.v; }
+}
+type resource Hold {
+    DynamicArray<Shared<Obs>> os; DynamicArray<Shared<Seen>> cs; DynamicArray<Obs> xs;
+    public ctor make() { this.os = DynamicArray.empty(); this.cs = DynamicArray.empty(); this.xs = DynamicArray.empty(); }
+    public fn void add(Shared<Obs> o, Shared<Seen> c, Obs x) { this.os.add(item: give o); this.cs.add(item: give c); this.xs.add(item: give x); }
+    public fn void setO(Shared<Obs> o) { this.os[0] = give o; }
+    public fn void setC(Shared<Seen> c) { this.cs[0] = give c; }
+    public fn void setX(Obs x) { this.xs[0] = give x; }
+    public fn void copyC(Shared<Seen> c) { this.cs[0] = copy c; if (c.n() != 1) { alive += 100; } }
+    public fn void freshO(Weak<Hold> h) { this.os[0] = new Obs.make(h: give h, v: 1); }
+    public fn void freshX(Weak<Hold> h) { this.xs[0] = Obs.make(h: give h, v: 1); }
+    public fn void clear() { this.os.clear(); this.cs.clear(); this.xs.clear(); }
+}
+fn void row(int32 form) {
+    Shared<Hold> h = new Hold.make();
+    h.add(o: new Obs.make(h: h.downgrade(), v: form == 0 || form == 4 ? 9 : 1), c: new Obs.make(h: h.downgrade(), v: form == 1 || form == 3 ? 9 : 1),
+          x: Obs.make(h: h.downgrade(), v: form == 2 || form == 5 ? 9 : 1));
+    if (form == 0) { h.setO(o: new Obs.make(h: h.downgrade(), v: 1)); }
+    if (form == 1) { h.setC(c: new Obs.make(h: h.downgrade(), v: 1)); }
+    if (form == 2) { h.setX(x: Obs.make(h: h.downgrade(), v: 1)); }
+    if (form == 3) { h.copyC(c: new Obs.make(h: h.downgrade(), v: 1)); }
+    if (form == 4) { h.freshO(h: h.downgrade()); }
+    if (form == 5) { h.freshX(h: h.downgrade()); }
+}
+fn uint8 main() {
+    for (int32 form = 0; form < 6; form++) { row(form: form); if (alive != 0) { return cast<uint8>(1 + form); } }
+    return 42;
+}

@@ -1,0 +1,14 @@
+// A place a method hands back through a `Shared` is held while the value of a plain `=` runs (KR-676), as a compound's is
+// (KR-608): which object a second handle writes is known only at run time. The place is reached before the value, so the
+// row would be stored into the buffer `grow` freed.
+import { std::memory::Shared, std::collections::DynamicArray };
+type value Row { public int32 x; public ctor make() { this.x = 1; } }
+type resource H { DynamicArray<Row> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 1000; i++) { this.rows.add(item: Row.make()); } return 42; } }
+fn uint8 main() {
+    Shared<H> a = new H.make(); Shared<H> b = a;
+    a.rowAt(i: 0).x = b.grow();
+    return cast<uint8>(a.rowAt(i: 0).x);
+}

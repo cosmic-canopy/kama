@@ -1046,7 +1046,7 @@ give_consumed_receiver_some_paths	give_consumed_receiver_some_paths.kama:14:65 g
 give_copyable_local	give_copyable_local.kama:9:14
 give_in_arm_that_loops_back	give_in_arm_that_loops_back.kama:19:69 give_in_arm_that_loops_back.kama:27:75 give_in_arm_that_loops_back.kama:35:83 give_in_arm_that_loops_back.kama:42:47 give_in_arm_that_loops_back.kama:51:96 give_in_arm_that_loops_back.kama:59:96
 give_inline_ctor_arg	give_inline_ctor_arg.kama:7:22
-give_into_own_store	give_into_own_store.kama:10:71 give_into_own_store.kama:11:46 give_into_own_store.kama:22:21 give_into_own_store.kama:23:41 give_into_own_store.kama:25:56 give_into_own_store.kama:9:67
+give_into_own_store	give_into_own_store.kama:10:71 give_into_own_store.kama:11:46 give_into_own_store.kama:22:21 give_into_own_store.kama:23:20 give_into_own_store.kama:25:43 give_into_own_store.kama:25:56 give_into_own_store.kama:9:67
 give_loop_body_jumps_back	give_loop_body_jumps_back.kama:11:95 give_loop_body_jumps_back.kama:14:4 give_loop_body_jumps_back.kama:19:70
 give_of_call_receiver	give_of_call_receiver.kama:17:70 give_of_call_receiver.kama:24:117 give_of_call_receiver.kama:36:25 give_of_call_receiver.kama:40:26 give_of_call_receiver.kama:42:25 give_of_call_receiver.kama:44:42 give_of_call_receiver.kama:46:101
 give_of_indexed	give_of_indexed.kama:10:33 give_of_indexed.kama:8:26
@@ -1152,7 +1152,7 @@ in_as_name	in_as_name.kama:5:19 in_as_name.kama:6:41
 index_const_write	index_const_write.kama:6:4
 index_give_element	index_give_element.kama:3:0 index_give_element.kama:5:29 index_give_element.kama:5:4 index_give_element.kama:6:4 index_give_element.kama:7:19 index_give_element.kama:7:4 index_give_element.kama:8:23
 index_impure_first_object	index_impure_first_object.kama:16:14 index_impure_first_object.kama:17:14
-index_moves_collection	index_moves_collection.kama:11:95 index_moves_collection.kama:14:11 index_moves_collection.kama:16:88
+index_moves_collection	index_moves_collection.kama:12:95 index_moves_collection.kama:15:11
 index_no_operator	index_no_operator.kama:10:39
 index_not_integer	index_not_integer.kama:22:104 index_not_integer.kama:30:14 index_not_integer.kama:30:21 index_not_integer.kama:30:28 index_not_integer.kama:30:35 index_not_integer.kama:30:43 index_not_integer.kama:30:51 index_not_integer.kama:30:59 index_not_integer.kama:30:66 index_not_integer.kama:30:73 index_not_integer.kama:31:9 index_not_integer.kama:34:17 index_not_integer.kama:34:9 index_not_integer.kama:36:19 index_not_integer.kama:36:9
 index_one_expression	index_one_expression.kama:16:16 index_one_expression.kama:16:32 index_one_expression.kama:16:47 index_one_expression.kama:17:7
@@ -2311,10 +2311,9 @@ static_ref_ternary_arm	static_ref_ternary_arm.kama:8:23
 static_shadows_inherited	static_shadows_inherited.kama:11:0
 static_this	static_this.kama:5:42
 static_virtual	static_virtual.kama:5:4
+store_index_moved_value	store_index_moved_value.kama:9:29
 store_target_some_paths	store_target_some_paths.kama:18:4 store_target_some_paths.kama:23:4 store_target_some_paths.kama:28:4
-store_value_moved_in_place	store_value_moved_in_place.kama:16:12
-store_value_moves_collection	store_value_moves_collection.kama:15:4 store_value_moves_collection.kama:17:4
-store_value_stale_payload	store_value_stale_payload.kama:14:36
+store_value_moves_collection	store_value_moves_collection.kama:15:4 store_value_moves_collection.kama:16:4 store_value_moves_collection.kama:17:4 store_value_moves_collection.kama:18:4 store_value_moves_collection.kama:19:4 store_value_moves_collection.kama:21:4
 string_bytes_no_constview	string_bytes_no_constview.kama:6:14
 string_bytes_no_constview_borrow	string_bytes_no_constview_borrow.kama:5:4
 string_bytes_no_constview_chained	string_bytes_no_constview_chained.kama:5:23
@@ -2648,7 +2647,6 @@ when_unknown_bound	when_unknown_bound.kama:10:35 when_unknown_bound.kama:12:67 w
 when_unknown_param	when_unknown_param.kama:7:0 when_unknown_param.kama:9:0
 when_value_method_owning	when_value_method_owning.kama:10:14
 widen_local	widen_local.kama:1:31
-widen_store_moved_in_place	widen_store_moved_in_place.kama:18:7
 window_through_alias	window_through_alias.kama:15:34 window_through_alias.kama:24:35 window_through_alias.kama:34:34 window_through_alias.kama:44:35 window_through_alias.kama:55:36
 withcapacity_custom_alloc	withcapacity_custom_alloc.kama:12:46
 worklet_target_assets	-

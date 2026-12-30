@@ -1,0 +1,61 @@
+// The value a plain `=` takes is dropped once when reaching the place panics under `@onPanic(recover:)` (KR-676): it leaves
+// its local before the index is checked, so it waits on the recovery's list until the place takes it. Through 0.9.1416 the
+// local was cleared first and the element reached after, so an index out of bounds leaked what the store had taken.
+// The pool counts the blocks it has handed out and not had back, so it is 0 again after each row. Each runs both ways:
+// landing, and not, where an owner dropped twice would leave it below 0. Returns 42.
+import { std::concurrent::Atomic, std::collections::DynamicArray, std::memory::Shared };
+// A counting pool: `liveBlocks()` is the number of blocks handed out and not yet returned.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(65536) storage;
+    Atomic<usize> bumped;
+    Atomic<isize> live;
+    public const fn isize liveCount() { return this.live.load(); }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        usize slot = this.bumped.fetchAdd(delta: 1);
+        if (slot >= 512 || bytes > 1024) { return Optional::None; }
+        this.live.fetchAdd(delta: 1);
+        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
+        return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
+    }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { this.live.fetchSub(delta: 1); }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+fn isize liveBlocks() { return global::<Pool>().liveCount(); }
+
+
+type contract Seen for value, resource { const fn int32 n(); }
+type resource R implements Seen { DynamicArray<int32> xs; public ctor make(int32 v) { this.xs = DynamicArray.empty(); this.xs.add(item: v); } public const fn int32 n() { return this.xs[0]; } }
+fn string text() { return "a string long enough to be on the heap, ".concat(other: "surely"); }
+@onPanic(recover: 7) fn int32 stored(int32 form, isize i) {
+    DynamicArray<R> rs = DynamicArray.empty(); rs.add(item: R.make(v: 1));
+    DynamicArray<Shared<R>> hs = DynamicArray.empty(); hs.add(item: new R.make(v: 1));
+    DynamicArray<Shared<Seen>> cs = DynamicArray.empty(); cs.add(item: new R.make(v: 1));
+    DynamicArray<string> ss = DynamicArray.empty(); ss.add(item: text());
+    DynamicArray<DynamicArray<int32>> ls = DynamicArray.empty(); ls.add(item: DynamicArray.empty());
+    R r = R.make(v: 2); Shared<R> h = new R.make(v: 2); Shared<Seen> c = new R.make(v: 2); string s = text(); DynamicArray<int32> l = DynamicArray.empty(); l.add(item: 2);
+    if (form == 0) { rs[i] = give r; return rs[0].n(); }
+    if (form == 1) { hs[i] = give h; return hs[0].n(); }
+    if (form == 2) { cs[i] = give c; return cs[0].n(); }
+    if (form == 3) { rs[i] = R.make(v: 2); return rs[0].n(); }
+    if (form == 4) { hs[i] = new R.make(v: 2); return hs[0].n(); }
+    if (form == 5) { cs[i] = new R.make(v: 2); return cs[0].n(); }
+    if (form == 6) { cs[i] = copy c; return cs[0].n() + c.n() - 2; }
+    if (form == 7) { ss[i] = give s; return cast<int32>(ss[0].length()) - 44; }
+    if (form == 8) { ss[i] = text(); return cast<int32>(ss[0].length()) - 44; }
+    ls[i] = give l;
+    return ls[0][0];
+}
+fn uint8 main() {
+    for (int32 form = 0; form < 10; form++) {
+        if (stored(form: form, i: 0) != 2 || liveBlocks() != 0) { return cast<uint8>(1 + form); }
+        if (stored(form: form, i: 5) != 7 || liveBlocks() != 0) { return cast<uint8>(21 + form); }
+    }
+    return 42;
+}

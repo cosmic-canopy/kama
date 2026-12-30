@@ -1,0 +1,63 @@
+// The order of a plain `=` (KR-676): its indexes and its value in the order written, then the place, on every store form and
+// every C compiler. Each call logs its digit: an index 1, the value 2 (more of either count on), a method that hands a
+// place back 8, a program's own `operator[]` 9. A key that owns something is handed to its `operator[]` where it is
+// written, as to any call, so that one runs before the value. Through 0.9.1416 a built-in array ran its index first and every other form
+// the value, so `ia[i()] = f()` logged 12 and `xs[i()] = f()` 21, where `xs[i()] += f()` always logged 12.
+import { std::collections::DynamicArray, std::memory::Shared };
+static int32 seq = 0;
+fn isize i(int32 tag) { seq = seq * 10 + tag; return 1; }
+fn int32 f(int32 tag) { seq = seq * 10 + tag; return 7; }
+fn string s(int32 tag) { seq = seq * 10 + tag; return "abcdefghijklmnopqrstuvwxyz".concat(other: "!"); }
+type contract Eat for value, resource { const fn int32 n(); }
+type resource R implements Eat { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { this.v = 0; } public const fn int32 n() { return this.v; } }
+fn R r(int32 tag) { seq = seq * 10 + tag; return R.make(v: tag); }
+fn Shared<R> sh(int32 tag) { seq = seq * 10 + tag; return new R.make(v: tag); }
+fn Shared<Eat> se(int32 tag) { seq = seq * 10 + tag; return new R.make(v: tag); }
+type value P { public int32 x; public int32 y; public ctor of(int32 x) { this.x = x; this.y = 0; } }
+fn DynamicArray<int32> three() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 1); d.add(item: 2); d.add(item: 3); return give d; }
+type value VA { public InlineArray<int32>#(3) ia; public ctor of() { this.ia = [1, 2, 3]; } }
+type resource H {
+    DynamicArray<int32> d; DynamicArray<P> p; InlineArray<int32>#(3) ia; DynamicArray<InlineArray<int32>#(3)> g;
+    public ctor make() { this.d = three(); this.p = DynamicArray.empty(); this.p.add(item: P.of(x: 1)); this.p.add(item: P.of(x: 2)); this.ia = [1, 2, 3]; this.g = DynamicArray.empty(); this.g.add(item: [1, 2, 3]); this.g.add(item: [4, 5, 6]); }
+    public fn ref int32 at(isize k) { seq = seq * 10 + 8; return this.d[k]; }
+    public fn ref P pat(isize k) { seq = seq * 10 + 8; return this.p[k]; }
+    public fn ref InlineArray<int32>#(3) row(isize k) { seq = seq * 10 + 8; return this.g[k]; }
+}
+type resource U { int32 v; public ctor make() { this.v = 0; } public ref int32 operator[](isize k) { seq = seq * 10 + 9; return this.v; } }
+type resource K { int32 v; public ctor make() { this.v = 0; } public ref int32 operator[](string k) { seq = seq * 10 + 9; return this.v; } }
+unsafe fn void raw(UnsafePtr<int32> p) { p[i(tag: 1)] = f(tag: 2); }
+unsafe fn void callRaw(ref InlineArray<int32>#(3) a) { raw(p: addr(of: a[0])); }
+fn bool ran(int32 want) { const bool ok = seq == want; seq = 0; return ok; }
+fn uint8 main() {
+    DynamicArray<int32> xs = three(); VA va = VA.of(); InlineArray<int32>#(3) ia = [1, 2, 3]; H h = H.make(); U u = U.make();
+    DynamicArray<string> ss = DynamicArray.empty(); ss.add(item: "a"); ss.add(item: "b"); DynamicArray<R> rs = DynamicArray.empty(); rs.add(item: R.make(v: 1)); rs.add(item: R.make(v: 2));
+    DynamicArray<Shared<R>> hs = DynamicArray.empty(); hs.add(item: sh(tag: 1)); hs.add(item: sh(tag: 1));
+    DynamicArray<Shared<Eat>> es = DynamicArray.empty(); es.add(item: se(tag: 1)); es.add(item: se(tag: 1));
+    DynamicArray<P> ps = DynamicArray.empty(); ps.add(item: P.of(x: 1)); ps.add(item: P.of(x: 2)); DynamicArray<Optional<int32>> os = DynamicArray.empty(); os.add(item: Optional::None); os.add(item: Optional::None);
+    DynamicArray<InlineArray<int32>#(3)> g = DynamicArray.empty(); g.add(item: [1, 2, 3]); g.add(item: [4, 5, 6]);
+    seq = 0;
+    xs[i(tag: 1)] = f(tag: 2); if (!ran(want: 12)) { return 1; }
+    ia[i(tag: 1)] = f(tag: 2); if (!ran(want: 12)) { return 2; }
+    va.ia[i(tag: 1)] = f(tag: 2); if (!ran(want: 12)) { return 3; }
+    g[i(tag: 1)][i(tag: 2)] = f(tag: 3); if (!ran(want: 123)) { return 4; }
+    ps[i(tag: 1)].x = f(tag: 2); if (!ran(want: 12)) { return 5; }
+    ps[i(tag: 1)] = P.of(x: f(tag: 2)); if (!ran(want: 12)) { return 6; }
+    ss[i(tag: 1)] = s(tag: 2); if (!ran(want: 12)) { return 7; }
+    rs[i(tag: 1)] = r(tag: 2); if (!ran(want: 12)) { return 8; }
+    hs[i(tag: 1)] = sh(tag: 2); if (!ran(want: 12)) { return 9; }
+    es[i(tag: 1)] = se(tag: 2); if (!ran(want: 12)) { return 10; }
+    os[i(tag: 1)] = Optional::Some(value: f(tag: 2)); if (!ran(want: 12)) { return 11; }
+    xs[i(tag: 1)] = match (os[1]) { case Some(value: v): f(tag: 2); case None: f(tag: 3); }; if (!ran(want: 12)) { return 12; }
+    g[i(tag: 1)] = [f(tag: 2), f(tag: 3), f(tag: 4)]; if (!ran(want: 1234)) { return 13; }
+    u[i(tag: 1)] = f(tag: 2); if (!ran(want: 129)) { return 14; }
+    h.at(k: i(tag: 1)) = f(tag: 2); if (!ran(want: 182)) { return 15; }
+    h.pat(k: i(tag: 1)).x = f(tag: 2); if (!ran(want: 182)) { return 16; }
+    h.row(k: i(tag: 1))[i(tag: 2)] = f(tag: 3); if (!ran(want: 1823)) { return 17; }
+    callRaw(a: ref ia); if (!ran(want: 12)) { return 18; }
+    for (int32 k = 0; k < 1; xs[i(tag: 1)] = f(tag: 2)) { k += 1; } if (!ran(want: 12)) { return 19; }
+    xs[i(tag: 1)] += f(tag: 2); if (!ran(want: 12)) { return 20; }
+    K k = K.make(); string key = "a";
+    k[copy key] = f(tag: 2); if (!ran(want: 92)) { return 21; }
+    k[s(tag: 1)] = f(tag: 2); if (!ran(want: 192)) { return 22; }
+    return 42;
+}

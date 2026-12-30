@@ -3,7 +3,7 @@
 // and again for the store, so `ys[next()] = coat()` emptied one element and leaked the other (a null call at the next
 // read); an `InlineArray`'s element there was no C; and a box was built after the drop, so `p = dab(n: p.tint())`
 // called through the handle it had just dropped, into a local too. Every step answers its own number when it fails, on
-// the elements, on how often `next` ran or on the drops. Which of the index and the value runs first is not asked here.
+// the elements, on how often `next` ran or on the drops.
 import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray };
 
 static int32 drops = 0;
@@ -99,7 +99,7 @@ fn int32 bareSlot() {
 }
 fn int32 refineSlot() { DynamicArray<Shared<Paint>> ys = two(); Shared<Gloss> x = new Lac.of(n: 1); ys[cast<isize>(x.shade())] = give x; return ys[0].shade() + ys[1].shade(); }   // 11
 
-// The index leaves the function while the value waits to be stored: the value is dropped, once.
+// The index leaves the function before the value runs (KR-676), so only the two elements are dropped.
 fn int32 leaves(Optional<int32> o) {
     DynamicArray<Shared<Paint>> ys = two();
     ys[match (o) { case Some(value: v): cast<isize>(v); case None: { return 7; } }] = coat(n: 5);
@@ -125,6 +125,6 @@ fn uint8 main() {
         && is(got: ownSlot(), want: 15, dropped: 3) && is(got: boxSlot(), want: 15, dropped: 3)
         && is(got: bareSlot(), want: 15, dropped: 3) && is(got: refineSlot(), want: 11, dropped: 3)
         && is(got: leaves(o: Optional::Some(value: 0)), want: 25, dropped: 3)
-        && is(got: leaves(o: Optional::None), want: 7, dropped: 3);
+        && is(got: leaves(o: Optional::None), want: 7, dropped: 2);
     return cast<uint8>(ok ? 42 : 100 + step);
 }

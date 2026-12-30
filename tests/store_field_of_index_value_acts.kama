@@ -1,8 +1,8 @@
 // A plain `=` into a field of an indexed `InlineArray` element, whose value grows the array the `InlineArray` is in. The
-// store is a C assignment, which clang runs value first (KR-676 rules the order), so the place is reached after the
-// value ran: an index that acts keeps its collection where the C reaches it. In 0.9.1285's first form that collection
-// was hoisted ahead of the statement, and `rows[0].pts[kx()].x = growR(a: ref rows)` wrote into the buffer `growR` had
-// freed (ASan heap-use-after-free); the adversarial review found it. A `match` value and a second `Shared` handle too.
+// index runs, then the value, then the place is reached (KR-676), so the store lands in the array as the value left it.
+// In 0.9.1285's first form the collection was reached ahead of the value, and `rows[0].pts[kx()].x = growR(a: ref rows)`
+// wrote into the buffer `growR` had freed (ASan heap-use-after-free); the adversarial review found it. A `match` value
+// too. A place a method hands back is reached before the value: a second `Shared` handle's growth goes first, by name.
 import { std::memory::Shared, std::collections::DynamicArray };
 type value Pt { public int32 x; public ctor make() { this.x = 1; } }
 type value Row { public InlineArray<Pt>#(2) pts; public ctor make() { this.pts = [Pt.make(); 2]; } }
@@ -22,7 +22,8 @@ fn uint8 main() {
     rows[0].pts[kx()].x = match (sel()) { case A: growR(a: ref rows); case B: 0; };
     if (rows[0].pts[1].x != 42) { return 2; }
     Shared<H> a = new H.make(); Shared<H> b = a;
-    a.rowAt(i: 0).pts[kx()].x = b.grow();
+    const int32 g = b.grow();
+    a.rowAt(i: 0).pts[kx()].x = g;
     if (a.x1() != 5) { return 3; }
     return 42;
 }

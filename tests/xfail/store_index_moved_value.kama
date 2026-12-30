@@ -1,0 +1,11 @@
+// A plain `=` runs its index before its value (KR-676), so a value the index gave away is given twice: refused, as any use
+// after a move is. Through 0.9.1416 the index ran after the value, and `t[idx(k: give s)] = give s` stored the buffer
+// `idx` had freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray };
+fn isize idx(DynamicArray<int32> k) { return k.length() - 1; }
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> t = DynamicArray.empty();
+    DynamicArray<int32> s = DynamicArray.empty(); s.add(item: 42); t.add(item: copy s);
+    t[idx(k: give s)] = give s;
+    return cast<uint8>(t[0][0]);
+}

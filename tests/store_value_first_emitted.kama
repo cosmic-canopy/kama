@@ -1,10 +1,10 @@
-// A plain `=` whose value may act runs the value first and reaches its place after (KR-676), and it is EMITTED in that
-// order, so every rule that follows emission sees the order the store runs in. Through 0.9.1296 the place was emitted
-// first and its statements moved after the value's, so:
+// A plain `=` is EMITTED in the order it runs (KR-676), so every rule that follows emission sees that order: a `return`
+// or a `break` in the place's `match`, which runs before the value, leaves with nothing of the value taken or built, and
+// one in the value drops what the place has built. Through 0.9.1296 the statements of one were moved past the other's, so:
 // - a `return` in the place's `match`, after the value had taken `x`, dropped `x` again (a double free);
 // - one after the value had built an owner (`mkT().count()`, a resource `mkR()`) leaked it;
 // - one in the value named a temporary of the place declared after it (a clang error).
-// The value's result is in flight while the place runs: a `return` or `break` there drops it. Drop counts are checked.
+// Drop counts are checked.
 import { std::collections::DynamicArray };
 static int32 live = 0;
 type resource T { int32 n; public ctor make(int32 n) { this.n = n; live = live + 1; } ~T() { live = live - 1; } public const fn int32 count() { return this.n; } }

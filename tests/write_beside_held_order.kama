@@ -1,7 +1,7 @@
 // Places held beside a write, each read where kama says it is (xfail/variant_view_payload_written refuses the one that
 // was unsound): a view payload after the payload that grows its array; an operator's left operand read before its
 // right side writes it (SPEC: operands run in the order written); a value stored through a place a method hands
-// back, reached after the value; a field of a handle's object stored after the call that replaced the handle.
+// back, run before it by name (KR-676); a field of a handle's object stored after the call that replaced the handle.
 import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
 type enum P { Both(ConstView<int32> v, int32 k), None }
 fn int32 growArr(ref DynamicArray<int32> a) { int32 i = 0; while (i < 100) { a.add(item: 0); i = i + 1; } return 2; }
@@ -30,7 +30,8 @@ fn uint8 main() {
     xs.add(item: 40);
     int32 o = xs[0] + setFirst(xs: ref xs);
     A h = A.make();
-    h.atV(i: 0) = V.make(x: 40 + h.grow());
+    const int32 g = h.grow();
+    h.atV(i: 0) = V.make(x: 40 + g);
     T t = T.make();
     bool ok = p == 42 && o == 42 && h.first() == 42 && t.run() == 42;
     return cast<uint8>(ok ? 42 : 1);

@@ -44,7 +44,7 @@ fn int32 inlined() {
 fn int32 fields() {
     Holder h = Holder.make(s: new A.make(v: 1));
     Shared<Eat> v = h.at(); Shared<Eat> w = copy h.at();
-    h.at() = new A.make(v: 2); h.at() = copy h.at();
+    h.at() = new A.make(v: 2); Shared<Eat> again = h.at(); h.at() = copy again;
     return h.twice() + v.n() + w.n();                                           // 4 + 2
 }
 fn int32 weak() {
