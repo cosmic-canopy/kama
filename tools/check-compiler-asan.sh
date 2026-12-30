@@ -15,6 +15,9 @@
 # that here would mean maintaining a second copy of its `analysis_skip` table for no added coverage. So the
 # only failures are an ASan report and a crash.
 #
+# One crash is the compiler's own: this build compares in full what the probe sandbox otherwise takes from the sizes of its
+# registries (CEmitter::checkSnapshot), and aborts where one lost a name to anything but the sandbox's undo.
+#
 # Where the C++ library is libstdc++ (Linux), the same build has its debug containers (the Makefile's
 # KAMA_ASAN=1 arm): a stale or singular iterator aborts with the misuse named, which counts as a crash. ASan
 # alone missed one: a walk kept an iterator into a map that one of its own visits assigned over, and

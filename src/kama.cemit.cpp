@@ -23283,7 +23283,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     // registration, where a question asked of the form (is it `Sendable`?) would find the plain record unfinished.
     if (hasConstMark(mangled)) {
         const std::string plainName = eraseConstMark(mangled);
-        _constInstOf[mangled] = plainName;
+        ++_formEdits; _constInstOf[mangled] = plainName;
         if (!_genericTypeInsts.count(plainName)) {
             auto plain = std::make_shared<IdentifierList>();
             for (auto& c : concrete) plain->push_back(plainTypeOf(c));
@@ -23348,7 +23348,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
                         auto plain = _constInstOf.find(mangled);
                         auto pc = plain == _constInstOf.end() ? _collections.end() : _collections.find(plain->second);
                         if (pc != _collections.end() && !pc->second.ifacePartner.empty())
-                            _constFormOf[pc->second.ifacePartner] = weakMangled;
+                            { ++_formEdits; _constFormOf[pc->second.ifacePartner] = weakMangled; }
                     }
                     _collections[weakMangled].allocType   = allocTy;       // the Weak frees the ctrl through its own A copy
                     _collections[mangled].ifacePartner    = weakMangled;   // Rc_Shape downgrades to RcWeak_Shape
@@ -23677,7 +23677,7 @@ void CEmitter::registerReadOnlyForm(const std::string& tmpl, const std::string& 
     bool own = false;
     const std::string formName = readOnlyFormName(tmpl, mangled, form, own);
     if (formName.empty()) return;
-    _constFormOf[mangled] = formName;
+    ++_formEdits; _constFormOf[mangled] = formName;
     auto args = std::make_shared<IdentifierList>(form.begin(), form.end());
     if (_genericContractParams.count(tmpl)) {
         registerGenericContractInst(tmpl, args);
@@ -23907,9 +23907,9 @@ void CEmitter::fileOwnForm(const std::string& cls)
         auto cx = _genericTypeInstCtx.find(cls);
         if (cx != _genericTypeInstCtx.end()) { const NsCtx at = cx->second; _genericTypeInstCtx[f] = at; }
     }
-    _constInstOf[f] = eraseConstMark(f);
-    _constFormOf[cls] = f;
-    _ownForms.insert(f);
+    ++_formEdits; _constInstOf[f] = eraseConstMark(f);
+    ++_formEdits; _constFormOf[cls] = f;
+    ++_formEdits; _ownForms.insert(f);
 }
 
 // A type copied bit for bit has its own form where it holds a typed writable pointer (writtenHolds). The program that meets
@@ -26704,7 +26704,18 @@ CEmitter::DeferKind CEmitter::classifyDeferredReceiver(SharedExpression recv)
 template <class M, class S> static void snapKeys(const M& m, S& out)
 { out.clear(); for (auto& kv : m) out.insert(kv.first); }
 template <class M, class S> static void eraseNew(M& m, const S& snap)
-{ for (auto it = m.begin(); it != m.end(); ) { if (snap.count(it->first)) ++it; else it = m.erase(it); } }
+{
+    auto k = snap.begin();
+    for (auto it = m.begin(); it != m.end(); ) {
+        while (k != snap.end() && *k < it->first) ++k;   // a key the walk took away
+        if (k != snap.end() && *k == it->first) { ++it; ++k; } else it = m.erase(it);
+    }
+}
+// For a registry that nothing but the undo takes from: an unchanged size is an unchanged set of keys (snapshotHolds holds it to that).
+template <class M, class S> static void eraseGrown(M& m, const S& snap) { if (m.size() != snap.size()) eraseNew(m, snap); }
+
+template <class M, class S> static bool sameKeys(const M& m, const S& snap)
+{ return m.size() == snap.size() && std::equal(m.begin(), m.end(), snap.begin(), [](const typename M::value_type& kv, const typename S::value_type& k) { return kv.first == k; }); }
 
 // KR-97/KR-102. The sandbox is the template probe's, and may already be open around this walk (a local
 // `comptime` in an uninstantiated generic), so the enclosing snapshot is kept and put back — nested, the inner
@@ -26714,7 +26725,7 @@ void CEmitter::sandboxWalk(const std::function<void()>& walk, bool report)
     if (!report && !_analysis) return;
     std::ostringstream sink;
     std::ostream* savedOut = _out;
-    const ProbeSnapshot savedSnap = _probeSnap;
+    const auto savedSnap = _probeSnap;
     const auto savedUnscanned = _probeUnscanned;   // what this walk scans, it registers in a sandbox that is erased
     const bool savedScan = _strictNumericScan, savedFailed = _ctFailed;
     ClassInfo* savedClass = _currentClass;
@@ -26942,59 +26953,102 @@ void CEmitter::indexComptimeCallArgs(InvocationNode* call, const SharedParameter
     });
 }
 
+bool CEmitter::snapshotHolds(const ProbeSnapshot& s) const
+{
+    return s.classes.size() == _classes.size() && s.interfaces.size() == _interfaces.size() && s.typeInsts.size() == _genericTypeInsts.size()
+        && s.typeInstOf.size() == _genericTypeInstOf.size() && s.typeInstCtx.size() == _genericTypeInstCtx.size()
+        && s.collections.size() == _collections.size() && s.contractInstCtx.size() == _genericContractInstCtx.size()
+        && s.primConf.size() == _primConformances.size() && s.fnInsts.size() == _genericInsts.size() && s.callInsts.size() == _callInst.size()
+        && s.typeConsts.size() == _typeConsts.size() && s.contractInsts.size() == _genericContractInsts.size()
+        && s.typeInstOrder == _genericTypeInstOrder.size() && s.collectionOrder == _collectionOrder.size() && s.formEdits == _formEdits
+        && s.contractHandleInsts.size() == _contractHandleInsts.size()
+        && sameKeys(_readOnlyAfterPlain, s.readOnlyAfterPlain) && sameKeys(_contractFormAfter, s.contractFormAfter);   // these two shrink
+}
+
+#ifdef KAMA_CHECK_SNAPSHOT
+// What the sandbox takes from sizes and a counter alone, compared in full: the sanitized compiler's build (the Makefile's
+// KAMA_ASAN arm), so tools/check-compiler-asan.sh stops at a registry that something else took a name from.
+void CEmitter::checkSnapshot(bool undone) const
+{
+    const ProbeSnapshot& s = *_probeSnap;
+    bool ok = sameKeys(_classes, s.classes) && sameKeys(_interfaces, s.interfaces) && sameKeys(_genericTypeInsts, s.typeInsts)
+        && sameKeys(_genericTypeInstOf, s.typeInstOf) && sameKeys(_genericTypeInstCtx, s.typeInstCtx) && sameKeys(_collections, s.collections)
+        && sameKeys(_genericContractInstCtx, s.contractInstCtx) && sameKeys(_primConformances, s.primConf) && sameKeys(_genericInsts, s.fnInsts)
+        && sameKeys(_callInst, s.callInsts) && sameKeys(_typeConsts, s.typeConsts) && sameKeys(_contractHandleInsts, s.contractHandleInsts)
+        && _genericContractInsts == s.contractInsts && _constFormOf == s.constFormOf && _constInstOf == s.constInstOf && _ownForms == s.ownForms;
+    if (undone) for (auto& kv : _callInst) for (auto& c : kv.second) ok = ok && _genericInsts.count(c.second);
+    if (ok) return;
+    fprintf(stderr, "kama: internal: a registry is not what its sandbox's snapshot says (%s)\n", undone ? "after the undo" : "reused");
+    abort();
+}
+#endif
+
 void CEmitter::probeSandboxBegin()
 {
-    snapKeys(_classes,               _probeSnap.classes);
-    snapKeys(_interfaces,            _probeSnap.interfaces);
-    snapKeys(_genericTypeInsts,      _probeSnap.typeInsts);
-    snapKeys(_genericTypeInstOf,     _probeSnap.typeInstOf);
-    snapKeys(_genericTypeInstCtx,    _probeSnap.typeInstCtx);
-    snapKeys(_collections,           _probeSnap.collections);
-    snapKeys(_genericContractInstCtx,_probeSnap.contractInstCtx);
-    snapKeys(_primConformances,      _probeSnap.primConf);
-    snapKeys(_genericInsts,          _probeSnap.fnInsts);      // a turbofish resolved mid-walk registers one
-    snapKeys(_callInst,              _probeSnap.callInsts);
-    snapKeys(_typeConsts,            _probeSnap.typeConsts);
-    _probeSnap.contractInsts = _genericContractInsts;             // already a set of names
-    _probeSnap.typeInstOrder   = _genericTypeInstOrder.size();
-    _probeSnap.collectionOrder = _collectionOrder.size();
-    _probeSnap.constFormOf = _constFormOf;
-    _probeSnap.constInstOf = _constInstOf;
-    _probeSnap.ownForms = _ownForms;
-    snapKeys(_readOnlyAfterPlain,    _probeSnap.readOnlyAfterPlain);
-    snapKeys(_contractHandleInsts,   _probeSnap.contractHandleInsts);
-    snapKeys(_contractFormAfter,     _probeSnap.contractFormAfter);
+    if (!_probeLast || !snapshotHolds(*_probeLast)) {
+        auto s = std::make_shared<ProbeSnapshot>();
+        snapKeys(_classes,               s->classes);
+        snapKeys(_interfaces,            s->interfaces);
+        snapKeys(_genericTypeInsts,      s->typeInsts);
+        snapKeys(_genericTypeInstOf,     s->typeInstOf);
+        snapKeys(_genericTypeInstCtx,    s->typeInstCtx);
+        snapKeys(_collections,           s->collections);
+        snapKeys(_genericContractInstCtx,s->contractInstCtx);
+        snapKeys(_primConformances,      s->primConf);
+        snapKeys(_genericInsts,          s->fnInsts);      // a turbofish resolved mid-walk registers one
+        snapKeys(_callInst,              s->callInsts);
+        snapKeys(_typeConsts,            s->typeConsts);
+        s->contractInsts = _genericContractInsts;             // already a set of names
+        s->typeInstOrder   = _genericTypeInstOrder.size();
+        s->collectionOrder = _collectionOrder.size();
+        s->constFormOf = _constFormOf;
+        s->constInstOf = _constInstOf;
+        s->ownForms = _ownForms;
+        s->formEdits = _formEdits;
+        snapKeys(_readOnlyAfterPlain,    s->readOnlyAfterPlain);
+        snapKeys(_contractHandleInsts,   s->contractHandleInsts);
+        snapKeys(_contractFormAfter,     s->contractFormAfter);
+        _probeLast = s;
+    }
+    _probeSnap = _probeLast;
+#ifdef KAMA_CHECK_SNAPSHOT
+    checkSnapshot(/*undone=*/false);
+#endif
 }
 
 void CEmitter::probeSandboxEnd()
 {
-    eraseNew(_classes,                _probeSnap.classes);
-    eraseNew(_interfaces,             _probeSnap.interfaces);
-    eraseNew(_genericTypeInsts,       _probeSnap.typeInsts);
-    eraseNew(_genericTypeInstOf,      _probeSnap.typeInstOf);
-    eraseNew(_genericTypeInstCtx,     _probeSnap.typeInstCtx);
-    eraseNew(_collections,            _probeSnap.collections);
-    eraseNew(_genericContractInstCtx, _probeSnap.contractInstCtx);
-    eraseNew(_primConformances,       _probeSnap.primConf);
-    eraseNew(_genericInsts,           _probeSnap.fnInsts);
-    eraseNew(_callInst,               _probeSnap.callInsts);
+    const ProbeSnapshot& s = *_probeSnap;
+    const bool fnInstsGrew = _genericInsts.size() != s.fnInsts.size();
+    eraseGrown(_classes,                s.classes);
+    eraseGrown(_interfaces,             s.interfaces);
+    eraseGrown(_genericTypeInsts,       s.typeInsts);
+    eraseGrown(_genericTypeInstOf,      s.typeInstOf);
+    eraseGrown(_genericTypeInstCtx,     s.typeInstCtx);
+    eraseGrown(_collections,            s.collections);
+    eraseGrown(_genericContractInstCtx, s.contractInstCtx);
+    eraseGrown(_primConformances,       s.primConf);
+    eraseGrown(_genericInsts,           s.fnInsts);
+    eraseGrown(_callInst,               s.callInsts);
     // A call an instance resolved too keeps that answer and loses the walk's own, which names an instance just erased.
-    for (auto& kv : _callInst)
-        for (auto it = kv.second.begin(); it != kv.second.end(); )
-            if (_genericInsts.count(it->second)) ++it; else it = kv.second.erase(it);
-    eraseNew(_typeConsts,             _probeSnap.typeConsts);
-    _genericContractInsts = _probeSnap.contractInsts;
-    _constFormOf = _probeSnap.constFormOf;
-    _constInstOf = _probeSnap.constInstOf;
-    _ownForms = _probeSnap.ownForms;
-    eraseNew(_readOnlyAfterPlain,     _probeSnap.readOnlyAfterPlain);
-    eraseNew(_contractHandleInsts,    _probeSnap.contractHandleInsts);
-    eraseNew(_contractFormAfter,      _probeSnap.contractFormAfter);
+    if (fnInstsGrew)
+        for (auto& kv : _callInst)
+            for (auto it = kv.second.begin(); it != kv.second.end(); ) { if (_genericInsts.count(it->second)) ++it; else it = kv.second.erase(it); }
+    eraseGrown(_typeConsts,             s.typeConsts);
+    if (_genericContractInsts.size() != s.contractInsts.size()) _genericContractInsts = s.contractInsts;
+    if (_formEdits != s.formEdits) { _constFormOf = s.constFormOf; _constInstOf = s.constInstOf; _ownForms = s.ownForms; _formEdits = s.formEdits; }
+    eraseNew(_readOnlyAfterPlain,     s.readOnlyAfterPlain);   // these two shrink too
+    eraseGrown(_contractHandleInsts,    s.contractHandleInsts);
+    eraseNew(_contractFormAfter,      s.contractFormAfter);
     // The two ORDER vectors are append-only registration logs; a probe can only have pushed onto the end.
-    if (_genericTypeInstOrder.size() > _probeSnap.typeInstOrder)
-        _genericTypeInstOrder.resize(_probeSnap.typeInstOrder);
-    if (_collectionOrder.size() > _probeSnap.collectionOrder)
-        _collectionOrder.resize(_probeSnap.collectionOrder);
+    if (_genericTypeInstOrder.size() > s.typeInstOrder)
+        _genericTypeInstOrder.resize(s.typeInstOrder);
+    if (_collectionOrder.size() > s.collectionOrder)
+        _collectionOrder.resize(s.collectionOrder);
+    _probeLast = _probeSnap;
+#ifdef KAMA_CHECK_SNAPSHOT
+    checkSnapshot(/*undone=*/true);
+#endif
 }
 
 // Bounded quantification, said out loud. SPEC has always claimed it — "a bound lets the body call the

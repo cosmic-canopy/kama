@@ -2066,8 +2066,15 @@ private:
         std::map<std::string, std::string> constFormOf, constInstOf;
         std::set<std::string> ownForms;
         std::set<std::string> readOnlyAfterPlain, contractHandleInsts, contractFormAfter;
+        size_t formEdits = 0;
     };
-    ProbeSnapshot _probeSnap;
+    // Shared, since most walks register nothing: what the last sandbox saw is what the next one would copy again.
+    std::shared_ptr<const ProbeSnapshot> _probeSnap, _probeLast;
+    size_t _formEdits = 0;                            // writes to `_constFormOf`, `_constInstOf` and `_ownForms`, whose entries are patched too
+    bool snapshotHolds(const ProbeSnapshot& s) const;
+#ifdef KAMA_CHECK_SNAPSHOT
+    void checkSnapshot(bool undone) const;
+#endif
     long _probeDeferBy[DK_Count] = {0};
     // Counted only at a BODY site, the column's meaning: a decision made while registering an instance (a derive over an
     // opaque field) is a fact about the instance, made once per registration, so counted it measured the probe's
