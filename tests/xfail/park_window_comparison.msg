@@ -1,1 +1,1 @@
-This one (the call to `Row::equals`, which holds `this`) reaches `Row::equals` -> `std::time::sleep`
+This one (the call to `==`, which holds `this`) reaches `Row::equals` -> `std::time::sleep`

@@ -1,0 +1,1 @@
+which `rows[0]`, the receiver of `==`, is in

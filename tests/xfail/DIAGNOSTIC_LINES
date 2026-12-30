@@ -294,6 +294,7 @@ closing_view_ref_param_store	closing_view_ref_param_store.kama:20:32
 closing_view_ternary_copy_arm	closing_view_ternary_copy_arm.kama:22:52
 closing_view_ternary_target	closing_view_ternary_target.kama:6:4
 collect_inline_array_size_file	main.kama:4:24
+comparison_receiver_moved	comparison_receiver_moved.kama:12:11
 compilefor_component_typo	compilefor_component_typo.kama:12:0
 compilefor_component_typo_manifest	app.kama:6:0
 compilefor_dangling	compilefor_dangling.kama:8:37
@@ -1177,6 +1178,7 @@ inline_array_eq	inline_array_eq.kama:8:11
 inline_array_fill_not_copyable	inline_array_fill_not_copyable.kama:5:27
 inline_array_foreach_not_copyable	inline_array_foreach_not_copyable.kama:7:4
 inline_array_literal_bare_string	inline_array_literal_bare_string.kama:5:32
+inline_array_operator_receiver_moved	inline_array_operator_receiver_moved.kama:10:13 inline_array_operator_receiver_moved.kama:9:18
 inline_array_order	inline_array_order.kama:5:11
 inline_array_owning_bare_copy	inline_array_owning_bare_copy.kama:7:4
 inline_array_owning_in_value	inline_array_owning_in_value.kama:3:0
@@ -1681,6 +1683,7 @@ operator_operand_no_conversion	operator_operand_no_conversion.kama:11:10
 operator_operand_writes	operator_operand_writes.kama:28:55 operator_operand_writes.kama:29:43 operator_operand_writes.kama:30:61 operator_operand_writes.kama:31:62 operator_operand_writes.kama:32:50
 operator_reads_this	operator_reads_this.kama:12:27 operator_reads_this.kama:19:38 operator_reads_this.kama:27:49 operator_reads_this.kama:34:49
 operator_receiver_argument	operator_receiver_argument.kama:70:39 operator_receiver_argument.kama:71:48 operator_receiver_argument.kama:72:53 operator_receiver_argument.kama:73:40 operator_receiver_argument.kama:74:39 operator_receiver_argument.kama:75:53 operator_receiver_argument.kama:76:58 operator_receiver_argument.kama:77:58 operator_receiver_argument.kama:81:11
+operator_receiver_unused_generic	operator_receiver_unused_generic.kama:11:70 operator_receiver_unused_generic.kama:12:64
 operator_result_type	operator_result_type.kama:8:38
 operator_scalar_ambiguous	operator_scalar_ambiguous.kama:11:10
 operator_string_operand	operator_string_operand.kama:10:0 operator_string_operand.kama:18:0 operator_string_operand.kama:9:0
@@ -2307,6 +2310,7 @@ string_increment	string_increment.kama:2:52
 string_into_bytes_moved	string_into_bytes_moved.kama:8:23
 string_into_bytes_no_dynamicarray	string_into_bytes_no_dynamicarray.kama:7:13
 string_into_bytes_unmarked	string_into_bytes_unmarked.kama:6:28
+string_operator_receiver_moved	string_operator_receiver_moved.kama:12:13 string_operator_receiver_moved.kama:13:13 string_operator_receiver_moved.kama:14:15 string_operator_receiver_moved.kama:16:13 string_operator_receiver_moved.kama:17:15
 string_plus_number	string_plus_number.kama:6:17
 struct_cycle_mutual	struct_cycle_mutual.kama:1:0
 tag_hole_not_contract	tag_hole_not_contract.kama:8:20

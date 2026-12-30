@@ -1,0 +1,12 @@
+// An owning `InlineArray`'s `==` and `!=` reach the left side first, as a string's do, so a right side that writes what it is
+// in is refused, as `rows[0].equals(other: …)` is. Through 0.9.1406 this built: as a condition, where no statement may come
+// before the comparison, it read the strings out of the buffer `grow` freed (ASan: heap-use-after-free).
+import { std::collections::DynamicArray };
+fn InlineArray<string>#(2) one() { InlineArray<string>#(2) r = ["a" + "b", "c" + "d"]; return give r; }
+fn InlineArray<string>#(2) grow(ref DynamicArray<InlineArray<string>#(2)> rows) { for (int32 k = 0; k < 1000; k++) { rows.add(item: one()); } return one(); }
+fn uint8 main() {
+    DynamicArray<InlineArray<string>#(2)> rows = DynamicArray.empty(); rows.add(item: one());
+    for (bool c = rows[0] == grow(rows: ref rows); c; c = false) { }
+    bool d = rows[0] != grow(rows: ref rows);
+    return d ? 1 : 0;
+}

@@ -1,0 +1,13 @@
+// A generic body is judged as it is written, its operators as its calls are: nothing here uses `grown` or `same`, and both are
+// refused. Through 0.9.1406 `kama check` passed them, where `xs[0].equals(other: …)` was refused, and a program that used
+// one was told of a mistake in the library.
+import { std::collections::DynamicArray };
+fn string grow(ref DynamicArray<string> xs) { for (int32 k = 0; k < 1000; k++) { xs.add(item: "x"); } return "one"; }
+type resource R implements Equatable<This> {
+    DynamicArray<int32> d; public ctor make() { this.d = DynamicArray.empty(); }
+    public const fn bool equals(const ref R other) { return this.d.length() == other.d.length(); }
+}
+fn R growR(ref DynamicArray<R> rs) { for (int32 k = 0; k < 1000; k++) { rs.add(item: R.make()); } return R.make(); }
+fn bool grown<T>(ref DynamicArray<string> xs, const ref T t) { return xs[0] == grow(xs: ref xs); }
+fn bool same<T>(ref DynamicArray<R> rs, const ref T t) { return rs[0] == growR(rs: ref rs); }
+fn uint8 main() { return 0; }

@@ -1,0 +1,15 @@
+// The left side of a string's `==` is held while the right one runs when a `Shared` may hold what it is in, as the
+// receiver of `.equals` is: two handles reach one bag, and the right side grows it through the other. The trap comes
+// before the comparison could read the buffer the growth freed.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource Bag {
+    DynamicArray<string> ss;
+    public ctor make() { this.ss = DynamicArray.empty(); this.ss.add(item: "one"); }
+    public fn ref string at(isize i) { return this.ss[i]; }
+    public fn string grow() { for (int32 k = 0; k < 1000; k++) { this.ss.add(item: "x"); } return "one"; }
+}
+fn uint8 main() {
+    Shared<Bag> a = new Bag.make();
+    Shared<Bag> b = copy a;
+    return a.at(i: 0) == b.grow() ? 0 : 1;
+}

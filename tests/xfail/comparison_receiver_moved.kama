@@ -1,0 +1,13 @@
+// A class's comparison is the call it lowers to, so a right side that writes what the left one is in is refused, and the
+// message names the operator as it was written. Through 0.9.1406 it said "the receiver of ``".
+import { std::collections::DynamicArray };
+type resource C implements Equatable<This> {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn bool equals(const ref C other) { return this.d[0] == other.d[0]; }
+}
+fn C grow(ref DynamicArray<C> xs) { for (int32 k = 0; k < 1000; k++) { xs.add(item: C.make(v: k)); } return C.make(v: 1); }
+fn uint8 main() {
+    DynamicArray<C> xs = DynamicArray.empty(); xs.add(item: C.make(v: 1));
+    return xs[0] != grow(xs: ref xs) ? 1 : 0;
+}

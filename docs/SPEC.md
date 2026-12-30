@@ -2382,7 +2382,10 @@ are an array literal's elements (`[f(), g()]` calls `f` first). So
 nothing for the copy to read, which is refused. <!-- xfail: arg_order_give_first -->
 C leaves a call's argument order unspecified; kama does not. The same order holds for an operator's operands, a <!-- test: operand_order -->
 method's receiver and a compound assignment: `a() + b()` calls `a` first, `make().scale(by: f())` calls `make`
-before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with any C compiler. Every compound <!-- test: compound_bitwise_order -->
+before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with any C compiler. A `string`'s `==`, <!-- test: operand_order_string -->
+`!=` and `+` keep it too, and an `InlineArray`'s `==` and `!=`: the left side is reached first, so a right side that <!-- xfail: inline_array_operator_receiver_moved -->
+writes what it is in is refused, in a generic nothing uses yet as well, as an <!-- xfail: string_operator_receiver_moved, comparison_receiver_moved, operator_receiver_unused_generic -->
+argument of `.equals` is (`xs[0] == grow(xs: ref xs)`), and traps where a second `Shared` handle writes it. Every compound <!-- test: trap/string_operator_shared_receiver, compound_bitwise_order -->
 does: `&=`, `|=` and `^=` too, on an integer or a `bool`, and a right side that runs nothing is read after the place <!-- test: compound_place_first_order -->
 is reached (`xs[idx()] |= STEP` reads `STEP` after `idx` runs).
 So a compound assignment reaches its place before its right side runs, and a right side that could move the place

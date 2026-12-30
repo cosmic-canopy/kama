@@ -5196,8 +5196,9 @@ private:
         std::map<std::string, std::string> names; // each parameter as its operand is said: "index", "right-hand operand"
         std::unique_ptr<RecvAliasGuard> guard;
         LaterSay say;
+        std::string shown;                        // as the author wrote it: `operator+`; a comparison's own token, `==`
         OperatorCallJudge(CEmitter& e, SharedExpression receiver, const std::string& cls, MethodInfo* op,
-                          const std::vector<SharedExpression>& operands, int line);
+                          const std::vector<SharedExpression>& operands, int line, const std::string& as = std::string());
     };
     // An operator's call, emitted through emitReorderedCall as a method's is (KR-655): `self` is the receiver's address,
     // "" for the free form; `params` replaces the operator's own (an integer index, handed over untyped).

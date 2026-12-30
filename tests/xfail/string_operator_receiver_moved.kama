@@ -1,0 +1,19 @@
+// A string's `==`, `!=` and `+` reach the left side first, so a right side that writes what it is in is refused, as
+// `xs[0].equals(other: grow(xs: ref xs))` and a class's `==` are: the string would be read out of a buffer the right side
+// freed. Through 0.9.1406 the right side ran first and this built, the one operator that kept another order.
+import { std::collections::DynamicArray };
+fn string grow(ref DynamicArray<string> xs) { for (int32 k = 0; k < 1000; k++) { xs.add(item: "x"); } return "one"; }
+type enum Sel { A, B }
+fn Sel sel() { return Sel::A; }
+fn isize one() { return 0; }
+fn string growRows(ref DynamicArray<InlineArray<string>#(1)> rows) { for (int32 k = 0; k < 1000; k++) { InlineArray<string>#(1) r = ["x"]; rows.add(item: give r); } return "one"; }
+fn uint8 main() {
+    DynamicArray<string> xs = DynamicArray.empty(); xs.add(item: "one");
+    bool a = xs[0] == grow(xs: ref xs);
+    bool b = xs[0] != grow(xs: ref xs);
+    string c = xs[0] + grow(xs: ref xs);
+    DynamicArray<InlineArray<string>#(1)> rows = DynamicArray.empty(); InlineArray<string>#(1) row = ["one"]; rows.add(item: give row);
+    bool d = rows[0][one()] == growRows(rows: ref rows);
+    string e = rows[0][one()] + match (sel()) { case A: growRows(rows: ref rows); case B: "q"; };
+    return a && d && e.length() == 6 && !b && c.length() == 6 ? 0 : 1;
+}

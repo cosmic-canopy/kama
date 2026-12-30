@@ -5494,51 +5494,6 @@ answer is a copy: `{ let mut d = r.data; put(&mut d); r.data = d; }`. kama's cho
 receiver and a build into such a member, naming the copy to write, and making the copy itself where the member is
 handed over; the build into one is a store of a value built aside either way. **Size:** M.
 
-<a id="s2-string-operand-order"></a>
-### A string operator runs its right side first when a call finds the left one (KR-786)
-
-**Found 2026-12-28 on `0.9.1384`,** by a review of what a failed `assert` prints. `if (xs[left()] == right())` over a
-`DynamicArray<string>`, where both calls print their name, prints `right` and then `left`. So do `!=` and `+`, and so does
-`bag.at(i: left()) == right()` with `at` a `fn ref string`. The same program over `int32` prints `left` first, and so does a
-class with an `equals` of its own. SPEC (*Functions*): "The same order holds for an operator's operands … on every target".
-
-**Why.** The left side is a place, and a string is not copied out of one to be compared, so `emitBinaryInOrder` gives it no
-temporary and leaves it in the C expression. The right side owns a new string, which is hoisted into a local ahead of the
-whole statement so that it is dropped, and so its call runs first.
-
-**What the other forms do** (each built and run on `0.9.1386`, 2026-12-28; `at` is a `fn ref`, `grow` adds 200 elements to the list it
-is lent). An `InlineArray`'s element, a `const fn const ref string` and a chain (`xs[left()] + right() + xs[left()]` runs right, left,
-left) go wrong as the element does; `+=` keeps the order.
-
-| form | `xs[left()]` and `right()` | `b.at(i: left())` and `right()` | a right side that writes the list, `grow(xs: ref xs)` |
-|---|---|---|---|
-| a string's `==`, `!=`, `+` | right, left | right, left, at | builds, and is sound: the element is reached after the move |
-| the same as a method, `.equals(other:)`, `.concat(other:)` | left, right | left, at, right | refused: "a receiver is reached before its arguments run" |
-| a class's `==` and `+` | left, right | left, at, right | refused, in the same words |
-| Rust 1.97.1, `String` | left, right | (not run) | refused: E0502 |
-
-So this section's first version was wrong that a class's operator reaches its place when it reads it: it reaches the place first, and
-refuses what could move it.
-
-**Two answers:**
-
-1. **As its method twin.** The place is reached first and held by its address, and a right side that writes what the place is in is
-   refused. *Sacrifice:* `xs[0] == grow(xs: ref xs)`, which builds and is sound today, is refused; the right side goes into a local first.
-2. **What finds the place first, the place last,** as KR-676's plain `=` was ruled. *Sacrifice:* `a == b` and `a.equals(other: b)` keep two
-   rules, and so do a string's `==` and a class's.
-
-**Recommendation: 1.** It is what kama already ruled for every other operator ("An operator is a call: its receiver … is judged against its
-operand … as its method twin is", since `0.9.1284`, in `tests/xfail/operator_receiver_argument.kama`), and Rust's answer. An `=` differs because it reaches its place only to store.
-
-**Ruled 2026-12-28: answer 1.** A string's `==`, `!=` and `+` reach the left place first, and a right side that writes what that place is in is
-refused, as `.equals` and `.concat` refuse it.
-
-**Where.** `emitBinaryInOrder` already gives a left operand a temporary ahead of what the right side hoisted (`kama_opl`), and
-`_chainTemps` already stands for a place as `(*t)` where an `assert` shows its sides. The refusal is the receiver rule,
-`judgeReceiverArgs` ("a receiver is reached before its arguments run"); for a class's `==` that message names the method as
-an empty pair of backquotes ("the receiver of ``"), to be fixed with it. Fixtures: `operand_order` gains the string forms, and an xfail
-beside `operator_receiver_argument`.
-
 <a id="s2-addr-this-const"></a>
 ### `addr(of: this)` in a `const fn` is a writable pointer (KR-790)
 

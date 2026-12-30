@@ -1,0 +1,43 @@
+// A string's `==`, `!=` and `+` reach the left side before the right side runs, as `.equals`, `.concat` and a class's
+// operators do (SPEC *Functions*): an element, a place a `fn ref` hands back, a `const` one, an `InlineArray`'s element, a
+// chain, and a loop condition, where no statement may precede the comparison. Through 0.9.1406 a right side that owned
+// a new string was hoisted ahead of the statement, so `xs[left()] == right()` called `right` first. An `InlineArray` of
+// strings compared the same way, and one of numbers never did: its left side is copied out first.
+// Each line logs its calls as digits and checks they ran in the order written. Returns 11, one a line.
+import { std::collections::DynamicArray };
+
+static uint32 log = 0ui32;
+fn isize left() { log = log * 10ui32 + 1ui32; return 1; }
+fn string right() { log = log * 10ui32 + 2ui32; return "a string long enough for the heap, " + "two"; }
+fn InlineArray<string>#(1) row() { InlineArray<string>#(1) r = [right()]; return give r; }
+fn InlineArray<int32>#(1) nums() { log = log * 10ui32 + 2ui32; InlineArray<int32>#(1) r = [7]; return r; }
+
+type resource Bag {
+    DynamicArray<string> ss;
+    public ctor make() { this.ss = DynamicArray.empty(); this.ss.add(item: "one"); this.ss.add(item: right()); }
+    public fn ref string at(isize i) { log = log * 10ui32 + 3ui32; return this.ss[i]; }
+    public const fn const ref string peek(isize i) { log = log * 10ui32 + 4ui32; return this.ss[i]; }
+}
+
+fn uint8 main() {
+    uint8 ok = 0;
+    DynamicArray<string> xs = DynamicArray.empty();
+    xs.add(item: "one");
+    xs.add(item: right());
+    Bag bag = Bag.make();
+    InlineArray<string>#(2) ia = [right(), right()];
+    log = 0ui32; if (xs[left()] == right() && log == 12ui32) { ok++; }
+    log = 0ui32; if (!(xs[left()] != right()) && log == 12ui32) { ok++; }
+    log = 0ui32; string joined = xs[left()] + right(); if (joined.length() == 76 && log == 12ui32) { ok++; }
+    log = 0ui32; if (bag.at(i: left()) == right() && log == 132ui32) { ok++; }
+    log = 0ui32; if (bag.peek(i: left()) == right() && log == 142ui32) { ok++; }
+    log = 0ui32; if (ia[left()] == right() && log == 12ui32) { ok++; }
+    log = 0ui32; string chain = xs[left()] + right() + xs[left()]; if (chain.length() == 114 && log == 121ui32) { ok++; }
+    log = 0ui32; int32 n = 0; while (n < 2 && xs[left()] == right()) { n++; } if (n == 2 && log == 1212ui32) { ok++; }
+    DynamicArray<InlineArray<string>#(1)> rows = DynamicArray.empty(); rows.add(item: row()); rows.add(item: row());
+    log = 0ui32; if (rows[left()] == row() && log == 12ui32) { ok++; }
+    log = 0ui32; if (!(rows[left()] != row()) && log == 12ui32) { ok++; }
+    DynamicArray<InlineArray<int32>#(1)> ns = DynamicArray.empty(); ns.add(item: nums()); ns.add(item: nums());
+    log = 0ui32; if (ns[left()] == nums() && log == 12ui32) { ok++; }
+    return ok;
+}

@@ -6509,7 +6509,15 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
         // `==`/`!=` on two of one `InlineArray` compare element by element, when the element is `Equatable` (KR-215).
         const bool eqOp = token == EQEQ || token == NOTEQ;
         if (eqOp && lc == rc && !isStorageColl(which) && ensureFixedEquals(which)) {
-            const std::string call = which + "__equals(" + addrOfOperand(lhs, which, line) + ", " + addrOfOperand(rhs, which, line) + ")";
+            std::string call;
+            if (isNamedValue(lhs.get()) && !_chainTemps.count(lhs.get()) && operandMayAct(rhs)) {   // as a string's `==`, below
+                MethodInfo* twin = &_classes[which].methods.at("equals");
+                const OperatorCallJudge judged(*this, lhs, which, twin, { rhs }, line, binaryOperator(token));
+                call = emitOperatorCall(judged, twin, lhs, addrOfOperand(lhs, which, line), line);
+            } else {
+                const std::string l = addrOfOperand(lhs, which, line);
+                call = which + "__equals(" + l + ", " + addrOfOperand(rhs, which, line) + ")";
+            }
             return token == EQEQ ? "(" + call + ")" : "(!" + call + ")";
         }
         std::string why;
@@ -6548,12 +6556,23 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
         // It needs its own gate because it never reaches emitDispatch: the operator is lowered straight to
         // the runtime call here, so the intrinsic gate there cannot see it. Without this, `"${a}${b}"` was
         // rejected inside a `@noheap` region and `a + b` was not — one allocation, two answers.
-        if (token == PLUS) {
-            rejectIfNoHeap("`string + string` builds a NEW owned string", line);
-            return "kama_string__concat(" + ptrOf(lhs) + ", " + valOf(rhs) + ")";
+        if (token == PLUS) rejectIfNoHeap("`string + string` builds a NEW owned string", line);
+        // A left side read where it lies is reached before a right side that may act, held while that runs, and refused if
+        // that writes what it is in, as `.equals` and `.concat` do and as a class's `==` does below: so it is emitted as
+        // the call it is. Through 0.9.1406 the right side was hoisted ahead of it, and `xs[left()] == right()` ran `right`
+        // first (KR-786).
+        const auto str = _classes.find("kama_string");
+        if ((token == PLUS || token == EQEQ || token == NOTEQ) && str != _classes.end() && isNamedValue(lhs.get()) && operandMayAct(rhs)) {
+            MethodInfo* twin = &str->second.methods.at(token == PLUS ? "concat" : "equals");
+            const OperatorCallJudge judged(*this, lhs, str->first, twin, { rhs }, line, binaryOperator(token));
+            const std::string call = emitOperatorCall(judged, twin, lhs, addrOfOperand(lhs, str->first, line), line);
+            return token == NOTEQ ? "(!" + call + ")" : call;
         }
-        if (token == EQEQ)  return "kama_string__equals(" + ptrOf(lhs) + ", " + valOf(rhs) + ")";
-        if (token == NOTEQ) return "(!kama_string__equals(" + ptrOf(lhs) + ", " + valOf(rhs) + "))";
+        if (token == PLUS || token == EQEQ || token == NOTEQ) {
+            const std::string l = ptrOf(lhs);   // a statement of its own: C++ leaves the order inside one `+` open
+            const std::string call = (token == PLUS ? "kama_string__concat(" : "kama_string__equals(") + l + ", " + valOf(rhs) + ")";
+            return token == NOTEQ ? "(!" + call + ")" : call;
+        }
         unsupported(("operator '" + binaryOperator(token) + "' is not defined for `string` "
                      "(only `+`, `==`, `!=`)").c_str(), line);
         return "0";
@@ -6885,7 +6904,7 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
         // Emitted as the call it is, so its operands are held and ordered as that call's are: through 0.9.1370 this built
         // the C by hand, and `this.r == q`, in an object a `Shared` holds, let another fiber free `r` while `equals` waited
         // (ASan heap-use-after-free) where `this.r.equals(other: q)` was refused.
-        const OperatorCallJudge judged(*this, lhs, lc, cm, { rhs }, line);
+        const OperatorCallJudge judged(*this, lhs, lc, cm, { rhs }, line, binaryOperator(token));
         const std::string self = ci->second.isScalarEnum() ? emitExpression(lhs) : up + addrOfOperand(lhs, lc, line);
         std::string call = emitOperatorCall(judged, cm, lhs, self, line);
         switch (token) {
@@ -68680,7 +68699,8 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
     // A contract's operator has no MethodInfo, only its member's name (emitContractOperator).
     const bool op = opMi != nullptr || method.compare(0, 8, "kama_op_") == 0;
     const ClassOperatorDeclaratorNode* opDecl = opMi && opMi->opDecl ? opMi->opDecl->operatorDeclarator.get() : nullptr;
-    const std::string m = op ? operatorSpelling(method) : method;   // as the author wrote it: `operator[]`
+    std::string m = op ? operatorSpelling(method) : method;   // as the author wrote it: `operator[]`
+    if (m.empty()) m = method;                                // a comparison, already so (OperatorCallJudge)
     auto fnRef = [&](bool constFn) {
         return op ? "`" + m + "`" : std::string(constFn ? "`const fn` `" : "non-`const fn` `") + m + "`";
     };
@@ -69034,10 +69054,14 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
 }
 
 CEmitter::OperatorCallJudge::OperatorCallJudge(CEmitter& e, SharedExpression receiver, const std::string& cls,
-                                               MethodInfo* op, const std::vector<SharedExpression>& operands, int line)
-    : say{ &e, std::string() }
+                                               MethodInfo* op, const std::vector<SharedExpression>& operands, int line,
+                                               const std::string& as)
+    : say{ &e, std::string() }, shown(as)
 {
     if (!op) return;
+    const size_t k = op->cName.find("kama_op_");
+    const std::string key = k == std::string::npos ? op->cName : op->cName.substr(k);
+    if (shown.empty()) shown = operatorSpelling(key);
     if (!e._synthCtx) e._synthCtx = std::make_shared<CodeGenContext>(std::make_shared<std::string>("<operator>"));
     const bool index = op->opDecl && op->opDecl->operatorDeclarator && op->opDecl->operatorDeclarator->opToken == LEFT_BRACKET;
     auto args = std::make_shared<ArgumentList>();
@@ -69053,13 +69077,11 @@ CEmitter::OperatorCallJudge::OperatorCallJudge(CEmitter& e, SharedExpression rec
     call->synthesized = true;
     call->line = line;
     guard.reset(new RecvAliasGuard{ &e, call->args.get(), line });
-    if (e._probingTemplate || !receiver || op->isStatic || args->empty() || cls.empty()) return;
+    if (!receiver || op->isStatic || args->empty() || cls.empty()) return;
     const ParamSig& p = op->params[0];
     // An operand that only reads, handed over by value, can neither be the receiver again nor move it: `xs[i]`, `a + b`.
     if (argIsPlainRead(operands[0]) && !p.byRef && !e.isInterface(p.className) && !e.isViewCType(p.className)) return;
-    const size_t k = op->cName.find("kama_op_");
-    e.judgeReceiverArgs(call.get(), receiver, cls, cls, op, k == std::string::npos ? op->cName : op->cName.substr(k), op,
-                        e._diagAttempts, say);
+    e.judgeReceiverArgs(call.get(), receiver, cls, cls, op, as.empty() ? key : as, op, e._diagAttempts, say);
 }
 
 // An operator is a call (KR-655), emitted as a method's: its receiver's access is armed (KR-211) and the receiver held
@@ -69085,7 +69107,6 @@ std::string CEmitter::emitOperatorCall(const OperatorCallJudge& judged, MethodIn
         _recvAccess.modify = !operatorReadsThis(d, op);   // an operator reads `this` unless it writes it
     }
     const size_t k = op->cName.find("kama_op_");
-    const std::string shown = operatorSpelling(k == std::string::npos ? op->cName : op->cName.substr(k));
     // An operator a derived type inherits is its base's function, given the base at offset 0 of the derived object, as an
     // inherited method's call is: through 0.9.1292 `!d`, `d + 1`, `-d`, `d[0]` and `++d` passed a `D*` where the base's
     // operator takes a `B*`, a C compile error.
@@ -69095,7 +69116,7 @@ std::string CEmitter::emitOperatorCall(const OperatorCallJudge& judged, MethodIn
         if (!rc.empty() && rc != owner && _classes.count(owner) && isBaseOf(owner, rc)) selfArg = "(" + owner + "*)" + self;
     }
     _pendingOperandNames = judged.names;
-    return emitReorderedCall(shown.empty() ? op->cName : shown, op->cName, selfArg, params ? *params : op->params,
+    return emitReorderedCall(judged.shown.empty() ? op->cName : judged.shown, op->cName, selfArg, params ? *params : op->params,
                              judged.call ? judged.call->args : SharedArgumentList(), line);   // it adds a `@trackCaller` location
 }
 
