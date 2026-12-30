@@ -14306,28 +14306,124 @@ build one can step through. SPEC's `usize` paragraph says "kama traps signed ove
 
 ### A build does again what nothing changed (KR-768)
 
-Reported 2026-12-27 and measured the same day on the Windows box, `0.9.1366`:
+Reported 2026-12-27, measured the same day (`0.9.1366`) and again 2026-12-29 (`0.9.1406`), all on the Windows box:
 
 - **An unchanged project is analysed, emitted and linked again.** A generated project of 100 value types, each held by a
-  `DynamicArray` of its own, took 5.5 s to build the first time and 3.3 s the second with nothing touched, of which the analysis was
-  3.1: the cache spares clang and nothing else. What an analysis still costs since a body is written only once it is reached
-  (`0.9.1397`, the same box with its clock held at 2 GHz, minimum of 20, `kama check`): 93 ms for `fib`, which imports nothing, 172 for
-  the bench's `alloc`, 206 for its `math` and 212 for its `map`, 408 for 30 value types in a `DynamicArray` each and 1,090 for 100. The first
-  is a floor under every build, and it has grown: on an M-series host `fib` took 28 ms at `0.9.577` and 58 at `0.9.1344`, which no
-  import explains and nobody has looked into.
+  `DynamicArray` of its own: 2.57 s the first time and 1.67 to 1.75 the second, of which the analysis is 1.43. The cache spares clang and
+  nothing else, and a `--release` build keeps no object at all: 2.93 s, then 2.82. Asking the C compiler who it is (`clang -v`)
+  is 0.15 s of every build.
 - **A web page cannot be run again without a build.** `kama run --target WASM` links the page into a directory of its own each
-  time, since the page carries a script that reports to the runner (1.7 s for one `println`), and no form of `run` opens
-  a page `kama build` wrote: `kama run out/app.html` reads it as kama source.
+  time, since the page carries a script that reports to the runner (4.0 s for a one-file program, 2.5 again), and no form of `run`
+  opens a page `kama build` wrote: `kama run out/app.html` reads it as kama source.
 - **A package's C is compiled once per program per project.** One package with a 1.6 MB C object, in two projects that each
-  build two programs: compiled four times, about 0.55 s each, since `.kama-cache/<binary>/` belongs to one output. The two
-  objects of one project are the same bytes, and the two projects' differ, so a shared cache's key must hold what differs.
+  build two programs: compiled four times, about 0.55 s each, since `.kama-cache/<binary>/` belongs to one output.
+- **Every check starts from a floor**, about 100 ms for a file that imports nothing. Half of it is one cause with a remedy of its
+  own, KR-812.
 
-Go's build cache belongs to the user, so a dependency's C is compiled once per machine; Cargo's `target/` belongs to the
-workspace, so once per project.
+**What the others do**, read from their sources and docs:
 
-**A brief is owed:** what a build must compare to do nothing at all, where a shared object cache lives and what clears it, and
-what `run` of a built page would serve. Analysis kept between builds is a further step, put off on 2026-12-27: the whole-program walks
-(heap use, locks, re-entry) need facts from every body, so a cache would have to hold those too. A build of nothing changed needs only a stamp.
+| | nothing changed is decided by | the output | a dependency's C |
+|---|---|---|---|
+| Go 1.27 | a hash of every input's content, the flags and the tool's identity | the id is stamped into the binary, and a link whose id matches is skipped | one cache per user; what 5 days did not use goes, looked for at most once a day |
+| Zig 0.14 | size, time and inode; the content's hash where they differ | a manifest per output, in the cache | a global cache per user beside a local one |
+| Cargo 0.86 (Rust 1.85) | times (a checksum, size first, is optional) | a fingerprint per unit | `target/`, so once per workspace |
+| ninja | times, and the command line | a log beside the build | none |
+| .NET | `dotnet run` builds first unless told `--no-build` | | |
+
+Go does not see a change to a C library of the system and says so (`go help cache`: rebuild with `-a`). Zig does not
+trust a time that falls in the same tick as its manifest, since a second write in that tick leaves no trace.
+
+**What was measured for the answer:**
+
+- *Looking is cheap.* The 149 files of `include/` and `lib/` (3.4 MB): 1.5 ms for size and time (8.6 the first time), 21 ms to
+  read and hash (84 the first time).
+- *A package's C object can be shared.* Compiled in two projects, the release objects are the same bytes, and the debug ones
+  differ only by the project's folder in the debug information; with `-fdebug-compilation-dir=.` they are the same too.
+- *A built page can report.* The runner put its script (`src/webrun/pre.js`) into the page as it served it, ahead of
+  the program's own, for a page `kama build` had written, debug and release: right output, arguments and exit status, in 1.2 to
+  1.3 s. It cannot reach a page whose own shell replaces `Module`, nor one built as a module (`-sMODULARIZE`).
+
+**Decisions owed** (the recommendation first in each):
+
+1. **A build of nothing changed.** A stamp beside the objects, written once a build has succeeded and read before anything is parsed:
+   kama's version, the request with its flags and gates, the environment the build reads, every file it read, every folder it listed,
+   every path it looked for and did not find, the C compiler by its path, size and time, and the output itself. When all of it holds, the
+   build says it is up to date and ends, debug and release alike.
+   - *What counts as unchanged:* size and time first, then the content's hash where they differ, and a time in the stamp's own tick is
+     never trusted, as Zig does (rec.) · always the hash, as Go does, at some 20 ms a build here · times alone, as ninja does, which rebuilds
+     after a `git checkout` that changed nothing.
+   - *The limit, stated in the docs:* a system header or library that changes under an unchanged compiler is not seen, as in Go.
+     `--no-cache` builds again.
+   - A list left short is the danger, for it answers "up to date" when it is not. So the lists are written where kama opens and lists
+     files, never by hand at each caller, and a guard changes each kind of input in turn and wants a rebuild.
+2. **A package's C, compiled once for the user.** A cache beside the package store (`~/.kama/`), for the C of a *fetched* package
+   only, whose files the store keeps under their own hash. A path dependency stays the project's, since it is being edited (rec.) · every C
+   file, kama's own included, as Go does · leave it per project, as Cargo does.
+   - *The key:* the package's hash and its dependencies', the command with the project's folder taken out, the C compiler's identity, and
+     kama's own headers.
+   - *What clears it:* what 5 days did not use, looked for at most once a day (Go's numbers), and `rm -r` is always safe.
+   - **KR-807 comes first.** Today a package's C can pick up a header from the project's folders, and an object that did is wrong for
+     every other project.
+3. **`kama run` of a page already built.** `kama run out/app.html` serves the page as it is, the runner adding its script on the way
+   (rec.) · every page carries the script, which ships a test's code to users · no such form. `kama run --target WASM` then runs the page
+   the build wrote and drops its private link, so with decision 1 a second run costs the browser alone. A page the script
+   cannot reach is refused by name, not left to time out.
+4. **The floor is a row of its own, KR-812**, ahead of these three: every `kama check`, every build and every keystroke in an
+   editor pays it, and it needs no ruling (rec.) · keep it here.
+
+**Order:** KR-812, KR-807, then decisions 1, 3 and 2. **Size:** M, S and M. Web objects stay KR-782. Analysis kept between builds
+is a further step, put off on 2026-12-27: the whole-program walks (heap use, locks, re-entry) need facts from every body, so a cache
+would have to hold those too.
+
+<a id="s9-header-scan"></a>
+
+### Every check reads kama's own C headers again (KR-812)
+
+`kama check` of `fib`, which imports nothing, takes 100 ms in the process on the Windows box and 52 on Linux (`0.9.1406`). Counted
+there with callgrind: 557 million instructions, of which reading kama's shipped headers is about half.
+
+| step | share |
+|---|---|
+| `ensureRuntimeHeaders`: reads every header, finds each function's body and each name it defines | 32.4% |
+| `scanCBodies` over the headers, in `buildCallGraph`: which function calls which | 17.0% |
+| parsing the prelude | about 10% |
+
+The answer is the same for every program, and it is worked out again in every process, for each analysis: `_headersLoaded` belongs to one
+`CEmitter`, and an editor makes a new one at each change. It came with the scans of `0.9.401` to `0.9.408` and grew with the headers, from 744 KB at
+`0.9.577` to 1,662 KB now. That is the doubling KR-768 had noted without a cause: `fib` took 28 ms at `0.9.577` and 58 at `0.9.1344` on
+an M-series host, while the prelude went from 1,102 lines to 1,347.
+
+**Recommended:** the tables are made when the compiler is built and embedded beside the prelude, and read from there when the headers
+the build uses are the ones it was built with (by size and hash); any other header, a platform port's among them, is read as today. A first step
+is worth taking alone: one copy per process, which spares the editor and `kama test` and not a single `kama check`. **To settle:** whether
+the edges of a header's functions depend on the program at all (`scanCBodies` is handed the set of names the program defines). **Size:** M.
+
+<a id="s9-package-own-headers"></a>
+
+### A package's C reads another folder's header in place of its own (KR-807)
+
+A package with `"csources": ["csrc/impl/shim.c"]` and `"cincludes": ["csrc", "csrc/inc"]`, whose `shim.c` says `#include "config.h"`
+for its own `csrc/inc/config.h`. Measured 2026-12-29 on `0.9.1406`, where the right answer is 21:
+
+| the program also has | answer |
+|---|---|
+| nothing of the name | 21 |
+| a `config.h` in the project's `src/` | 41 |
+| a `config.h` in the project's root | 61 |
+| a second package with a `config.h` in its own `csrc/inc` | the other package's value |
+
+Nothing is said in any of them. One include path serves every file of the build: the entry's folder and `.` on `-iquote`, then every
+`csources` entry's folder, then every package's `cincludes` on `-I`. A header beside the `.c` is safe, since C looks there first; one in a
+`cincludes` folder comes last, and one package's wins for all of them. The order was chosen so that a program's header
+shadows a dependency's, which is right for the program's own files and wrong for the package's. `config.h` is the name most C libraries use.
+
+**The others:** Cargo's `cc` and Zig compile a package's C with that package's folders alone, Bazel with those of its declared
+dependencies. A header a program hands to a library is then declared: a flag, an option, an environment variable.
+
+**Recommended:** a package's C searches its own folders first, then its dependencies', then kama's, and none of the project's. **To settle first:**
+the libraries that take a header from the program (FreeRTOS's `FreeRTOSConfig.h`, lwIP's `lwipopts.h`, LVGL's `lv_conf.h`), which a
+package may rely on today. The root's own `cincludes` could stay reachable, last, since it names them on purpose; but `__has_include`
+of such a header leaves no trace in the object's list of files, so KR-768's shared cache would have to leave that package out. **Size:** S.
 
 <a id="s9-web-objects"></a>
 
