@@ -1,0 +1,36 @@
+// What `const` does not hold (KR-532), each beside what gives it up. In `unsafe` code a `cast` gives it up out loud. An
+// opaque `UnsafePtr` names nothing `const` could protect, so a type over one is a C object's handle, copied as it is. C
+// copying the bytes of a handle copies it as it is. A `const` object's destructor runs as any other's. Exit 42.
+extern "<string.h>";
+extern fn UnsafePtr memcpy(UnsafePtr d, UnsafePtr<const void> s, usize n);
+type value Typed {
+    UnsafePtr<int32> p;
+    public unsafe ctor over(UnsafePtr<int32> p) { this.p = p; }
+    public unsafe fn void add(int32 n) { this.p[0] = this.p[0] + n; }
+}
+type value Opaque {
+    UnsafePtr q;
+    public unsafe ctor over(UnsafePtr q) { this.q = q; }
+    public unsafe fn void add(int32 n) { UnsafePtr<int32> t = this.q; t[0] = t[0] + n; }
+}
+type resource Closer {
+    UnsafePtr<int32> p;
+    public unsafe ctor over(UnsafePtr<int32> p) { this.p = p; }
+    unsafe ~Closer() { this.p[0] = this.p[0] + 1; }
+}
+unsafe fn void said(const UnsafePtr<int32> p) { UnsafePtr<int32> t = cast<UnsafePtr<int32>>(p); t[0] = t[0] + 20; }
+fn void opaque(const Opaque o) { Opaque q = o; q.add(n: 10); }
+unsafe fn void bytes(const ref Typed from, ref Typed to) { memcpy(d: addr(of: to), s: addr(of: from), n: sizeof(Typed)); to.add(n: 10); }
+unsafe fn int32 go() {
+    int32 n = 1;
+    int32 other = 0;
+    UnsafePtr<int32> p = addr(of: n);
+    said(p: p);                                                 // 21
+    opaque(o: Opaque.over(q: p));                               // 31
+    Typed from = Typed.over(p: p);
+    Typed to = Typed.over(p: addr(of: other));
+    bytes(from: ref from, to: ref to);                          // 41
+    { const Closer c = Closer.over(p: p); }                     // 42
+    return n + other;
+}
+fn uint8 main() { return cast<uint8>(go()); }

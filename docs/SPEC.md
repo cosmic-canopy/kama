@@ -7583,6 +7583,33 @@ A free function has no receiver, so `const fn` does not apply to one; nor to a `
 `operator` member. The qualifier follows the modifiers: `public unsafe const fn` parses, `const public fn`
 does not.
 
+### What gives `const` up
+
+**`const` is given up only by a `cast` in `unsafe` code.** What is read through a `const` place is read-only, and so is
+each copy of it wherever it goes next: a local, an argument, a result, a field, a payload, an element, a window. Safe code
+has no spelling that undoes it, and an `unsafe` body writes `cast<UnsafePtr<T>>(…)`, which says so where it happens. <!-- test: const_given_up -->
+Who makes a copy says who answers for it:
+
+- **The compiler,** bit for bit or by the type's own handle: a `Shared`, a `type value`, an enum, a view. The type answers.
+  Read through `const` it is its read-only form, which is what `const T` names (*`const fn`*, below). <!-- xfail: const_copy_local, value_raw_ptr_const_copy, const_view_raw_ptr_copy, const_enum_payload_raw_ptr -->
+- **Its copy constructor:** a `Copyable` `resource`. The constructor answers. It is checked a second time as the copy a
+  `const` caller makes sees it, and stores what it shares as it reads it, read-only, or casts it (*Copyable*). <!-- xfail: copy_ctor_const_caller, copy_ctor_const_caller_raw -->
+- **Nobody:** an `Owned`, a `resource` that is not `Copyable`, a view that closes its window. It is read where it is, and
+  `give` does not take it out of a `const` place. <!-- xfail: const_give, const_ref_give -->
+
+`const` holds what a type names, and three things are outside that:
+
+- **An opaque `UnsafePtr`** (C's `void*`) names nothing to protect, so it is copied and handed on as it is. The `unsafe`
+  code that makes a typed pointer of it answers for what is written, and a type over one is a C object's handle. As a <!-- test: const_given_up -->
+  parameter, `const UnsafePtr p` is C's `const void*`, and is read as the `UnsafePtr<const void>` that is. <!-- xfail: const_ptr_opaque_param -->
+- **A `type extern value`** is C's struct: a copy of a `const` one is writable, its typed pointers with it, and so is a copy
+  of a value that holds one.
+- **Bytes.** C's `memcpy` over a handle's address copies the handle as it is. <!-- test: const_given_up -->
+
+One case is open: a copy of a whole `const DynamicArray<UnsafePtr<Leaf>>`, or of an `Optional` or an `InlineArray` of
+pointers, holds writable ones, in `unsafe` code (KR-543). An element read out of it and a by-value `foreach` over it are <!-- xfail: const_ptr_copy_const_element, const_ptr_foreach_const_list -->
+read-only. A `const` object's destructor runs as any other's, since the object's life is over. <!-- test: const_given_up -->
+
 ### A `const` field
 
 A `const` field is built in its type's constructors and is a read-only place from then on, as deeply as a `const` <!-- test: const_field_deep -->
