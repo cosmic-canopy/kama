@@ -232,4 +232,20 @@ if ! cmp -s "$tmp/four/app" "$tmp/five/app"; then
     exit 1
 fi
 
-echo "check-c-reproducible: OK — filenames and emitted C identical across operand orders; no positional form; adding a file moves nothing; both identity collisions reported; a release built twice is one file"
+# ---- 7. nor does a run ---------------------------------------------------------------------------------
+# What the emitter knows of an expression is keyed by its node's address, and it makes nodes of its own (an operator's
+# call, a hole's `format`). Through 0.9.1521 those were freed after use, and the next one took the address and what was
+# known of the other: a program that recovers from a panic, whose steps the C marks by number, had other C at each run,
+# so its objects were never reused, and a step at a reused address was not noted at all.
+for run in 1 2 3 4; do
+    "$KAMA" transpile "$ROOT/tests/onpanic_kept_one_step.kama" -o "$tmp/run.c" > "$tmp/run.log" 2>&1 \
+        || { echo "check-c-reproducible: FAIL — the fixture does not transpile:" >&2; cat "$tmp/run.log" >&2; exit 1; }
+    [ $run -eq 1 ] && { cp "$tmp/run.c" "$tmp/run.first"; continue; }
+    if ! cmp -s "$tmp/run.first" "$tmp/run.c"; then
+        echo "check-c-reproducible: FAIL — one program transpiled twice has different C:" >&2
+        diff "$tmp/run.first" "$tmp/run.c" | head -8 | sed 's/^/  /' >&2
+        exit 1
+    fi
+done
+
+echo "check-c-reproducible: OK — filenames and emitted C identical across operand orders; no positional form; adding a file moves nothing; both identity collisions reported; a release built twice is one file; a program's C is the same at each run"

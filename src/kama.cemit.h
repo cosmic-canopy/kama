@@ -1962,7 +1962,11 @@ private:
                            bool staticForm, std::string& outType, std::string& outContract, ASTNode* diagAt);
     // The receiver `ma` would have had written type first — the implementer — for the dot-on-type machinery.
     MemberAccessNode* contractFirstReceiver(MemberAccessNode* ma, const std::string& implType);
-    std::vector<std::shared_ptr<ASTNode>> _synthNodes;   // nodes the emitter made, kept alive for the run
+    // The expressions and statements the emitter makes, kept alive for the run: what it knows of a node is keyed by the
+    // node's address, and the next node made takes a freed one's, and with it what was known of the other.
+    std::vector<std::shared_ptr<ASTNode>> _synthNodes;
+    template <class N, class... A> std::shared_ptr<N> synthNode(A&&... a)
+    { auto n = std::make_shared<N>(std::forward<A>(a)...); _synthNodes.push_back(n); return n; }
     std::set<const void*> _adapterRefusedOnce;          // an adapter member already refused (a set adapter applies it per target)
     // The refusal of a bare call on a member two of a parameter's bounds declare (`T: A + B`, each with `code()`).
     std::string boundAmbiguity(const std::string& member, const std::string& param, const std::string& first,

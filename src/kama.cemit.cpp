@@ -6875,7 +6875,7 @@ std::string CEmitter::emitContractOperator(const std::string& iface, const Inter
         a->synthesized = true;
         args = std::make_shared<ArgumentList>();
         args->push_back(a);
-        call = std::make_shared<InvocationNode>(*_synthCtx, SharedExpression(), args);
+        call = synthNode<InvocationNode>(*_synthCtx, SharedExpression(), args);
         call->synthesized = true;
         call->line = line;
     }
@@ -7546,7 +7546,7 @@ std::string CEmitter::emitInterpolation(InterpolatedStringNode* is)
             // A literal part appends directly (a borrowed literal temp -> writeStr's `ref string`); reuse the
             // StringNode emitter for correct C-escaping. No synthesized method call — the receiver `fv` is a
             // fresh C temp the method-dispatch wouldn't resolve as a class.
-            std::string litExpr = emitExpression(std::make_shared<StringNode>(ctx, std::make_shared<std::string>(part)));
+            std::string litExpr = emitExpression(synthNode<StringNode>(ctx, std::make_shared<std::string>(part)));
             std::string pv = "kama_ip" + std::to_string(_tempCounter++);
             _hoisted.push_back("kama_string " + pv + " = " + litExpr + ";");
             _hoisted.push_back("kama__Formatter__writeStr(&" + fv + ", &" + pv + ");");
@@ -7611,7 +7611,7 @@ void CEmitter::emitHoleInto(const std::string& fv, SharedExpression hole, Shared
     auto args = std::make_shared<ArgumentList>();
     args->push_back(std::make_shared<ArgumentNode>(ctx, ident("f"),
                       std::make_shared<ModifierNode>(ctx, std::make_shared<std::string>("ref")), ident(fv)));
-    auto call = std::make_shared<InvocationNode>(ctx,
+    auto call = synthNode<InvocationNode>(ctx,
                   std::make_shared<MemberAccessNode>(ctx, ident("format"), hole), args);
     // Carry the HOLE's line onto the synthesized call. Without it every diagnostic raised while lowering
     // `${x}` was reported at line 1 column 0 — a synthesized node has no position — so a mistake five
@@ -7708,7 +7708,7 @@ std::string CEmitter::emitTaggedInterpolation(InterpolatedStringNode* is)
     std::vector<std::string> partVars;
     for (size_t i = 0; i < is->parts.size(); ++i) {
         const std::string& part = is->parts[i] ? *is->parts[i] : std::string();
-        std::string litExpr = emitExpression(std::make_shared<StringNode>(ctx, std::make_shared<std::string>(part)));
+        std::string litExpr = emitExpression(synthNode<StringNode>(ctx, std::make_shared<std::string>(part)));
         std::string pv = "kama_tp" + std::to_string(_tempCounter++);
         _hoisted.push_back("kama_string " + pv + " = " + litExpr + ";");
         partVars.push_back(pv);
@@ -13789,7 +13789,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         } else {
             // Reuse the foreach `ref` lowering: `foreach (ref elemTy loopVar in __slice) { <body> }`.
             auto sliceId = synthId("kama_slice");
-            auto fe = std::make_shared<ForEachNode>(*_synthCtx, pf->type, pf->name, sliceId, pf->body);
+            auto fe = synthNode<ForEachNode>(*_synthCtx, pf->type, pf->name, sliceId, pf->body);
             fe->isRef = true;
             fe->isConstRef = pf->isConstRef;   // a read-only worker reads its slice in place (KR-175)
             emitForeachIterator(fe.get(), viewCType, 1);
@@ -17453,7 +17453,7 @@ void CEmitter::showAssertSides(const AssertSides& sides)
             case AssertSide::Char:   _hoisted.push_back("kama_test_show_char" + lead + emitExpression(side.read) + ");"); break;
             case AssertSide::Text:   _hoisted.push_back("kama_test_show_string" + lead + "&(" + emitPlace(side.read) + "));"); break;
             case AssertSide::Formatted: {
-                auto is = std::make_shared<InterpolatedStringNode>(*_synthCtx);
+                auto is = synthNode<InterpolatedStringNode>(*_synthCtx);
                 for (int i = 0; i < 2; ++i) is->parts.push_back(std::make_shared<std::string>());
                 is->holes.push_back(side.read);
                 is->specs.push_back(nullptr);
@@ -37964,10 +37964,9 @@ bool CEmitter::contractFirstCore(const std::string& t, const SharedIdentifierLis
 
 MemberAccessNode* CEmitter::contractFirstReceiver(MemberAccessNode* ma, const std::string& implType)
 {
-    auto m2 = std::make_shared<MemberAccessNode>(*ma);
+    auto m2 = synthNode<MemberAccessNode>(*ma);
     m2->classType = nullptr;
     m2->expression = synthId(implType);
-    _synthNodes.push_back(m2);
     return m2.get();
 }
 
@@ -69978,7 +69977,7 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
                             // write of the field frees: through 0.9.1312 the receiver lent it, and `bx.seat(sh: ref c);
                             // bx.reset(nb: give b2); c.get(…)` read the object the old bindable had owned.
                             SharedExpression owner = recvExpr ? recvExpr : std::make_shared<ThisAccessNode>(*_synthCtx);
-                            auto field = std::make_shared<MemberAccessNode>(*_synthCtx, synthId(method), owner);
+                            auto field = synthNode<MemberAccessNode>(*_synthCtx, synthId(method), owner);
                             field->line = srcLine;
                             return emitBindableInvoke(method, "(" + recvPtr + ")->" + kMember(*fo, method), fc, args, srcLine,
                                                       recvExpr ? isConstReceiver(recvExpr) : _constLocals.count("this") != 0,
@@ -70362,7 +70361,7 @@ std::string CEmitter::newVariantValue(const std::string& enumC, ObjectCreationNo
     ScopedStr _vt(_variantTargetType, enumC);
     if (!oc->args || oc->args->empty()) return emitExpression(oc->type);   // `new Geo::Point()`
     if (!_synthCtx) _synthCtx = std::make_shared<CodeGenContext>(std::make_shared<std::string>("<synth>"));
-    auto iv = std::make_shared<InvocationNode>(*_synthCtx, SharedExpression(), oc->args);
+    auto iv = synthNode<InvocationNode>(*_synthCtx, SharedExpression(), oc->args);
     iv->identifier = oc->type;
     iv->line = oc->line;
     return emitExpression(iv);
@@ -72596,7 +72595,7 @@ CEmitter::OperatorCallJudge::OperatorCallJudge(CEmitter& e, SharedExpression rec
         args->push_back(arg);
         names[p.name] = index ? "index" : op->arity == 2 && i == 0 ? "left-hand operand" : "right-hand operand";
     }
-    call = std::make_shared<InvocationNode>(*e._synthCtx, SharedExpression(), args);
+    call = e.synthNode<InvocationNode>(*e._synthCtx, SharedExpression(), args);
     call->synthesized = true;
     call->line = line;
     guard.reset(new RecvAliasGuard{ &e, call->args.get(), line });
