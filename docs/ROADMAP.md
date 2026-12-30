@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-805**
+**Next id: KR-806**
 
 **Four machines work this list** (the Mac, an M4; the M6 Mac; a Linux box and a Windows box). A row one of them is building starts with *Claimed: <machine>, <date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is released.
 
@@ -114,6 +114,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-801 | **A handle over a contract, copied out of a place at its own type, runs the place's calls twice** — `shadeOf(p: copy ps[next()])`, `ps` a `DynamicArray<Shared<Paint>>` and `Paint` a contract, takes element 0's handle and counts it on element 1, so the list or the callee frees an object still held (ASan: heap-use-after-free, in safe code). The same with no marker, into an enum's payload, in an arm of a `?:`, and over a `Weak`; into a local, a store, a `return` or an array literal it runs `next` once (measured `0.9.1397` and `0.9.1401`) | S | [§2](ROADMAP_DETAIL.md#s2-contract-copy-once) |
 | KR-803 | **A field reached through a handle is sometimes looked up on the handle alone, so its type is wrong or missing** — with `b` an `Owned<P>` and `P`'s field `m` an `UnsafePtr<Shared<Leaf>>`, `take(x: b.m[0])` in an `unsafe fn` hands the `Shared` over without counting it, and the `Leaf` is freed while its owner holds it (ASan: heap-use-after-free); `copy b.m[0]` there is refused as a compiler bug. Where the handle has a private field of the same name it is worse than missing: a `type value` with an `UnsafePtr<int32> p` cannot be put in a `Shared` at all ("cannot unify type parameter 'T' (int32 vs X)", raised in std's file), and `int32 got = b.n[0]` over an `UnsafePtr<int64> n` builds with no `cast` and reads 7 for 4294967303 (measured `0.9.1402`) | S | [§2](ROADMAP_DETAIL.md#s2-handle-field-lookup) |
 | KR-804 | **A message prints nothing for a type taken from a bare literal** — `Optional<string> d = so(x: 1);`, `so` a generic `fn Optional<T> so<T>(T x)`, is refused as "a local expects an `Optional<string>`, so it cannot be given an `Optional<>`", and `pr(a: 1, b: 2)` as a `Pr<, >`. Whole numbers, fractions and `true` or `false` do so; a named value, a suffixed literal, a `char` and a `string` print. The program is refused rightly (measured `0.9.1402`) | S | [§2](ROADMAP_DETAIL.md#s2-literal-type-name) |
+| KR-805 | **Writing through a `match` payload inside a `Shared` panics in a correct program** — with `h` a `Shared<Optional<Leaf>>`, `match (h.derefMut()) { case Some(value: p): { p.bump(); } case None: { } }` stops with "a `Shared` value is mutated while a borrow into it is live", in a debug and a release build, as soon as the program names a `Shared<Leaf>` anywhere, in a function it never calls included. Without one it runs. So does an enum whose payload does not fill its union (a larger case, a second field) (measured `0.9.1402`) | S | [§2](ROADMAP_DETAIL.md#s2-match-payload-access) |
 
 ## NOW — the next features, in build order
 

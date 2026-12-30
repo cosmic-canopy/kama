@@ -5788,6 +5788,43 @@ builtin's number. What prints an instance's arguments prints the name.
 **Fix:** give that node the type's name, as a written `int32` has it, or have the printing ask the number where the name is empty. The
 second touches messages only. A `.msg` for `Optional<>` and one for `Pr<, >`. **Size:** S.
 
+<a id="s2-match-payload-access"></a>
+### Writing through a `match` payload inside a `Shared` panics in a correct program (KR-805)
+
+**Found 2026-12-29;** every row run on `0.9.1402`, and the same on `0.9.1392`. `Leaf` is a resource whose `bump()` writes its one field.
+
+```kama fragment
+type enum One { A(Leaf leaf), Z }
+fn void go(Shared<One> h) {
+    match (h.derefMut()) { case A(leaf: p): { p.bump(); } case Z: { } };
+}
+fn void other() { Shared<Leaf> y = new Leaf.of(n: 2); }      // never called, and `go` panics; without it, `go` runs
+```
+
+"a `Shared` value is mutated while a borrow into it is live", naming the `match` and the write in `bump()`. No second handle is involved.
+
+| the program, each with a `Shared<Leaf>` elsewhere | result |
+|---|---|
+| `One`, or `Optional<Leaf>`, matched through `h.derefMut()`, through `borrow h.derefMut() as v`, or in a function handed `ref h.derefMut()` | panics; a release build too |
+| an `Optional<DynamicArray<Pt>>`, with a `Shared<DynamicArray<Pt>>` elsewhere, written by `p[0].bump()` or `p.add(…)` | panics |
+| the arm only reads: `p.get()` | runs |
+| `enum { A(Leaf leaf), B(Big big) }`, `Big` larger than `Leaf` | runs |
+| `enum { A(Leaf l1, Leaf l2), Z }`, either written | runs |
+| the enum in a local or an `Owned` | runs |
+| any of the panicking ones with no `Shared<Leaf>`, or an `Owned<Leaf>` in its place | runs |
+
+**Why** (read in the code). A `match` that binds an owning payload opens an access for its extent, and hands its arms the enum's whole
+union, `kama_u`, with no class: the `beginAccesses` call in the emitter's `match` passes no `handedCls`, as it has since `0.9.708`. A
+write inside the part handed out is that access's own work. `kama_access_scan` accepts an object there that is smaller than the part,
+or starts past it, and for one of the same address and size it compares classes, since a value with one field has its field's address
+and size and is the container, not the part. A payload that fills the union is that case, and with no class to compare it is taken for
+the container. The `Shared<Leaf>` matters because only a class some `Shared` holds has its writes checked.
+
+**Fix** (none tried). The union is never the size and address of what contains it: the tag comes first, so an enum starts before its
+union. So everything that lies in a `match`'s part is the payload or inside it, and the record can say so with a mark the scan and
+`kama_access_clean_scan` both read; the class of one case will not do, since the arm is chosen at run time. A second handle that
+replaces the enum under the arm must still panic. A fixture for each row above, beside `tests/shared_borrow_match.kama`. **Size:** S.
+
 <a id="s2-derived-ctor-base-const"></a>
 
 ### A derived constructor writes its base's `const` field (KR-662)
