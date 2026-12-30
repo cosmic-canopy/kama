@@ -2396,6 +2396,34 @@ For 3, saying `const` does not follow a raw pointer through a type argument: che
 3. **The raw pointer as a type argument** (KR-543). Recommended: yes, but after the arc is pushed. Nothing in the arc rests on it, origin has the same hole, and it is `unsafe` code only, while holding the arc
    costs a replay every session. KR-543 then stays open for this alone. **Ruled: after the push.**
 
+#### A C struct's read-only form: one decision (2026-12-29)
+
+**Put to the maintainer in session 31; not ruled.** Decision 2 of *What a copy shares* left C's structs out: "a `value` or an enum, not an `extern` struct". SPEC's one sentence was
+attacked before it was written, and this was the one way past it that a program of kama's own types meets in safe code.
+
+*The problem.* `Box` is kama's and `f` is safe code, and the caller's `int32` is written. With the pointer in `Box` itself it is refused, since `0.9.1488`:
+
+    @generate(of) type extern value CellC { public UnsafePtr<int32> p; public int32 n; }
+    type value Box { CellC c; …  public unsafe fn void put(int32 x) { this.c.p[0] = x; } }
+    fn void f(const Box b) { Box q = b; q.put(x: 9); }
+
+*The solution.* Take the exclusion out: `|| ci->isExternStruct` in `writtenHolds` and in `registerPlainForms`. No code is added. A C struct with a typed writable pointer is then a value like any other. Its
+layout and its C do not change, since a form has no C of its own. Built on the branch `extern-form`, with SPEC, two fixtures and twelve matrix cells.
+
+| read through `const` | today | with the form |
+|---|---|---|
+| copied to a local, returned, handed to a kama function that writes | writes | refused |
+| handed to a C function bound `f(CellC c)` | allowed | refused: the binding says `const CellC c` if C only reads |
+| inside a kama value, an enum, a list or another C struct, then copied | writes | refused |
+| read, copied to a `const` local, handed to `f(const CellC c)` or to a `const CellC*` | runs | runs |
+| one whose pointer is `UnsafePtr<const T>`, or C's own `void*` handle | copied freely | copied freely |
+
+*For:* one rule for everything copied bit for bit, and SPEC loses an exception. *Against:* a binding states what C does with a struct it is handed by value, which nothing checks, as nothing checks a binding's
+`UnsafePtr<const T>` today. *What was run* is in *Done in a thirty-first session*. *Elsewhere:* C and C++ copy the pointer out writable; Rust derives `Copy` for a `#[repr(C)]` struct over `*mut T` and copies it too, both by
+their rules (neither was compiled here). kama already differs from both for its own values.
+
+**Recommended: yes.**
+
 #### What a copy shares, prepared (2026-12-28)
 
 The build of decisions 1 and 2, in order, one commit each. The prototype (`proto/kr532-copies`, tip `e86a20a7c`) is the reference for *what* is refused; it is not the code to merge: it reads two flags
@@ -5003,6 +5031,28 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   lines explain nothing: the `const`-field getter defect's `*.pin.mutref.*`, the raw-pointer copy defect's `*.rawfirst.*` and the two new.
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
+
+**Done in a thirty-first session (2026-12-29).**
+- **Replayed onto origin's `0d727c89b`, renumbered by five.** One regression, the arc's: a table for a contract at a `const` argument was written whether or not anything converted. It waits to be named, as every table
+  does since origin's `0.9.1388` (**`0.9.1490`**). On that head native 4,854 with no failure, the compiler under ASan over 4,209 fixtures, and recovery as origin's over 843 programs but for one body
+  (`DeflateWriter`'s `withDictionary`, in four fixtures), which origin runs with recovery off: its `FixedArray` fill casts `const` away to read the value, and a cast is counted as a write that may follow. The arc's fill
+  takes the value by value (since `0.9.1421`) and has no cast, so the step is not there.
+- **`0.9.1491`: the payload of a `const` enum over a raw pointer is bound read-only.** 30 of 392 new matrix cells were accepted writes, on origin too.
+- **`0.9.1492`: a view that writes the caller's storage has a read-only form, and the old copy rule is gone,** ruled 2026-12-29. The rule left for views (`checkConstCopy`) saw one write only by a member that hands
+  back a writable place: a view over a raw pointer with its writes in ordinary methods lost its `const` in every plain copy, and a `borrow` window on what a `const fn` lends was writable for every unmarked view. No
+  row listed either. A view that can be copied is a holder like any other type now. One that closes its window cannot be copied and has no form, so a lock's guard still writes. 57 lines of `src/` in, 195 out.
+  - *What it costs:* an iterator that only reads declares its pointer `UnsafePtr<const T>`, or a window on a `const` place does not step it; a view meant to write through `const` spells that pointer so too and casts in its
+    own `unsafe` members. Neither std nor the twelve packages had one.
+  - *Tried and thrown away:* `@handleFor(T)` on the lock's guard (a `LockGuard<const T>` is no guard), and the guard's pointer read-only with a cast in `value()` (a `ref T` is not handed back through a cast).
+- **SPEC says what gives `const` up,** the arc's one sentence, *`const` is given up only by a `cast` in `unsafe` code*, with who answers for each kind of copy and what lies outside it. It was attacked first, by 28
+  programs that drop `const` with no `cast`. Outside it, each run: an opaque `UnsafePtr`, C copying a handle's bytes, and C's structs, which is the decision above.
+- **`0.9.1493`: two pointer parameters that `kama check` passed and the C compiler refused,** both origin's: `const UnsafePtr p` handed to an `UnsafePtr`, and any call to a `const ref UnsafePtr<T>`.
+- **`0.9.1494`: a `match` payload asks its type's form alone.** The walk beside it was deleted after 22 programs written against the deletion. The same walk where an indexed element is read stays: without it the matrix loses two
+  good programs (`contract.handle.list`, `as.box.elem`).
+- **C's structs, built and waiting for a yes** (*A C struct's read-only form*, branch `extern-form`). On the branch, with `0.9.1493` and `0.9.1494` under it: native 4,863 with no failure, the matrix's 3,252 cells (twelve for
+  C's structs), the generator's 27,433 chains, std's check, and against `0.9.1494` the C of 1,732 programs byte for byte, 5,312 fixture verdicts and the twelve packages unmoved. Not run on it: the sanitizers, wasm, the
+  compiler under ASan and the other guards, which are the gate's.
+- **`kama check` against origin's `0.9.1392`:** 27.3 s of CPU against 24.3 over 144 fixtures; 0.84 against 0.74 on `v.kama`, 1.92 against 0.84 on `h.kama`, the second walk's cost as measured before.
 
 **Done in a thirtieth session (2026-12-28).**
 - **Replayed twice: onto origin's `7b70d1dda`, renumbered by nine, and an hour later onto its `a4cb8060d`, renumbered by one** (the held range is `0.9.1421` on). The first
