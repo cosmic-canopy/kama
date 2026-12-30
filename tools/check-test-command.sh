@@ -182,6 +182,23 @@ said ends 'kama test: 4 passed, 9 failed, 1 skipped in '
 ! grep -q 'aPasses\|a test that passes' "$tmp/ends.out" || fail "a test that passed is in the report:" "$tmp/ends.out"
 [ "$(grep -c ^FAIL "$tmp/ends.out")" = 9 ] || fail "nine tests fail, and the report has another number:" "$tmp/ends.out"
 
+# Nothing outlives the run: the process eHangs left behind, and the run's own files. Asked before anything else is started,
+# and of the program's name as well as its number: a number is given out again, and other guards start processes beside this one.
+[ -s "$tmp/suite/child.pid" ] || fail "eHangs did not leave its child's process id in the project's folder"
+! grep -qF "cannot be put in a job" "$tmp/ends.err" || fail "a test's process was in no job, so what it started may outlive it:" "$tmp/ends.err"
+left() {   # the process under that number, when it is the one eHangs started
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) tasklist //NH //FI "PID eq $1" //FI "IMAGENAME eq ping.exe" | grep -w "$1" ;;
+        *) kill -0 "$1" 2>/dev/null && { ! command -v ps >/dev/null || ps -o pid=,lstart=,comm= -p "$1" | grep sleep; } ;;
+    esac
+}
+tries=0
+while left "$(cat "$tmp/suite/child.pid")" > "$tmp/left.out"; do
+    tries=$((tries + 1)); [ $tries -lt 50 ] || fail "a process a test started was still running after the run:" "$tmp/left.out"
+    sleep 0.1
+done
+[ -z "$(ls -A "$TMPDIR")" ] || fail "the run left files in the temporary folder: $(ls "$TMPDIR")"
+
 said ends '    three() = 3'
 
 # What a failed `assert` says of its two sides: each evaluated once, in the order written, a literal's not repeated, from a
@@ -312,21 +329,6 @@ printf 'import { std::collections::ConstView };\nstatic InlineArray<int32>#(3) t
 run 2 viewed "$tmp/viewed.kama"
 ! grep -q 'kama_' "$tmp/viewed.err" || fail "an error names a function kama wrote:" "$tmp/viewed.err"
 
-# Nothing outlives the run: the process eHangs left behind, and the run's own files. It ran in the project's folder.
-[ -s "$tmp/suite/child.pid" ] || fail "eHangs did not leave its child's process id in the project's folder"
-gone() {
-    case "$(uname -s)" in
-        MINGW*|MSYS*|CYGWIN*) ! tasklist //FI "PID eq $1" | grep -qw "$1" ;;
-        *) ! kill -0 "$1" 2>/dev/null ;;
-    esac
-}
-tries=0
-until gone "$(cat "$tmp/suite/child.pid")"; do
-    tries=$((tries + 1)); [ $tries -lt 50 ] || fail "a process a test started was still running after the run"
-    sleep 0.1
-done
-[ -z "$(ls -A "$TMPDIR")" ] || fail "the run left files in the temporary folder: $(ls "$TMPDIR")"
-
 # One at a time answers what many at once do, and what a report counts is not a matter of when a test ended.
 run 1 serial "$tmp/suite/kama.json" --jobs 1
 results() { grep -a '^FAIL\|^skip\|^kama test' "$tmp/$1.out" | sed 's/ in [0-9.]* s$//'; }
@@ -424,7 +426,7 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *)
     kill -TERM $runner; rc=0; wait $runner || rc=$?
     [ "$rc" = 143 ] || fail "a run stopped by SIGTERM answered $rc, not 143:" "$tmp/stop.err"
     tries=0
-    until gone "$(cat "$tmp/suite/child.pid")"; do tries=$((tries + 1)); [ $tries -lt 50 ] || fail "a stopped run left a process behind"; sleep 0.1; done
+    while left "$(cat "$tmp/suite/child.pid")" > "$tmp/left.out"; do tries=$((tries + 1)); [ $tries -lt 50 ] || fail "a stopped run left a process behind:" "$tmp/left.out"; sleep 0.1; done
     [ -z "$(ls -A "$TMPDIR")" ] || fail "a stopped run left files in the temporary folder: $(ls "$TMPDIR")" ;;
 esac
 

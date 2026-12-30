@@ -144,13 +144,19 @@ bool startChild(const std::vector<std::string>& argv, const std::string& dir, Ch
     if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
     if (!ok) return false;
     c.process = pi.hProcess;
+    // What a test starts ends with it because it is in the test's job. Windows can refuse one (it ran out of something, or the job
+    // kama itself was started in allows none inside it): the tests still run, and it says once what they lose.
     c.job = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim;
     memset(&lim, 0, sizeof lim);
     lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (c.job) {
-        SetInformationJobObject(c.job, JobObjectExtendedLimitInformation, &lim, sizeof lim);
-        AssignProcessToJobObject(c.job, c.process);
+    const char* failed = !c.job ? "CreateJobObject"
+                       : !SetInformationJobObject(c.job, JobObjectExtendedLimitInformation, &lim, sizeof lim) ? "SetInformationJobObject"
+                       : !AssignProcessToJobObject(c.job, c.process) ? "AssignProcessToJobObject" : nullptr;
+    static bool said = false;
+    if (failed && !said) {
+        said = true;
+        fprintf(stderr, "kama test: a test's process cannot be put in a job, so a process it starts may outlive it: %s\n", systemWords(failed).c_str());
     }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
