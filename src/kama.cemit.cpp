@@ -49890,8 +49890,10 @@ void CEmitter::rejectConstPtrWiden(const std::string& dstCType, SharedExpression
     // program never wrote.
     SharedExpression v = src;
     if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
+    const auto named = _localTypeNodes.find(rootBinding(v));   // a `const UnsafePtr` parameter: read-only by its `const` (paramReadC)
     const bool viaPlace = !dynamic_cast<CastNode*>(v.get()) && !dynamic_cast<InvocationNode*>(v.get())
-                          && isMutRawCType(placeCType(v));
+                          && (isMutRawCType(placeCType(v)) || (dynamic_cast<IdentifierNode*>(v.get()) && named != _localTypeNodes.end()
+                                                               && !isConstRawPtrName(named->second)));
     unsupported(((viaPlace ? "`" + unparseExpr(v) + "` is read through a `const` place, so it is a read-only pointer, and "
                            : std::string())
                  + "`UnsafePtr<const T>` does not convert to `UnsafePtr<T>` — " + what
@@ -56673,6 +56675,14 @@ bool CEmitter::paramIsOut(FunctionParameterNode* p)
     return p && p->modifier && p->modifier->value && *p->modifier->value == "out";
 }
 
+// The C type a parameter is read as, `ct` its own. `const` does not reach what an opaque pointer leads to, but a `const
+// UnsafePtr p` parameter is lowered `const void*` (paramListC), so it is read as that, `UnsafePtr<const void>`. Read as the
+// `void*` it is spelled, handing it to an `UnsafePtr` passed `kama check` and was refused by the C compiler.
+std::string CEmitter::paramReadC(FunctionParameterNode* p, const std::string& ct)
+{
+    return p->isConst && !paramByRef(p) && ct == "void*" ? "void const*" : ct;
+}
+
 // C parameter list. ref/out parameters become pointers. When selfType is set,
 // a leading `selfType* self` is prepended (for methods/constructors).
 std::string CEmitter::paramListC(SharedParameterList params, const char* selfType, bool selfByValue, bool trackCaller)
@@ -56689,12 +56699,13 @@ std::string CEmitter::paramListC(SharedParameterList params, const char* selfTyp
             first = false;
             std::string nm = (p->identifier && p->identifier->value) ? *p->identifier->value : "";
             // `const UnsafePtr<T>`/`const UnsafePtr` emits `const T*`/`const void*` (FFI const
-            // pointers — to match C const callback/API signatures). Only pointer types:
-            // a `const ref <class>` stays plain (its methods take a non-const `self`).
+            // pointers — to match C const callback/API signatures). Only a pointer handed by value:
+            // a `const ref <class>` stays plain (its methods take a non-const `self`), and so does a pointer lent
+            // `const ref`, since C takes no `T**` for a `const T**`: through 0.9.1492 no call to one compiled.
             // An `UnsafePtr<const T>` already spells its `const` in its C type (`T const*`), so the prefix is
             // for the `const UnsafePtr<T>` form alone — a const BINDING of a mutable pointer, kept lowering
             // to `const T*` as it always has.
-            bool constPtr = p->isConst && isRawPtrName(p->type) && !isConstRawPtrName(p->type);
+            bool constPtr = p->isConst && !paramByRef(p.get()) && isRawPtrName(p->type) && !isConstRawPtrName(p->type);
             // `hardware UnsafePtr<T>` emits `volatile T*` — a pointer to an MMIO register (mirrors `const UnsafePtr<T>`).
             // `const hardware UnsafePtr<T>` / `hardware UnsafePtr<const T>` → `const volatile T*` (a read-only
             // status register). Raw pointers only.
@@ -60683,7 +60694,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
             if (p->isConst) _constLocals.insert(pn);   // const param is immutable
             std::string pty = p->type ? cType(p->type) : "";
             _localTypes[pn] = (isClass(pty) || isInterface(pty) || isSigType(pty)) ? pty : "";   // record (incl. fnptr params)
-            _localCTypes[pn] = pty;                    // full C type (incl. enums/primitives) — e.g. a plain-enum `match` subject
+            _localCTypes[pn] = paramReadC(p.get(), pty);   // full C type (incl. enums/primitives) — e.g. a plain-enum `match` subject
             noteCellParam(pn, pty, paramByRef(p.get()), p->line);   // KR-734
             _localTypeNodes[pn] = p->type;             // kama type node (keeps char vs uint32 for interpolation)
             // a by-value smart-ptr OR owning collection/`string` param is OWNED by the callee — drop it at
@@ -62260,7 +62271,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
             if (p->isConst || pn == _copySource) _constLocals.insert(pn);   // const param is immutable
             std::string pty = p->type ? cType(p->type) : "";
             _localTypes[pn] = (isClass(pty) || isInterface(pty) || isSigType(pty)) ? pty : "";   // record (incl. fnptr params)
-            _localCTypes[pn] = pty;                    // full C type (incl. enums/primitives) — e.g. a plain-enum `match` subject
+            _localCTypes[pn] = paramReadC(p.get(), pty);   // full C type (incl. enums/primitives) — e.g. a plain-enum `match` subject
             noteCellParam(pn, pty, paramByRef(p.get()), p->line);   // KR-734
             _localTypeNodes[pn] = p->type;             // kama type node (keeps char vs uint32 for interpolation)
             // a by-value smart-ptr OR owning collection/`string` param is owned by the callee — drop it at

@@ -1,0 +1,18 @@
+// A `const UnsafePtr` parameter is C's `const void*`, so it is read as an `UnsafePtr<const void>`: it goes to no `UnsafePtr`
+// and to no typed writable pointer. Through 0.9.1492 `kama check` passed each of these and the C compiler refused it, with
+// clang's words for a file nobody wrote. Must fail.
+unsafe fn void take(UnsafePtr p) { UnsafePtr<int32> t = p; t[0] = 9; }
+unsafe fn void arg(const UnsafePtr p) { take(p: p); }                        // ERROR: an argument
+unsafe fn void local(const UnsafePtr p) { UnsafePtr q = p; take(p: q); }     // ERROR: a local
+unsafe fn void typed(const UnsafePtr p) { UnsafePtr<int32> t = p; t[0] = 9; }   // ERROR: a typed pointer
+unsafe fn UnsafePtr back(const UnsafePtr p) { return p; }                    // ERROR: a `return`
+type value Keeper {
+    UnsafePtr q;
+    public unsafe ctor over(const UnsafePtr q) { this.q = q; }               // ERROR: a field
+}
+unsafe fn int32 go() {
+    int32 n = 1; UnsafePtr r = addr(of: n);
+    arg(p: r); local(p: r); typed(p: r); take(p: back(p: r)); Keeper k = Keeper.over(q: r);
+    return n;
+}
+fn uint8 main() { return cast<uint8>(go()); }

@@ -5497,7 +5497,8 @@ const root yields one, and so do `dataPtr()` on every contiguous container and `
 writable halves are `dataPtrMut()` and `addr(of:)` on a mutable root), so a buffer held `const` reaches
 a `const T*` C API with no cast and no mutable borrow — Rust's `*const T`, Swift's `UnsafePointer<T>`, the stdlib's own `get`/`getRef` split applied at
 the FFI seam. A `const UnsafePtr<T>` *parameter* is unchanged: a const binding of a mutable pointer, <!-- test: unsafe_const_ptr -->
-still lowered `const T*`, which is why it accepts either pointer.
+still lowered `const T*`, which is why it accepts either pointer. Lent `const ref`, it is the pointer where it lies, C's <!-- test: const_ref_raw_ptr -->
+`T**`, read-only as what any `const ref` lends.
 
 **Read through a `const` place, a typed pointer is the read-only one.** A `const UnsafePtr<T>` binding, a pointer
 field read in a `const fn`, an element of a `const ref` list and a pointer read through a read-only pointer are each an

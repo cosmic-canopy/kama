@@ -538,6 +538,7 @@ const_ptr_launder_cstr	const_ptr_launder_cstr.kama:6:4
 const_ptr_lend_ref	const_ptr_lend_ref.kama:12:4 const_ptr_lend_ref.kama:14:4
 const_ptr_match_arm	const_ptr_match_arm.kama:13:0
 const_ptr_match_const_optional	const_ptr_match_const_optional.kama:4:39
+const_ptr_opaque_param	const_ptr_opaque_param.kama:11:49 const_ptr_opaque_param.kama:5:40 const_ptr_opaque_param.kama:6:42 const_ptr_opaque_param.kama:7:42 const_ptr_opaque_param.kama:8:46
 const_ptr_ref_arg	const_ptr_ref_arg.kama:8:4
 const_ptr_store	const_ptr_store.kama:6:4
 const_ptr_store_field	const_ptr_store_field.kama:11:4

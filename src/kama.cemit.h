@@ -4866,6 +4866,7 @@ private:
 
     // Declarations / top level
     bool paramByRef(FunctionParameterNode* p);
+    std::string paramReadC(FunctionParameterNode* p, const std::string& ct);   // the C type it is read as: a `const` opaque pointer is `const void*`
     bool paramIsOut(FunctionParameterNode* p);   // `out` — the write-only half of the by-pointer pair
     // `selfByValue` is the target's `ClassInfo::isScalarRecv` — a PRIMITIVE conformance takes `this` as the
     // scalar itself (`int32_t self`), not a pointer. It is passed in rather than derived from `selfType`

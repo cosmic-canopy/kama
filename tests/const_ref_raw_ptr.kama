@@ -1,0 +1,19 @@
+// A raw pointer lent `const ref` (KR-532), typed and opaque, to a function, a method and on to another `const ref`. The
+// pointer is read where it lies and what it leads to is read-only: a copy of it is an `UnsafePtr<const int32>`. Through
+// 0.9.1492 each declaration passed `kama check` and the C compiler refused every call to it. Exit 42.
+type value Reader {
+    int32 k;
+    public ctor of(int32 k) { this.k = k; }
+    public unsafe const fn int32 at(const ref UnsafePtr<int32> p) { return p[0] * this.k; }
+}
+unsafe fn int32 typed(const ref UnsafePtr<int32> p) { UnsafePtr<const int32> t = p; return t[0] + p[0]; }
+unsafe fn int32 opaque(const ref UnsafePtr p) { UnsafePtr<const int32> t = p; return p == null ? 0 : t[0]; }
+unsafe fn int32 again(const ref UnsafePtr<int32> p) { return typed(p: ref p); }
+unsafe fn int32 go() {
+    int32 n = 7;
+    UnsafePtr<int32> p = addr(of: n);
+    UnsafePtr q = p;
+    Reader r = Reader.of(k: 1);
+    return typed(p: ref p) + again(p: ref p) + r.at(p: ref p) + opaque(p: ref q);   // 14 + 14 + 7 + 7
+}
+fn uint8 main() { return cast<uint8>(go()); }
