@@ -18410,7 +18410,7 @@ trust a time that falls in the same tick as its manifest, since a second write i
   the program's own, for a page `kama build` had written, debug and release: right output, arguments and exit status, in 1.2 to
   1.3 s. It cannot reach a page whose own shell replaces `Module`, nor one built as a module (`-sMODULARIZE`).
 
-**Decisions** (1, 2 and 4 ruled 2026-12-30; 3 is owed). The maintainer's condition on all of it: **a cache may miss, and never answers
+**Decisions, ruled 2026-12-30.** The maintainer's condition on all of it: **a cache may miss, and never answers
 "unchanged" when it is not so.** Where a check costs a little and a guess costs nothing, the check is taken.
 
 1. **A build of nothing changed: yes.** A stamp beside the objects, written once a build has succeeded and read before anything is parsed.
@@ -18437,10 +18437,12 @@ trust a time that falls in the same tick as its manifest, since a second write i
    - *What clears it:* what 5 days did not use, looked for at most once a day (Go's numbers), and `rm -r` is always safe.
    - KR-807 and KR-811 come first. Until then a package's C can pick up a header from the project's folders, and an object that did is
      wrong for every other project.
-3. **`kama run` of a page already built: owed.** `kama run out/app.html` opens the page `kama build` wrote, with nothing compiled, and
-   prints what the program prints and ends with its exit status. The runner adds its script as it serves the page (rec.) · every
-   page carries the script, which ships a test's code to users · no such form. With decision 1, `kama run --target WASM` can then run the page the
-   build wrote and drop its private link. A page the script cannot reach is refused by name, not left to time out.
+3. **`kama run` of a page already built: yes, the page as it is.** `kama run out/app.html` opens the page `kama build` wrote, with nothing
+   compiled, prints what the program prints and ends with its exit status. The runner adds its script as it serves the page, and the file is
+   never touched, so no user is shipped a test's code. Cargo hands its runner the executable it built, and Vite's dev server and
+   `wasm-bindgen`'s test runner add their script as they serve. Emscripten's `emrun` wants it in the page (`--emrun` at the link), and without
+   it has neither the output nor the status. `kama run --target WASM` then runs the page the build wrote, the one that ships, where today it runs a
+   private copy. A page the script cannot reach is refused by name, not left to time out.
 4. **KR-807's rule: yes.** A package's C sees its own folders, its dependencies' and kama's, and none of the project's.
 
 **Order:** KR-811 and KR-807 (defects), KR-812, then 1, 3 and 2. **Size:** M, S and M. Web objects stay KR-782. Analysis kept between builds
