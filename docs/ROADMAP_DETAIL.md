@@ -4229,41 +4229,6 @@ a method returned, and of no other index into a call's result. That is right for
 temporary. **Fix (recommended):** root an index into a call that returns a view where `viewReturnRoot` roots the view itself. The
 hand-back record already covers the case where that view is in an object behind a `Shared`. **Size:** S.
 
-<a id="s2-checked-call-argument-leak"></a>
-
-### A value given to a call that a check refuses is never dropped (KR-780)
-
-Found 2026-12-28 on the Linux box: `./dev test san` fails `shared_operands_bound` there, a LeakSanitizer report of 1,200 bytes, in
-40 of 40 runs of `0.9.1375`.
-
-```kama fragment
-fn int32 lend(ref Box b, const ref int32 c) { Box old = replace(place: ref b, with: Box.make()); return c; }
-@onPanic(recover: 1) fn int32 refused() {
-    Shared<Box> h = new Box.make(); Shared<Box> o = copy h;
-    return lend(b: ref h, c: o.at(i: 0));     // panics, as it must: `replace` would free what `c` points at. The new `Box` leaks
-}
-```
-
-**The cause.** An owned argument is on the recovery's list until the call takes it. Where a check stands between the arguments and
-the call, `spillArgs` puts the arguments in temporaries first, and reading an owned one into its temporary is what clears
-its entry (`kama_aa3 = (kama__fe[1] = 0, kama_seqarg1); kama_access_check(…); replace(kama_aa2, kama_aa3)`). A check that
-panics then finds it on no list. Two checks were measured, 20 recovered panics each:
-
-| the check | the program | leaks | since |
-|---|---|---|---|
-| `kama_access_check`, for `replace` and `swap` | `replace(place: ref b, with: x)`, `x` fresh, a local or a parameter | yes | `0.9.1374` |
-| `kama_args_distinct`, two `ref` elements that are one | `two(a: ref rows[i], b: ref rows[j], n: Box.make())` with `i == j` | yes | older (`0.9.1370` has it) |
-| none: a later argument panics | `pass(b: Box.make(), n: boom())` | no | |
-
-Without a region the process ends, so nothing is lost. A short program can hide it: the block's address is still in a dead stack
-slot, where LeakSanitizer finds it, so a probe repeats the panic.
-
-**Fix (recommended, not built):** the temporary takes the value and its entry stays; the entry is cleared after the last check, in the
-call's own argument (`kama_access_check(…); replace(kama_aa2, (kama__fe[1] = 0, kama_aa3))`). The entry points at the argument's first home, which
-still holds the bytes. Its fixture is the table's two leaking rows, each repeated. **Size:** S.
-
-It shows on a Mac too, without the sanitizer: the first row's program with 20 recovered panics, under `leaks --atExit`, reports 20 leaks (`0.9.1386`).
-
 <a id="s2-static-lend-renamed"></a>
 
 ### A module `static` reached under another name is not held apart from the child it is lent to (KR-754)

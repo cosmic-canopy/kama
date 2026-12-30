@@ -2779,6 +2779,7 @@ private:
     InFlightMark inFlightMark() const;
     void         inFlightTaken(InFlightMark m);   // ...taken: the construct's text consumes what was noted since `m`
     bool        _inFlightLead = false;   // the call being emitted consumes its receiver (KR-502: sequence its arguments)
+    bool _consumeLead = false;          // ...and it is a named local, whose entry the call clears where it takes it
     // A move markMoved recorded whose clear is still to be placed by the site that recorded it (KR-502).
     struct MoveClear { std::string cVar; int line = 0; std::vector<int> ixs; };
     std::vector<MoveClear> _moveClears;

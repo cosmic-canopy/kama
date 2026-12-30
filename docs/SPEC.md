@@ -1522,7 +1522,8 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   nothing to be built from, and a case of another type is no value of the region's. A `void` region takes <!-- xfail: onpanic_recover_case_other -->
   none, and a value-returning one must give it. <!-- xfail: onpanic_missing_recover -->
 - **A recovery runs the destructor of everything the frames it leaves own**, in every body the region reaches: <!-- test: onpanic_destructible_local, onpanic_destructible_callee -->
-  locals and by-value parameters, temporaries and values in flight to a call, the fields a constructor has built, <!-- test: onpanic_ctor_half_built, onpanic_slot_destructible_local -->
+  locals and by-value parameters, temporaries and values in flight to a call (until it takes them, so through the checks made of its arguments), <!-- test: checked_call_owner_recovered -->
+  the fields a constructor has built, <!-- test: onpanic_ctor_half_built, onpanic_slot_destructible_local -->
   the windows they hold (a closing view rolls back), the copies an element loop has placed in a container's spare <!-- test: onpanic_std_copies, onpanic_frame_gaps -->
   capacity or a fixed array, and a `new`'s block (a `try new`'s too) before the box adopts the object built in it. <!-- test: onpanic_new_box -->
   A field a constructor's prologue builds (its type's `default`, its own initializer) counts from the line that <!-- test: onpanic_ctor_fill -->

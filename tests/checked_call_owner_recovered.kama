@@ -1,0 +1,93 @@
+// An owner given to a call stays on the recovery's list until the call takes it, whatever is checked between: an
+// `@onPanic(recover:)` region that lands in one of those checks drops it (KR-780). The checks are `replace`'s, of the object
+// it stores into; two `ref` elements that are one; and the access a call holds on what a `Shared` reaches. The owner is
+// a fresh value, a local, a parameter, a counted handle, or the receiver a `give fn` consumes. Through 0.9.1411 the
+// arguments went into temporaries ahead of the check, which took each off the list, and every landing leaked one.
+// The pool counts the blocks it has handed out and not had back, so it is 0 again after each row. Each runs both ways:
+// landing, and not, where an owner dropped twice would leave it below 0. Returns 42.
+import { std::concurrent::Atomic, std::collections::DynamicArray, std::memory::Shared, std::memory::replace };
+// A counting pool: `liveBlocks()` is the number of blocks handed out and not yet returned.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(65536) storage;
+    Atomic<usize> bumped;
+    Atomic<isize> live;
+    public const fn isize liveCount() { return this.live.load(); }
+    public unsafe const fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        usize slot = this.bumped.fetchAdd(delta: 1);
+        if (slot >= 512 || bytes > 1024) { return Optional::None; }
+        this.live.fetchAdd(delta: 1);
+        UnsafeConstPtr<uint64> p = addr(of: this.storage[0]);
+        return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
+    }
+    public unsafe const fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { this.live.fetchSub(delta: 1); }
+    public unsafe const fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+fn isize liveBlocks() { return global::<Pool>().liveCount(); }
+
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make(int32 n) { this.xs = DynamicArray.empty(); this.xs.add(item: n); }
+    public fn ref int32 at() { return this.xs[0]; }
+    public give fn int32 eat(ref int32 a, ref int32 b) { return a + b + this.xs[0]; }
+}
+type resource Shelf {
+    DynamicArray<Box> bs;
+    public ctor make() { this.bs = DynamicArray.empty(); this.bs.add(item: Box.make(n: 1)); }
+    public fn ref Box at(isize i) { return this.bs[i]; }
+    public fn int32 put() { this.bs.add(item: Box.make(n: 2)); return 1; }
+}
+fn isize same(isize i) { return i; }
+
+fn int32 lendFresh(ref Box b, const ref int32 c) { Box old = replace(place: ref b, with: Box.make(n: 3)); return c; }
+fn int32 lendLocal(ref Box b, const ref int32 c) { Box x = Box.make(n: 3); Box old = replace(place: ref b, with: give x); return c; }
+fn int32 lendParam(ref Box b, const ref int32 c, Box x) { Box old = replace(place: ref b, with: give x); return c; }
+@onPanic(recover: 7) fn int32 replaced(int32 how, bool apart) {
+    Shared<Box> h = new Box.make(n: 1); Shared<Box> held = copy h; Shared<Box> other = new Box.make(n: 1);
+    Shared<Box> o = apart ? copy other : copy held;
+    if (how == 0) { return lendFresh(b: ref h, c: o.at()); }
+    if (how == 1) { return lendLocal(b: ref h, c: o.at()); }
+    return lendParam(b: ref h, c: o.at(), x: Box.make(n: 3));
+}
+
+fn int32 two(ref Box a, Box m, ref Box b, Shared<Box> n) { return a.at() + b.at() + m.at() + n.at(); }
+@onPanic(recover: 7) fn int32 paired(isize j) {
+    DynamicArray<Box> rows = DynamicArray.empty(); rows.add(item: Box.make(n: 1)); rows.add(item: Box.make(n: 1));
+    Box x = Box.make(n: 1); Shared<Box> s = new Box.make(n: 1);
+    return two(a: ref rows[same(i: 0)], m: give x, b: ref rows[same(i: j)], n: copy s) - 3;
+}
+
+@onPanic(recover: 7) fn int32 consumed(isize j) {
+    DynamicArray<int32> ns = DynamicArray.empty(); ns.add(item: 1); ns.add(item: 1);
+    Box x = Box.make(n: 1);
+    int32 r = give x.eat(a: ref ns[same(i: 0)], b: ref ns[same(i: j)]);
+    return r - 2;
+}
+
+fn int32 use(ref Box a, Shared<Shelf> s, Box n) { return s.put() + a.at() + n.at(); }
+@onPanic(recover: 7) fn int32 accessed(bool apart) {
+    Shared<Shelf> a = new Shelf.make(); Shared<Shelf> far = new Shelf.make(); Shared<Shelf> b = apart ? copy far : copy a;
+    return use(a: ref a.at(i: 0), s: copy b, n: Box.make(n: 1)) - 2;
+}
+
+fn uint8 main() {
+    int32 landed = 0;
+    int32 ran = 0;
+    for (int32 how = 0; how < 3; how++) {
+        if (replaced(how: how, apart: false) == 7 && liveBlocks() == 0) { landed++; }
+        if (replaced(how: how, apart: true) == 1 && liveBlocks() == 0) { ran++; }
+    }
+    if (paired(j: 0) == 7 && liveBlocks() == 0) { landed++; }
+    if (paired(j: 1) == 1 && liveBlocks() == 0) { ran++; }
+    if (consumed(j: 0) == 7 && liveBlocks() == 0) { landed++; }
+    if (consumed(j: 1) == 1 && liveBlocks() == 0) { ran++; }
+    if (accessed(apart: false) == 7 && liveBlocks() == 0) { landed++; }
+    if (accessed(apart: true) == 1 && liveBlocks() == 0) { ran++; }
+    return cast<uint8>(landed * 6 + ran);   // 6 of each: 42
+}

@@ -41012,6 +41012,28 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
     return s;
 }
 
+// An owner's text in the call that takes it, `(<its recovery entry's clear>, <the value>)`: splits the two, so the value
+// can be put in a temporary while the entry stays set. "" when it holds none.
+static std::string splitEntryClear(std::string& c)
+{
+    if (c.compare(0, 10, "(kama__fe[") != 0 && c.compare(0, 20, "(kama__frame_moved(&") != 0) return "";
+    int depth = 0;
+    size_t comma = std::string::npos;
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (c[i] == '"' || c[i] == '\'') { for (const char q = c[i++]; i < c.size() && c[i] != q; ++i) if (c[i] == '\\') ++i; }
+        else if (c[i] == '(' || c[i] == '[') ++depth;
+        else if (c[i] == ')' || c[i] == ']') { if (--depth == 0 && i + 1 != c.size()) return ""; }
+        else if (c[i] == ',' && depth == 1) comma = i;
+    }
+    if (comma == std::string::npos) return "";
+    const std::string clear = c.substr(1, comma - 1);
+    c = c.substr(comma + 2, c.size() - comma - 3);
+    return clear;
+}
+
+// Where a consumed receiver's entry is cleared, which emitMethodCall fills in once the arguments are judged.
+static const char* const kConsumeClearAt = "/*kama:ce*/0, ";
+
 static bool isSimpleIdent(const std::string& s);   // defined with emitInterfaceDispatch
 std::string CEmitter::emitReorderedCall(const std::string& shown, const std::string& cName, const std::string& leadArg,
                                         const std::vector<ParamSig>& params,
@@ -41019,7 +41041,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                                         const std::string& trailingArg, const std::string& freeAlt)
 {
     const bool leadInFlight = _inFlightLead;   // this call's own receiver; a call among its arguments is another's
-    _inFlightLead = false;
+    const bool leadConsumed = _consumeLead;    // ...and a named one, whose entry the call clears (kConsumeClearAt)
+    _inFlightLead = _consumeLead = false;
     // What this call's writable view arguments let the callee write is written when it runs, after every argument and
     // everything this emits of them (KR-710): noted as this returns.
     struct ViewArgWrites {
@@ -42248,12 +42271,19 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     // `cleanup` attribute ends each as the statement expression closes, once the call's value is taken.
     std::string lead = leadC;
     std::string accessSeq;
+    // An owner stays on the recovery's list until the call takes it, so one read into a temporary keeps its entry through
+    // the checks between, and the call's own text clears it (`give`): through 0.9.1411 the temporary's line did, and a
+    // check that then panicked in an `@onPanic(recover:)` region leaked the owner (KR-780).
+    std::string leadClear;
+    auto give = [](const std::string& clear, const std::string& v) { return clear.empty() ? v : "(" + clear + ", " + v + ")"; };
     auto holdLead = [&] {   // the receiver into a temporary
         if (lead.empty() || lead.compare(0, 7, "kama_ar") == 0) return;
         const std::string r = "kama_ar" + std::to_string(_tempCounter++);
+        leadClear = splitEntryClear(lead);
         accessSeq += "__auto_type " + r + " = " + lead + "; ";
         lead = r;
     };
+    std::vector<std::string> argClear(params.size());
     auto spillArgs = [&](bool withLead) {   // each argument evaluated, as written, the receiver first
         for (auto& d : unhoisted) accessSeq += d + " ";
         unhoisted.clear();
@@ -42261,6 +42291,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         for (size_t pi : order)
             if (!argC[pi].empty()) {
                 const std::string t = "kama_aa" + std::to_string(_tempCounter++);
+                argClear[pi] = splitEntryClear(argC[pi]);
                 accessSeq += "__auto_type " + t + " = (" + argC[pi] + "); ";
                 argC[pi] = t;
             }
@@ -42685,7 +42716,9 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         if (dropAt == std::string::npos) spillArgs(false);
         accessSeq.insert(dropAt, dropHolds(callHolds));
     }
-    std::string callArgs = lead;
+    for (size_t i = 0; i < argC.size(); ++i) argC[i] = give(argClear[i], argC[i]);
+    std::string callArgs = give(leadClear, lead);
+    if (leadConsumed && !lead.empty()) callArgs = "(" + std::string(kConsumeClearAt) + callArgs + ")";
     bool first = lead.empty();
     for (auto& a : argC) { if (!first) callArgs += ", "; first = false; callArgs += a; }
     // A `@trackCaller` callee is handed this call's location — or, from inside another, the one it was handed.
@@ -69725,6 +69758,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     _concreteReceiver = concreteRecv;   // consumed by emitDispatch's own lookup, and by nothing after it
     // A consumed receiver is in flight, like an owner argument: every argument that may act runs first (KR-502).
     _inFlightLead = _frame && (consumeTemp || !consumeKey.empty());
+    _consumeLead = _frame && !consumeKey.empty();
     // Whether the receiver was whole before its arguments ran: one taken before the call is the read's error, not this.
     const bool recvWhole = consumeKey.empty() || !_moveState.count(consumeKey) || _moveState[consumeKey] == MoveState::NotMoved;
     const size_t refusedMark = _heldRefused.size();
@@ -69745,7 +69779,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         }
         callStr = emitDispatch(cls, recvPtr, method, call->args, call->line, recv->identifier.get(), receiver);
     }
-    _inFlightLead = false;
+    _inFlightLead = _consumeLead = false;
     _concreteReceiver = false;
     if (!consumeKey.empty()) {   // the receiver is the call's now — unless an argument already took it (KR-261)
         // On some paths is as fatal as on all: `give h.consume(k: c && eatH(h: give h))` ran `consume` on the freed `h`
@@ -69760,7 +69794,12 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             ms->second = MoveState::Moved;   // one mistake, one diagnostic: not also "still live at scope exit"
         } else { _moveSrc = receiver; markMoved(consumeKey); }
     }
-    const std::string consumeClear = consumeKey.empty() ? std::string() : takeMoveClear(consumeKey);   // runs before the call
+    std::string consumeClear = consumeKey.empty() ? std::string() : takeMoveClear(consumeKey);   // runs before the call
+    const std::string clearAt = kConsumeClearAt;
+    for (size_t at; !consumeKey.empty() && (at = callStr.find(clearAt)) != std::string::npos; ) {   // twice in a call of two arms
+        callStr.replace(at, clearAt.size(), consumeClear.empty() ? "" : consumeClear + ", ");
+        if (callStr.find(clearAt) == std::string::npos) consumeClear.clear();
+    }
     // a place-returning `fn ref T m(…)` returns a `T*`; deref it so the call is an lvalue EVERYWHERE
     // (read copies out; `m(…) = x` writes through; `m(…).f` / `ref m(…)` / nesting all compose via the
     // existing lvalue paths). `&(*…)` folds, so a chained `a.at(i).at(j)` stays clean ISO C.
