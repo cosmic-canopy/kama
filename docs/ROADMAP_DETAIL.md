@@ -4982,6 +4982,32 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a thirty-second session (2026-12-30).**
+- **Replayed onto origin's `5b24af38a`, renumbered by five** (`0.9.1421` to `0.9.1496`). Three stops by hand, as measured. One line of the plan was wrong: origin's `cellFactsOf` does not call the arc's `ownBodyName`, which also takes a checked
+  twin's suffix off, and a twin's steps are filed under its own name. Both functions stay. Origin's 24 new or changed fixtures pass, and the five programs that reach a place while widening reach it once.
+- **`0.9.1497`: a write through a pointer that a read-only form keeps is a step.** Origin counts the writes a panic may leave half done in maps keyed by a type's name, and a form's name is another. 14 of 16 two-step regions written against it were accepted, and one ran on
+  half written.
+- **`0.9.1498`: a `new` into a box of a type's own read-only form builds the plain type.** Found by the programs written for the last one: the box was given the form's name, which has no C. Twelve matrix cells (`newform.*`).
+- **`0.9.1499`: what a marked type's `const fn` hands out is its receiver's, not a cell's.** `recover.sh` found it, and no other instrument would have: since the replay 43 bodies in 17 of std's own fixtures ran with recovery off where origin recovers (`View.swap`, a `Map`'s
+  `serialize`), so a panic in a value's own `serialize` ended the process. The native suite was green. `View.slice` handed its pointer out through two casts, and origin's rule counts a cast as a write that may follow. An element's address in a marked type's `const fn`
+  is now as writable as the pointer it is reached by, so the casts are gone, and what such a body hands out is judged at the call by the receiver. Ten matrix cells (`elemaddr.*`).
+- **On that head:** recovery is origin's over 845 programs but for the one body named below; the matrix's 3,310 cells; the generator's 29,677 chains at 2 moves, none moved; no fixture verdict moved.
+- **"The twelve packages unmoved" said less than it seemed to.** The copies it was measured on were spelled before `ConstView` was, so seven of the twelve stopped at an old name and three at a dependency's link, and *unmoved* meant the same errors. The respelling is a script now, and it was run on every package at its
+  head of today: 169 files, nothing left over by hand. Eight check clean on both compilers and three fail on both alike, on names origin has changed since. **One, a renderer and the largest, is refused at 32 of its getters**, each a `const fn` that hands out a writable handle to what it
+  holds. That is R4, and the answer is R4's. Its port takes 129 lines out and puts 163 in, over 18 files, tests included: a getter whose caller writes is no longer `const`, and one read through a `const` place has a twin that hands out `Shared<const T>`.
+- **The packages' own tests, debug and release, run for the first time under the arc:** eight packages pass all of them, the renderer's port included (2,129 cases, as on
+  origin's compiler; 4,552 in the largest of the others). One builds on neither compiler here for want of a C header, and the three that stop on renamed names were not run.
+- **`kama check` costs more on a real program than the fixtures say.** Over 145 fixtures 29.5 s of CPU against origin's 26.8. On the renderer 122 s against 89. Seven tenths of both is one thing, and it is origin's: every constant is checked in a sandbox that copies the names of every registered
+  type on its way in (`probeSandboxBegin`), and the arc registers a form beside each handle, so its copies are larger. Most of those walks register nothing. A prototype of about 80 lines
+  keeps the last copy while nothing was registered since and takes nothing back where nothing was: 33 s with the same errors, and a package of middle size 11.0 s to 4.1 where origin takes 9.6. The verdicts of all 5,347 fixtures are the same, and so is the C of the corpus but
+  for the numbers of the next point. Put to the maintainer.
+- **Three gaps in origin's recovery rule, met on the way and not `const`,** put to the maintainer. A method whose writes in two steps are refused under `@onPanic(recover:)` when written plainly is accepted when it lends the cell's list by `ref` to a function that makes them (two `swap`s: the program
+  runs on with one done), and when it reads the pointer out of a copy of the cell's object (`const Pt m = this.p;`, then through `m.d`).
+  The third is deterministic too: a step is filed under the node of the syntax tree it was read from (`_cellSiteId`), and `take(t: h.first())` files two under one, the value handed on and what `first` writes through `h`, so the second is dropped. A cell whose two writes are both made so runs on half written, and the same calls
+  each in a statement of its own are stopped. The same key is why two dumps of the corpus with one compiler differ in ten files: a node that lowering made is freed, the next one gets its address, and the two share a number or not by where the heap puts them. No C but the numbers' comments differed. All three run so on origin's `0.9.1402`.
+- **The whole gate,** on `0.9.1499`: native and the recovery frames 4,897 programs each, none failed (the frames' first run under the arc). Sanitizers 4,897 and one failed, `shared_operands_bound` (KR-780); wasm 4,735 and one failed, `check-test-wasm` (KR-795). All 145 guards, the compiler under
+  the address sanitizer among them. The generator at 3 moves with `rebox`: 486,198 chains, 1,174 minimal, each explained by a filed row. Two of its programs aborted and their chains were asked again alone: that is KR-805, whose panic needs another chain in the program to name a `Shared` of the payload's type.
+
 **Done in a thirty-first session (2026-12-29).**
 - **Replayed onto origin's `0d727c89b`, renumbered by five.** One regression, the arc's: a table for a contract at a `const` argument was written whether or not anything converted. It waits to be named, as every table
   does since origin's `0.9.1388` (**`0.9.1490`**). On that head native 4,854 with no failure, the compiler under ASan over 4,209 fixtures, and recovery as origin's over 843 programs but for one body
@@ -6379,7 +6405,8 @@ over a form, the copy constructor's second check, the form of a value over a typ
 the last (*Done in a thirtieth session*): native 4,992 with its 141 guards, sanitizers 4,851 and one failure (`shared_operands_bound`, KR-780), every guard but the compiler under
 ASan, the generator at 3 moves (401,733 chains, 864 minimal, all explained), recovery as origin's over 842 programs. On `0.9.1489`: that guard to its end, native 4,851, wasm
 4,690 and one failure (`check-test-wasm`), and no verdict, package, chain or line of corpus C moved against `0.9.1488`. In a thirty-first session, onto origin's `0d727c89b`
-and then its `7577c892f`, renumbered by five each time, with `0.9.1490` to `0.9.1496` on top (*Done in a thirty-first session*, the last of them the head the whole gate ran on). Nothing is left running, and nothing red is left but those two failures,
+and then its `7577c892f`, renumbered by five each time, with `0.9.1490` to `0.9.1496` on top (*Done in a thirty-first session*, the last of them the head the whole gate ran on). In a thirty-second session, onto origin's `5b24af38a`, renumbered by five, with
+`0.9.1497` to `0.9.1499` on top and the whole gate on the last of them. Nothing is left running, and nothing red is left but those two failures,
 both origin's rows. macOS and Windows were not run. **`./dev test all` stops at its first red leg:** while KR-780 is open the wasm leg is run by itself, and a step is not gated until
 `tools/check-compiler-asan.sh` has run on it.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
@@ -6400,27 +6427,13 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
    that is none.
 
-**What is next: the push,** a session of its own, on the maintainer's word: a replay if origin moved, the whole gate here, macOS and Windows on their own boxes, the packages moved. The replay is the opening's first step, and what origin changed under
-the arc's second walks is read before a stop is resolved. Built and gated since the last list: decisions 1 and 2 of *What a copy shares*, the read-only form of a view and of a C struct, the old copy rule deleted, and SPEC's one sentence.
-
-**Its replay, measured by a trial merge on 2026-12-30** (origin at `2b58b041f`; its commits are named by hash here, since a replay renumbers every version this file holds). Origin issued the held range's first five numbers, so the shift is
-five at least. Three files conflict: `VERSION`, this one and, in five places, `src/kama.cemit.cpp`:
-
-| where | what each side did | the merged text |
-|---|---|---|
-| `ownBodyName` and origin's `cellFactsOf` | the arc strips three twins' suffixes from a body's name, origin one, in a function of its own | origin's function calls the arc's, so a second walk's facts are filed under the body they are of |
-| `noteCellPtrArg` | the arc respelled its comment (`UnsafePtr<const T>`), origin replaced it by `noteCellArgs`, which follows objects too | origin's function, the arc's spelling |
-| `return` in `emitStatementBody` | the arc put `noteConstHandOff` where the old copy rule was, origin added `noteCellResult(retExpr)` before it | the arc's lines after origin's call |
-| the two places a parameter's type is set | the arc types it by `paramReadC`, origin notes it by `noteCellParam` | both |
-| this file | each side deleted the section of a row it shipped, one beside the other | neither section |
-
-- **The risk is `5d47c458e`, past the lines that conflict:** it rewrote how the compiler counts the writes a panic may leave half done (about 800 lines), and decides by the calls a body's C makes. The arc writes a `const fn` of a generic a second time as its `const` callers see it, and gives handles and
-  pointers read-only forms, so ask of each new map (`_cellObjs`, `_cellPasses`, `_cellResults`, `_cellStores`, `_cellCalls`) under which body's name a second walk files. A missed step recovers a half-written value in silence, which no `const` instrument
-  would show. Run first the 21 `onpanic_*` programs origin added or changed under `tests/`, and its guard, `tools/check-onpanic-disarm.sh`.
-- **`67c72a2fb` and `9373ea860` give a check.** They reach the place of a handle being widened to a contract or a base class once (`emitIntoHandle`, `placeOnce`). On the held head `Shared<const Paint> q = copy xs[c.next()];`, `xs` a list of `Shared<Coat>`, still
-  runs `next` twice, as an argument too, and so does the plain `Shared<Paint>`; on origin the plain one runs it once. After the replay all of them do, or the merge dropped something. Narrowing alone (`Shared<const Coat>`) runs it once already. A fixture for the read-only ones goes in with the replay.
-- `632626eb0` adds a leg, `./dev test frames`, which CI runs. The arc has never run it, so it joins the gate.
-- None of origin's new fixtures uses a name the arc retires, so none needs respelling.
+**What is next: the push,** a session of its own, on the maintainer's word. The replay and its gate are done (*Done in a thirty-second session*). In order:
+1. Fetch. If origin moved, replay as the opening's first step says, and read what origin changed under the arc's second walks before a stop is resolved: a clean merge kept 43 bodies from recovering, and only a comparison of which bodies run with recovery off, against
+   origin's own compiler, showed it. A docs-only move needs the renumbering and the docs guards; anything else needs the gate again.
+2. macOS and Windows, each on its own box.
+3. The push, fast-forward, once origin's CI on its tip has finished.
+4. The packages, each in its own repo, once a release carries the spelling. Three substitutions, and nothing in twelve packages needed a fourth: `UnsafeConstPtr<T>` is `UnsafePtr<const T>`, bare it is `UnsafePtr<const void>`, and `ConstView<T>` is `View<const T>`, with one import of `View`.
+   What is left is R4's: a `const fn` that hands out a writable handle to what it holds loses its `const`, or hands out `Shared<const T>`. One package has those, 32 of them; the compiler names each.
 
 After the push: decision 3 of KR-543, and KR-791, which the move-only member raised in weight (*Done in a thirtieth session*). The prototype stays on
 `proto/kr532-copies` (tip `e86a20a7c`) as the reference for what was ruled. S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
@@ -7628,6 +7641,7 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   **Again at session 31's end (2026-12-30):** those leftovers, *Immutability* and the whole gate are done, and origin moved eleven commits, 800 lines of them in the emitter. Two more: the replay with the whole gate again, one;
   the push, macOS and Windows and the packages, one. One if the replay is clean and origin holds still, three if it finds something, as most have. The packages are the unmeasured part: 12 of them spell a retired name in 165 files, which
   the rename's script respells and each package's own tests then have to pass. After the push, and holding nothing up: decision 3 of KR-543 and KR-791, one or two.
+  **Again at session 32's end (2026-12-30):** one, the push. The replay is done and its gate has run, and the packages are measured: they respell by script, and one needs 32 getters answered by hand. Two if origin moves in the emitter before it.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
