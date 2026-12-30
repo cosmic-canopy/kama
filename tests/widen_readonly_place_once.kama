@@ -1,0 +1,54 @@
+// A read-only handle made of a place's reaches the place once, as a writable one does (widen_place_once): into a
+// `Shared<const Paint>`, `Paint` a contract, into a base class's, and into a `Shared<const Coat>`, for a local, a `const` local,
+// an argument, a `return` and a store. The widening spelled its source once for each field it read, so `next` ran twice.
+import { std::collections::DynamicArray };
+
+type contract Paint for value, resource { const fn int32 tint(); }
+type resource Coat implements Paint {
+    int32 n;
+    public ctor of(int32 n) { this.n = n; }
+    public const fn int32 tint() { return this.n; }
+}
+type virtual(maxDepth: 1) resource Shape {
+    int32 k;
+    public ctor of(int32 k) { this.k = k; }
+    protected virtual const fn int32 sides() { return this.k; }
+    public const fn int32 area() { return this.sides(); }
+}
+type final resource Square extends Shape {
+    public ctor of(int32 k) { this.base = Base.of(k: k); }
+    protected override const fn int32 sides() { return 3; }
+}
+type resource Turn {   // each call hands out the next index
+    isize k;
+    public ctor make() { this.k = 0; }
+    public fn isize next() { isize at = this.k; this.k = this.k + 1; return at; }
+    public const fn isize ran() { return this.k; }
+}
+fn int32 paint(Shared<const Paint> p) { return p.tint(); }
+fn int32 coat(Shared<const Coat> p) { return p.tint(); }
+fn int32 area(Shared<const Shape> p) { return p.area(); }
+fn Shared<const Paint> handed(const ref DynamicArray<Shared<Coat>> xs, ref Turn t) { return copy xs[t.next()]; }
+
+fn uint8 main() {
+    DynamicArray<Shared<Coat>> xs = DynamicArray.empty();
+    for (int32 i = 0; i < 9; i += 1) { xs.add(item: new Coat.of(n: 1)); }
+    DynamicArray<Shared<Square>> qs = DynamicArray.empty();
+    for (int32 i = 0; i < 3; i += 1) { qs.add(item: new Square.of(k: 1)); }
+    Turn t = Turn.make();
+    int32 r = 0;
+    Shared<const Paint> a = copy xs[t.next()];
+    const Shared<const Paint> b = copy xs[t.next()];
+    const Shared<Paint> c = copy xs[t.next()];
+    Shared<const Coat> d = copy xs[t.next()];
+    r += a.tint() + b.tint() + c.tint() + d.tint();   // 4
+    r += paint(p: copy xs[t.next()]);
+    r += coat(p: copy xs[t.next()]);
+    r += handed(xs: xs, t: ref t).tint();             // 7
+    a = copy xs[t.next()];
+    r += a.tint();                                    // 8
+    Turn u = Turn.make();
+    Shared<const Shape> e = copy qs[u.next()];
+    r += e.area() + area(p: copy qs[u.next()]);       // 14
+    return cast<uint8>(r + cast<int32>(t.ran()) + cast<int32>(u.ran()) + 18);   // 14 + 8 + 2 + 18 = 42
+}

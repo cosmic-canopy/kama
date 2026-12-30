@@ -1,0 +1,38 @@
+// One write through a pointer a read-only form keeps is one step, as a plain type's is (onpanic_kept_one_step), so the region
+// recovers and the cell is whole: written where the fault came after, untouched where it came before.
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } }
+fn Shared<const Leaf> leaf() { Shared<Leaf> l = new Leaf.of(n: 1); return l; }
+type resource G<T> {
+    UnsafePtr<Two> q;
+    T t;
+    public unsafe ctor over(UnsafePtr<Two> p, T t) { this.q = p; this.t = give t; }
+    public unsafe fn void setA(int32 v) { this.q[0].a = v; }
+    public unsafe fn void setB(int32 v) { this.q[0].b = v; }
+}
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    public unsafe const fn int32 before(int32 d) {
+        G<Shared<const Leaf>> g = G.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        int32 x = 10 / d;
+        g.setA(v: 4);
+        return x;
+    }
+    public unsafe const fn int32 after(int32 d) {
+        G<Shared<const Leaf>> g = G.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        g.setB(v: 2);
+        return 10 / d;
+    }
+    public const fn int32 a() { return this.p.a; }
+    public const fn int32 b() { return this.p.b; }
+}
+@onPanic(recover: 20)
+fn int32 early(const ref Cell c, int32 d) { return c.before(d: d); }
+@onPanic(recover: 20)
+fn int32 late(const ref Cell c, int32 d) { return c.after(d: d); }
+fn uint8 main() {
+    Cell c = Cell.make();
+    int32 r = early(c: ref c, d: 0) + late(c: ref c, d: 0);   // 40
+    return cast<uint8>(r + c.a() + c.b());                    // 0 and 2: 42
+}

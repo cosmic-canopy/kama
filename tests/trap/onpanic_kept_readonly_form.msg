@@ -1,0 +1,1 @@
+kama: not recovered: `Cell::set` writes a value in two steps (lines 19 and 21), and the panic may have come between them

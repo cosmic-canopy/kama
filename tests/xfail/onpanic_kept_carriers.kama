@@ -29,7 +29,7 @@ type resource Outer {   // ...into an object it holds
 type resource Dup implements Copyable<This>(bare: give) {
     UnsafePtr<Two> q;
     public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; }
-    public unsafe ctor copy(ref This source) { this.q = source.q; }
+    public unsafe ctor copy(ref This source) { this.q = cast<UnsafePtr<Two>>(source.q); }
     public unsafe fn void setA() { this.q[0].a = 1; }
     public unsafe fn void setB() { this.q[0].b = 1; }
 }

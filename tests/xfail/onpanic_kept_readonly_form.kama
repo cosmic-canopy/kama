@@ -1,0 +1,181 @@
+// A write through a pointer an object keeps is a step whatever the object's type is (xfail/onpanic_kept_carriers), a read-only
+// form's too: `G<Shared<const Leaf>>` is checked as a type of its own and its C is `G<Shared<Leaf>>`'s, so its steps are filed
+// under that name (KR-532). By its own name none was found, and each region below built, recovering its cell half-written.
+// `lentPlain` names no form, and was lost because `lent` beside it does. tests/xfail/DIAGNOSTIC_LINES holds a position for each.
+import { std::collections::DynamicArray };
+
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } }
+fn Shared<const Leaf> leaf() { Shared<Leaf> l = new Leaf.of(n: 1); return l; }
+type contract Sets for resource { fn void one(); fn void two(); }
+type resource G<T> implements Sets {
+    UnsafePtr<Two> q;
+    T t;
+    public unsafe ctor over(UnsafePtr<Two> p, T t) { this.q = p; this.t = give t; }
+    public unsafe fn void setA() { this.q[0].a = 1; }
+    public unsafe fn void setB() { this.q[0].b = 1; }
+    public unsafe const fn void putA() { UnsafePtr<Two> w = cast<UnsafePtr<Two>>(this.q); w[0].a = 1; }
+    public unsafe const fn void putB() { UnsafePtr<Two> w = cast<UnsafePtr<Two>>(this.q); w[0].b = 1; }
+    public unsafe fn ref int32 placeB() { return this.q[0].b; }
+    public fn void one() { this.setA(); }
+    public fn void two() { this.setB(); }
+}
+type resource Late<T> {   // the pointer comes after the object
+    UnsafePtr<Two> q;
+    T t;
+    public unsafe ctor empty(T t) { this.q = null; this.t = give t; }
+    public unsafe fn void aim(UnsafePtr<Two> p) { this.q = p; }
+    public unsafe fn void setA() { this.q[0].a = 1; }
+    public unsafe fn void setB() { this.q[0].b = 1; }
+}
+type value Raw<T> { public UnsafePtr<Two> q; public unsafe ctor over(UnsafePtr<Two> p) { this.q = p; } }
+type resource Guard<T> {
+    UnsafePtr<Two> q;
+    T t;
+    public unsafe ctor over(UnsafePtr<Two> p, T t) { this.q = p; this.t = give t; }
+    unsafe ~Guard() { this.q[0].b = 1; }
+}
+type resource Has<T> {
+    G<T> g;
+    public unsafe ctor over(UnsafePtr<Two> p, T t) { this.g = G.over(p: p, t: give t); }
+    public unsafe fn void setA() { this.g.setA(); }
+    public unsafe fn void setB() { this.g.setB(); }
+}
+fn void runs(ref Sets s, int32 d) { s.one(); int32 x = 10 / d; s.two(); }
+unsafe fn void both<T>(ref G<T> g, int32 d) { g.setA(); int32 x = 10 / d; g.setB(); }
+unsafe fn void open<T>(UnsafePtr<Two> p, T t, out G<T> g) { g = G.over(p: p, t: give t); }
+unsafe fn G<T> made<T>(UnsafePtr<Two> p, T t) { return G.over(p: p, t: give t); }
+
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 method(int32 d) {
+        G<Shared<const Leaf>> g = G.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        g.setA();
+        int32 x = 10 / d;
+        g.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 constMethod(int32 d) {
+        const G<Shared<const Leaf>> g = G.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        g.putA();
+        int32 x = 10 / d;
+        g.putB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 aimed(int32 d) {
+        Late<Shared<const Leaf>> g = Late.empty(t: leaf());
+        g.aim(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        g.setA();
+        int32 x = 10 / d;
+        g.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 field(int32 d) {
+        Raw<Shared<const Leaf>> g = Raw::<Shared<const Leaf>>.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)));
+        g.q[0].a = 1;
+        int32 x = 10 / d;
+        g.q[0].b = 1;
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 dropped(int32 d) {
+        UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p));
+        q[0].a = 1;
+        int32 x = 10 / d;
+        Guard<Shared<const Leaf>> g = Guard.over(p: q, t: leaf());
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 inside(int32 d) {
+        Has<Shared<const Leaf>> g = Has.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        g.setA();
+        int32 x = 10 / d;
+        g.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 filled(int32 d) {
+        slot G<Shared<const Leaf>> g;
+        open(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf(), g: out g);
+        g.setA();
+        int32 x = 10 / d;
+        g.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 made(int32 d) {
+        G<Shared<const Leaf>> g = made(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        g.setA();
+        int32 x = 10 / d;
+        g.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 place(int32 d) {
+        G<Shared<const Leaf>> g = G.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        g.setA();
+        int32 x = 10 / d;
+        g.placeB() = 1;
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 boxed(int32 d) {
+        Owned<G<Shared<const Leaf>>> g = new G::<Shared<const Leaf>>.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        g.setA();
+        int32 x = 10 / d;
+        g.setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 list(int32 d) {
+        DynamicArray<G<Shared<const Leaf>>> g = DynamicArray.empty();
+        g.add(item: G.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf()));
+        g[0].setA();
+        int32 x = 10 / d;
+        g[0].setB();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 payload(int32 d) {
+        Optional<G<Shared<const Leaf>>> o = Optional::Some(value: G.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf()));
+        match (o) {
+            case Some(value: g): { g.setA(); int32 x = 10 / d; g.setB(); }
+            case None: { }
+        };
+        return 1;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 contractValue(int32 d) {
+        G<Shared<const Leaf>> g = G.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        Sets s = g;
+        runs(s: ref s, d: d);
+        return 1;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 boxedContract(int32 d) {
+        Owned<Sets> s = new G::<Shared<const Leaf>>.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        s.one();
+        int32 x = 10 / d;
+        s.two();
+        return x;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 lent(int32 d) {
+        G<Shared<const Leaf>> g = G.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        both(g: ref g, d: d);
+        return 1;
+    }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 lentPlain(int32 d) {
+        Shared<Leaf> l = new Leaf.of(n: 1);
+        G<Shared<Leaf>> g = G.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: l);
+        both(g: ref g, d: d);
+        return 1;
+    }
+}
+fn uint8 main() { Cell c = Cell.make(); return cast<uint8>(c.method(d: 0)); }

@@ -1,0 +1,28 @@
+// trap/onpanic_kept_methods through a read-only form: the object that keeps the pointer is a `G<Shared<const Leaf>>`, whose
+// methods are `G<Shared<Leaf>>`'s in C (KR-532). `set` writes its cell in two steps with a fault between, so the process ends
+// at the fault. Its steps looked up by the form's own name, the region recovered with `a` written and `b` not.
+type value Two { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } }
+fn Shared<const Leaf> leaf() { Shared<Leaf> l = new Leaf.of(n: 1); return l; }
+type resource G<T> {
+    UnsafePtr<Two> q;
+    T t;
+    public unsafe ctor over(UnsafePtr<Two> p, T t) { this.q = p; this.t = give t; }
+    public unsafe fn void setA(int32 v) { this.q[0].a = v; }
+    public unsafe fn void setB(int32 v) { this.q[0].b = v; }
+}
+type resource Cell {
+    Two p;
+    public ctor make() { this.p = Two.make(); }
+    public unsafe const fn int32 set(int32 d) {
+        G<Shared<const Leaf>> g = G.over(p: cast<UnsafePtr<Two>>(addr(of: this.p)), t: leaf());
+        g.setA(v: 1);
+        int32 x = 10 / d;
+        g.setB(v: 1);
+        return x;
+    }
+    public const fn int32 torn() { return this.p.a - this.p.b; }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Cell c, int32 d) { return c.set(d: d); }
+fn uint8 main() { Cell c = Cell.make(); int32 r = region(c: ref c, d: 0); return cast<uint8>(40 + r + c.torn()); }

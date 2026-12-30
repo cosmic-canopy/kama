@@ -10384,9 +10384,12 @@ std::string CEmitter::cellFactsOf(std::string n)
 }
 
 // KR-734: one name for a body and its twins. A checked twin and a frame-local fast body are the method itself, a
-// constructor's in-place body is the constructor, and a call names whichever it takes.
+// constructor's in-place body is the constructor, and a call names whichever it takes. A read-only form's member is its
+// plain instance's, whose C it is (KR-532): every name kept here is the plain one. By the form's own, a write through a
+// pointer that an object of type `G<Shared<const Leaf>>` keeps was no step, and the region recovered it half-written.
 std::string CEmitter::cellBodyKey(std::string n) const
 {
+    n = eraseConstMark(n);
     for (const std::string t : { "__kama_checked", "__kama_local" })   // reserved, so no name a program gives ends so
         if (n.size() > t.size() && n.compare(n.size() - t.size(), t.size(), t) == 0) n.resize(n.size() - t.size());
     if (_cellIntoBodies.count(n)) n.resize(n.size() - 6);   // the `__into` the emitter added, never a constructor's `into`
@@ -10564,7 +10567,7 @@ std::string CEmitter::cellFieldOf(const std::string& cls, const std::string& nam
     if (name.empty()) return name;
     auto ci = _classes.find(cls);
     ClassInfo* owner = ci == _classes.end() ? nullptr : findFieldOwner(&ci->second, name);
-    return owner ? owner->name + "." + name : std::string();
+    return owner ? eraseConstMark(owner->name) + "." + name : std::string();
 }
 
 // The type a value was made as, where what takes it may be a contract.
@@ -11099,7 +11102,8 @@ std::map<std::string, CEmitter::CellWrite> CEmitter::cellWriteBodies()
     std::map<std::string, std::vector<std::string>> methodsOf;
     for (auto& b : _bodyClass) methodsOf[b.second].push_back(b.first);
     std::function<bool(const std::string&, bool, std::set<std::string>&)> writesKept =
-        [&](const std::string& cls, bool any, std::set<std::string>& seen) {
+        [&](const std::string& form, bool any, std::set<std::string>& seen) {
+        const std::string cls = eraseConstMark(form);
         auto ci = _classes.find(cls);
         if (ci == _classes.end() || !seen.insert(cls).second) return false;
         auto w = pw.find({ kamaMember(cls, "dtor"), "this" });
@@ -62044,7 +62048,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     ScopedNoHeap _nh(_noHeapActive, hasNoHeapAttr(attrs));
     _currentClass = &owner;
     _currentFunc  = cName;   // a method may be a `Class::method` friend accessor
-    _bodyClass[cellBodyKey(cName)] = owner.name;   // KR-734: a type's own body
+    _bodyClass[cellBodyKey(cName)] = eraseConstMark(owner.name);   // KR-734: a type's own body
     {   // ...and an exclusive lock's mint writes: the window it opens is the write. The guard's own constructor is handed
         // a window already open, and opens none.
         auto g = retType ? _genericTypeInstOf.find(retType) : _genericTypeInstOf.end();
