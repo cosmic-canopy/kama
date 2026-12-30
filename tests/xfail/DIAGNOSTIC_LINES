@@ -615,6 +615,8 @@ contract_operator_form_missing	contract_operator_form_missing.kama:6:0
 contract_operator_mismatch	contract_operator_mismatch.kama:11:0
 contract_operator_receiver_moved	contract_operator_receiver_moved.kama:17:14
 contract_operator_unsafe	contract_operator_unsafe.kama:3:0
+contract_owned_copied_from_place	contract_owned_copied_from_place.kama:13:4 contract_owned_copied_from_place.kama:14:4 contract_owned_copied_from_place.kama:9:29
+contract_owned_out_of_place	contract_owned_out_of_place.kama:10:29 contract_owned_out_of_place.kama:14:4 contract_owned_out_of_place.kama:15:4
 contract_owned_reassign	contract_owned_reassign.kama:11:36 contract_owned_reassign.kama:12:37 contract_owned_reassign.kama:13:38 contract_owned_reassign.kama:14:38 contract_owned_reassign.kama:19:85 contract_owned_reassign.kama:20:58
 contract_owned_unserializable	contract_owned_unserializable.kama:9:0
 contract_param_mismatch	contract_param_mismatch.kama:7:0
@@ -1374,6 +1376,7 @@ match_arm_view_of_local	match_arm_view_of_local.kama:12:0
 match_bad_variant	match_bad_variant.kama:7:13
 match_block_no_value	match_block_no_value.kama:6:13
 match_block_view_arg_write	match_block_view_arg_write.kama:14:23
+match_borrow_give_handle_stored	match_borrow_give_handle_stored.kama:16:39 match_borrow_give_handle_stored.kama:17:39 match_borrow_give_handle_stored.kama:18:39 match_borrow_give_handle_stored.kama:19:19 match_borrow_give_handle_stored.kama:8:39
 match_borrow_give_iface_payload	match_borrow_give_iface_payload.kama:8:37
 match_borrow_give_payload	match_borrow_give_payload.kama:7:39
 match_call_subject_write	match_call_subject_write.kama:12:71

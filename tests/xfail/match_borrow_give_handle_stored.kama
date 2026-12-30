@@ -1,0 +1,22 @@
+// A handle over a contract is not moved out of a payload its subject keeps, whatever takes it: a declaration, bare or marked,
+// an assignment, a `return` or a value arm (an argument is match_borrow_give_iface_payload). Through 0.9.1414 each of these
+// built and emptied the subject, so the second `match` called through a null.
+import { std::memory::Shared, std::memory::Owned };
+type contract Eat for value, resource { const fn int32 n(); }
+type resource A implements Eat { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 n() { return this.v; } }
+fn Owned<Eat> taken(ref Optional<Owned<Eat>> o) {
+    match (o) { case Some(value: v): { return give v; } case None: { } };
+    return new A.make(v: 1);
+}
+fn uint8 main() {
+    Optional<Owned<Eat>> o = Optional::Some(value: new A.make(v: 5));
+    Optional<Shared<Eat>> s = Optional::Some(value: new A.make(v: 6));
+    Owned<Eat> t = new A.make(v: 7);
+    int32 r = 0;
+    match (o) { case Some(value: v): { Owned<Eat> k = v; r += k.n(); } case None: { } };
+    match (s) { case Some(value: v): { Shared<Eat> k = give v; r += k.n(); } case None: { } };
+    match (o) { case Some(value: v): { t = give v; } case None: { } };
+    Owned<Eat> a = match (o) { case Some(value: v): give v; case None: new A.make(v: 2); };
+    match (o) { case Some(value: v): { r += v.n(); } case None: { } };
+    return cast<uint8>(r + t.n() + a.n() + taken(o: ref o).n());
+}

@@ -1,0 +1,17 @@
+// A bare or a given `Owned` over a contract does not leave an element or a borrowed receiver's field, which would be left
+// holding nothing (KR-758). The message is the one an `Owned` over a class gets: through 0.9.1414 the bare form was told to
+// say `give`, which is refused too.
+import { std::collections::DynamicArray, std::memory::Owned };
+type contract Eat for value, resource { const fn int32 n(); }
+type resource A implements Eat { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 n() { return this.v; } }
+type resource Box {
+    Owned<Eat> o;
+    public ctor make(Owned<Eat> o) { this.o = give o; }
+    public fn int32 peek() { Owned<Eat> k = this.o; return k.n(); }
+}
+fn uint8 main() {
+    DynamicArray<Owned<Eat>> d = DynamicArray.empty(); d.add(item: new A.make(v: 4));
+    Owned<Eat> k = d[0];
+    Owned<Eat> g = give d[0];
+    return cast<uint8>(k.n() + g.n());
+}

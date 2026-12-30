@@ -1,0 +1,65 @@
+// A `Shared` or a `Weak` over a contract, copied from an element, a field or a place a call hands back, takes a count as one
+// over a class does (KR-759): in a declaration, bare or marked, and in a store into an element. An `Owned` leaves a field
+// only in a method that consumes its receiver, bare or given (KR-758). Through 0.9.1414 each of these was refused over a
+// contract. `alive` counts the objects there are, so a count too many or too few shows. Returns 42.
+import { std::collections::DynamicArray, std::memory::Shared, std::memory::Weak, std::memory::Owned };
+
+static int32 alive = 0;
+type contract Eat for value, resource { const fn int32 n(); }
+type resource A implements Eat {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); alive += 1; }
+    ~A() { alive -= 1; }
+    public const fn int32 n() { return this.d[0]; }
+}
+
+type resource Holder {
+    Shared<Eat> s;
+    public ctor make(Shared<Eat> s) { this.s = give s; }
+    public fn ref Shared<Eat> at() { return this.s; }
+    public fn int32 twice() { Shared<Eat> v = this.s; Shared<Eat> w = copy this.s; return v.n() + w.n(); }
+}
+type resource Box {
+    Owned<Eat> o;
+    public ctor make(Owned<Eat> o) { this.o = give o; }
+    public give fn int32 bare() { Owned<Eat> v = this.o; return v.n(); }
+    public give fn int32 given() { Owned<Eat> v = give this.o; return v.n(); }
+}
+
+fn int32 elements() {
+    DynamicArray<Shared<Eat>> t = DynamicArray.empty(); t.add(item: new A.make(v: 1)); t.add(item: new A.make(v: 2));
+    int32 r = 0;
+    for (int32 i = 0; i < 3; i++) { Shared<Eat> v = t[0]; if (i == 1) { continue; } Shared<Eat> w = copy t[0]; r += v.n() + w.n(); }   // 4
+    Shared<Eat> s = new A.make(v: 3);
+    t[0] = copy s; t[1] = copy t[0]; t[1] = copy t[1];                          // the first two objects are gone
+    return r + (alive == 1 ? 1 : 0) + s.n() + t[0].n() + t[1].n();              // 4 + 1 + 9
+}
+fn int32 inlined() {
+    Shared<Eat> s = new A.make(v: 1); InlineArray<Shared<Eat>>#(2) t = [copy s, copy s];
+    Shared<Eat> q = new A.make(v: 2);
+    t[1] = copy q; t[0] = copy t[1];
+    Shared<Eat> v = t[0];
+    return v.n() + t[0].n() + s.n();                                            // 5
+}
+fn int32 fields() {
+    Holder h = Holder.make(s: new A.make(v: 1));
+    Shared<Eat> v = h.at(); Shared<Eat> w = copy h.at();
+    h.at() = new A.make(v: 2); h.at() = copy h.at();
+    return h.twice() + v.n() + w.n();                                           // 4 + 2
+}
+fn int32 weak() {
+    Shared<Eat> s = new A.make(v: 5);
+    DynamicArray<Weak<Eat>> t = DynamicArray.empty(); t.add(item: s.downgrade()); t.add(item: s.downgrade());
+    Weak<Eat> v = t[0]; t[1] = copy v; t[0] = copy t[1];
+    match (t[0].tryUpgrade()) { case Some(value: u): { return u.n(); } case None: { return 0; } };   // 5
+}
+fn int32 owned() {
+    Box a = Box.make(o: new A.make(v: 5)); Box b = Box.make(o: new A.make(v: 6));
+    int32 bare = give a.bare(); int32 given = give b.given();
+    return bare + given;                                                        // 11
+}
+
+fn uint8 main() {
+    int32 r = elements() + inlined() + fields() + weak() + owned();             // 14 + 5 + 6 + 5 + 11
+    return cast<uint8>(r + (alive == 0 ? 1 : 100));
+}

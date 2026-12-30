@@ -14963,7 +14963,11 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     if (builtInPlace)              *_out << iv << ";\n";
                     else if (!pendingDecl.empty()) { *_out << pendingDecl << " = " << iv << ";\n"; pendingDecl.clear(); }
                     else                           *_out << kName(nm) << " = " << iv << ";\n";
-                    if (isSmartPtrClass(ty) && isSmartPtrLValue(init)) {
+                    // A field, an element or a place a call hands back is a source as a local is, whose owner keeps its handle
+                    // unless it is a consuming method's own field (KR-742's rule, for a declaration): through 0.9.1414 only a
+                    // bare name was, so `= d[0]` over a contract asked for a marker where one over a class takes a count, and
+                    // `= copy d[0]` of an `Owned` reached clang (KR-758, KR-759).
+                    if (isSmartPtrClass(ty) && isSmartPtrExpr(init) && isNamedValue(init.get())) {
                         CollKind k = smartKind(ty);
                         // Default: Owned -> give(move), Shared/Weak -> copy(retain). A marker overrides.
                         bool doGive = (handoff == 1) || (handoff == 0 && k == CollKind::Owned);
@@ -16174,12 +16178,14 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     if (auto* h = nodeCast<HandoffNode*>(rhs.get())) { handoff = h->isGive ? 1 : 2; rhs = h->value; }
                     checkConstWrite(as->unaryExpression, n->line);
                     bool named  = isNamedValue(rhs.get());
-                    bool isColl = _classes[et].isIntrinsicColl && !isSmartPtrClass(et);   // List/Array/string element
-                    bool copyable = isFixedColl(et) ? payloadCopyable(et) : (isColl || isCopyable(et));
+                    const bool isHandle = isSmartPtrClass(et);              // over a contract: one over a class is a resource
+                    bool isColl = _classes[et].isIntrinsicColl && !isHandle;   // List/Array/string element
+                    bool copyable = isFixedColl(et) || isHandle ? payloadCopyable(et) : (isColl || isCopyable(et));
                     bool doCopy;
                     if (handoff == 2) {
-                        if (!copyable) unsupported(("`copy` into `" + unparseExpr(as->unaryExpression) + "` needs a "
-                                                    "`Copyable` `" + et + "` — use `give` to move it").c_str(), n);
+                        if (!copyable && isHandle) unsupported("an `Owned` is unique — it can't be `copy`'d; use `give` to move it", n);
+                        else if (!copyable) unsupported(("`copy` into `" + unparseExpr(as->unaryExpression) + "` needs a "
+                                                         "`Copyable` `" + et + "` — use `give` to move it").c_str(), n);
                         doCopy = true;
                     } else if (handoff == 1) {
                         doCopy = false;                                                 // give = move
@@ -16212,7 +16218,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     // dropped there, as one is in every other store. Through 0.9.1323 the place was taken after the
                     // statement's temporaries were written, where none could be held: `(-m)[i] = mkR(n: 5)` was refused as
                     // needing a statement slot it was in, and `(-m).at(i: 0) = mkR(n: 5)` never dropped the `M` (KR-683).
-                    _hoisted.push_back(et + " " + tv + " = " + (doCopy ? copyCall(et, src) : src) + ";");
+                    _hoisted.push_back(doCopy && isHandle ? et + " " + tv + "; " + elemCopyStmt(et, tv, src, true)   // one more count (KR-759)
+                                                          : et + " " + tv + " = " + (doCopy ? copyCall(et, src) : src) + ";");
                     const InFlightMark flying = inFlightMark();
                     const std::string val = holdInFlight(tv, et);
                     std::string place = emitPlace(as->unaryExpression);
@@ -16229,6 +16236,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         // mark is common to both, and used to sit in the `else` alone — so `v[0] = give s`
                         // nulled `s` and left it readable, the same hole as the declaration arm above.
                         if (isColl) { indent(depth); *_out << moveNullStmt(et, src) << "\n"; }
+                        // A handle is nulled too, since one given on some paths alone is dropped at its scope's end by what
+                        // it holds: through 0.9.1414 `if (c) { t[0] = give s; }` dropped `s` as well, a use after free.
+                        if (isHandle) { indent(depth); *_out << smartPtrInvalidate("(" + src + ")", smartKind(et), isInterface(_classes[et].collElemClass)) << "\n"; }
                         std::string mv = moveOnlySource(rhs, n->line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
                     }
                     return;
@@ -29038,7 +29048,6 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
         const std::string a = _collections.count(dstC) ? _collections[dstC].allocType : std::string();
         if (!a.empty() && a != preludeName("GlobalAllocator")) st += " " + t + ".kama_alloc = (" + se + ").kama_alloc;";
         if (named && !retain) {   // a contract handle moves by being nulled, as any `give` of one does
-            giveOfBorrowedBinding(src, line);
             st += " " + smartPtrInvalidate("(" + se + ")", k, true);
             st += noteHandleGive(src);
         }
@@ -29132,6 +29141,10 @@ bool CEmitter::isSmartPtrHandoffMismatch(const std::string& dstTy, SharedExpress
 // tell that from a clear that was missed (KR-777).
 std::string CEmitter::noteHandleGive(SharedExpression e)
 {
+    // A borrowed payload is an alias of the handle its subject keeps. Each caller had to ask, and through 0.9.1414 a
+    // declaration, an assignment and a `return` did not: `Owned<Eat> k = v;` emptied the subject, whose next reader
+    // called through a null.
+    if (giveOfBorrowedBinding(e, _curLine)) return std::string();
     auto* id = dynamic_cast<IdentifierNode*>(e.get());
     std::string mv;
     if (id && id->value && (!id->qualifier || id->qualifier->empty()) && _moveState.count(*id->value)) {
@@ -40937,9 +40950,6 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
         bool doGive = (handoff == 1) || (handoff == 0 && k == CollKind::Owned);
         if (handoff == 2 && k == CollKind::Owned)
             unsupported("an `Owned` is unique — it can't be `copy`'d; use `give` to move it", srcLine);
-        // A give only invalidates the LOCAL copy — a borrowed `match` binding still aliases the
-        // subject's box → double free. Reject (this path bypasses moveOnlySource — explicit check).
-        if (doGive) giveOfBorrowedBinding(argExpr, srcLine);
         std::string t = "kama_kama_arg" + std::to_string(_tempCounter++);
         std::string side = doGive ? smartPtrInvalidate("(" + val + ")", k, isInterface(_classes[argCls].collElemClass))
                                   : ("(" + val + ").kama_ctrl->" + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;");
@@ -53027,10 +53037,6 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                 bool doGive = (handoff == 1) || (handoff == 0 && k == CollKind::Owned);
                 if (handoff == 2 && k == CollKind::Owned)
                     unsupported("an `Owned` is unique — it can't be `copy`'d; use `give` to move it", srcLine);
-                // A give here only invalidates the LOCAL copy — a borrowed `match` binding still aliases the
-                // subject's box (which the subject drops too) → double free. Reject it (this path bypasses
-                // moveOnlySource, so the check must be explicit).
-                if (doGive) giveOfBorrowedBinding(argExpr, srcLine);
                 if (!_hoistOK)
                     unsupported("moving a smart pointer into a variant here needs a statement slot — bind the "
                                 "constructed value to a local first", srcLine);
@@ -54819,10 +54825,10 @@ std::string CEmitter::copiedThrough(const std::string& ty, SharedExpression v, i
 {
     auto c = _classes.find(ty);
     if (c == _classes.end() || !isNamedValue(v.get())) return "";
-    // A smart-pointer LOCAL is retained by its own arm, never copied — and a smart pointer is an intrinsic
+    // A smart pointer is retained by its own arm, never copied — and a smart pointer is an intrinsic
     // collection too, so without this the collection rule below answered `__copy` and the handle was
     // retained twice: `Rc<Shape> b = copy a;` leaked its object.
-    if (isSmartPtrClass(ty) && isSmartPtrLValue(v)) return "";
+    if (isSmartPtrClass(ty)) return "";
     if (c->second.isIntrinsicColl && !isPlainFixed(ty) && !isValueVectorKind(c->second.collKind)) {
         if (handoff != 2) return "";
         auto ci = _collections.find(ty);

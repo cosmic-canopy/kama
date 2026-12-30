@@ -1,0 +1,43 @@
+// A handle over a contract given away on some paths only is dropped at its scope's end by what it holds, which a `give` empties
+// (SPEC *Handles*). A store into an element, or into a place a call hands back, left it full: through 0.9.1414
+// `if (c) { t[0] = give s; }` dropped `s` a second time, and `t[0]` then read freed memory (ASan: heap-use-after-free).
+// `alive` counts the objects there are. Returns 42.
+import { std::collections::DynamicArray, std::memory::Shared, std::memory::Owned };
+
+static int32 alive = 0;
+type contract Eat for value, resource { const fn int32 n(); }
+type resource A implements Eat {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); alive += 1; }
+    ~A() { alive -= 1; }
+    public const fn int32 n() { return this.d[0]; }
+}
+type resource Holder {
+    Owned<Eat> o;
+    public ctor make(Owned<Eat> o) { this.o = give o; }
+    public fn ref Owned<Eat> at() { return this.o; }
+}
+
+fn int32 element(bool c) {
+    DynamicArray<Owned<Eat>> t = DynamicArray.empty(); t.add(item: new A.make(v: 1));
+    Owned<Eat> s = new A.make(v: 5);
+    if (c) { t[0] = give s; }
+    return t[0].n() + (alive == (c ? 1 : 2) ? 1 : 100);          // 6 or 2
+}
+fn int32 counted(bool c) {
+    DynamicArray<Shared<Eat>> t = DynamicArray.empty(); t.add(item: new A.make(v: 1));
+    Shared<Eat> s = new A.make(v: 5);
+    if (c) { t[0] = give s; } else { t[0] = copy s; }
+    return t[0].n() + (alive == 1 ? 1 : 100);                    // 6 either way
+}
+fn int32 place(bool c) {
+    Holder h = Holder.make(o: new A.make(v: 1));
+    Owned<Eat> s = new A.make(v: 9);
+    if (c) { h.at() = give s; }
+    return h.at().n() + (alive == (c ? 1 : 2) ? 1 : 100);        // 10 or 2
+}
+
+fn uint8 main() {
+    int32 r = element(c: true) + element(c: false) + counted(c: true) + counted(c: false) + place(c: true) + place(c: false);   // 32
+    return cast<uint8>(r + (alive == 0 ? 10 : 100));
+}

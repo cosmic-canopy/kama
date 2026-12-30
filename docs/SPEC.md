@@ -1825,11 +1825,11 @@ retain, and **`give` still moves the handle** — the ref transfers and the sour
 `Shared` returns from a factory without a spurious retain/drop). A `value`/primitive just copies. A fresh
 `new`/constructor/call result needs no marker. Smart pointers also **pass by value**: the callee *owns* the
 argument and drops it at function end — `fn int32 use(Owned<T> p)` consumes it (`use(p: give x)`), `fn int32
-peek(Shared<T> s)` retains it (`peek(s: x)`, `x` stays valid). A handle given on some paths only is dropped on the <!-- test: contract_handle_give_ok -->
+peek(Shared<T> s)` retains it (`peek(s: x)`, `x` stays valid). A handle given on some paths only is dropped on the <!-- test: contract_handle_give_ok, contract_handle_store_one_path -->
 others, since the `give` empties it. A store into a handle builds its value before it drops the old one, so <!-- test: handle_store_reads_target -->
 `p = pass(q: give n, k: p.get(k: 0))` reads `p` first. A field, an element and a place a call hands back are named values <!-- test: contract_handle_reassign -->
-as a local is: over a class or a contract, `this.h = o.h` counts for a `Shared` or a `Weak`, and is refused for an <!-- xfail: contract_owned_reassign -->
-`Owned`, which a field may not lose.
+as a local is, in a declaration and in a store into an element too: over a class or a contract, `this.h = o.h` and <!-- test: contract_handle_from_place -->
+`t[0] = copy t[1]` count for a `Shared` or a `Weak`, and each is refused for an `Owned`, which a field may not lose. <!-- xfail: contract_owned_reassign, contract_owned_copied_from_place, contract_owned_out_of_place -->
 
 ```kama fragment
 Owned<Counter> b = give a;   // explicit move (a consumed)
@@ -9335,7 +9335,7 @@ element among them, and a type that does not copy is refused, as every `copy` of
 the handle, and takes neither marker; a copied view covers the storage its original does, so its payloads are views of that. <!-- xfail: match_copy_handle, match_copy_view_storage -->
 Through a storage-naming subject, a binding of an OWNING payload (a collection, a `string`, a resource, a handle) <!-- test: match_payload_alias -->
 is an alias of the subject's slot, as a `foreach (ref …)` binding is of an element: a change through it changes
-the subject's payload, and it cannot be `give`n away (`match (give x)` hands the arm the payload to own); a <!-- xfail: match_place_call_give_payload -->
+the subject's payload, and it cannot be `give`n away (`match (give x)` hands the arm the payload to own); a <!-- xfail: match_place_call_give_payload, match_borrow_give_handle_stored -->
 place-returning call is storage-naming, so its payload stays where its owner keeps it. A
 `const` subject's alias is `const`. A binding of a plain value is a copy the arm may change, as a by-value <!-- xfail: match_const_payload_mutate -->
 `foreach` binding is — and costs no copy when nothing could tell: a payload with no destructor, out of the <!-- test: match_binding_in_place -->
