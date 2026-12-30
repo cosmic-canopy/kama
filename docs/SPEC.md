@@ -1846,6 +1846,7 @@ others, since the `give` empties it. A store into a handle builds its value befo
 `p = pass(q: give n, k: p.get(k: 0))` reads `p` first. A field, an element and a place a call hands back are named values <!-- test: contract_handle_reassign -->
 as a local is, in a declaration and in a store into an element too: over a class or a contract, `this.h = o.h` and <!-- test: contract_handle_from_place -->
 `t[0] = copy t[1]` count for a `Shared` or a `Weak`, and each is refused for an `Owned`, which a field may not lose. <!-- xfail: contract_owned_reassign, contract_owned_copied_from_place, contract_owned_out_of_place -->
+The place is reached once in every position, so `f(h: copy ps[next()])` runs `next` once. <!-- test: contract_handle_copied_once -->
 
 ```kama fragment
 Owned<Counter> b = give a;   // explicit move (a consumed)

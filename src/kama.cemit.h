@@ -2565,6 +2565,7 @@ private:
     std::string copyCall(const std::string& cls, const std::string& lvalue);
     std::string copyFn(const std::string& cls);   // a resource's `ctor copy`, else kama's `T__kama_copy`
     std::string copiedThrough(const std::string& ty, SharedExpression v, int handoff);
+    bool handoffCopies(SharedExpression v, int handoff);   // it duplicates `v`, by its marker or its type's bare default
     bool isVariantCtorExpr(ASTNode* e);
     bool declaredCopyable(const SharedIdentifier& ty);
     // Is this type a VALUE — owns nothing, copied as its bytes? The one answer for the `value` bound (`when [T: value]`,

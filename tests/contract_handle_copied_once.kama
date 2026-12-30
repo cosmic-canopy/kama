@@ -1,0 +1,73 @@
+// A handle over a contract, copied out of a place at its own type, reaches the place once: the handle and its count are one
+// element's. Through 0.10.1 an argument, a payload and an arm of a `?:` spelled the place twice, so `copy ps[next()]` took
+// element 0's handle and counted it on element 1 (KR-801; ASan: heap-use-after-free). And a handle over a class, handed out of
+// an `InlineArray`'s element with no marker, passed `kama check` and was refused by the C compiler (KR-816). `calls` counts
+// `next`'s, and `live` is read while the list still holds every object. Returns 42.
+import { std::collections::DynamicArray, std::memory::Shared, std::memory::Weak };
+
+static int32 live = 0;
+static int32 calls = 0;
+type contract Paint for resource { const fn int32 shade(); }
+type resource Coat implements Paint {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; live += 1; }
+    ~Coat() { live -= 1; }
+    public const fn int32 shade() { return this.n; }
+}
+type enum Op { S(Shared<Paint> h), W(Weak<Paint> h), C(Shared<Coat> h), N }
+fn isize next() { calls += 1; return cast<isize>(calls % 2 == 1 ? 0 : 1); }     // 0, then 1, then 0 …
+fn int32 shadeOf(Shared<Paint> p) { return p.shade(); }
+fn int32 coatOf(Shared<Coat> p) { return p.shade(); }
+fn int32 weakOf(Weak<Paint> w) { match (w.tryUpgrade()) { case Some(value: p): { return p.shade(); } case None: { return 0; } }; }
+fn int32 inOp(ref Op o) {
+    match (o) {
+        case S(h: p): { return p.shade(); }
+        case W(h: w): { return weakOf(w: copy w); }
+        case C(h: p): { return p.shade(); }
+        case N: { return 0; }
+    };
+}
+fn Shared<Paint> paint(int32 n) { Shared<Paint> p = new Coat.make(n: n); return give p; }
+
+// Each row reaches `next` once and leaves the five objects held: 0 for a right one.
+fn int32 row(int32 got, int32 want) { int32 bad = got == want && calls == 1 && live == 5 ? 0 : 1; calls = 0; return bad; }
+
+fn int32 overContract(bool c) {
+    DynamicArray<Shared<Paint>> ps = DynamicArray.empty();
+    for (int32 i = 0; i < 5; i++) { ps.add(item: paint(n: 10 + i)); }
+    DynamicArray<Weak<Paint>> ws = DynamicArray.empty();
+    for (isize i = 0; i < 5; i++) { ws.add(item: ps[i].downgrade()); }
+    int32 bad = 0;
+    for (int32 pass = 0; pass < 3; pass++) {                                     // a count too few is spent by the third
+        int32 a = shadeOf(p: copy ps[next()]); bad += row(got: a, want: 10);
+        int32 b = shadeOf(p: ps[next()]); bad += row(got: b, want: 10);
+        int32 d = weakOf(w: copy ws[next()]); bad += row(got: d, want: 10);
+        int32 e = weakOf(w: ws[next()]); bad += row(got: e, want: 10);
+        { Op o = Op::S(h: copy ps[next()]); int32 g = inOp(o: ref o); bad += row(got: g, want: 10); }
+        { Op o = Op::S(h: ps[next()]); int32 g = inOp(o: ref o); bad += row(got: g, want: 10); }
+        { Op o = Op::W(h: copy ws[next()]); int32 g = inOp(o: ref o); bad += row(got: g, want: 10); }
+        { Shared<Paint> q = c ? copy ps[next()] : copy ps[4]; int32 g = q.shade(); bad += row(got: g, want: 10); }
+        { Shared<Paint> q = c ? ps[next()] : ps[4]; int32 g = q.shade(); bad += row(got: g, want: 10); }
+        { Weak<Paint> q = c ? copy ws[next()] : copy ws[4]; int32 g = weakOf(w: q); bad += row(got: g, want: 10); }
+        { Shared<Paint> q = c ? copy ps[4] : copy ps[next()]; int32 g = q.shade();   // the arm not chosen runs nothing
+          if (g != 14 || calls != 0 || live != 5) { bad += 1; } }
+        { Shared<Paint> q = copy ps[next()]; int32 g = q.shade(); bad += row(got: g, want: 10); }
+        { Shared<Paint> q = copy ps[4]; q = copy ps[next()]; int32 g = q.shade(); bad += row(got: g, want: 10); }
+    }
+    return bad;
+}
+fn int32 outOfInline() {
+    Shared<Coat> s = new Coat.make(n: 1); Shared<Paint> p = new Coat.make(n: 2);
+    InlineArray<Shared<Coat>>#(1) u = [copy s]; InlineArray<Shared<Paint>>#(1) v = [copy p]; InlineArray<Weak<Paint>>#(1) w = [p.downgrade()];
+    int32 bad = 0;
+    for (int32 pass = 0; pass < 3; pass++) {
+        if (coatOf(p: u[0]) != 1 || coatOf(p: copy u[0]) != 1 || shadeOf(p: v[0]) != 2 || weakOf(w: w[0]) != 2) { bad += 1; }
+        Op a = Op::C(h: u[0]); Op b = Op::S(h: v[0]); Op d = Op::C(h: copy u[0]);
+        if (inOp(o: ref a) + inOp(o: ref b) + inOp(o: ref d) != 4 || live != 2) { bad += 1; }
+    }
+    return bad;
+}
+fn uint8 main() {
+    int32 bad = overContract(c: true) + outOfInline();
+    return cast<uint8>(bad == 0 && live == 0 ? 42 : 1);
+}

@@ -30514,8 +30514,11 @@ std::string CEmitter::ternaryArmHandoff(const SharedExpression& arm, const std::
             }
             return movedOnOnePath();
         }
-        const std::string pl = emitPlace(v);
-        return "((" + pl + ").kama_ctrl->" + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++, (" + pl + "))";
+        const std::string pl = emitPlace(v), count = std::string(".kama_ctrl->") + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++";
+        if (!cTextCalls(pl)) return "((" + pl + ")" + count + ", (" + pl + "))";
+        // A place that runs code is reached once, inside the arm, since only the arm chosen runs it (KR-801).
+        const std::string t = "kama_armh" + std::to_string(_tempCounter++);
+        return "({ " + cls + " " + t + " = (" + pl + "); " + t + count + "; " + t + "; })";
     }
     auto it = _classes.find(cls);
     if (it != _classes.end() && it->second.isIntrinsicColl && ownsByValue(cls)) {
@@ -43519,7 +43522,7 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
             unsupported("an `Owned` is unique — it can't be `copy`'d; use `give` to move it", srcLine);
         std::string t = "kama_kama_arg" + std::to_string(_tempCounter++);
         std::string side = doGive ? smartPtrInvalidate("(" + val + ")", k, isInterface(_classes[argCls].collElemClass))
-                                  : ("(" + val + ").kama_ctrl->" + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;");
+                                  : t + ".kama_ctrl->" + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;";   // `t` holds the handle: the source is not reached twice (KR-801)
         if (doGive) side += noteHandleGive(argExpr);
         // Hoist `T t = (x); <retain/invalidate>` as an ordinary statement (ISO C)
         // everywhere a temp can precede its statement (call/init/return/ctor sites). The
@@ -44514,8 +44517,9 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 std::string pmt = _matchTargetCType, pvt = _variantTargetType;
                 _matchTargetCType.clear(); _variantTargetType = genericCtorDest;
                 // A `copy` reads its operand where it lies, so an element is emitted as its PLACE (`*NAME__at`),
-                // not through the by-value getter whose result the copy would then take the address of.
-                val = !st.empty() ? st : handoff == 2 ? emitPlace(argExpr) : emitExpression(argExpr);
+                // not through the by-value getter whose result the copy would then take the address of. So does a bare
+                // one whose type copies: through 0.10.1 `eat(w: u[0])`, `u` an `InlineArray` of `Shared`, reached clang (KR-816).
+                val = !st.empty() ? st : handoffCopies(argExpr, handoff) ? emitPlace(argExpr) : emitExpression(argExpr);
                 _matchTargetCType = pmt; _variantTargetType = pvt;
                 valHoisted = !st.empty();   // st => a hoisted string/primitive temp; else a bare rvalue
             }
@@ -56246,7 +56250,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
             _matchTargetCType = _variantTargetType = fcls;
             std::string val = tryHoistInlineValue(argExpr, fcls, srcLine);
             if (val.empty()) val = tryHoistInlineCtor(argExpr, fcls, srcLine);
-            if (val.empty()) val = handoff == 2 ? emitPlace(argExpr) : emitExpression(argExpr);   // a `copy` reads a place
+            if (val.empty()) val = handoffCopies(argExpr, handoff) ? emitPlace(argExpr) : emitExpression(argExpr);   // a copy reads a place
             // `return Result::Ok(value: this);` — a fallible ctor handing back the value it built.
             if (ctorThisAsValue(argExpr, fcls)) val = "(*" + val + ")";
             _matchTargetCType = pmt; _variantTargetType = pvt;
@@ -56265,7 +56269,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                                 "constructed value to a local first", srcLine);
                 std::string t = "kama_kama_varg" + std::to_string(_tempCounter++);
                 std::string side = doGive ? smartPtrInvalidate("(" + val + ")", k, isInterface(_classes[argCls].collElemClass))
-                                          : ("(" + val + ").kama_ctrl->" + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;");
+                                          : t + ".kama_ctrl->" + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;";   // not the source again (KR-801)
                 if (doGive) side += noteHandleGive(argExpr);
                 _hoisted.push_back(fcls + " " + t + " = (" + val + "); " + side);
                 field = t;
@@ -58048,6 +58052,12 @@ std::string CEmitter::copiedThrough(const std::string& ty, SharedExpression v, i
     if (!isMoveOnlyValue(ty)) return "";
     const bool cpy = isCopyable(ty);
     return (handoff == 2 ? cpy : handoff == 0 && cpy && c->second.bareDefault == COPY) ? ty : "";
+}
+
+// Does handing off `v` duplicate it, by its marker or by its type's bare default? Then it is read where it lies.
+bool CEmitter::handoffCopies(SharedExpression v, int handoff)
+{
+    return handoff == 2 || (handoff == 0 && !copiedThrough(exprClass(v), v, handoff).empty());
 }
 
 // The C function a deep copy of `cls` calls (KR-318). A resource's `ctor copy` is the `Copyable` member its author

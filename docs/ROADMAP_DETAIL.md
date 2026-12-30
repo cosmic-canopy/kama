@@ -9574,30 +9574,6 @@ no `new` goes the way every call does, which binds both.
 **Fix:** name that result under the instance's substitution with `This` bound, as the same function already reads the
 box's payload (`fieldCType(target, …)`). A fixture for each row above, all four answering 42. **Size:** S?.
 
-<a id="s2-contract-copy-once"></a>
-### A handle over a contract, copied out of a place at its own type, runs the place's calls twice (KR-801)
-
-**Found 2026-12-29** beside the widening of `0.9.1401`, which had the same fault; run on `0.9.1397` and `0.9.1401`. `Paint` is a contract, `ps` a
-`DynamicArray<Shared<Paint>>` of five, and `next` answers 0, then 1. Each row passes `kama check`:
-
-| the program | ASan |
-|---|---|
-| `shadeOf(p: copy ps[next()])`, `shadeOf(p: ps[next()])`, `shadeOf` taking a `Shared<Paint>` by value | heap-use-after-free, also where `ps` is only read after the call |
-| `Optional<Shared<Paint>> o = Optional::Some(value: copy ps[next()]);` | heap-use-after-free |
-| `Shared<Paint> q = c ? copy ps[next()] : paint(n: 0);` | heap-use-after-free |
-| `wk(w: copy ws[next()])`, `ws` a `DynamicArray<Weak<Paint>>` | heap-use-after-free |
-| into a local, a store over a local, a `return`, an array literal | clean, `next` run once |
-
-Over a class (`Shared<Coat>`) a copy is a call of std's own copy constructor, which names its source once.
-
-**Why.** Three sites spell the source twice, once for the handle and once for its count: the by-value argument (`kama_kama_arg`), the
-payload field (`kama_kama_varg`), and the owned arm of a `?:`, which writes `(place).kama_ctrl->kama_strong++, (place)`.
-
-**Fix (recommended):** the first two count through the temporary they just filled (`t.kama_ctrl`), as the local's and the
-`return`'s do, with no new code. The arm has no temporary where nothing is hoisted, so it takes the place's address first in a
-statement expression, or through `hoistPlaceOnce` where it may hoist. A `give` spells its source twice at the first two as well, but
-moves only a name, whose C calls nothing. A fixture with a row for each, under the sanitizer leg. **Size:** S.
-
 <a id="s2-handle-field-lookup"></a>
 ### A field reached through a handle is sometimes looked up on the handle alone (KR-803)
 
@@ -9761,24 +9737,6 @@ Called with an `Optional<R>`, `R` a `resource` that is not `Copyable`, `twice` i
 copied: it holds a `R` in its `Some` variant". Nothing unsound is built. The caller is told about a line in someone else's code, and
 a library ships a generic whose bound is missing. **Fix:** a `copy` of a type that holds a parameter asks each parameter it holds the
 question it asks a bare `T`. std's own generics are the ones to check first. **Size:** S.
-
-<a id="s2-handle-arg-inline-array"></a>
-
-### A handle handed out of an `InlineArray`'s element as an argument reaches clang (KR-816)
-
-**Found 2026-12-29** by the review of the `cast` rule, and older than it.
-
-```kama
-import { std::memory::Shared };
-type resource A { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 n() { return this.v; } }
-fn int32 eat(Shared<A> w) { return w.n(); }
-fn uint8 main() { Shared<A> s = new A.make(v: 5); InlineArray<Shared<A>>#(1) u = [copy s]; return cast<uint8>(eat(w: u[0])); }
-```
-
-A handle's bare name is counted when it is handed over by value. The count is taken through the address of what `emitExpression`
-gives, and an `InlineArray`'s element is a value there. A store that widens a handle had the same fault until `0.9.1400`. KR-801's
-argument site counts through the source too, for a handle over a contract, and is the one to fix with it.
-**Fix:** spell the argument with `emitPlace`. **Size:** S.
 
 <a id="s2-extern-value-null-fnptr"></a>
 
