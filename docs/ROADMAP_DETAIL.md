@@ -5185,7 +5185,7 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 **Done in a twenty-ninth session (2026-12-28).**
 The arc replayed onto origin's `bfbca74f9`, step 4's last piece built (`RefIterator<T>`), its whole gate run, and what is left of KR-543 and of the copy constructor's defect
 prototyped and put as one brief (*What a copy shares*, under [KR-543](#s2-const-raw-copy)).
-- **Replayed onto `bfbca74f9`, renumbered by one** (`0.9.1421`..`0.9.1478`). KR-767's decision 1 writes a generic's body only when the finished C names it, and the arc
+- **Replayed onto `bfbca74f9`, renumbered by one** (`0.9.1421`..`0.9.1478`). Origin's `0.9.1377` writes a generic's body only when the finished C names it, and the arc
   checks bodies whose C it drops, so **`0.9.1479`** makes the one see the other: a read-only form's body is walked when its plain one is named, dropped text is read for names, the
   reader knows the form's mark, and a held body of a form is dropped. Without the first two, six matrix cells and two refusal programs are accepted; with them, none.
   Against `s44` 5.05 of 19.2 million lines of corpus C are gone, what nothing names, and no verdict, package or chain moved.
@@ -5212,7 +5212,7 @@ prototyped and put as one brief (*What a copy shares*, under [KR-543](#s2-const-
 The arc replayed twice, onto origin's `443b65dd0` and then its `2af20e861`; step 5 prototyped, judged and ruled (its brief is *The typed
 route, built as a prototype*: S4-3 as recommended, S4-4 the other way, the mark stays `@handleFor`); the rule built on `dev`; and four defects fixed.
 - **Replayed onto origin's `443b65dd0`, renumbered by one** (`0.9.1421`..`0.9.1472`): there a generic body's inner calls are
-  solved as written (`0.9.1370`, KR-767's first part). The arc's `scanReadViews` went to the end of `scanTypeInst`, and origin's
+  solved as written (`0.9.1370`). The arc's `scanReadViews` went to the end of `scanTypeInst`, and origin's
   `seedParamTypes` keeps the arc's `const` of a parameter. 5,151 fixtures common with the last head unmoved, the
   generator and the twelve packages identical.
 - **`0.9.1473`: a read-only value put into the place that holds one, refused by clang and not by `kama check`.** Four shapes
@@ -6380,7 +6380,7 @@ commits. The bodies that run with recovery off are origin's, over the 828 `std` 
 that head too, on 2026-12-27: the sanitizers 4,703, wasm 4,545, and 139 of the 140 guards. The other, `check-scan-parity`, fails on
 origin's own head as well, since `ea6cddd9c`: it read only `dynamic_cast` out of the emitter, whose node tests are `nodeCast` now. It
 is fixed on origin (`83c43e4e6`) and passes on both trees. Last, the same night, onto origin's `ce8957679`, which is that fix and this arc's word in
-KR-767's brief: no hunk by hand, and the compiler, std, the tests and the tools are byte for byte the ones the gate ran on, so only
+the brief on bodies written once reached: no hunk by hand, and the compiler, std, the tests and the tools are byte for byte the ones the gate ran on, so only
 the matrix and the doc guards ran again. Then, on 2026-12-28, onto origin's `443b65dd0`, renumbered by one, for its `0.9.1370`: a
 generic body's inner calls are solved as written (hunks by hand in `kama.cemit.cpp`, SPEC and this file; `scanReadViews` is called at the end of
 `scanTypeInst`, and `seedParamTypes` keeps a parameter's `const`). Nothing moved but by origin's own commits. `0.9.1473` and `0.9.1474`
@@ -6395,7 +6395,7 @@ against it; the bodies that run with recovery off are origin's, over 841 program
 because a marked iterator's two forms are registered where one was (29 more instances, each needed); its ceiling is raised, with the count in the file. On `0.9.1478`, the loop
 that says `const`: native 4,784, and against `0.9.1477` no verdict (5,227), package (12) or chain (27,433) moved, and no C but the added fixture's. The whole of the guards last ran on
 `0.9.1477`; on `0.9.1478` only the thirteen a grammar, a doc or a probe can move (and `check-grammar` was red there, unseen until session 29). Then, the same day, onto origin's `bfbca74f9`, renumbered by
-one, with KR-767's rules (`0.9.1479`) and the rename (`0.9.1480` to `0.9.1482`) on top, whose whole gate is in *Done in a twenty-ninth session*. Then, the same day in a thirtieth session, onto
+one, with the rules for a body written once it is reached (`0.9.1479`) and the rename (`0.9.1480` to `0.9.1482`) on top, whose whole gate is in *Done in a twenty-ninth session*. Then, the same day in a thirtieth session, onto
 origin's `7b70d1dda`, renumbered by nine, for its `0.9.1386` (`kama test`): three stops by hand, each in this file, none in `src/`. On that head native 4,838, the
 matrix (2,774 cells with ten added), the generator (27,433 chains, none moved), 5,245 fixture verdicts, the twelve packages and the corpus C (1,719 programs, none differs)
 as before the replay, and the bodies that run with recovery off are origin's, over 842 programs; no whole gate. Then onto origin's `a4cb8060d`, renumbered by one (a merge of
@@ -6777,14 +6777,14 @@ corrected in two places (*The typed route, built as a prototype*, below). What e
 - **What to measure it against:** the runs tagged `s39` in `.scratch/kr532/runs` are this head's (fixtures, packages, C, the
   generator's dump). `kama check`'s CPU is the measure that can sink it: point h then walks every `const fn` of every
   `DynamicArray`, `Map` and `Deque` instance twice.
-- **KR-767 meets this, and its brief now says so** (*What KR-532's arc needs of decision 1*, measured 2026-12-27). Its decision 1
+- **Origin's `0.9.1377` meets this, and its brief said so ahead of it** (measured 2026-12-27). It
   writes an instance's body only when the C names it, and a read-only instance's C is dropped, so the arc adds two rules when
   it replays over it: a read-only instance's body is walked when its plain one's is written, and dropped text is read for names. As
   the brief had it, 2 refusal programs and 6 matrix cells were accepted; with both, none.
 - **The arc's second walk already costs that much:** `kama check` of 100 types, each holding a `Shared` and each in a `DynamicArray` of
   its own, takes 7.1 s of CPU where origin takes 2.7, and 100 plain values 2.9 where origin takes 2.6. With bodies written
   only when reached it is 2.6 and 1.1. This step gives the plain values the second walk too, so measure them first: if it is
-  built before KR-767 lands, expect them to go the way of the first number. The probes are `v.kama` and `h.kama` in
+  built before origin's `0.9.1377` lands, expect them to go the way of the first number. The probes are `v.kama` and `h.kama` in
   `.scratch/kr532/probes`, the throwaway build `throwaway-reached.patch` in `.scratch/kr532/tools`.
 
 <a id="s2-const-typed-route"></a>
@@ -6864,7 +6864,7 @@ code did nothing, and it is gone.
   (std loses 19).
 - It adds a second check of the members it reaches. `kama check`, user time, `dev` against `dev` with the route: 71.7 s to 74.2 s over
   140 fixtures; 100 types each in a `DynamicArray` of its own, 2.81 s to 3.09 s for plain values and 6.93 s to 7.56 s for a holder of a
-  `Shared` (origin: 2.47 s and 2.62 s). With KR-767's decision 1 under it (its throwaway build, the
+  `Shared` (origin: 2.47 s and 2.62 s). With origin's `0.9.1377` under it (its throwaway build, the
   two rules this arc adds to it included) the two are 1.26 s and 2.83 s, and all 2,381 cells of the matrix answer the same.
 - The signature reads `RingIter<T>` where a `const` caller gets `RingIter<const T>`. It has to be taught; SPEC says it once, at
   *A `const fn` that returns the type's own pointer*.
@@ -6894,8 +6894,8 @@ one spelling, and what it yields has to follow the caller.
 *Decisions, ruled 2026-12-28.*
 1. **S4-3: build the rule as above** in the real compiler. **Ruled: yes.** The alternative is to keep the eleven casts, with each
    comment saying why its cast is sound; a program's own container then keeps needing one that nothing checks.
-2. **When: now, or after KR-767's decision 1 lands on origin.** **Ruled: now.** The map feared the second check's price, and it is
-   a tenth on the worst program written for it. KR-767 takes that back whichever comes first, and the two were run together.
+2. **When: now, or after a body is written only once it is reached on origin (`0.9.1377`).** **Ruled: now.** The map feared the second check's price, and it is
+   a tenth on the worst program written for it. `0.9.1377` takes that back whichever comes first, and the two were run together.
 3. **S4-4: the mark's name. Ruled: `@handleFor(T)` stays.** `@pointsTo(T)` was recommended, since nine of the fourteen std types that carry
    the mark are iterators with the route, and *handle* was thought to say *smart pointer*. The maintainer's answer: an iterator is a kind of handle to the
    data under it, and reads as a handle or a pointer in other languages too. Open only to a better name, and none is known. SPEC says the rule
