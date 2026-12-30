@@ -5345,6 +5345,48 @@ the brief owes what a language with a transitive `const` does for a constructor 
 2. Whether the second check is made of every constructor of a type a `Copyable` type holds, or only of one a copy
 constructor calls. **Size:** M?
 
+<a id="s2-store-order-const"></a>
+
+### What a plain `=` and a handle's copy take from `const`, checked again after the `const` arc (KR-821)
+
+**For the Linux box, once KR-532's arc is on `dev`, and before the release.** Written 2026-12-30 by the Mac; every row run on `0.9.1419`,
+under ASan. SPEC § *Functions* has the rule ("A plain `=` runs its indexes and its value in the order written"): a place a call hands back is reached before the value written after it, so a value that
+may move that place is refused, and one that shares its object through a second `Shared` traps. "May move" is a call on the same object
+that is no `const fn`, as it always was for `+=`; a plain `=` follows it since `0.9.1417`.
+
+`r` is a `Rows` with `fn ref Row at(isize k)`, `const fn const ref Row peek(isize k)` and `const fn int32 sum()`. `h` holds a `Shared<Rows>`:
+`far` hands back a place in it, `const fn Shared<Rows> handle()` the handle, and `sneak` is
+`const fn int32 sneak() { return this.handle().grow(); }`.
+
+| the store | today |
+|---|---|
+| `r.at(k: 0) = r.at(k: 1)`, with `copy` too; `r.at(k: 0).x = r.at(k: 1).x`; `m.getRefMut(key: "a") = m.getRefMut(key: "a") + 1` | refused, as `r.at(k: 0).x += r.at(k: 1).x` is |
+| `r.at(k: 0) = r.peek(k: 1)`; `r.at(k: 0).x = r.sum()`; `m.getRefMut(key: "a") = m.getRef(key: "a") + 1` | builds |
+| `h.far(k: 0).x = h.handle().sum()` | builds |
+| `h.far(k: 0).x = h.handle().grow()` | builds, and traps: "a `Shared` value is mutated while a borrow into it is live" |
+| `h.far(k: 0).x = h.sneak()`, and with `+=` | builds, and traps the same way: `sneak` is a `const fn` that writes (KR-542) |
+
+**To run once the arc is in:**
+1. The table. `sneak` should be refused where it is declared, which leaves the trap as the second line. The rows that build must still build.
+2. A `const fn` that can still write what it is called on, for any reason the arc leaves open, beside a place of an object that is *not* behind
+   a `Shared`: the compile-time rule is all there is there, so a hole is a use after free. KR-790 is the one known: with
+   `unsafe const fn int32 slip() { UnsafePtr<Rows> p = addr(of: this); return p[0].grow(); }`, both `r.at(k: 0).x = r.slip()` and `+=` build in a
+   safe function and write what `grow` freed (ASan: heap-use-after-free).
+3. `tests/store_order`, `store_place_after_value`, `store_old_dropped_last`, `store_value_recovered`, `contract_handle_from_place`,
+   `widen_store_ctor_field` and `xfail/store_value_moves_collection`, plain and under the sanitizers. `contract_handle_from_place` copies handles over
+   a contract out of fields and elements, a `const` place's included, whose type the arc changes.
+4. KR-818: `d[0].h.k` reaches `h` through the `const` pointer of a list's element, which is a type the arc gives a name. It may close by typing.
+5. KR-815: a generic that copies an `Optional<T>` with no bound is the question of the arc's point h, asked of a wrapper.
+
+**To rule:** should the right side of the first row read through a `const` accessor on its own? Today the program names it (`peek`, `getRef`),
+which is explicit, and the message says to compute the value first. If the arc gives an accessor one spelling whose result is `const` where
+nothing writes it, the first row could build with nothing moved. **Recommendation:** leave it refused unless the arc has that spelling already.
+
+**For the rebase.** `0.9.1410` to `0.9.1419` rewrote every arm that stores an owner. Such an arm now runs its value into a temporary
+(`holdStoreValue`), reaches the place under `PlaceAfterValue`, and stores through `storeOwner`, which drops the old value last. An arm the arc adds or
+keeps from before needs the three, and `_moveState[key] = MoveState::NotMoved` after them, or a constructor's field leaks at its second store.
+`copyFirst` is gone. **Size:** S.
+
 <a id="s2-contract-refines-instance"></a>
 ### A contract that refines a generic contract's instance (KR-789)
 
