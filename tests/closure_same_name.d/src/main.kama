@@ -1,0 +1,16 @@
+// An import compiles the files that declare what it names, and what those import. A file of the module is not one of them for
+// declaring a name some other file spells as its own: `heavy.kama` offers `helper` and reads a C header this machine does
+// not have, so the program builds only if nothing pulls that file in. Through 0.9.1404 every identifier in `holder.kama`
+// did: a method, its call, a field, a parameter, a label, a local, a `match` binding or a loop variable named `helper`.
+//
+// A private declaration is no offer either. `hidden.kama` keeps a `Holder` and a `scale` of its own and reads the same header:
+// the import of `Holder` meant it too. And `gain.kama`'s private `scale` once stood for the exported one, so the import
+// of `scale` was "not exported by" a module that exports it.
+import { kit::parts::Holder, kit::parts::gain, kit::parts::scale };
+
+fn uint8 main() {
+    Holder h = Holder.make(n: 3);
+    if (h.sum() != 27) { return 1; }
+    if (gain(v: 2) != 20) { return 2; }
+    return scale(v: 2) == 6 ? 0 : 3;
+}

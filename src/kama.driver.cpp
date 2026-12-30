@@ -1313,7 +1313,10 @@ static std::string moduleKeyOf(const SharedCompilationUnit& u, const std::string
 // files an import needs. A `friend` grant naming one is inert, as a grant into an absent module is: the code it names
 // is not being compiled (CEmitter::resolveFriends). Keyed by `ModuleId::full()`; rebuilt per program by
 // loadProgramUnits, which is what `kama check --each` running N programs in one process needs.
-static std::map<std::string, std::set<std::string>> g_namesLeftOut;
+// It says which file, and whether that file offers the name, so a use written with no import is refused as it is when the
+// file is loaded for another reason.
+struct LeftOutName { std::string file; bool offered; };
+static std::map<std::string, std::map<std::string, LeftOutName>> g_namesLeftOut;
 // What a module declares in the files a `file @compileFor(...)` gate keeps out of this build, each with its gate as written
 // (KR-341). An import of one is told which gate, rather than that the module "does not export" a name it plainly does.
 static std::map<std::string, std::map<std::string, std::string>> g_namesGatedOut;
@@ -1339,24 +1342,39 @@ static bool requiresHosted(const std::string& gate)
 // of which contribute no live symbol. So: resolve to the files that DEFINE the named symbols, plus their
 // transitive intra-directory closure.
 //
-// The closure cannot be computed from `import` edges. Unqualified names resolve against the file's own
-// namespace program-wide (CEmitter::resolveFuncImpl), and every file of a directory module shares one
-// namespace — so siblings reference each other with no import at all. lib/std/collections/priority_queue
-// .kama has no `import` whatsoever and declares `DynamicArray<T, A> data;`. An import-edge closure
-// under-computes and emits calls to functions that were never compiled. What it follows instead is
-// CompilationUnit::identTokens — every identifier spelling in the file, a superset of its references.
-//
-// Intra-module import edges need no separate handling: `import std::collections::{View};` puts the token
-// `View` in the importing file's identTokens, so an import edge is just one more reference. Cross-module
-// edges remain the BFS in loadProgramUnits.
+// The closure follows the files' own same-module imports, `import { View };`, which is the one way a file names a
+// sibling's declaration (CEmitter::checkReach). An import that spells a path, another module's or this one's, is an
+// edge of the BFS in loadProgramUnits. Through 0.9.1404 it followed every identifier in the file instead, from when a
+// sibling needed no import: a method, a local or a label spelled like a sibling's function pulled that file in, with all it
+// imports and the C headers it reads. A name written with no import is refused, by the file that declares it, loaded or
+// not (CEmitter::reportDeclaredElsewhere, g_namesLeftOut).
 bool pruneTraceOn(int level = 1);   // defined below
 
 struct ModuleIndex {
     std::vector<std::string>                    files;   // as resolved — the SPELLING parseFile was handed
     std::vector<SharedCompilationUnit>          units;   // parallel to files
     std::map<std::string, std::vector<size_t>>  byName;  // top-level name -> the files declaring it
+    std::map<std::string, std::vector<size_t>>  offered; // ...and the ones that offer it (offeredNames)
     bool complete    = false;  // false if a file failed to parse: fall back, let the load path report it
+    // The files an import of `n` means: those that offer it, or, when none does, every one that declares it, so that the
+    // refusal can say whose it is. A sibling's private declaration of a name another file exports is not meant.
+    const std::vector<size_t>& meant(const std::string& n) const
+    {
+        static const std::vector<size_t> none;
+        auto o = offered.find(n);
+        if (o != offered.end()) return o->second;
+        auto d = byName.find(n);
+        return d == byName.end() ? none : d->second;
+    }
 };
+
+// The names a file declares that something outside it can reach: its `export { … };`, and an `expose fn`, which C calls by name.
+static std::set<std::string> offeredNames(const CompilationUnit& u)
+{
+    std::set<std::string> r = u.exposedNames;
+    if (u.exportList) for (auto& n : *u.exportList) if (n && u.topLevelNames.count(*n)) r.insert(*n);
+    return r;
+}
 
 // Index cache for ONE loadProgramUnits call, keyed by the joined file list. Deliberately not process-wide:
 // a static would go stale in `kama lsp` when a file changes on disk (the parse cache validates mtime/size,
@@ -1382,6 +1400,7 @@ const ModuleIndex& moduleIndexFor(const std::vector<std::string>& files, ModuleI
         ix.units.push_back(u);
         if (!u) { ix.complete = false; break; }
         for (auto& n : u->topLevelNames) ix.byName[n].push_back(i);
+        for (auto& n : offeredNames(*u)) ix.offered[n].push_back(i);
     }
     return cache.emplace(key, std::move(ix)).first->second;
 }
@@ -1425,33 +1444,26 @@ std::vector<std::string> closureOfModule(const std::vector<std::string>& files,
     };
 
     for (auto& s : symbols) {
-        auto it = ix.byName.find(s);
         // The index did not find a symbol this import names. Either it is genuinely undeclared, or it was
         // dropped by `@compileFor` — both want the full module, so the existing tailored diagnostic fires.
-        if (it == ix.byName.end()) return bail("unknown symbol");
-        for (size_t i : it->second) add(i, "imported: " + s);
+        if (ix.meant(s).empty()) return bail("unknown symbol");
+        for (size_t i : ix.meant(s)) add(i, "imported: " + s);
     }
     for (size_t i = 0; i < ix.units.size(); ++i)
         if (ix.units[i] && ix.units[i]->unprunable)
             add(i, "unprunable");   // nameless decl, so unreachable by any reference
 
-    // Fixpoint over references. A visited set, not recursion: `set` -> `Map` and `sort` -> `View` already
-    // make this a graph, and the reference closure makes a cycle far likelier than the import edges do.
+    // Fixpoint over the same-module imports. A visited set, not recursion: two files of a module may import each other.
     while (!work.empty()) {
         size_t i = work.back(); work.pop_back();
-        if (!ix.units[i]) continue;
-        for (auto& tok : ix.units[i]->identTokens) {
-            // A name this file declares ITSELF is satisfied here; it pulls in no sibling. That is a
-            // no-op for ordinary declarations — two files of one namespace cannot both define `View` —
-            // but `extern fn` is the exception that matters: it declares a C symbol, not a module
-            // definition, so several files legitimately repeat it. Three of lib/std/collections' files
-            // each declare their own `extern fn memset`, and without this a reference to `memset` from
-            // fixed_array.kama drags in map.kama and bit_set.kama (and then hasher.kama behind map),
-            // which is three of the seven units httpd was keeping.
-            if (ix.units[i]->topLevelNames.count(tok)) continue;
-            auto it = ix.byName.find(tok);
-            if (it == ix.byName.end()) continue;
-            for (size_t j : it->second) add(j, baseName(ix.files[i]) + " references " + tok);
+        if (!ix.units[i] || !ix.units[i]->importDeclarationList) continue;
+        for (auto& imp : *ix.units[i]->importDeclarationList) {
+            if (!imp || !imp->symbols || (imp->modulePath && !imp->modulePath->empty())) continue;
+            for (auto& sym : *imp->symbols) {
+                if (!sym || !sym->identifier || !sym->identifier->value) continue;
+                const std::string& n = *sym->identifier->value;   // the sibling's name, never the alias
+                for (size_t j : ix.meant(n)) add(j, baseName(ix.files[i]) + " imports " + n);
+            }
         }
     }
 
@@ -2283,17 +2295,26 @@ bool loadProgramUnits(const std::vector<std::string>& cliInputs, const char* arg
             std::string mk = moduleKeyOf(mu, abs);
             if (mk.empty()) continue;
             loadedMk = mk;
-            // What this module now provides. A pruned module contributes only the names it actually
-            // declares, so a later import asking for one that is absent re-resolves and the closure
-            // pulls the rest in. Recorded for every kept file, including one an earlier import
+            // What this module now provides. A pruned module contributes only the names its files offer, so
+            // a later import asking for one that is absent re-resolves and the closure pulls the rest in.
+            // (It was every name they declare, and a private `helper` in a loaded file then stood for the
+            // `helper` a file not loaded exports, so an import of that one was "not exported".)
+            // Recorded for every kept file, including one an earlier import
             // already loaded — the record is about the namespace, not about who loaded the file.
-            if (pruned) for (auto& n : mu->topLevelNames) { provided[mk].insert(n); g_namesLeftOut[mk].erase(n); }
-            else        { providedWhole.insert(mk); g_namesLeftOut.erase(mk); }
+            if (pruned) for (auto& n : offeredNames(*mu)) provided[mk].insert(n);
+            else        providedWhole.insert(mk);
         }
-        // What the pruned module declares in the files left out, for the inert-grant rule (above).
-        if (pruned && !loadedMk.empty() && !providedWhole.count(loadedMk))
-            for (auto& kv : moduleIndexFor(files, moduleIndex).byName)
-                if (!provided[loadedMk].count(kv.first)) g_namesLeftOut[loadedMk].insert(kv.first);
+        // What the module declares in the files left out so far.
+        if (!loadedMk.empty()) {
+            auto& left = g_namesLeftOut[loadedMk];
+            left.clear();
+            if (!providedWhole.count(loadedMk)) {
+                const ModuleIndex& ix = moduleIndexFor(files, moduleIndex);
+                for (auto& kv : ix.byName)
+                    if (std::none_of(kv.second.begin(), kv.second.end(), [&](size_t k) { return seen.count(absolutePath(ix.files[k])) > 0; }))
+                        left[kv.first] = { ix.files[ix.meant(kv.first)[0]], ix.offered.count(kv.first) > 0 };
+            }
+        }
         // ...but only when EVERY file is: an import whose closure is one gated file of a module that has active ones
         // asks for a name that file alone declares, and the emitter refuses that name by name (KR-341).
         bool anyActive = false;
@@ -3693,9 +3714,14 @@ static void configureEmitter(CEmitter& e, bool foreignWhole = false)
         if (!kamaModuleImportsOnlyAllows(importer, imported, spelled)) return ModuleReach::NotInImportsOnly;
         return ModuleReach::Ok;
     });
-    e.setLeftOutOfBuild([](const std::string& module, const std::string& name) -> bool {
+    e.setLeftOutOfBuild([](const std::string& module, const std::string& name, std::string* file, bool* offered) -> bool {
         auto it = g_namesLeftOut.find(module);
-        return it != g_namesLeftOut.end() && it->second.count(name) > 0;
+        if (it == g_namesLeftOut.end()) return false;
+        auto n = it->second.find(name);
+        if (n == it->second.end()) return false;
+        if (file) *file = n->second.file;
+        if (offered) *offered = n->second.offered;
+        return true;
     });
     e.setGatedOutOfBuild([](const std::string& module, const std::string& name) -> std::string {
         auto it = g_namesGatedOut.find(module);

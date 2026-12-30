@@ -127,8 +127,7 @@ public:
     // already lost every `@compileFor`-gated name, which would silently shrink the index and make a
     // program's unit set depend on its position in a batch. Written once, before any emitter exists.
     std::set<std::string> topLevelNames;   // every top-level DECLARED name — not just the `export` list,
-                                           // because the files of one MODULE reach each other's
-                                           // unexported names through the scope they share.
+                                           // so an import of a name a file kept private can say so.
     // Per-line source classification, harvested by the LEXER (kama.l MARK_LINE) and moved here at
     // reduction: bit 0 = a real token was produced on this line, bit 1 = a comment covered it. Indexed by
     // 1-based line. A line with both is CODE (the usual convention); a line with neither is blank. This is
@@ -136,9 +135,8 @@ public:
     // the comment rule, and a multi-line string's every line is marked code.
     std::vector<unsigned char> lineFlags;
     std::set<std::string> identTokens;     // every identifier-token spelling in this file, straight from
-                                           // the lexer: a sound SUPERSET of the names it references.
-                                           // Over-pulling costs pruning; under-pulling would emit calls
-                                           // to undefined functions, so the superset is the safe side.
+                                           // the lexer: a SUPERSET of the names it references, for asking
+                                           // whether it can name one at all (`_usesSerde`, `_namesConversion`).
     bool spawnsFiber = false;              // holds a `spawn fiber` (kama.y): a program runs fibers only when one of
                                            // its units does, which is what defines KAMA_FIBERS (KR-3 step 6)
     int jobForm = 0;                       // the line of its first `parallel_for` or `spawn job` (kama.y), or 0: a program holding
@@ -1474,17 +1472,17 @@ inline void harvestUnitFacts(const SharedCompilationUnit& unit)
         } else if (auto* inc = dynamic_cast<IncludeNode*>(d)) {
             // A bare `extern "hdr.h";` is normally prunable — it supports that file's own functions, so if
             // nothing references them the header is not needed either. The exception is a header a
-            // CONSTRUCT requires: `spawn` and `parallel_for` both demand the isolate seam and reject a
-            // program without it (CEmitter::isolatePrep, emitParallelFor), while naming nothing at all in
-            // the file that provides it. And the demand is program-wide — the file doing the `spawn` need
-            // not be the one that imported std::concurrent — so no per-import closure can see it.
+            // CONSTRUCT requires: `spawn` and `parallel_for` demand the isolate seam and `spawn fiber` the scheduler's,
+            // and each rejects a program without it (CEmitter::isolatePrep, emitParallelFor, fiberPrep), while naming
+            // nothing at all in the file that provides it. And the demand is program-wide — the file doing the `spawn`
+            // need not be the one that imported std::concurrent — so no per-import closure can see it.
             //
-            // Keeping the provider unconditionally is one extra unit for programs that import
+            // Keeping the providers unconditionally is two extra units for programs that import
             // std::concurrent, and nothing for anyone else. The blanket alternative (keep every file with
             // any `extern`) would cost four of lib/std/collections' fourteen for no reason.
             // KEEP IN SYNC with the `externsHeader(...)` calls in kama.cemit.cpp that REQUIRE rather than
-            // merely detect a header. Today that is exactly this one.
-            if (inc->header && *inc->header == "kama_isolate.h") unit->unprunable = true;
+            // merely detect a header.
+            if (inc->header && (*inc->header == "kama_isolate.h" || *inc->header == "kama_sched.h")) unit->unprunable = true;
         }
     }
 }

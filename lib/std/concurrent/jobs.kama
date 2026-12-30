@@ -34,9 +34,6 @@ export { setJobThreads, JobThreadsError };
 // What this file may do that a job may not is the reason the compiler's walks stop at `jobRun`, `jobPost` and `jobJoin`: it
 // keeps per-thread state in module `static`s on purpose and sleeps in `Atomic.wait`, and each chunk and each `spawn job` it
 // runs is a root of its own walk.
-//
-// ⚠️ Every top-level name here starts with `job` or `Job`. Closure pruning loads a sibling file of `std::concurrent` that
-// names an identifier this file declares, and a program that imports only `Atomic` must not compile the pool.
 extern "kama_pool.h";
 extern fn UnsafePtr kama_pool_root_cell();
 extern fn UnsafePtr kama_pool_block(usize n, usize align);

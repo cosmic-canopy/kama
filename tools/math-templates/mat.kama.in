@@ -7,6 +7,7 @@ import {
     {{OP}}Mat2, {{OP}}Mat3, {{OP}}Mat4,
 {{/each}}
     {{P}}Vec2, {{P}}Vec3, {{P}}Vec4,
+    sin, cos, tan,
 };
 export { {{P}}Mat2, {{P}}Mat3, {{P}}Mat4 };
 

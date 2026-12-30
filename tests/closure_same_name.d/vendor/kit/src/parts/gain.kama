@@ -1,0 +1,4 @@
+export { gain };
+
+fn int32 scale(int32 v) { return v * 10; }
+fn int32 gain(int32 v) { return scale(v: v); }

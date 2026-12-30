@@ -1034,6 +1034,7 @@ void CEmitter::restoreFileRung(NsCtx& ns, const std::string& declFile) const
     if (declFile.empty() || declFile[0] == '<') return;          // compiler-owned, or unknown
     for (auto& kv : _unitCtx)
         if (kv.second.unitPath == declFile) {
+            ns.unitPath = declFile;   // whose imports `symbolAliases` holds: what the import rung is judged against
             ns.privScope = kv.second.privScope; ns.exportedHere = kv.second.exportedHere; ns.module = kv.second.module;
             ns.importRoots = kv.second.importRoots;   // a `friend` qualifier is read through the file's package
             return;
@@ -1234,10 +1235,39 @@ const std::string& CEmitter::thisTypeHere() const
 // answer, and it matched a generic INSTANCE's key too (`Result_geo__Shown_geo__ShownErr` ends in
 // `ShownErr`), so the hint said `add import { Result_geo::Shown_geo::ShownErr };`; it also named a PRIVATE
 // declaration's module as the import to add, which no import can satisfy.
+static std::string notImportedHere(const std::string& name, const std::string& file)
+{
+    return "`" + name + "` is declared in `" + file + "` and this file does not import it — add `import { " + name
+         + " };`. A module's files share a name space but not a scope: `export` offers a name and `import` accepts it, so "
+           "every name a file uses is written down at its top";
+}
+static std::string notExportedBy(const std::string& name, const std::string& file, const char* what)
+{
+    return "`" + name + "` is not exported by `" + file + "`, so " + what + " cannot name it — visibility is per FILE, and a "
+           "name leaves its file only through that file's `export { … };`. Add it there if it is meant to be reachable";
+}
+
 bool CEmitter::reportDeclaredElsewhere(const std::string& noun, const std::string& name,
                                        const std::function<bool(const std::string&)>& known,
                                        const char* what, int line)
 {
+    // A file of this module that the build did not load, since nothing imports the name from it: what `checkReach` says
+    // of one that is loaded.
+    std::string file;
+    bool offered = false;
+    if (!_nsCtx.module.empty() && _leftOutOfBuild && _leftOutOfBuild(_nsCtx.module, name, &file, &offered)) {
+        unsupported((offered ? notImportedHere(name, file) : notExportedBy(name, file, what)).c_str(), line,
+                    offered ? name : std::string());
+        return true;
+    }
+    // ...and of one that is loaded, where the name was resolved by a lookup that answers for imports alone.
+    if (!_nsCtx.module.empty() && known(_nsCtx.scope + "__" + name)) {
+        file = declFileOf(_nsCtx.scope + "__" + name);
+        if (!file.empty() && file[0] != '<' && file != _nsCtx.unitPath) {
+            unsupported(notImportedHere(name, file).c_str(), line, name);
+            return true;
+        }
+    }
     auto userDecl = [&](const std::string& k) {
         if (!known(k)) return false;
         const std::string f = declFileOf(k);
@@ -4521,10 +4551,7 @@ bool CEmitter::checkReach(const std::string& key, const std::string& spelled, co
     // repeated a refused import at each use (KR-310).
     if (!_exported.count(key)) {                             // OUTBOUND: it never left its file
         if (quiet) return false;
-        unsupported(("`" + spelled + "` is not exported by `" + declFile + "`, so " + what
-                     + " cannot name it — visibility is per FILE, and a name leaves its file only through "
-                       "that file's `export { … };`. Add it there if it is meant to be reachable").c_str(),
-                    line);
+        unsupported(notExportedBy(spelled, declFile, what).c_str(), line);
         return false;
     }
     // INBOUND: a file names only what it declares or imports, so an `export` is an offer and an `import`
@@ -4538,10 +4565,7 @@ bool CEmitter::checkReach(const std::string& key, const std::string& spelled, co
     if (qualified || _nsCtx.unitPath != refFile) return true;
     for (auto& sa : _nsCtx.symbolAliases) if (sa.second == key) return true;   // per-symbol import (either form)
     if (quiet) return false;
-    unsupported(("`" + spelled + "` is declared in `" + declFile + "` and this file does not import it — "
-                 "add `import { " + spelled + " };`. A module's files share a name space but not a scope: "
-                 "`export` offers a name and `import` accepts it, so every name a file uses is written "
-                 "down at its top").c_str(), line, spelled);
+    unsupported(notImportedHere(spelled, declFile).c_str(), line, spelled);
     return false;
 }
 
@@ -5309,8 +5333,11 @@ std::string CEmitter::resolveModuleVarImpl(const std::string& name, SharedString
     }
     std::string own = qualify(name);                 // this file's own (a `static` is always file-private)
     if (_moduleStatics.count(own)) return own;
-    own = _nsCtx.scope + "__" + name;                // a sibling's exported `comptime`
-    if (_moduleStatics.count(own)) return own;
+    // A context that does not say which names its file exports answers for that file here. A sibling's exported constant is
+    // not in reach without its import, so it is not resolved: a constant is folded where nothing would judge the answer (an
+    // enum's value, a size, a count), and a local of the name was folded to the sibling's value.
+    own = _nsCtx.scope + "__" + name;
+    if (_moduleStatics.count(own) && (_nsCtx.unitPath.empty() || declFileOf(own) == _nsCtx.unitPath)) return own;
     for (auto& u : _nsCtx.usings) {
         std::string cand = u + "__" + name;
         if (_moduleStatics.count(cand)) return cand;
@@ -7133,6 +7160,11 @@ std::string CEmitter::emitTaggedInterpolation(InterpolatedStringNode* is)
 
     std::string tagKey = resolveFunc(*is->tag, nullptr);
     auto fit = _funcs.find(tagKey);
+    // A tag is a call, so it reaches what a call does. Through 0.9.1404 it was the one that asked nothing.
+    if (fit == _funcs.end() ? reportDeclaredElsewhere("function", *is->tag, [&](const std::string& k) { return _funcs.count(k) > 0; },
+                                                      "a string tag", is->line)
+                            : !checkReach(tagKey, *is->tag, "a string tag", is->line, refFilePath(), false))
+        return "\"\"";
     // The Template instance the tag takes, if it is a tag at all.
     std::string tcls;
     if (fit != _funcs.end() && fit->second.params.size() == 1) {
@@ -7671,7 +7703,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                 // Recorded on a HIT only: handed the site, `resolveFunc` would record its fallback key on
                 // every name that is not a function, and the index keeps the first key at a position (KR-97).
                 recordRef(fit->first, v);
-                if (!v->synthesized) rejectTestFnUse(fit->first, nm, v);
+                if (!v->synthesized) {
+                    checkReach(fit->first, nm, "this reference", v->line, refFilePath(), v->qualifier && !v->qualifier->empty());
+                    rejectTestFnUse(fit->first, nm, v);
+                }
                 // `twice::<int32>` — an instance named as a value (KR-420): the one discovery recorded.
                 FnPtrTarget inst;
                 if (v->genericArgs && resolveInstanceFn(v, inst)) {
@@ -20290,6 +20325,7 @@ void CEmitter::bakeConstSizes(SharedIdentifier t, const SharedStringList& shadow
     int64_t v;
     if (!constArgN(n, v)) return;                                       // still symbolic: leave it alone
     if (_analysis) _indexKeepAlive.push_back(n);                        // constArgN indexed it (KR-97)
+    _bakedSizeNames.push_back({ n, _nsCtx.unitPath });                  // judged once the exports are known
     if (!_synthCtx) _synthCtx = std::make_shared<CodeGenContext>(std::make_shared<std::string>("<synth>"));
     auto id = std::make_shared<IdentifierNode>(*_synthCtx, SharedString());
     id->synthesized   = true;
@@ -20316,6 +20352,8 @@ bool CEmitter::constArgN(SharedIdentifier arg, int64_t& out)
         auto tq = std::make_shared<StringList>();
         for (size_t i = 0; i + 1 < arg->qualifier->size(); ++i) tq->push_back((*arg->qualifier)[i]);
         std::string en = resolveUserName(*arg->qualifier->back(), tq);
+        if (!arg->synthesized)
+            checkReach(en, *arg->qualifier->back(), "this reference", arg->line, _refUnit ? refFilePath() : _collectingUnitPath, !tq->empty());
         auto tc = findTypeConst(boundHeadType(arg.get(), en), *arg->value);
         if (tc != _typeConsts.end() && !typeConstReadable(tc->second, *arg->value, arg.get())) {
             reportTypeConstAccess(tc->second, *arg->value, arg->line);
@@ -20363,6 +20401,30 @@ static SizeofNode* findSizeof(ExpressionNode* e)
     return nullptr;
 }
 
+// The first name in a compile-time expression that another file declares and this one does not import, reported by what that
+// file is (reportDeclaredElsewhere). Asked before an expression that did not fold is refused in its own words, which say
+// nothing of an import.
+bool CEmitter::reportUnreachedIn(const SharedExpression& e, const char* what, int line)
+{
+    ASTNode* n = e.get();
+    if (!n) return false;
+    if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n)) return reportUnreachedIn(u->expression, what, line);
+    if (auto* c = dynamic_cast<CastNode*>(n))                  return reportUnreachedIn(c->unaryExpression, what, line);
+    if (auto* b = dynamic_cast<BinaryExpressionNode*>(n))
+        return reportUnreachedIn(b->LHS, what, line) || reportUnreachedIn(b->RHS, what, line);
+    auto* id = dynamic_cast<IdentifierNode*>(n);
+    if (!id) return false;
+    if (id->constArgValue) return reportUnreachedIn(id->constArgValue, what, line);
+    if (!id->value) return false;
+    PosGuard at(*this, id);
+    if (!id->qualifier || id->qualifier->empty())
+        return !_localTypes.count(*id->value) && !_comptimeSubst.count(*id->value) && resolveModuleVar(*id->value, nullptr).empty()
+            && reportDeclaredElsewhere("constant", *id->value, [&](const std::string& k) { return _moduleStatics.count(k) > 0; }, what, line);
+    const std::string& type = *id->qualifier->back();
+    return id->qualifier->size() == 1 && !isTypeKey(resolveUserNameImpl(type, nullptr))
+        && reportDeclaredElsewhere("type", type, [&](const std::string& k) { return isTypeKey(k); }, what, line);
+}
+
 // M6: a const-generic argument the author wrote as a VALUE which does not fold to a compile-time integer.
 // Before M6 this fell through to the `_typeSubst` arm below and bound the const param as a TYPE, so the
 // param's name reached the emitted C undeclared — clang reported it and kama said nothing at all
@@ -20376,6 +20438,7 @@ void CEmitter::rejectUnfoldableConstArg(const std::string& param, SharedIdentifi
     // Report each offending argument ONCE. An instantiation's params are re-bound on every discovery pass
     // (bindInstParams has three call sites), so without this the same line prints three times.
     if (!_badConstArgs.insert(arg->constArgValue.get()).second) return;
+    if (reportUnreachedIn(arg->constArgValue, "a comptime argument", arg->constArgValue->line)) return;
     SizeofNode* sz = findSizeof(arg->constArgValue.get());
     int64_t v = 0;
     std::string layout;
@@ -28152,7 +28215,8 @@ std::string CEmitter::emitArrayLiteral(ArrayLiteralNode* al, const std::string* 
     // fill form `[v; count]` — the count must be a constant equal to N.
     int64_t fc;
     if (!constValue(al->fillCount, fc)) {
-        unsupported("the count in a fill literal `[v; N]` must be an integer constant", al);
+        if (!reportUnreachedIn(al->fillCount, "a count", al->line))
+            unsupported("the count in a fill literal `[v; N]` must be an integer constant", al);
         return "0";
     }
     if (fc != n) {
@@ -32292,8 +32356,12 @@ void CEmitter::linkBases()
                 unsupported(("`" + demangleForDisplay(ci.baseName) + "` is generic, and a type cannot `extends` an instance "
                              "of a generic base yet (KR-596) — hold it as a field, and implement a contract for what the "
                              "hierarchy offered").c_str(), ci.declLine());
-            else
-                unsupported("unknown base class", ci.declLine());
+            else {
+                _nsCtx = NsCtx{}; _nsCtx.scope = ci.scope; _nsCtx.usings = ci.usings; _nsCtx.symbolAliases = ci.symbolAliases; restoreFileRung(_nsCtx, ci.declFile);
+                ScopedStr _cu(_collectingUnitPath, ci.declFile);
+                if (!reportDeclaredElsewhere("type", ci.baseName, [&](const std::string& k) { return isTypeKey(k); }, "a base", ci.declLine()))
+                    unsupported("unknown base class", ci.declLine());
+            }
             _baseRefused.insert(ci.name);   // its `override`s have no base to answer to: one error, not one per method
             ci.baseName.clear();
         } else {
@@ -33290,7 +33358,8 @@ SharedIdentifier CEmitter::unsizedFixedPlaceholder(const SharedIdentifier& t, co
     if (!nArg || constArgN(nArg, n)) return nullptr;
     std::string why = "it must be an integer literal or a `comptime` constant";
     bool reported = false;   // the constant's own initializer already failed, and said why
-    if (nArg->value && !nArg->constArgValue) {
+    if (reportUnreachedIn(nArg, "a size", line ? line : t->line)) reported = true;
+    else if (nArg->value && !nArg->constArgValue) {
         const std::string mk = resolveModuleVar(*nArg->value, nArg->qualifier);
         // A type's constant (`V::N`) that did not fold here has already said why: its own initializer failed,
         // or this position may not read it (KR-93). "names no `comptime` constant" would be false.
@@ -33381,13 +33450,15 @@ void CEmitter::bakeFieldCTypes()
         }
         bake(ci.fields);
         for (auto& v : ci.variants) bake(v.payload);
-        if (!inst && !ci.isIntrinsicColl)
+        if (!inst && !ci.isIntrinsicColl) {
+            ScopedStr _cu(_collectingUnitPath, ci.declFile);   // whose line it is
             for (auto& f : ci.fields)
                 if (SharedIdentifier ph = unsizedFixedPlaceholder(f.type, "field `" + f.name + "`",
                                                                   f.nameId ? f.nameId->line : 0)) {
                     f.type = ph;
                     f.cTypeBaked = cType(ph);
                 }
+        }
         if (inst) _typeSubst.clear();
     }
     _nsCtx = savedNs;
@@ -49611,7 +49682,7 @@ bool CEmitter::friendLeftOut(SharedStringList qual, const std::string& val)
         return p;
     };
     auto out = [&](const std::string& module, const std::string& name) {
-        return (_leftOutOfBuild && _leftOutOfBuild(module, name))
+        return (_leftOutOfBuild && _leftOutOfBuild(module, name, nullptr, nullptr))
             || (_gatedOutOfBuild && !_gatedOutOfBuild(module, name).empty());
     };
     if (out(joined(qual->size()), val)) return true;
@@ -49722,9 +49793,12 @@ void CEmitter::resolveFriends()
             }
             // A grantee a `@compileFor` gate keeps out of this build — on its declaration, or on its file of this module — is
             // INERT, as a grant into a module this program does not load is: the code it names is not compiled, so it can be
-            // granted nothing. `IoError` names `lastError`, which a bare-metal build does not have (KR-341).
+            // granted nothing. `IoError` names `lastError`, which a bare-metal build does not have (KR-341). So is a grantee in
+            // a file of this module that nothing here imports.
             if (!resolved && (!qual || qual->empty()) && (_prunedNames.count(val)
-                                       || (_gatedOutOfBuild && !_nsCtx.module.empty() && !_gatedOutOfBuild(_nsCtx.module, val).empty())))
+                                       || (!_nsCtx.module.empty()
+                                           && ((_gatedOutOfBuild && !_gatedOutOfBuild(_nsCtx.module, val).empty())
+                                               || (_leftOutOfBuild && _leftOutOfBuild(_nsCtx.module, val, nullptr, nullptr))))))
                 continue;
             if (!resolved) { unsupported(("unknown `friend` accessor '" + val + "' in '" + ci.name + "'").c_str(), rg.line); continue; }
 
@@ -49956,6 +50030,7 @@ bool CEmitter::resolveInstanceFn(IdentifierNode* id, FnPtrTarget& out)
     const std::string k = resolveFunc(*id->value, id->qualifier);
     auto git = _generics.find(k);
     if (git == _generics.end()) return false;
+    if (!id->synthesized) checkReach(k, *id->value, "this reference", id->line, refFilePath(), id->qualifier && !id->qualifier->empty());
     out.kind    = FnPtrTarget::Function;
     out.display = "function '" + *id->value + "'";
     out.name    = *id->value;
@@ -50070,6 +50145,14 @@ bool CEmitter::resolveTypeMemberFn(IdentifierNode* id, FnPtrTarget& out)
     out.id           = id;
     out.node         = mi->node;
     return true;
+}
+
+// A function another file declares, named here as a value with no import of it.
+bool CEmitter::reportUnreachedFunction(const SharedExpression& e, int line)
+{
+    auto* id = dynamic_cast<IdentifierNode*>(e.get());
+    return id && id->value && (!id->qualifier || id->qualifier->empty())
+        && reportDeclaredElsewhere("function", *id->value, [&](const std::string& k) { return _funcs.count(k) > 0; }, "this reference", line);
 }
 
 bool CEmitter::resolveFnPtrTarget(SharedExpression init, FnPtrTarget& out)
@@ -50471,7 +50554,12 @@ std::string CEmitter::emitFnPtrBind(const std::string& sigCName, SharedExpressio
         if (t.kind == FnPtrTarget::SigValue) return emitExpression(init);
         if (t.kind == FnPtrTarget::Function) {
             recordRef(t.sig.cName, t.id);   // a function bound BY NAME (KR-97)
-            if (t.id && t.id->value) rejectTestFnUse(t.sig.cName, *t.id->value, t.id);
+            if (t.id && t.id->value) {
+                if (!t.id->synthesized)
+                    checkReach(t.sig.cName, *t.id->value, "this reference", t.id->line, refFilePath(),
+                               t.id->qualifier && !t.id->qualifier->empty());
+                rejectTestFnUse(t.sig.cName, *t.id->value, t.id);
+            }
         }
         else if (t.id) recordNodeRef(t.id, t.node);   // M6 B3a: `Type::m` as a fn pointer references m
         checkFnPtrBind(sigCName, t, line);
@@ -50482,7 +50570,8 @@ std::string CEmitter::emitFnPtrBind(const std::string& sigCName, SharedExpressio
     if (idFamilyOf(typeOfExpr(init)) != IdFamily::None) return "0";
     // ...and a generic call whose inference was refused already said why it has no type.
     if (auto* inv = dynamic_cast<InvocationNode*>(init.get())) if (_genericInferFailed.count(inv)) return "0";
-    unsupported("a FunctionPtr binds a free function name or another FunctionPtr (and may not be null)", line);
+    if (!reportUnreachedFunction(init, line))
+        unsupported("a FunctionPtr binds a free function name or another FunctionPtr (and may not be null)", line);
     return "0";
 }
 
@@ -50725,6 +50814,8 @@ void CEmitter::emitBindablePromote(const std::string& nm, const std::string& ty,
             // records the code address — so a marker here would name a hand-off that does not happen.
             auto fit = _funcs.find(resolveFunc(*id->value, id->qualifier));
             if (fit != _funcs.end()) {
+                if (!id->synthesized)
+                    checkReach(fit->first, *id->value, "this reference", id->line, refFilePath(), id->qualifier && !id->qualifier->empty());
                 if (handoff)
                     unsupported("a free function is PROMOTED into a `BindableFunctionPtr`, not handed over "
                                 "— it owns nothing; drop the `give`/`copy`", init);
@@ -50742,8 +50833,9 @@ void CEmitter::emitBindablePromote(const std::string& nm, const std::string& ty,
                       << fit->second.cName << "; " << nm << ".kama_release = NULL;\n";
                 return;
             }
-            unsupported("a BindableFunctionPtr binds via `BindableFunctionPtr.bind(obj:, method:)`, "
-                        "a free function, or another BindableFunctionPtr", init);
+            if (!reportUnreachedFunction(init, init->line))
+                unsupported("a BindableFunctionPtr binds via `BindableFunctionPtr.bind(obj:, method:)`, "
+                            "a free function, or another BindableFunctionPtr", init);
             return;
         }
     }
@@ -53394,6 +53486,9 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
             // mangled name has no def-site, and two instantiations must not split one declaration's
             // references. This path returns before the resolveFunc that records every other call.
             recordRef(gi.templateKey, call->identifier.get());
+            if (!call->identifier->synthesized)   // ...nor the reach check it makes
+                checkReach(gi.templateKey, name, "a call", call->line, refFilePath(),
+                           call->identifier->qualifier && !call->identifier->qualifier->empty());
             if (_probingTemplate) ++_probeResolved;
             return placeWrap(emitReorderedCall(name, gi.mangledName, "", instParamSigs(gi), call->args, call->line),
                              tmpl.isPlaceReturn);
@@ -53452,6 +53547,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         // ...and so is a call discovery already refused — a wrong type-argument count names a GENERIC
         // function, so "only valid on a generic function" after it was a second, false error.
         if (_genericInferFailed.count(call)) return "0";
+        if (!_funcs.count(resolveFunc(name, call->identifier->qualifier)) && reportUnreachedFunction(call->identifier, call->line)) return "0";
         // Name the group the reader actually wrote. `genericArgs` now merges both, so a call that only
         // ever carried `#(…)` would otherwise be told about a turbofish it never typed.
         unsupported((call->identifier->nTypeArgs == 0
@@ -69393,6 +69489,9 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                 emitExpression(receiver);
                 if (_diagAttempts != said) return "0";
             }
+            if (!who.empty() && reportDeclaredElsewhere("constant", who, [&](const std::string& k) { return _moduleStatics.count(k) > 0; },
+                                                        "this reference", call->line))
+                return "0";
             unsupported((who.empty()
                          ? ("cannot resolve the receiver of `" + method + "` — its type is not known here")
                          : ("cannot resolve `" + who + "`, the receiver of `" + method + "` — no local, "
@@ -70789,6 +70888,17 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
         }
     }
     _exportedReady = true;   // the file rung can be answered from here on — see `checkReach`
+    for (auto& b : _bakedSizeNames)   // a field's `#(CAP)`, folded at collection, is a name its file must reach too
+        for (auto& kv : _unitCtx)
+            if (kv.second.unitPath == b.second) {
+                const NsCtx saved = _nsCtx;
+                _nsCtx = kv.second;
+                ScopedStr _cu(_collectingUnitPath, b.second);
+                int64_t v;
+                constArgN(b.first, v);
+                _nsCtx = saved;
+                break;
+            }
     // Pre-register every type's mangled NAME so references resolve regardless of
     // file/declaration order (a class method param may reference a type declared
     // later, or in another file). The full collect below overwrites these.

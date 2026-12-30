@@ -9573,14 +9573,12 @@ no `import std::…` means the resolver never touches it, and nothing is auto-li
 compiler).
 
 **A module import compiles only what it needs.** `import { a::b::X, a::b::Y }` resolves to the files of that module
-which *declare* `X` and `Y`, plus their transitive closure within it — not to every file of the module. The
-closure follows **references**, not `import` edges. That was once forced: a sibling was reachable with no
-`import` at all, so an import-edge closure would have under-computed. It no longer is — every sibling
-reference now carries an `import { … };` — but reference-following is kept because it is a **superset** of
-the import graph and cannot under-compute even when the two disagree. A name a file declares itself is
-satisfied there and pulls in no sibling, which is what keeps a repeated `extern fn memset` from tying three
-files together — and is why an `extern` name, which keeps its literal C spelling and so is never
-scope-prefixed, sits outside the file rung.
+which *offer* `X` and `Y` (an `export { … };`, or an `expose fn`), plus their transitive closure within it — not to every
+file of the module. The closure follows those files' own `import { … };` lines, which is where a file writes every name
+it takes from a sibling, so a file is compiled when something imports from it and never because of a name it <!-- test: closure_same_name -->
+happens to share: a method, a local or a label spelled like a sibling's function, a private type spelled like an
+exported one. That matters most for a file that reads a C header the program has no SDK for. A use of a sibling's
+name with no import is refused, and the refusal names the file, compiled or not. <!-- xfail: mod_sibling_left_out, mod_sibling_unimported_uses -->
 
 Anything the resolver does not fully understand loads the **whole** module, so the diagnostics are
 unchanged: a bare `import a::b;` (nothing pins a file — and a type reached only through inference is never
@@ -9592,7 +9590,7 @@ nameless but program-wide — a `type adapter` conformance on a primitive, or th
 Two consequences, both deliberate and both pre-1.0: a defect the compiler would report in a sibling file
 nothing imports no longer fails the build, and a conformance that was arriving only because the whole directory loaded must
 now be reachable. `KAMA_NO_PRUNE=1` restores whole-directory loading; `KAMA_PRUNE_TRACE=1` reports each
-import's decision and `=2` names the reference that retained each file.
+import's decision and `=2` names the import that retained each file.
 
 Passing several files to one build still works (`kama build a.kama b.kama -o app`); the compiler emits a
 shared header (`<out>.gen.h`) + one `.c` per unit — imports just add the resolved module files to that set.

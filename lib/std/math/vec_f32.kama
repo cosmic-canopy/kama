@@ -16,6 +16,7 @@ import {
     U32Vec2, U32Vec3, U32Vec4,
     I64Vec2, I64Vec3, I64Vec4,
     U64Vec2, U64Vec3, U64Vec4,
+    sqrt,
 };
 export { F32Vec2, F32Vec3, F32Vec4 };
 

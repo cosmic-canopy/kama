@@ -8,6 +8,7 @@
 import {
     F32Quat,
     F64Mat3, F64Mat4, F64Vec3, F64Vec4,
+    acos, cos, sin, sqrt,
 };
 export { F64Quat };
 

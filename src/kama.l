@@ -43,26 +43,11 @@
                              STAMP_YYLLOC \
                              return yylval->token = t;
 
-/* Record an identifier spelling for closure pruning (kama.ast.h CompilationUnit::identTokens). The set
- * is a deliberate OVER-approximation of what the file references — a local named `sort` counts, and the
- * only cost is one extra translation unit kept. Under-approximating is what would be fatal, so this must
- * fire on EVERY rule that can carry a reference.
- *
- * There are THREE such rules, not two: `grep -n '{identifier}' kama.l`. The easy one to miss is the
- * STRING_TAG rule (`{identifier}/\"`), which returns its token directly instead of going through
- * getToken — and a string tag IS an unqualified reference to a sibling top-level function
- * (`resolveFunc(*is->tag, nullptr)` in kama.cemit.cpp; `html`/`sql`/`stripIndent` live in
- * lib/std/fmt/tags.kama). Hooking getToken alone would silently drop it.
- *
- * Keywords are skipped — not for correctness (no keyword can be a top-level declared name, so recording
- * them would only waste memory) but because `getToken` has already classified the spelling, so the test
- * is free. The STRING_TAG rule has no such classification and records unconditionally; a tag is an
- * identifier by construction.
- *
- * A construct that requires a library seam WITHOUT naming anything — `spawn`, `parallel_for` — cannot be
- * handled here, and trying was the first thing that failed. The `spawn` sits in the importing program, not
- * in the module being pruned, and the requirement is program-wide, so no per-import closure can see it.
- * The provider is marked unprunable instead; see harvestUnitFacts in kama.ast.h. */
+/* Record an identifier spelling (kama.ast.h CompilationUnit::identTokens): what tells the emitter, before it resolves
+ * anything, whether a file can name a serialization or a conversion contract. Every rule that returns an identifier
+ * records it, the STRING_TAG rule included, which returns its token directly instead of through getToken. Keywords are
+ * skipped, since getToken has already classified the spelling. (Closure pruning read this set through 0.9.1404; it
+ * follows a file's imports now, closureOfModule in kama.driver.cpp.) */
 #define RECORD_IDENT(src, leng)  yyextra->identTokens.emplace(src, leng)
 
 /* Mark line L with `bit` (1 = code, 2 = comment) — see LexerInstanceData::lineFlags. */

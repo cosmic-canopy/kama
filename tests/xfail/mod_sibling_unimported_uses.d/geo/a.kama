@@ -1,0 +1,7 @@
+// Every name here is exported: the offer was made.
+export { helper, same, mark, CAP };
+
+fn int32 helper(int32 v) { return v; }
+fn T same<T>(T v) { return v; }
+fn string mark(Template t) { return "x"; }
+comptime int32 CAP = 4;

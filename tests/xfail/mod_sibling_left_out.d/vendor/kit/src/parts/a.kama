@@ -1,0 +1,6 @@
+// Nothing imports from this file, so the build does not load it; a use of its names is refused as if it did.
+export { Part, helper };
+
+type value Part { public int32 n; public ctor make() { this.n = 1; } }
+fn int32 helper() { return 4; }
+fn int32 inner() { return 5; }

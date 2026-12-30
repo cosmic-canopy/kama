@@ -439,6 +439,8 @@ bool CEmitter::ctResolveConst(SharedIdentifier id, CTValue& out)
         auto tq = std::make_shared<StringList>();
         for (size_t i = 0; i + 1 < id->qualifier->size(); ++i) tq->push_back((*id->qualifier)[i]);
         const std::string owner = resolveUserName(*id->qualifier->back(), tq);
+        if (!id->synthesized)
+            checkReach(owner, *id->qualifier->back(), "this reference", id->line, _refUnit ? refFilePath() : _collectingUnitPath, !tq->empty());
         auto tc = findTypeConst(owner, *id->value);   // an instance's `This::K` is its template's
         std::string key = tc != _typeConsts.end() ? tc->first : owner + "::" + *id->value;
         if (tc != _typeConsts.end()) {
@@ -632,6 +634,7 @@ bool CEmitter::ctEvalExpr(SharedExpression e, CTEnv& env, CTValue& out)
                            + "` — read it as `" + _ctCurrentOwner + "::" + *id->value + "`").c_str(), e);
         // Phrased for BOTH callers: a `comptime fn` body and (M7) a `comptime assert` predicate, which has
         // no params or locals of its own. Naming only the comptime-fn rule read as a non-sequitur there.
+        if (!_ctQuiet && !_indexWalk && reportUnreachedIn(e, "a compile-time expression", e->line)) { _ctFailed = true; return false; }
         return ctFail(ctUnknownIdentifier(id->value ? *id->value : std::string("?")).c_str(), e);
     }
 

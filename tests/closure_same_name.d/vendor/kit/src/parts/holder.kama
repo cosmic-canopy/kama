@@ -1,0 +1,23 @@
+export { Holder };
+
+type value Field { public int32 helper; public ctor of(int32 v) { this.helper = v; } }
+
+type value Holder {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+
+    const fn int32 helper(int32 by) { return this.n * by; }               // a method, 3
+    const fn int32 plus(int32 helper) { return this.n + helper; }         // a parameter
+
+    public const fn int32 sum() {
+        int32 total = this.helper(by: 1) + this.plus(helper: 0);          // its call and a label, 6
+        { int32 helper = this.n; total = total + helper; }                // a local, 9
+        Field f = Field.of(v: 6);
+        total = total + f.helper;                                         // a field, 15
+        Optional<int32> some = Optional::Some(value: 5);
+        total = total + match (some) { case Some(value: helper): helper; case None: 0; };   // a binding, 20
+        InlineArray<int32>#(2) xs = [3, 4];
+        foreach (int32 helper in xs) { total = total + helper; }          // a loop variable, 27
+        return total;
+    }
+}

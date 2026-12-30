@@ -1,0 +1,21 @@
+// ...and accepted nowhere: no `import { helper, same, mark, CAP };`. These are the uses that built without one through
+// 0.9.1404, where a call, a type and a constant in an expression were refused.
+export { use };
+
+fnptr int32 Step(int32 v);
+type enum Size : int32 { Small = 1, Big = CAP }
+type enum Twice : int32 { Small = 1, Big = CAP * 2 }
+type value Row { public InlineArray<int32>#(CAP) cells; public ctor of() { this.cells = [1, 2, 3, 4]; } }
+
+fn int32 run(Step s) { return s(v: 1); }
+
+fn int32 use() {
+    int32 n = same(v: 1);
+    n = n + same::<int32>(v: 1);
+    Step s = helper;
+    n = n + run(s: helper);
+    BindableFunctionPtr<Step> b = helper;
+    Step i = same::<int32>;
+    string m = mark"a ${n}";
+    return n + s(v: 1) + b(v: 1) + i(v: 1) + cast<int32>(m.length());
+}

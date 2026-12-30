@@ -26,6 +26,9 @@ import {
 {{#each}}
     {{OP}}Vec2, {{OP}}Vec3, {{OP}}Vec4,
 {{/each}}
+{{#float}}
+    sqrt,
+{{/float}}
 };
 export { {{P}}Vec2, {{P}}Vec3, {{P}}Vec4 };
 

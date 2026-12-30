@@ -8,6 +8,7 @@
 import {
     F32Mat2, F32Mat3, F32Mat4,
     F64Vec2, F64Vec3, F64Vec4,
+    sin, cos, tan,
 };
 export { F64Mat2, F64Mat3, F64Mat4 };
 

@@ -1,0 +1,11 @@
+// Nothing in the program imports this file's `helper`, so its header is never read.
+export { Heavy, helper };
+extern "kama_no_such_sdk.h";
+extern fn int32 sdkCount();
+
+type value Heavy {
+    public int32 n;
+    public ctor make() { this.n = helper(by: 1); }
+}
+
+unsafe fn int32 helper(int32 by) { return sdkCount() * by; }

@@ -1,0 +1,7 @@
+{
+  "name": "kit",
+  "version": "0.1.0",
+  "kind": "library",
+  "source": "src",
+  "modules": { "parts": { "visibility": "public" } }
+}

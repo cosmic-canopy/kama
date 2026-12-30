@@ -7,6 +7,7 @@ import {
     {{OP}}Quat,
 {{/each}}
     {{P}}Mat3, {{P}}Mat4, {{P}}Vec3, {{P}}Vec4,
+    acos, cos, sin, sqrt,
 };
 export { {{P}}Quat };
 

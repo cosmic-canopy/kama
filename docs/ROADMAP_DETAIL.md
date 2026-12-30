@@ -13796,7 +13796,8 @@ rather than here, so there is one number to keep current. Forward work:
      sparse but it is not the closure. `priority_queue.kama` has **no `import` at all** and declares
      `DynamicArray<T, A> data;`: an unqualified name resolves against the file's own module scope
      program-wide, so the files of one module reference each other implicitly. The closure follows every
-     identifier spelling instead, which is a superset of the references and cannot under-compute.
+     identifier spelling instead, which is a superset of the references and cannot under-compute. (Until
+     `0.9.1405`: a file now imports what it takes from a sibling, so the closure follows those imports.)
   3. ~~"parsing is the cheap part, so indexing the directory is free"~~ — at `-O0` parse was 54 % of the
      front end and the objection was real; lever 7 dissolved it. Indexing by **full parse** was the right
      call, and a lightweight declaration scanner would have been wrong for a second reason the brief did

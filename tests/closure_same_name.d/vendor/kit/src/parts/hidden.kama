@@ -1,0 +1,10 @@
+export { Hidden };
+extern "kama_no_such_sdk.h";
+extern fn int32 sdkCount();
+
+type value Holder { public int32 n; public ctor make() { this.n = 0; } }
+fn int32 scale(int32 v) { return v * 5; }
+type value Hidden {
+    public int32 n;
+    public unsafe ctor make() { Holder h = Holder.make(); this.n = scale(v: h.n) + sdkCount(); }
+}

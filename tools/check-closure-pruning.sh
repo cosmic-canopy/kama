@@ -1,6 +1,6 @@
 #!/bin/sh
 # check-closure-pruning.sh — a directory-module import loads the files defining the named symbols plus
-# their intra-directory reference closure, NOT every .kama in the directory.
+# what those import from their own module, NOT every .kama in the directory.
 #
 # The assertions are ordered by what they protect, and several exist because the thing they protect
 # actually broke during the campaign:
@@ -13,7 +13,7 @@
 #   6. the process-global singletons still exist exactly once
 #   7. `--release` unity is unaffected in behaviour
 #   8. a nameless decl with a program-wide effect is never pruned away
-#   9. a `html"…"` string tag still resolves (it is an unqualified reference no `import` mentions)
+#   9. a `html"…"` string tag still resolves
 #
 # NOT asserted: byte-identical emitted C. Per-symbol re-entry appends a module's files at several points
 # instead of one, so the relative order of survivors within a module can change, which changes emit order
@@ -207,8 +207,8 @@ fi
 # --- 8. a nameless decl with a program-wide effect survives -----------------------------------------
 # Two kinds, both unreachable by any reference and so both unprunable:
 #   `type adapter <int32> implements Parseable` — registers a conformance for a PRIMITIVE, under no name.
-#   `extern "kama_isolate.h";`                  — the seam `spawn`/`parallel_for` require while naming
-#                                                 nothing in the file that provides it.
+#   `extern "kama_isolate.h";`, `"kama_sched.h";` — the seams `spawn` and `spawn fiber` require while naming
+#                                                 nothing in the file that provides them.
 cat >"$tmp/nameless.kama" <<'EOF'
 import { std::fmt::ParseError, std::fmt::Parseable };
 
@@ -230,23 +230,24 @@ cat >"$tmp/seam.kama" <<'EOF'
 import { std::concurrent::Atomic };
 
 fn void bump(ref Atomic<int32> c) { c.fetchAdd(delta: 1i32); }
+fn void rest() { }
 
 fn uint8 main() {
     Atomic<int32> a = Atomic.make(value: 0i32);
     scope { spawn bump(c: ref a); }
+    scope { spawn fiber rest(); }
     return cast<uint8>(a.load());
 }
 EOF
 if "$KAMA" check "$tmp/seam.kama" >"$tmp/seam.log" 2>&1; then
-    ok "the isolate seam survives an import that never names it (spawn + {Atomic})"
+    ok "the isolate and fiber seams survive an import that names neither (spawn, spawn fiber + {Atomic})"
 else
-    bad "spawn lost its seam: the file holding \`extern \"kama_isolate.h\"\` was pruned away"
+    bad "a spawn lost its seam: the file holding \`extern \"kama_isolate.h\"\` or \`\"kama_sched.h\"\` was pruned away"
     head -4 "$tmp/seam.log" >&2
 fi
 
 # --- 9. a string tag still resolves -----------------------------------------------------------------
-# `html"…"` is an unqualified reference to a sibling top-level fn, lexed by its own rule that bypasses
-# getToken. If that rule stops recording the identifier, this is what breaks.
+# `html"…"` calls a function the file imports, and the import is what loads its file.
 cat >"$tmp/tagged.kama" <<'EOF'
 import { std::fmt::html };
 
@@ -259,7 +260,7 @@ EOF
 if "$KAMA" check "$tmp/tagged.kama" >"$tmp/tagged.log" 2>&1; then
     ok "a tagged string still resolves its tag under pruning"
 else
-    bad "string tag broke — the STRING_TAG lexer rule is not recording its identifier"
+    bad "a tagged string no longer resolves its imported tag"
     head -4 "$tmp/tagged.log" >&2
 fi
 

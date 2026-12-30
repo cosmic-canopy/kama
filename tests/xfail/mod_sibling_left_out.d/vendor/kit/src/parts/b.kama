@@ -1,0 +1,4 @@
+export { use };
+
+fn int32 count(const ref Part p) { return p.n; }
+fn int32 use() { return helper() + inner(); }

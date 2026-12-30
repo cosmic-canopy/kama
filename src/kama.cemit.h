@@ -1114,7 +1114,7 @@ public:
     // Does `module` (a full module name) declare `name` in a file this build left out? A module loads in part — only
     // the files an import needs — so a `friend` grant can name a declaration that is real and simply not compiled.
     // Absent (or unset) means no: a grant that does not resolve stays an error.
-    void setLeftOutOfBuild(std::function<bool(const std::string&, const std::string&)> f) { _leftOutOfBuild = std::move(f); }
+    void setLeftOutOfBuild(std::function<bool(const std::string&, const std::string&, std::string*, bool*)> f) { _leftOutOfBuild = std::move(f); }
     void setGatedOutOfBuild(std::function<std::string(const std::string&, const std::string&)> f) { _gatedOutOfBuild = std::move(f); }
     void setModuleResolver(std::function<std::string(const std::string&)> r) { _moduleResolver = r; }
     // The import roots of the package a file belongs to (KR-291): each local name its manifest gives a dependency,
@@ -1943,7 +1943,9 @@ private:
     std::set<std::string> _trackCallerForeign;
     bool _trackCallerBody = false;
     std::function<ModuleReach(const std::string&, const std::string&, const std::string&)> _moduleReach;   // (importer, imported, as spelled) -> §2c
-    std::function<bool(const std::string&, const std::string&)> _leftOutOfBuild;  // (module, name) -> declared, not compiled
+    // (module, name) -> declared in a file this build did not load; and, asked for, which file and whether that file offers it
+    std::function<bool(const std::string&, const std::string&, std::string* file, bool* offered)> _leftOutOfBuild;
+    std::vector<std::pair<SharedIdentifier, std::string>> _bakedSizeNames;   // a name bakeConstSizes folded away, and its file
     std::function<std::string(const std::string&, const std::string&)> _gatedOutOfBuild;  // (module, name) -> its file's gate, or ""
     // Pre-scanned conformances: target `primKey` -> the contracts a `type adapter` block grants it.
     // Populated before the collection pass so a generic-type-arg bound check that fires during
@@ -4860,6 +4862,8 @@ private:
     bool namesRefusedImport(const SharedIdentifier& t);   // `DynamicArray<Command>` with `Command`'s import refused (KR-530)
     static void forEachConstArgName(const SharedIdentifier& t, const std::function<void(const SharedIdentifier&)>& f);
     bool constArgReaches(const SharedIdentifier& k, const char* what, const std::string& refFile);
+    bool reportUnreachedIn(const SharedExpression& e, const char* what, int line);     // a constant or a type
+    bool reportUnreachedFunction(const SharedExpression& e, int line);                 // a function named as a value
     void checkModulePaths(const std::vector<SharedCompilationUnit>& units);    // `a::b::X` outside an import (KR-87)
     // No name may be taken twice in one scope (KR-57/KR-87): a binding never takes a language name, nor the
     // name of a function or type in scope; a top-level declaration never takes a language name.

@@ -1,0 +1,10 @@
+// `CAP` is `a.kama`'s exported constant and is not imported here, so the name is this file's to use. Through 0.9.1404 the
+// local was refused, "declared in `a.kama` and this file does not import it".
+import { one };
+export { use };
+
+fn int32 use() {
+    comptime int32 CAP = 7;
+    InlineArray<int32>#(CAP) a = [0; CAP];
+    return cast<int32>(a.length()) + one();
+}

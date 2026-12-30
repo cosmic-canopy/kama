@@ -1,0 +1,10 @@
+{
+  "name": "leftoutapp",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "dependencies": { "kit": { "path": "vendor/kit" } },
+  "modules": {
+    ".": { "visibility": "internal" }
+  }
+}
