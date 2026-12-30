@@ -5387,6 +5387,74 @@ nothing writes it, the first row could build with nothing moved. **Recommendatio
 keeps from before needs the three, and `_moveState[key] = MoveState::NotMoved` after them, or a constructor's field leaks at its second store.
 `copyFirst` is gone. **Size:** S.
 
+<a id="s2-recover-ref-helper"></a>
+### A helper lent a cell's object by `ref` is one step, however many writes it makes (KR-822)
+
+**Found 2026-12-30;** this and the next two sections are gaps in one rule, SPEC's "a panic inside a type's own body that writes through synchronized cells in two steps is not recovered". Every row of the three was run on `0.9.1402` and `0.9.1419`, through the same program:
+
+```kama fragment
+type value Two { public int32 a; public int32 b; … }
+type resource Cell {
+    Two p; …
+    public unsafe const fn int32 work(int32 d) { UnsafePtr<Two> q = cast<UnsafePtr<Two>>(addr(of: this.p)); … }
+}
+@onPanic(recover: -1)
+fn int32 region(const ref Cell c, int32 d) { return c.work(d: d); }      // called with `d` 0, so `10 / d` panics
+```
+
+**Stopped** below is "not recovered: `Cell::work` writes a value in two steps", which is right. **Recovered** is wrong: the region returns -1, the program goes on, and the first write is done and the second is not.
+
+| `work`, each with `int32 x = 10 / d;` between the two writes | result |
+|---|---|
+| `q[0].a = 1; … q[0].b = 1;` | stopped |
+| `both(t: ref q[0], d: d)`, `both` writing `t.a` and `t.b`, or calling a mutable method for each | **recovered** |
+| the same `both` taking an `UnsafePtr<Two>` and handed `q` | stopped |
+| two helpers lent `ref q[0]`, one write each, the fault between the calls | stopped |
+| a field `DynamicArray<int32>`, `g` a pointer to it: `g[0].swap(…)` twice | stopped |
+| the same two swaps, two element stores or two `add`s in a helper lent `ref g[0]`, and two swaps through a `borrow v.viewMut()` in one | **recovered** |
+
+**Why** (read in the code; no fix tried). In the helper, a store into what a `ref` parameter names is taken for the body's own new value: `noteCellStore` finds no pointer on the way in and records nothing, and a parameter is followed only if it is a pointer or its class may keep one. So `both` has no steps, and the lend at the call is one.
+
+**Fix.** A write into a `ref` parameter's place is a step through that parameter, as one through a pointer parameter is, and the call site charges it where what it lends lies behind a cell. **What to measure first:** `tools/check-onpanic-disarm.sh`'s bodies and std's own helpers, since every `ref` parameter becomes one to follow and a body that is one step today may become two. A trap fixture for each row above, beside `trap/onpanic_cell_helper`. **Size:** M.
+
+<a id="s2-recover-copied-object"></a>
+### A write through a pointer read out of a copied object is not a step (KR-823)
+
+**Found 2026-12-30** with the section above, whose program and words this uses. `Pt` is `type value Pt { public UnsafePtr<Two> d; … }`, and the cell holds one, `pt`.
+
+| `work`, each with the fault between the two writes | result |
+|---|---|
+| `UnsafePtr<Two> q = this.pt.d;`, then `q[0].a = 1; … q[0].b = 1;` | stopped |
+| `Pt m = this.pt;`, then the writes through `m.d[0]`, through a pointer read out of `m`, or by two methods of `m` that each write once | **recovered** |
+| `const Pt m = this.pt;`, then through `cast<UnsafePtr<Two>>(m.d)` | **recovered** |
+| a copy of an object that holds a `Pt`: `In n = this.inn;`, through `n.p.d[0]` | **recovered** |
+| `f(m: this.pt, d: d)`, a helper that takes it by value and writes twice | **recovered** |
+
+**Why** (read in the code; no fix tried). A pointer read out of a read-only place is a cell's, and `cellSources` says so for a value that is itself a pointer. An object is not one, so what a copy of it keeps is filed as what the receiver keeps, which counts where the receiver was handed it, and nothing outside handed it anything.
+
+**Fix.** An object copied out of a read-only place keeps that place's pointers, so it is filed as they are, in `cellSources`. The exceptions stand: a handle's copy (its count) and a buffer the object allocated for itself are no step.
+**KR-532's arc closes most of it by typing:** a `Pt` read through a `const` place is a `const Pt` there, which no `Pt` takes, so five of the six recovered programs are refused. The one with the cast is left. Fix it after the arc lands. A trap fixture for each row that still builds. **Size:** S.
+
+<a id="s2-recover-handed-on-call"></a>
+### A write made by a call whose result is handed straight on is not a step (KR-824)
+
+**Found 2026-12-30** with the two sections above, whose program and words this uses. `Hand` keeps an `UnsafePtr<Two>`; its `first` and `second` write `a` and `b` through it, once each, and hand back a `Tok`, a value that holds the pointer and writes nothing. `Hand h = Hand.over(p: q);` opens `work`.
+
+| `work`, each with the fault between the two calls | result |
+|---|---|
+| `Tok s = h.first(); take(t: s); … Tok u = h.second(); take(t: u);` | stopped |
+| `take(t: h.first()); … take(t: h.second());` | **recovered** |
+| `take(t: h.first()); … h.second();` | **recovered** |
+| `Tok s = pass(t: h.first()); …`, and the same for the second | **recovered** |
+| `Optional<Tok> s = Optional::Some(value: h.first()); …`, and the same for the second | stopped |
+| `takeN(n: h.firstN()); …`, the calls handing back an `int32` | stopped |
+
+**Why** (read in the code, and seen with a check put in it). A step is numbered by the body and the address of the syntax node it was read from (`_cellSiteId`), and `noteCellSite` drops one whose number is taken. `h.first()` as an argument is two steps on one node, the value handed on (`noteCellGiven`) and the call's own write (`noteCellCall`). The first is recorded, here as no write at all, and the second is lost.
+
+**The same key has a second fault.** A node that lowering made is freed, and the next one may get its address, so two steps of one body share a number or do not by where the heap puts them: one compiler wrote a program's C with other numbers when only the output's path differed, and two dumps of the corpus differ so in ten files, in nothing but the numbers. No program was found that loses a write this way. Over the 80 fixtures that use `@onPanic`, 2,239 steps met a number that another step had (both faults together, counted on the held `const` arc, where this code is the same).
+
+**Fix.** Key a step by its node and what kind of step it is, and give a node that lowering made a number that outlives it. Then count the corpus's guards again (`tools/check-onpanic-disarm.sh`), since steps lost today will be found. A trap fixture for each row above. **Size:** S.
+
 <a id="s2-contract-refines-instance"></a>
 ### A contract that refines a generic contract's instance (KR-789)
 
