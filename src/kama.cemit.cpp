@@ -10364,12 +10364,17 @@ std::set<std::string> CEmitter::disarmedBodies()
     return on;
 }
 
+// What a marked type's receiver points at, handed out by its `const fn` (cellReceiversOwn): the receiver's own pointer, and a
+// read-only place's where the receiver is one.
+static const char* const kPointsAt = "this*";
+static const char* const kMutView = "__kama_mutview";   // a `const fn` as its writable caller sees it (point h): checked, no C
+
 // The member a body is written for, whichever walk or twin of it is being emitted: a `friend` grant names the member. The
 // writable caller's walk of a `const fn` (point h) matched none through 0.9.1458, so `friend Receiver::wakeOnSend[state]`
 // was refused for a `Receiver` of a type that holds a handle.
 static std::string ownBodyName(std::string n)
 {
-    for (const std::string t : { "__kama_mutview", "__kama_checked", "__kama_local" })
+    for (const std::string t : { kMutView, "__kama_checked", "__kama_local" })
         if (n.size() > t.size() && n.compare(n.size() - t.size(), t.size(), t) == 0) n.resize(n.size() - t.size());
     return n;
 }
@@ -10690,9 +10695,18 @@ void CEmitter::cellSources(const SharedExpression& e, std::vector<CellPtrSource>
         out.push_back(s);
         return;
     }
-    if (cellAddress(typeOfExpr(e), n) && cellReadOnlyPlace(n, 0, false, &s.from)) s.param = "*";
+    if (cellAddress(typeOfExpr(e), n) && cellReadOnlyPlace(n, 0, false, &s.from)) s.param = cellReceiversOwn(e) ? kPointsAt : "*";
     else s = cellPtrParamOf(n, 0, /*value=*/true);
     if (s.any()) out.push_back(s);
+}
+
+// Is `e` the pointer a marked type's `const fn` reads out of its receiver, or an address in it (`this.data`, `addr(of: this.data[i])`)?
+// It is as writable as the type's `T` says (shallowAtHandleParam), so it is the receiver's own, and a read-only place's only
+// where the receiver is one. Through a cast it is what the cast makes of it.
+bool CEmitter::cellReceiversOwn(SharedExpression e)
+{
+    if (!rootIsConst("this")) return false;
+    return cellAddrOf(e.get()) ? behindMarkedSlot((*static_cast<InvocationNode*>(e.get())->args)[0]->expression) : markedSlotParam(e) >= 0;
 }
 
 // What a body hands back keeps: a constructor's value keeps what it stored in `this` (noteCellKept).
@@ -10804,7 +10818,7 @@ void CEmitter::noteCellArgs(const std::vector<ParamSig>& params, const std::map<
 {
     if (!_usesOnPanic || _probingTemplate || factOwner().empty()) return;
     auto passed = [&](const ParamSig& p, const CellPtrSource& s) {
-        if (args) _cellPasses[{ factOwner(), args }].push_back({ callee, p.name, s });
+        if (args && !hasConstMark(_currentFunc)) _cellPasses[{ factOwner(), args }].push_back({ callee, p.name, s });
     };
     for (const ParamSig& p : params) {
         auto a = byName.find(p.name);
@@ -10817,7 +10831,8 @@ void CEmitter::noteCellArgs(const std::vector<ParamSig>& params, const std::map<
             if (cellReadOnlyPlace(e.get(), 0, false, &s.from)) s.param = "*";
             else site.src = s = cellPtrParamOf(e.get(), 0, /*value=*/true);
             if (!s.any()) continue;
-            passed(p, s);
+            if (cellReceiversOwn(e)) { CellPtrSource own = s; own.param = kPointsAt; passed(p, own); }
+            else passed(p, s);
             site.from = s.from;
             if (site.src.any() || !cellGivenBack()) noteCellSite(e.get(), site);
         } else if (isInterface(p.className)) {
@@ -10857,7 +10872,16 @@ void CEmitter::noteCellCall(InvocationNode* call, const std::string& callee, con
     if (!_usesOnPanic || _probingTemplate || factOwner().empty() || !receiver) return;
     const CellPtrSource q = cellPtrParamOf(receiver.get(), 0, /*value=*/true);
     if (!q.any()) return;
-    _cellPasses[{ factOwner(), call }].push_back({ callee, "this", q });
+    if (!hasConstMark(_currentFunc)) {
+        // Read-only by its type, or as a place. A value that a call handed back is no place: that call is followed itself.
+        const std::string t = typeOfExpr(receiver);
+        auto* inv = dynamic_cast<InvocationNode*>(receiver.get());
+        const bool self = dynamic_cast<ThisAccessNode*>(receiver.get()) && _currentClass && !markedParams(*_currentClass).empty();
+        CellPtrSource r = q;
+        if (self) r.param = kPointsAt;
+        _cellPasses[{ factOwner(), call }].push_back({ callee, "this", r, (hasConstMark(t) && allConst(t) == t)
+            || (!self && !(inv && !invocationReturnsPlace(inv)) && cellReadOnlyPlace(receiver.get(), 0, false)) });
+    }
     if (!q.call) {   // what it may store in its receiver
         CellPtrSource s; s.call = call; s.args = call->args.get(); s.aimed = "this";
         for (auto* keep : cellKeepers(q)) keep->push_back(s);
@@ -11002,24 +11026,30 @@ std::map<std::string, CEmitter::CellWrite> CEmitter::cellWriteBodies()
     std::function<void(const std::string&, const CellPtrSource&, Walk&)> follow =
         [&](const std::string& in, const CellPtrSource& s, Walk& w) {
         auto passes = [&](const CellPtrSource& call) {
+            bool readOnly = false, method = false;
             for (const void* k : { call.call, call.args }) {
                 auto p = k ? _cellPasses.find({ in, k }) : _cellPasses.end();
                 if (p == _cellPasses.end()) continue;
+                for (const CellPass& c : p->second) { readOnly = readOnly || c.readOnly; method = method || c.param == "this"; }
                 for (const CellPass& c : p->second) {
                     const std::string to = cellBodyKey(c.callee);
-                    auto k = kept.find(to);
-                    auto st = stored.find({ to, call.aimed });
+                    // What a `const fn` hands a writable caller is as that caller sees it (point h): the receiver's own
+                    // pointer, where a read-only caller is handed a read-only place's (KR-532).
+                    const std::string seen = method && !readOnly && _bodyClass.count(to + kMutView) ? to + kMutView : to;
+                    auto k = kept.find(seen);
+                    auto st = stored.find({ seen, call.aimed });
                     const std::set<std::string>* b = call.aimed.empty() ? k == kept.end() ? nullptr : &k->second : st == stored.end() ? nullptr : &st->second;
                     // a std handle's drop undoes its write, and an exclusive lock's guard ends the window its mint counts
                     if (!b || _cellGivenBack.count(to) || _cellMints.count(to)) continue;
-                    if (b->count(c.param)) follow(in, c.src, w);
-                    if (b->count("*")) { w.out.emplace("*", nullptr); w.bare = true; }
+                    const bool own = c.param == "this" && b->count(kPointsAt);
+                    if (b->count(c.param) || own) follow(in, c.src, w);
+                    if (b->count("*") || (own && c.readOnly)) { w.out.emplace("*", nullptr); w.bare = true; }
                 }
             }
         };
         auto leaf = [&](const std::string& whose) {
             w.out.emplace(whose, s.from);
-            if (!s.field.empty()) w.fields.insert(s.field); else if (whose != "this") w.bare = true;
+            if (!s.field.empty()) w.fields.insert(s.field); else if (whose != "this" && whose != kPointsAt) w.bare = true;
         };
         if (!s.param.empty()) leaf(s.param);
         else if (!s.obj.empty()) {
@@ -11029,12 +11059,20 @@ std::map<std::string, CEmitter::CellWrite> CEmitter::cellWriteBodies()
             if (o != _cellObjs.end()) for (const CellPtrSource& i : o->second) follow(in, i, w);
         } else if ((s.call || s.args) && w.calls.insert({ s.args ? s.args : s.call, s.aimed }).second) passes(s);
     };
-    auto leadsOf = [&](const std::string& in, const CellPtrSource& s) { Walk w; follow(in, s, w); return w.out; };
+    auto leadsOf = [&](const std::string& in, const CellPtrSource& s) {
+        Walk w; follow(in, s, w);
+        auto own = w.out.find(kPointsAt);   // to a step, what its receiver keeps
+        if (own != w.out.end()) { w.out.emplace("this", own->second); w.out.erase(own); }
+        return w.out;
+    };
     for (bool grew = true; grew; ) {
         grew = false;
         for (auto& kv : _cellResults)
             for (const CellPtrSource& s : kv.second)
-                for (auto& l : leadsOf(kv.first, s)) if (kept[cellBodyKey(kv.first)].insert(l.first).second) grew = true;
+            {
+                Walk w; follow(kv.first, s, w);
+                for (auto& l : w.out) if (kept[cellBodyKey(kv.first)].insert(l.first).second) grew = true;
+            }
         for (auto& kv : _cellStores)
             for (const CellPtrSource& s : kv.second)
                 for (auto& l : leadsOf(kv.first.first, s)) if (stored[{ cellBodyKey(kv.first.first), kv.first.second }].insert(l.first).second) grew = true;
@@ -11077,7 +11115,7 @@ std::map<std::string, CEmitter::CellWrite> CEmitter::cellWriteBodies()
                 if (k->second.count("*")) l.emplace("*", nullptr);
                 for (auto p = _cellPasses.lower_bound({ in, nullptr }); p != _cellPasses.end() && p->first.first == in; ++p)
                     for (const CellPass& q : p->second)
-                        if (cellBodyKey(q.callee) == to && k->second.count(q.param)) for (auto& w : leadsOf(in, q.src)) l.insert(w);
+                        if (cellBodyKey(q.callee) == to && (k->second.count(q.param) || (q.param == "this" && k->second.count(kPointsAt)))) for (auto& w : leadsOf(in, q.src)) l.insert(w);
             }
             else if (!c.src.any()) l.emplace("*", c.from);
             else if (!c.src.field.empty() && !isHanded(c.src.field)) continue;
@@ -47191,9 +47229,8 @@ std::string CEmitter::borrowArgRoot(SharedExpression e) const
                 if (ma->expression) return rootBinding(ma->expression);
         return "";                                                       // unknown call -> conservatively reject
     }
-    // `cast<UnsafePtr<T>>(this.data)` points where `this.data` does: a `const fn` of a marked view says so to build its
-    // own type over the pointer `const` made read-only (`View.slice`, as `Shared.downgrade()` does), and a cast from an
-    // integer roots at that integer's local, still rejected.
+    // `cast<UnsafePtr<T>>(this.payload)` points where `this.payload` does: a lock's `const fn` says so to open a writable window
+    // (`Locked.lock`), and a cast from an integer roots at that integer's local, still rejected.
     if (auto* c = dynamic_cast<CastNode*>(e.get()))
         if (isRawPtrName(c->type)) return borrowArgRoot(c->unaryExpression);
     return rootBinding(e);                                               // this.data -> "this"; local -> its name
@@ -49332,6 +49369,13 @@ bool CEmitter::readThroughConst(SharedExpression e)
 bool CEmitter::shallowAtHandleParam(SharedExpression e)
 {
     return _bodyInForm && markedSlotParam(e) >= 0;
+}
+// ...and is `e` a place behind that pointer, `this.data[p]`, whose address is as writable as the pointer is? Not the field `this.data`
+// itself, which the receiver's `const` holds. Through 0.9.1498 the address was read-only, and `View.slice` cast its way round it.
+bool CEmitter::behindMarkedSlot(SharedExpression e)
+{
+    auto* ma = dynamic_cast<MemberAccessNode*>(e.get());
+    return markedSlotParam(e) >= 0 && !(ma && dynamic_cast<ThisAccessNode*>(ma->expression.get()));
 }
 // The shallow form's own reads: `Iter<const T>`, `T` a writable handle, is made only by narrowing an `Iter<T>`, so its
 // slots are read-only and the handles in them are as `T` says: `copy this.data[p]` yields a `T`. Read from inside only: what the
@@ -62047,7 +62091,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
         ScopedBool _mv(_emittingMutView, true);
         ScopedBool _tw(_emittingCheckedTwin, true);
         DiscardC _drop(*this, true);
-        emitMethodOrCtorBody(cName + "__kama_mutview", retType, params, body, owner, false, isStatic, isUnsafe,
+        emitMethodOrCtorBody(cName + kMutView, retType, params, body, owner, false, isStatic, isUnsafe,
                              memberName, attrs);
         _currentClass = &owner;
     }
@@ -67988,7 +68032,7 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
         SharedExpression a = (*inv->args)[0]->expression;
         std::string ct = lvalueCType(a);
         markIndexWrite(a);   // a writable place's address is a writable pointer: its `[]` is the writable one (KR-579)
-        bool isConst = rootIsConst(rootBinding(a)) || chainThroughConstPlace(a) || chainThroughConstRawPtr(a);
+        bool isConst = (rootIsConst(rootBinding(a)) && !(_bodyInForm && behindMarkedSlot(a))) || chainThroughConstPlace(a) || chainThroughConstRawPtr(a);
         // `this` is a place of its type, which `lvalueCType` does not answer, and so is a `match` binding. Through 0.9.1483
         // the address of `this` had no type, so no sink judged it: in a `const fn`, `UnsafePtr<Pane> p = addr(of: this);`
         // took a writable pointer to an object the caller holds `const`, where `addr(of: this.n)` was refused. Through

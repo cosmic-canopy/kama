@@ -1,0 +1,28 @@
+// In a marked type's `const fn`, `addr(of: this.d[i])` is as writable as `this.d` is, which is as writable as `T`: one member serves
+// the caller that holds the type writable and the one that holds it `const`, with no cast. The address was a read-only pointer,
+// so `View.slice` cast its way round it. What stays refused: xfail/const_marked_field_address.
+import { std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor of(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } public const fn int32 got() { return this.n; } }
+@handleFor(T) type value Pt<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> d) { this.d = d; }
+    public unsafe const fn UnsafePtr<T> at(isize i) { return addr(of: this.d[i]); }
+    public unsafe const fn Pt<T> from(isize i) { return Pt::<T>.over(d: addr(of: this.d[i])); }
+}
+unsafe fn int32 run() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 3); xs.add(item: 4); xs.add(item: 5);
+    Pt<int32> p = Pt::<int32>.over(d: xs.dataPtrMut());
+    p.at(i: 0)[0] = 10;
+    p.from(i: 1).at(i: 1)[0] = 20;
+    const Pt<int32> c = p;
+    Pt<const int32> r = c.from(i: 1);
+    int32 sum = c.at(i: 0)[0] + r.at(i: 0)[0] + r.at(i: 1)[0];   // 10 + 4 + 20
+    DynamicArray<Shared<Leaf>> ls = DynamicArray.empty();
+    Shared<Leaf> l = new Leaf.of(n: 7);
+    ls.add(item: l);
+    Pt<Shared<Leaf>> h = Pt::<Shared<Leaf>>.over(d: ls.dataPtrMut());
+    h.at(i: 0)[0].bump();
+    return sum + l.got();                                        // 34 + 8
+}
+fn uint8 main() { return cast<uint8>(run()); }

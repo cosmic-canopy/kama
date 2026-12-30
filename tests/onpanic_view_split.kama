@@ -1,8 +1,8 @@
 // A `View`'s own `slice` and `splitAt` write nothing, so a bounds panic in one, inside an `@onPanic` region, is recovered.
-// `slice` is a `const fn` that hands out a view as writable as its own, so it casts a read-only element's address, and a
-// cast to a writable pointer is counted as a step of what a cell writes: `splitAt`, two slices, ran with recovery off and
-// ended the process. `Map`'s probe reads its tags through a cast to a read-only pointer, which is none either
-// (`onpanic_map_user_panic`).
+// `slice` is a `const fn` that hands out a view as writable as its own, and the pointer it reads out of `this` is its
+// receiver's, no cell's. While it cast that pointer writable, each cast was a step of what a cell writes: `splitAt`, two
+// slices, ran with recovery off and ended the process. `Map`'s probe reads its tags through a cast to a read-only pointer,
+// which is none either (`onpanic_map_user_panic`), and what is done with the slice is onpanic_view_route's.
 import { std::collections::DynamicArray, std::collections::View, std::collections::ViewHalves };
 fn int32 halves(ref DynamicArray<int32> a, isize at) {
     int32 n = 0;

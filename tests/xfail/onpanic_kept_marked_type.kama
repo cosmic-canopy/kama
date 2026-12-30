@@ -1,0 +1,55 @@
+// A cell written in two steps through types that point at their `T` (`@handleFor`), whose `const fn`s hand out the receiver's own
+// pointer: where the receiver is a cell's, so is what it hands out, by whatever road it goes on, and no region recovers from a
+// fault between the two (KR-532). The good side is onpanic_view_route. tests/xfail/DIAGNOSTIC_LINES holds a position for each.
+import { std::collections::DynamicArray };
+
+@handleFor(T) type value Pt<T> {
+    public UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> d) { this.d = d; }
+    public unsafe const fn UnsafePtr<T> at(isize i) { return addr(of: this.d[i]); }
+    public unsafe const fn Pt<T> from(isize i) { return Pt::<T>.over(d: addr(of: this.d[i])); }
+    public unsafe const fn Pt<T> own() { return this.from(i: 0); }
+    public unsafe const fn Pt<T> twice() { return this.from(i: 0).from(i: 0); }
+    public unsafe fn void put(isize i, T v) when [T: nonconst] { this.d[i] = give v; }
+}
+type resource Bag<T> {
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> d) { this.d = d; }
+    public unsafe const fn Pt<T> items() { return Pt::<T>.over(d: this.d); }
+}
+unsafe fn void wr(UnsafePtr<const int32> p) { UnsafePtr<int32> q = cast<UnsafePtr<int32>>(p); q[0] = 1; }
+
+type resource Cell {
+    InlineArray<int32>#(2) a;
+    Pt<int32> p;
+    public unsafe ctor of(UnsafePtr<int32> q) { this.a = [0, 0]; this.p = Pt::<int32>.over(d: q); }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 built(int32 d) { Pt<int32> l = Pt::<int32>.over(d: cast<UnsafePtr<int32>>(addr(of: this.a[0]))); l.put(i: 0, v: 1); int32 x = 10 / d; l.put(i: 1, v: 1); return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 moved(int32 d) { Pt<int32> l = Pt::<int32>.over(d: cast<UnsafePtr<int32>>(addr(of: this.a[0]))); Pt<int32> m = l.from(i: 0); m.put(i: 0, v: 1); int32 x = 10 / d; m.put(i: 1, v: 1); return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 handed(int32 d) { Pt<int32> l = Pt::<int32>.over(d: cast<UnsafePtr<int32>>(addr(of: this.a[0]))); Pt<int32> m = l.own(); m.put(i: 0, v: 1); int32 x = 10 / d; m.put(i: 1, v: 1); return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 chained(int32 d) { Pt<int32> l = Pt::<int32>.over(d: cast<UnsafePtr<int32>>(addr(of: this.a[0]))); Pt<int32> m = l.twice(); m.put(i: 0, v: 1); int32 x = 10 / d; m.put(i: 1, v: 1); return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 pointer(int32 d) { Pt<int32> l = Pt::<int32>.over(d: cast<UnsafePtr<int32>>(addr(of: this.a[0]))); UnsafePtr<int32> q = l.at(i: 0); q[0] = 1; int32 x = 10 / d; q[1] = 1; return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 bagged(int32 d) { Bag<int32> b = Bag::<int32>.over(d: cast<UnsafePtr<int32>>(addr(of: this.a[0]))); Pt<int32> m = b.items(); m.put(i: 0, v: 1); int32 x = 10 / d; m.put(i: 1, v: 1); return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 kept(int32 d) { wr(p: this.p.at(i: 0)); int32 x = 10 / d; wr(p: this.p.at(i: 1)); return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 keptFrom(int32 d) { wr(p: this.p.from(i: 0).at(i: 0)); int32 x = 10 / d; wr(p: this.p.from(i: 1).at(i: 0)); return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 keptLocal(int32 d) { Pt<const int32> m = this.p.from(i: 0); wr(p: m.at(i: 0)); int32 x = 10 / d; wr(p: m.at(i: 1)); return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 keptCopy(int32 d) { Pt<const int32> m = this.p; wr(p: m.at(i: 0)); int32 x = 10 / d; wr(p: m.at(i: 1)); return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 keptChain(int32 d) { Pt<const int32> m = this.p.twice(); wr(p: m.at(i: 0)); int32 x = 10 / d; wr(p: m.at(i: 1)); return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 keptField(int32 d) { Pt<const int32> m = this.p.own(); UnsafePtr<int32> q = cast<UnsafePtr<int32>>(m.d); q[0] = 1; int32 x = 10 / d; q[1] = 1; return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 keptCopyField(int32 d) { Pt<const int32> c = this.p; Pt<const int32> m = c.own(); UnsafePtr<int32> q = cast<UnsafePtr<int32>>(m.d); q[0] = 1; int32 x = 10 / d; q[1] = 1; return x; }
+    @onPanic(recover: -1)
+    public unsafe const fn int32 rebuilt(int32 d) { Pt<const int32> r = this.p.from(i: 0); Pt<int32> m = Pt::<int32>.over(d: cast<UnsafePtr<int32>>(r.at(i: 0))); m.put(i: 0, v: 1); int32 x = 10 / d; m.put(i: 1, v: 1); return x; }
+}
+fn uint8 main() { return 0; }

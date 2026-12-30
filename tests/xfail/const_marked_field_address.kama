@@ -1,0 +1,24 @@
+// What `addr(of:)` in a marked type's `const fn` does not make writable: the handle's own fields, the pointer field among them;
+// a pointer over a parameter the type does not mark; and an element for a caller that holds the type `const`.
+import { std::collections::DynamicArray };
+@handleFor(T) type value Pt<T, K> {
+    UnsafePtr<T> d;
+    UnsafePtr<K> e;
+    int32 k;
+    public unsafe ctor over(UnsafePtr<T> d, UnsafePtr<K> e) { this.d = d; this.e = e; this.k = 0; }
+    public unsafe const fn UnsafePtr<T> at(isize i) { return addr(of: this.d[i]); }
+    public unsafe const fn void turn(UnsafePtr<T> o) { UnsafePtr<UnsafePtr<T>> q = addr(of: this.d); }   // the field
+    public unsafe const fn void tick() { UnsafePtr<int32> q = addr(of: this.k); }                        // one beside it
+    public unsafe const fn void other() { UnsafePtr<K> q = addr(of: this.e[0]); }                        // `K` is not marked
+}
+unsafe fn void held(const ref Pt<int32, int8> p) {
+    p.at(i: 0)[0] = 1;
+    UnsafePtr<int32> q = p.at(i: 0);
+}
+unsafe fn void run() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 3);
+    Pt<int32, int8> p = Pt::<int32, int8>.over(d: xs.dataPtrMut(), e: null);
+    held(p: p); p.turn(o: null); p.tick(); p.other();
+}
+fn uint8 main() { return 0; }

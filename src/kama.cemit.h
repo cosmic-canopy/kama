@@ -2665,7 +2665,8 @@ private:
     // (body, local) -> what gave it its value; (body, call) -> what each parameter was handed; a body -> what its value
     // keeps (what it returns, or a constructor's stores into `this`); (body, `this` or a parameter lent to it) -> what it
     // stores there.
-    struct CellPass { std::string callee, param; CellPtrSource src; };
+    // `readOnly`: a receiver this body may only read, so what it hands back is a read-only place's.
+    struct CellPass { std::string callee, param; CellPtrSource src; bool readOnly = false; };
     std::map<std::pair<std::string, std::string>, std::vector<CellPtrSource>> _cellObjs;
     std::map<std::pair<std::string, const void*>, std::vector<CellPass>> _cellPasses;
     std::map<std::string, std::vector<std::pair<std::string, CellPtrSource>>> _cellFields;   // a field -> what is stored in it, and by which body
@@ -2687,6 +2688,7 @@ private:
     void        noteCellDrop(const std::string& name, const std::string& cls, int line, bool moved);
     void        noteCellGiven(const SharedExpression& e, const std::vector<CellPtrSource>& from, const std::string& cls,
                               const std::string& callee, const std::string& param);
+    bool        cellReceiversOwn(SharedExpression e);
     void        noteCellResult(const SharedExpression& value);
     void        noteCellKept(const SharedExpression& target, const SharedExpression& value);
     void        noteCellCall(InvocationNode* call, const std::string& callee, const SharedExpression& receiver, bool writes);
@@ -6613,6 +6615,7 @@ private:
     bool        isConstReceiver(SharedExpression receiver);             // const-call restriction (a const root, or a const raw pointer step)
     bool        readThroughConst(SharedExpression e);                   // R3 (KR-532): `e` is read through a `const` place
     bool        shallowAtHandleParam(SharedExpression e);               // E2 (KR-532): a marked type's own `T` pointer, read in its `const fn`
+    bool behindMarkedSlot(SharedExpression e);
     bool        _bodyInForm = false;                                    // E2: the member being checked is one its instance's read-only form has too
     void        constSources(SharedExpression e, bool& viaThis, bool& viaOther);
     bool        constDerived(SharedExpression e) { bool t = false, o = false; constSources(e, t, o); return t || o; }

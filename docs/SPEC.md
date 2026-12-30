@@ -7263,7 +7263,8 @@ receiver's `const` holds the handle's own fields, and what they point at is the 
 serves both callers with no cast: `const fn UnsafePtr<T> raw() { return this.d; }`, or a mint such as `const fn
 Cursor<T> cursor()` over a marked `Cursor<T>`, hands the caller that holds the type writable the writable pointer or
 cursor, and the caller that holds it through `const` holds its read-only form, whose member hands back the read-only <!-- test: const_marked_const_fn_pointer -->
-one. That caller is refused the writable one however it asks: written out, kept in a local of the plain type, or <!-- xfail: const_marked_const_fn_write -->
+one. An element behind that pointer is as writable, and so is its address, `addr(of: this.d[i])`; the address of the field <!-- test: const_marked_element_address -->
+itself, `addr(of: this.d)`, is a read-only pointer, since the field is the handle's own. A read-only caller is refused the writable one however it asks: written out, kept in a local of the plain type, or <!-- xfail: const_marked_const_fn_write, const_marked_field_address -->
 reached through a handle (a `const ref Owned<Win<int32>>`, a type that hands out only `deref()`), where the holder an
 auto-deref reaches is read as its form too. The form is what checks the member for that caller, so the reading
 holds only where a form has the member. An instance with no read-only form (a marked `resource` that is not

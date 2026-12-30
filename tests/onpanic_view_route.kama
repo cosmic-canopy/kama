@@ -1,0 +1,63 @@
+// A `const fn` of a type that points at its `T` hands out its receiver's own pointer (`View.slice`), so what is written through it
+// is written where the receiver leads, and in each region here that is a list the region owns: every fault recovers. Such a
+// pointer was taken for one read out of a cell, `slice` being a `const fn`, and a type's own body that wrote through it in two
+// steps ran with recovery off: a panic in a `Map` value's `serialize`, after the keys were sorted, ended the process.
+// The other side, a cell written through such types, is xfail/onpanic_kept_marked_type.
+import { std::collections::DynamicArray, std::collections::Map, std::collections::View, std::collections::ViewHalves,
+         std::serialization::text::json::serializeJsonBuffer };
+
+type value Bad implements Serializable {
+    public int32 d;
+    public ctor of(int32 d) { this.d = d; }
+    public const fn Result<Unit, Owned<Error>> serialize(ref Serializer w) { w.writeI32(v: 10 / this.d); return Result::Ok(value: Unit::Unit); }
+}
+@handleFor(T) type value Pt<T> {   // a program's own handle, marked as `View` is
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> d) { this.d = d; }
+    public unsafe const fn Pt<T> from(isize i) { return Pt::<T>.over(d: addr(of: this.d[i])); }
+    public unsafe const fn Pt<T> named() { Pt<T> q = this.from(i: 0); return q.from(i: 0); }   // `q` is read-only in the form's view
+    public unsafe const fn Pt<T> chained() { return this.from(i: 0).from(i: 0); }
+    public unsafe const fn int32 one() { return 1; }
+    public unsafe fn void put(isize i, T v) when [T: nonconst] { this.d[i] = give v; }
+}
+type resource Bag<T> {             // a container that is not marked: its `const fn` is checked once for each caller
+    UnsafePtr<T> d;
+    public unsafe ctor over(UnsafePtr<T> d) { this.d = d; }
+    public unsafe const fn Pt<T> items() { return Pt::<T>.over(d: this.d); }
+}
+type value Ranks {                 // a type's own bodies, each writing in two steps with a fault between
+    int32 k;
+    public ctor of() { this.k = 1; }
+    public const fn int32 order(View<int32> v, int32 d) { v.swap(i: 0, j: 1); int32 x = 10 / d; v.swap(i: 1, j: 0); return x; }
+    public unsafe const fn int32 set(Pt<int32> p, int32 d) { p.put(i: 0, v: this.k); int32 x = 10 / d; p.put(i: 1, v: x); return x; }
+}
+fn DynamicArray<int32> three() { DynamicArray<int32> xs = DynamicArray.empty(); for (int32 i = 0; i < 3; i += 1) { xs.add(item: i); } return xs; }
+
+@onPanic(recover: 7)
+fn int32 serialized(int32 d) {
+    Map<string, Bad> m = Map.empty();
+    m.put(key: "a", value: Bad.of(d: d));
+    match (serializeJsonBuffer(v: m)) { case Ok(value: u): { } case Err(error: e): { } };
+    return 0;
+}
+@onPanic(recover: 7)
+fn int32 sliced(int32 d) { DynamicArray<int32> xs = three(); return Ranks.of().order(v: xs.viewMut().slice(from: 1, count: 2), d: d); }
+@onPanic(recover: 7)
+fn int32 halved(int32 d) {
+    DynamicArray<int32> xs = three();
+    match (xs.viewMut().splitAt(index: 1)) { case Halves(before: l, after: r): { return Ranks.of().order(v: r, d: d); } };
+}
+@onPanic(recover: 7)
+unsafe fn int32 bagged(int32 d) { DynamicArray<int32> xs = three(); Bag<int32> b = Bag::<int32>.over(d: xs.dataPtrMut()); return Ranks.of().set(p: b.items(), d: d); }
+@onPanic(recover: 7)
+unsafe fn int32 named(int32 d) {
+    DynamicArray<int32> xs = three();
+    Pt<int32> b = Pt::<int32>.over(d: xs.dataPtrMut());
+    const Pt<int32> c = b;
+    return Ranks.of().set(p: b.named(), d: d) + c.named().one();
+}
+@onPanic(recover: 7)
+unsafe fn int32 chained(int32 d) { DynamicArray<int32> xs = three(); Pt<int32> b = Pt::<int32>.over(d: xs.dataPtrMut()); return Ranks.of().set(p: b.chained(), d: d); }
+
+unsafe fn int32 run() { return serialized(d: 0) + sliced(d: 0) + halved(d: 0) + bagged(d: 0) + named(d: 0) + chained(d: 0); }
+fn uint8 main() { return cast<uint8>(run()); }   // 6 x 7
