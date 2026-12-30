@@ -1,0 +1,40 @@
+// A handle copied out of a raw pointer's element counts in an arm of a `?:`, and so does one in a field of that element, bare
+// or marked, into an initializer or a store. Through 0.9.1419 the first and the bare store copied its bytes alone, a use
+// after free, and the marked ones were refused as no named value. `live` is read while every handle is held. Returns 42.
+import { std::memory::Shared };
+
+static int32 live = 0;
+type contract Paint for resource { const fn int32 shade(); }
+type resource Coat implements Paint {
+    int32 t;
+    public ctor make(int32 t) { this.t = t; live += 1; }
+    ~Coat() { live -= 1; }
+    public const fn int32 shade() { return this.t; }
+}
+type resource Box {
+    Shared<Paint> h;
+    public ctor of(Shared<Paint> h) { this.h = give h; }
+    public const fn int32 shade() { return this.h.shade(); }
+    public static unsafe fn int32 fields(UnsafePtr<Box> p) {
+        Shared<Paint> bare = new Coat.make(t: 9); bare = p[0].h;
+        Shared<Paint> marked = new Coat.make(t: 9); marked = copy p[0].h;
+        Shared<Paint> made = copy p[0].h;
+        return bare.shade() + marked.shade() + made.shade();
+    }
+}
+unsafe fn int32 arms(UnsafePtr<Shared<Coat>> p, bool c) {
+    Shared<Coat> q = c ? copy p[0] : copy p[0];
+    return q.shade();
+}
+unsafe fn int32 run() {
+    Shared<Coat> s = new Coat.make(t: 3);
+    Box b = Box.of(h: new Coat.make(t: 11));
+    int32 r = 0;
+    for (int32 i = 0; i < 3; i++) { r = arms(p: addr(of: s), c: i == 1) + Box::fields(p: addr(of: b)); }
+    if (live != 2) { return 100; }
+    return r + s.shade() + b.shade() - 8;                                        // 3 + 33 + 3 + 11 - 8
+}
+fn uint8 main() {
+    int32 r = run();
+    return cast<uint8>(live == 0 ? r : 1);
+}

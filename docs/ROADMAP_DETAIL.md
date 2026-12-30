@@ -5062,7 +5062,7 @@ Wasm 4,831 and one failed, `check-test-wasm` (KR-795, this machine's). All 146 g
   The third is deterministic too: a step is filed under the node of the syntax tree it was read from (`_cellSiteId`), and `take(t: h.first())` files two under one, the value handed on and what `first` writes through `h`, so the second is dropped. A cell whose two writes are both made so runs on half written, and the same calls
   each in a statement of its own are stopped. The same key is why two dumps of the corpus with one compiler differ in ten files: a node that lowering made is freed, the next one gets its address, and the two share a number or not by where the heap puts them. No C but the numbers' comments differed. All three run so on origin's `5b24af38a` and `56d7c9bae`.
 - **The whole gate,** on `0.9.1499`: native and the recovery frames 4,897 programs each, none failed (the frames' first run under the arc). Sanitizers 4,897 and one failed, `shared_operands_bound` (origin's, closed there since by `d8b2b10e7`); wasm 4,735 and one failed, `check-test-wasm` (KR-795). All 145 guards, the compiler under
-  the address sanitizer among them. The generator at 3 moves with `rebox`: 486,198 chains, 1,174 minimal, each explained by a filed row. Two of its programs aborted and their chains were asked again alone: that is KR-805, whose panic needs another chain in the program to name a `Shared` of the payload's type.
+  the address sanitizer among them. The generator at 3 moves with `rebox`: 486,198 chains, 1,174 minimal, each explained by a filed row. Two of its programs aborted and their chains were asked again alone: that is the panic of a `match` payload written inside a `Shared` (fixed in `0.10.4`), whose panic needs another chain in the program to name a `Shared` of the payload's type.
 - **Then onto origin's `f7915223b`, renumbered by eighteen,** the same day: origin's 22 commits, this box's filing, and one fix of origin's own, made here on the maintainer's word. Its tip was red in its CI on `contract_handle_collection`, a use after free since `c36c2d9e2`: a declaration's
   `copy` of a contract's handle out of a raw pointer took no count, and `FixedArray.filled` copies so. The emitter merged with no conflict, the held diff is the same 57,978 lines, and 74 new or changed fixtures of origin's pass. **Two things the merge hid,** each found by asking and not by a red test:
   - *A row dropped too early.* The arc deletes as shipped the section on a store through a raw pointer, and origin had added two lines to it. One, `q[0] = copy h;` over a raw pointer, was still wrong, and wider than written: a marked `copy` stored bitwise for every owner but a `string` or a built-in collection, so a `Shared` took no
@@ -5072,7 +5072,7 @@ Wasm 4,831 and one failed, `check-test-wasm` (KR-795, this machine's). All 146 g
   - The five things that section asked for are run and hold, and the read through an `Owned` field of a list's element closed by typing.
   - *The packages, on `0.9.1502`:* the renderer's port needed two lines more, both for origin's rules (*What is next*'s step 3, and an import of `std::memory::replace` in its tests), and checks clean; the other eleven are as they were. The same eight packages pass all their own tests, debug and release (2,129 cases in the renderer's).
 - **The whole gate on `0.9.1502`,** in three trees at once: native and the recovery frames 4,963 programs each, none failed. Sanitizers 4,964, none failed. Wasm 4,799 and one failed, `check-test-wasm` (KR-795). All 146 guards, the compiler under the address sanitizer among them.
-  The generator at 3 moves with `rebox`: 486,198 chains, 1,174 minimal, each explained by a filed row, as on `0.9.1499`, and two programs aborted as there (KR-805). The matrix's 3,310 cells are unmoved, and recovery is origin's over 854 programs but for the one known body.
+  The generator at 3 moves with `rebox`: 486,198 chains, 1,174 minimal, each explained by a filed row, as on `0.9.1499`, and two programs aborted as there. The matrix's 3,310 cells are unmoved, and recovery is origin's over 854 programs but for the one known body.
 
 **Done in a thirty-first session (2026-12-29).**
 - **Replayed onto origin's `0d727c89b`, renumbered by five.** One regression, the arc's: a table for a contract at a `const` argument was written whether or not anything converted. It waits to be named, as every table
@@ -5335,9 +5335,9 @@ S4-6 built on `dev` from its map, and beside it one hole of the arc's own. What 
 - **For step 5:** the copy rule is one question (`writesPastForm`), and it is where the general half of KR-543 is asked. The
   two key iterators' casts are all that refuses a `SortedMap` keyed by a holder. `.scratch/kr532/probes/b24/gen.py` builds every
   generic container of std over a holder (18 programs): run it on the typed route before the matrix.
-- **Two defects filed on origin on the maintainer's yes, neither about `const`:** `match (copy x)` moves `x` (shipped there since) and
-  KR-771 (inside a handle type, a generic call infers from the pointee's field, which refuses every `Shared` over a handle).
-  Both unclaimed. Measuring each before filing found it wider than it was reported.
+- **Two defects filed on origin on the maintainer's yes, neither about `const`:** `match (copy x)` moves `x` (shipped there since) and,
+  inside a handle type, a generic call infers from the pointee's field, which refuses every `Shared` over a handle (shipped in
+  `0.10.3`). Measuring each before filing found it wider than it was reported.
 - **What building it says about method.** A generator that starts from the corpus's shapes does not build std's own
   containers over a new kind of element; doing that by hand found a false refusal the matrix, the generator, 4,046
   fixtures and twelve packages had all passed (`0.9.1469`'s last item).
@@ -6434,7 +6434,7 @@ packages ran, none failing and nothing moved. The whole gate then ran green on 2
 4,663, the sanitizers 4,664, wasm 4,506, 139 guards; split over two worktrees). S4-6's six commits went on top
 of it, over docs commits of origin's (`cb876289d`), and the whole gate ran green on the last of them the same day, as it stood
 before the replay below (native 4,679, the sanitizers 4,680, wasm 4,522, 139 guards; split the same way). Then, the same
-evening, with KR-771 and another row filed ahead of it, onto origin's `56a34fc64`, renumbered by nine (four emitter hunks by
+evening, with two rows filed ahead of it, onto origin's `56a34fc64`, renumbered by nine (four emitter hunks by
 hand: a local's initializer refused once, twice, `nodeCast`, and the words over the read-only pointer in the `onpanic` walk;
 no other line differs). Of origin's 22 new or changed fixtures one failed, which writes through a pointer read out of
 `const this` and has its cast written out now, and three named the retired pointer. The suite then found two of origin's new rules meeting the arc's
@@ -7851,26 +7851,6 @@ up, for the design pass.
   permits it, and registry versions end it.
 - **`scope` is in the shipped agent guide's reserved words**, since `0.9.557`; the report read a guide that lists it.
 
-<a id="s2-returned-handle-field"></a>
-
-### A field read through a handle a call returns reaches clang (KR-673)
-
-**Found 2026-12-21** on `0.9.1280`, writing the index pair's probe (`0.9.1283`) of an operator that calls `this.expr()`.
-
-```kama
-type value Expr { public int32 v; public ctor of(int32 v) { this.v = v; } }
-type resource F {
-    Shared<Expr> e;
-    public ctor of(int32 v) { Shared<Expr> x = new Expr.of(v: v); this.e = give x; }
-    public fn Shared<Expr> expr() { return copy this.e; }
-}
-fn uint8 main() { F f = F.of(v: 42); return cast<uint8>(f.expr().v); }   // kama passes it; clang refuses the C
-```
-
-The field step auto-derefs the handle by its address, and a call's by-value result has none: the C takes `&` of an
-rvalue. A method call through the same handle (`f.expr().getV()`) builds, and so does a named local; the field step
-wants its handle held where it can be addressed, and dropped as a call's result is. **Size:** S.
-
 <a id="s2-ref-base-slice"></a>
 
 ### A whole value written through a `ref B` that borrows a `D` (KR-684)
@@ -8086,7 +8066,11 @@ fn View<int32> firstOf2(View<DynamicArray<int32>> v) { return v[0].viewMut(); } 
 A by-value view parameter is the caller's view, so a view derived from it may be returned (the view-return rule). A
 view payload of a by-value parameter of an enum type is the same caller's view, carried in a value; the rule reads the
 payload binding as a local of the function. **Fix:** a payload binding of a by-value parameter, of a view payload, roots
-where the parameter does for the view-return rule. **Size:** S.
+where the parameter does for the view-return rule.
+
+A view type's constructor reads even less (run on `0.10.14`): `this.v = c ? y : z`, both parameters, is refused as "a view
+constructor may only borrow its parameters", and so is `this.v = match (o) { case Some(value: p): p; case None: z; }`. It is to ask
+every arm, as a `return` does. **Size:** S.
 
 <a id="s2-view-in-value-window"></a>
 
@@ -9065,16 +9049,18 @@ the value handed back is exempt. **Size:** S.
 
 <a id="s2-view-constview-arms"></a>
 
-#### A `View` arm beside a `ConstView` arm is refused as two types (KR-620)
+#### A `View` arm beside a `View<const T>` arm is refused as two types (KR-620)
 
 ```kama fragment
-fn int32 either(View<int32> m, ConstView<int32> k, bool c) { ConstView<int32> v = c ? m : k; return v[0]; }
+fn int32 either(View<int32> m, View<const int32> k, bool c) { View<const int32> v = c ? m : k; return v[0]; }
 ```
 
-Refused, "the arms of this `?:` are a `View<int32>` and a `ConstView<int32>`, and it yields one of them, so they are one
-type" (probe `vmix0`), where SPEC narrows a `View<T>` to a `ConstView<T>` "implicitly at every sink". The one-type
-check (`ternaryJoin`) wants that narrowing as it has a base and a derived class: the join is the `ConstView`, and the
-`View` arm is narrowed. **Size:** S.
+Refused, "the arms of this `?:` are a `View<int32>` and a `View<const int32>`, and it yields one of them, so they are one
+type" (probe `vmix0`), where SPEC narrows a `View<T>` to a `View<const T>` "implicitly at every sink". The one-type
+check (`ternaryJoin`) wants that narrowing as it has a base and a derived class: the join is the `View<const T>`, and the
+`View` arm is narrowed. The same for a `match` in an arm: `first(v: c ? match (o) { case Some(value: p): p; case None: z; } : z)`,
+all of it `View`s and `first` taking a `View<const int32>`, reaches clang, since the `match` yields the read-only one already
+(`0.10.15`). **Size:** S.
 
 <a id="s2-copy-on-place-return"></a>
 
@@ -9564,6 +9550,79 @@ arm that calls a field asks the handle's own class. The call's return type is lo
 **Fix:** step to the object that has the field, as `memberHolder(…, field)` finds it, at both. For a `BindableFunctionPtr` the
 field is owned by an object a second handle can replace while the call runs, so that call has to hold the object, as a method call
 through the handle does: a `trap` fixture for a function that replaces the field it was called through. **Size:** S.
+
+<a id="s2-view-field-reaimed"></a>
+### A view type re-aims one field at another's rows, and then replaces the rows (KR-847)
+
+**Found 2026-12-30** by the review of `0.10.9`; it is older (the same on `0.9.1419`). Every line run on `0.10.14` under ASan.
+
+```kama fragment
+type view Cur {
+    View<DynamicArray<int32>> rows; View<int32> cur;
+    public fn void next() { this.cur = firstOf(v: this.rows); }   // firstOf returns v[0].viewMut()
+    public fn void wipe() { this.rows[0] = mk(); }                // frees what `cur` views
+    public const fn int32 at() { return this.cur[0]; }
+}
+t.next(); t.wipe(); t.at();                                       // heap-use-after-free
+```
+
+| in a method of a `type view` | answer |
+|---|---|
+| `this.cur = this.rows[0].viewMut()`, no call between | refused: "a view of storage that nothing bounds" |
+| `this.cur = firstOf(v: this.rows)`, then `this.rows[0] = mk()` in the same method, in a loop, or in another method | use after free |
+| the same with `cur` a `View<const int32>` | use after free |
+| `this.v = firstOf(v: rv); rv[0] = mk();`, `rv` a parameter | use after free |
+| `t.next();` and then `rv[0] = mk()` by the caller, `rv` what `t` was built over | refused, as it should be |
+| `rows` a `View<const …>`, so that nobody can replace a row | builds, and is sound |
+
+A local would be ended by the write (SPEC: a view a call made is ended by a write that may free what it views). A field is not, and the two-method form cannot be judged from one method.
+
+**What Rust does** (1.97.1, run): `self.cur = first_of(self.rows)` with `rows: &mut [Vec<i32>]` is refused at the store ("lifetime
+may not live long enough"); with `rows: &[Vec<i32>]` it builds.
+
+**Decisions wanted.**
+
+1. **A field of `this` may not be given a view a call made from a writable view of owners that `this` keeps.** Recommended: refuse
+   the store, as the direct form already is. *The sacrifice:* a type that aims `cur` and never replaces a row is refused too; it
+   makes `rows` a `View<const …>`, or keeps the index and takes the view when it reads. The other way, refusing only where some method
+   of the type replaces a row, makes adding a method break another one's line.
+2. **A view of a parameter's row kept in a field.** Recommended: the local's rule, with the method's end counted as a read of the
+   field, so `this.v = firstOf(v: rv)` stays legal and a later `rv[0] = mk()` in that method is refused.
+
+**Size:** S?.
+
+<a id="s2-allocator-handle-order"></a>
+### A contract handle with a named allocator does not compile in two places (KR-848)
+
+**Found 2026-12-30** by the review of `0.10.1`; it is older. `Paint` is a contract and `Coat` implements it. Run on `0.10.14`:
+
+| the declaration | answer |
+|---|---|
+| `fnptr int32 Eat(Shared<Paint, BumpAllocator> h);` | clang: "a parameter list without types" |
+| a parameter or a field `InlineArray<Shared<Paint, BumpAllocator>>#(1)`, and one over an `Owned` or a `Weak` | clang: "unknown type name" |
+| a plain parameter, a field, `Optional<Shared<Paint, BumpAllocator>>` | builds |
+| the `fnptr` over `Shared<Paint>`, and over `Shared<Coat, BumpAllocator>` | builds |
+
+**Why** (read in the C; no fix tried). The C declares such a handle after the function pointer types and the inline arrays that name it. The
+one over the default allocator comes first. **Fix:** declare both at the same place. **Size:** S.
+
+<a id="s2-refused-handoffs"></a>
+### Three hand-offs SPEC allows are refused (KR-849)
+
+**Found 2026-12-30** by the review of `0.10.1`; all are older. Run on `0.10.14`, `s` and `z` two handles of one type:
+
+| the line | over a class | over a contract |
+|---|---|---|
+| `[c ? copy s : copy z]` as an `InlineArray` | refused | refused |
+| `[copy s; 3]` | refused | refused |
+| `[c ? s : z]`, `[s; 3]`, `[copy s]`, `[match (o) { … copy s; … }]` | builds | builds |
+| `z = match (o) { … copy s; … }`, `z` already bound, and the same into a field | builds | refused |
+| `z = c ? copy s : copy s`, `Shared<Paint> q = match …`, `eat(h: match …)` | builds | builds |
+
+The first two say "`give`/`copy` mark a value being handed off — … — not a bare sub-expression", where SPEC's matrix has an array literal's
+element as a hand-off. The third says "a value-producing `match` must appear in a typed position". **Fix:** the literal's element registers a
+`?:` as the other hand-offs do (`noteHandoffValue`) and its repeat reads a marker as its element does; the assignment to a contract handle gives
+the `match` its target, as the assignment to any other type does. **Size:** S.
 
 <a id="s2-literal-type-name"></a>
 ### A message prints nothing for a type taken from a bare literal (KR-804)

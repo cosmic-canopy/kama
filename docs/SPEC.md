@@ -714,7 +714,7 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   array returned by value, or a member of one. <!-- test: index_rvalue_receiver -->
 - A view **flows down the call stack** as a by-value parameter. A callee that only reads takes a
   **`View<const T>`**, and a `View<T>` argument **narrows to it implicitly** at every sink — an argument, an
-  initializer, an assignment, a `return` — the direction kama already takes for `const ref` parameters
+  initializer, an assignment, a `return`, and an arm of a `match` in any of them — the direction kama already takes for `const ref` parameters <!-- test: match_arm_view_to_const -->
   and `UnsafePtr<T>` → `UnsafePtr<const T>`; a generic `View<const T>` parameter infers `T` from a `View<T>`
   argument through the same pair. The reverse is refused, naming `viewMut()`, and a write through a <!-- xfail: const_view_to_mut -->
   `View<const T>` — `cv[0] = x`, a `foreach (ref …)`, a `parallel_for` — is refused as a write through a <!-- xfail: const_view_write, foreach_ref_const_view, parfor_const_view -->

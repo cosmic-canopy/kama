@@ -1,0 +1,42 @@
+// A `View` a `match` arm yields is narrowed once where a `View<const T>` is wanted: the arm narrows it as it stores it, and
+// the whole `match` was narrowed again in an initializer, an argument, a `return` and a field, which the C compiler refused.
+import { std::collections::DynamicArray, std::collections::View };
+
+fn DynamicArray<int32> of(int32 a) { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: a); return give d; }
+fn int32 first(View<const int32> v) { return v[0]; }
+
+fn View<const int32> pick(Optional<View<int32>> o, View<int32> z) {
+    return match (o) { case Some(value: p): p; case None: z; };
+}
+
+type view Held {
+    View<const int32> v;
+    public ctor of(View<const int32> v) { this.v = v; }
+    public fn void aim(Optional<View<int32>> o, View<int32> z) { this.v = match (o) { case Some(value: p): p; case None: z; }; }
+    public const fn int32 at() { return this.v[0]; }
+}
+
+fn int32 sum(Optional<View<int32>> o, View<int32> z, View<const int32> k, Optional<View<int32>> n, bool c) {
+    View<const int32> w = match (o) { case Some(value: p): p; case None: z; };
+    int32 r = w[0];
+    w = match (o) { case Some(value: p): z; case None: k; };                                  // one arm reads already
+    r += w[0];
+    r += first(v: match (o) { case Some(value: p): p; case None: z; });
+    r += first(v: (match (o) { case Some(value: p): { := p; } case None: { := z; } }));       // in brackets, from blocks
+    r += first(v: match (o) { case Some(value: p): match (n) { case Some(value: q): q; case None: p; }; case None: z; });
+    r += pick(o: o, z: z)[0];
+    Held h = Held.of(v: k);
+    h.aim(o: o, z: z);
+    r += h.at();
+    r += first(v: match (o) { case Some(value: p): c ? p : z; case None: z; });
+    return r;
+}
+
+fn uint8 main() {
+    DynamicArray<int32> a = of(a: 5);
+    DynamicArray<int32> b = of(a: 7);
+    DynamicArray<int32> k = of(a: 9);
+    int32 r = sum(o: Optional::Some(value: a.viewMut()), z: b.viewMut(), k: k.view(), n: Optional::None, c: true);
+    // 5+7+5+5+5+5+5+5 = 42
+    return cast<uint8>(r);
+}
