@@ -2800,18 +2800,36 @@ static inline int32_t kama__group_ask(int32_t pgid) {
     }
     return 0;
 }
+// Whether a process of the job still runs: 1, 0, or -1 with the error set. The job's own count is not the answer: a process
+// leaves its job a moment AFTER a wait on it has returned (up to 2 ms measured, on a loaded box), so each one listed is asked.
+// More than the list holds, or one that may not be opened, counts as running.
+static inline int32_t kama__job_runs(HANDLE job) {
+    union { JOBOBJECT_BASIC_PROCESS_ID_LIST list; char room[sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 63 * sizeof(ULONG_PTR)]; } in;
+    if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, &in, sizeof in, NULL)) {
+        const DWORD e = GetLastError();
+        if (e == ERROR_MORE_DATA) return 1;
+        kama__os_fail(e, EINVAL); return -1;
+    }
+    for (DWORD i = 0; i < in.list.NumberOfProcessIdsInList; ++i) {
+        HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)in.list.ProcessIdList[i]);
+        if (!h) { if (GetLastError() == ERROR_INVALID_PARAMETER) continue; return 1; }   // that id is nobody's any more
+        const DWORD r = WaitForSingleObject(h, 0);
+        CloseHandle(h);
+        if (r != WAIT_OBJECT_0) return 1;
+    }
+    return 0;
+}
 // Signal a whole group (KR-170): `terminateGroup()`'s 15 asks, and any other ends every process in its Job Object, as
 // `kama_kill` ends one. Ending an empty job is not an error; asking one is ESRCH, as on POSIX, and is never sent, since the
-// group's id may be another process's by then.
+// group's id may be another process's by then. An ask that fails because the last of them ended meanwhile is ESRCH too.
 static inline int32_t kama_group_signal(ptrdiff_t job, int32_t pgid, int32_t sig) {
     if (!job) { kama__os_fail(0, EINVAL); return -1; }
     if (sig == 15) {
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION in;
-        if (!QueryInformationJobObject((HANDLE)job, JobObjectBasicAccountingInformation, &in, sizeof in, NULL)) {
-            kama__os_fail(GetLastError(), EINVAL); return -1;
-        }
-        if (in.ActiveProcesses == 0) { kama__os_fail(0, ESRCH); return -1; }
-        return kama__group_ask(pgid);
+        const int32_t runs = kama__job_runs((HANDLE)job);
+        if (runs < 0) return -1;
+        if (runs > 0 && kama__group_ask(pgid) == 0) return 0;
+        if (runs == 0 || kama__job_runs((HANDLE)job) == 0) kama__os_fail(0, ESRCH);
+        return -1;
     }
     if (!TerminateJobObject((HANDLE)job, 1)) { kama__os_fail(GetLastError(), EINVAL); return -1; }
     return 0;
@@ -2855,7 +2873,11 @@ static inline int32_t kama_cpu_time(int64_t* outUser, int64_t* outSys) {
 // ended already is asked nothing, and is no error, as a signal to one not yet waited for is none on POSIX.
 static inline int32_t kama_kill(ptrdiff_t handle, int32_t pgid, int32_t sig) {
 #if KAMA__WIN_DESKTOP
-    if (sig == 15) return pgid > 0 && WaitForSingleObject((HANDLE)handle, 0) == WAIT_OBJECT_0 ? 0 : kama__group_ask(pgid);
+    if (sig == 15) {
+        if (pgid > 0 && WaitForSingleObject((HANDLE)handle, 0) == WAIT_OBJECT_0) return 0;
+        if (kama__group_ask(pgid) == 0) return 0;
+        return pgid > 0 && WaitForSingleObject((HANDLE)handle, 0) == WAIT_OBJECT_0 ? 0 : -1;   // it ended while it was asked
+    }
 #endif
     (void)pgid; (void)sig;
     if (!TerminateProcess((HANDLE)handle, 1)) { kama__os_fail(GetLastError(), EINVAL); return -1; }

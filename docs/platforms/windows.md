@@ -620,7 +620,10 @@ Worth knowing before debugging, because each of these produced a confident wrong
 - **A request to stop is a console event, and a parent can send a child exactly one of them** (`0.9.1409`).
   `GenerateConsoleCtrlEvent` takes a process GROUP: Ctrl+Break reaches the group named, and Ctrl+C cannot be limited to one.
   So `terminate()` is Ctrl+Break, only for a child in a group of its own, and `Unsupported` for another or from a parent with no
-  console. kama never sends it to a group it has seen end, whose id may be another's by then. A handler
+  console. kama never sends it to a group it has seen end, whose id may be another's by then. **A Job Object's
+  `ActiveProcesses` does not say that it has ended:** a process leaves its job a moment after a wait on it has returned (up
+  to 2 ms measured, on a loaded box), and through `0.9.1522` `terminateGroup()` could answer `Ok` for a group with nobody
+  left. kama opens each process the job lists and asks whether it has ended. A handler
   (`SetConsoleCtrlHandler`) runs on a thread the system makes, and for a close, a logoff or a shutdown its return ends the
   process, so kama's does not return from those. mingw 11's `werapi.h` does not compile on its own, so a cross build with
   Debian's mingw needs a stand-in for that one header; msys2's is fine.
