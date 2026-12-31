@@ -9287,6 +9287,27 @@ fn int32 region(const ref Cell c, int32 d) { return c.work(d: d); }      // call
 
 **Fix.** Key a step by its node and what kind of step it is, and give a node that lowering made a number that outlives it. Then count the corpus's guards again (`tools/check-onpanic-disarm.sh`), since steps lost today will be found. A trap fixture for each row above. **Size:** S.
 
+<a id="s2-infer-defaulted-arg"></a>
+### A generic does not infer from a result that spells a type argument the parameter leaves to its default (KR-825)
+
+**Found 2026-12-30** by the audit of `const`, measured on `0.9.1420`, and not `const`. `Shared<Sq> h` is over a class and `Shared<Shape> h` over a contract.
+
+| the generic | the argument | answer |
+|---|---|---|
+| `up<T>(Weak<T> w)` | `h.downgrade()`, over a class or a contract | "cannot infer type parameter 'T' from the call arguments" |
+| `got<T>(Optional<Shared<T>> o)` | `w.tryUpgrade()`, over a class or a contract | the same |
+| `k<T>(Bx<T> o)`, with `type resource Bx<T, K = D>` | `b.again()`, declared to return `Bx<T, K>` | the same |
+| the same `k` | `b.again()`, declared to return `Bx<T>` | builds |
+| `k<T>(Bx<T, D> o)` | `b.again()`, declared to return `Bx<T, K>` | builds |
+| `same<X>(X w)` | `h.downgrade()` or `w.tryUpgrade()`, over a class | builds |
+| the same | either, over a contract | "no instantiation was resolved for this call" |
+| `up`, `same` | a local that holds the result, a function's result, a turbofish; a parameter that is no generic's | builds |
+
+**Why.** Two causes. `unify`, in the inference of a call's type arguments, compares how many arguments each side writes and binds nothing where the counts differ, so `Weak<T>` and `Weak<T, A>` are two shapes, though the one is the other with its default left out. And a handle over a contract is built in: its `downgrade()` is
+registered with no result type, and its `tryUpgrade()` with one whose names the inference does not resolve (the second read in the code, no fix tried).
+
+**Fix.** Fill in each side's defaults before the counts are compared, as a written type's are; and give a contract handle's `downgrade()` its result type, as `tryUpgrade()` has. A default that is itself a parameter (`K = T`) is filled from the arguments before it. A fixture with each row above. **Size:** S.
+
 <a id="s2-contract-refines-instance"></a>
 ### A contract that refines a generic contract's instance (KR-789)
 

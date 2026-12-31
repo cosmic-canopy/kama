@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-825**
+**Next id: KR-826**
 
 **Four machines work this list** (the Mac, an M4; the M6 Mac; a Linux box and a Windows box). A row one of them is building starts with *Claimed: <machine>, <date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is released.
 
@@ -100,6 +100,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-822 | **A helper lent a cell's object by `ref` is one step, however many writes it makes** — with `fn int32 both(ref Two t, int32 d) { t.a = 1; int32 x = 10 / d; t.b = 1; return x; }`, a method that calls `both(t: ref q[0], d: d)`, `q` a pointer into its own value, is recovered from the divide with `a` written and `b` not. SPEC counts a call as many steps as its body takes, and the same helper handed `q` ends the process, as it should (measured `0.9.1402` and `0.9.1419`) | M | [§2](ROADMAP_DETAIL.md#s2-recover-ref-helper) |
 | KR-823 | **A write through a pointer read out of a copied object is not a step** — with `Pt` a value that holds an `UnsafePtr<Two> d`, `Pt m = this.pt; m.d[0].a = 1; … m.d[0].b = 1;` in a `const fn` is recovered from a fault between the two with one done, where `UnsafePtr<Two> q = this.pt.d;` and the same two writes end the process (measured `0.9.1402` and `0.9.1419`) | S | [§2](ROADMAP_DETAIL.md#s2-recover-copied-object) |
 | KR-824 | **A write made by a call whose result is handed straight on is not a step** — `take(t: h.first()); … take(t: h.second());`, where `first` and `second` each write a cell once through the pointer `h` keeps, is recovered from a fault between the two with one done; `Tok s = h.first(); take(t: s);` and the same for the second end the process (measured `0.9.1402` and `0.9.1419`) | S | [§2](ROADMAP_DETAIL.md#s2-recover-handed-on-call) |
+| KR-825 | **A generic does not infer from a result that spells a type argument the parameter leaves to its default** — with `fn int32 up<T>(Weak<T> w)`, `up(w: h.downgrade())` is refused, "cannot infer type parameter 'T'", since std declares the result `Weak<T, A>`; so is `Optional<Shared<T>>` given `w.tryUpgrade()`, and a program's own `Bx<T, K = D>`. A handle over a contract is not inferred for a bare `T` either. A local in between, or a turbofish, builds (measured on `0.9.1420`) | S | [§2](ROADMAP_DETAIL.md#s2-infer-defaulted-arg) |
 
 ## NOW — the next features, in build order
 
