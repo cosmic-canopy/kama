@@ -1,0 +1,37 @@
+// A view an enum case holds whole is that view: a payload of `Optional::Some(value: rows)` views the rows, so replacing a
+// row, which leaves the rows where they are, ends nothing, as it ends no `q` in `View<…> q = rows;`. And an arm may yield a
+// view local that holds a payload of a call's result, as it yields the payload.
+import { std::collections::DynamicArray, std::collections::View };
+
+fn DynamicArray<int32> row(int32 k) { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: k); return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn Optional<View<int32>> some(View<int32> v) { return Optional::Some(value: v); }
+fn int32 at(View<int32> v) { return v[0]; }
+
+type enum Parts { Two(View<DynamicArray<int32>> a, View<DynamicArray<int32>> b), None }
+
+fn int32 run(View<int32> z, View<DynamicArray<int32>> rows, View<DynamicArray<int32>> two) {
+    int32 r = 0;
+    Optional<View<DynamicArray<int32>>> o = Optional::Some(value: rows);
+    match (o) { case Some(value: p): { rows[0] = row(k: 5); r += p[0][0]; } case None: { } };                        // 5
+    match (o) { case Some(value: p): { View<DynamicArray<int32>> q = p; rows[0] = row(k: 6); r += q[0][0]; } case None: { } };   // 11
+    o = Optional::Some(value: two);                                       // it may view either, each of them whole
+    match (o) { case Some(value: p): { two[0] = row(k: 7); rows[0] = row(k: 1); r += p[0][0]; } case None: { } };    // 18
+    View<DynamicArray<int32>> held = two;
+    const Parts ps = Parts::Two(a: rows, b: held);
+    match (ps) { case Two(a: x, b: y): { rows[0] = row(k: 8); two[0] = row(k: 9); r += x[0][0] + y[0][0]; } case None: { } };    // 35
+    Optional<View<DynamicArray<int32>>> later = Optional::None;
+    for (int32 i = 0; i < 2; i += 1) {                                    // filled by the pass before
+        match (later) { case Some(value: p): { rows[0] = row(k: 3); r += p[0][0]; } case None: { } };                // 38
+        later = Optional::Some(value: rows);
+    }
+    r += at(v: match (some(v: z)) { case Some(value: p): { View<int32> t = p; := t; } case None: { := z; } });       // 42
+    return r;
+}
+
+fn uint8 main() {
+    DynamicArray<int32> b = row(k: 4);
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty(); rows.add(item: row(k: 0));
+    DynamicArray<DynamicArray<int32>> two = DynamicArray.empty(); two.add(item: row(k: 0));
+    return cast<uint8>(run(z: b.viewMut(), rows: rows.viewMut(), two: two.viewMut()));
+}

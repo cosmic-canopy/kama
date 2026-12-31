@@ -737,7 +737,7 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   an arm over a local is refused. A value `match` is judged by its arms the same way, a block arm by its `:=` value, <!-- xfail: ternary_return_view_arm_local, view_block_arm_returned, view_block_arm_stored -->
   and an arm that borrows nothing (`case None: Optional::None;`) leaves it to the others. <!-- test: view_block_arm -->
   The view may be the arm's own payload, or a view local of its block: `case Some(value: p): { := p; }` yields what `p` <!-- test: match_arm_yields_payload_view -->
-  views, which is the subject's, and `{ View<int32> t = p.slice(…); := t; }` what `t` was given. It is judged by all it <!-- xfail: match_arm_view_outlives -->
+  views, which is the subject's, and `{ View<int32> t = p.slice(…); := t; }` what `t` was given. It is judged by all it <!-- xfail: match_arm_view_outlives, match_arm_view_of_local_payload -->
   may view, each view a call in the arm was handed included, and only an owner the arm declares is dropped with it.
   A `?:` of values that own nothing is a copy the statement holds, and a value a <!-- xfail: ternary_return_view_copy -->
   call hands back is dropped when the function returns, so a view of either is refused: <!-- xfail: view_return_fresh_receiver -->
@@ -2562,6 +2562,8 @@ in `View<int32> q = firstOf(v: p); p[0] = mk(); return q[2];` the read of `q` is
 on one path only (`if (c) { p[0] = mk(); }`, an arm, a loop left by `break`), and inside a loop a use <!-- xfail: view_local_made_by_call_used_after_write -->
 anywhere in it is refused at the write. The view read before the write, written through itself, or made again after <!-- test: view_local_made_by_call_ok -->
 it builds, and so does a write that frees nothing: data that owns nothing, or std's mint of another view.
+A view an enum case is handed is held whole, so a payload of `Optional::Some(value: rows)` is `rows` and not somewhere in <!-- test: match_payload_view_whole -->
+it, and `rows[0] = mk()` ends it no more than it does `rows`.
 Anything stored into a view later counts as what it was made from does, a store into one of its fields included, and so <!-- xfail: view_reseated_then_freed -->
 does a view handed to a method that writes it: after `t.aim(to: firstOf(v: p))`, `p[0] = mk()` ends `t`. <!-- test: match_arm_yields_payload_view -->
 A place that cannot move is not refused (`put(p: ref this.n, v: this.bump())`, `this.items.add(item: this.grow())`), <!-- test: arg_place_later_write_ok -->

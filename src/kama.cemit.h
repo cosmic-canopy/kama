@@ -6493,6 +6493,7 @@ private:
     bool viewStoragePlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);
     bool viewLocalHost(const std::string& nm, std::vector<std::vector<std::string>>& out, bool& exact);   // payloadSubjects
     void noteViewSource(Scope::ViewStorage& vs, SharedExpression e);   // a view stored into a local: exact, or not
+    bool exactViewPlaces(const SharedExpression& e, std::vector<std::vector<std::string>>& at);
     bool exactViewPlace(SharedExpression e, std::vector<std::string>& p, int depth = 0);   // one place a view covers
     // A place as the storage it is in: canonPlacesDeep, and a root that is a view local or a view payload binding stands
     // for what it covers. False when some of that names nothing.

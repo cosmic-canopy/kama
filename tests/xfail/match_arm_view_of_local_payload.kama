@@ -1,0 +1,37 @@
+// A view an arm yields of a local's payload covers what the local views, so a write that may free it ends it: through
+// 0.10.15 it covered nothing, and each `w[0]` below read the row the write freed.
+import { std::collections::DynamicArray, std::collections::View };
+
+fn DynamicArray<int32> row(int32 k) { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: k); return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+
+fn int32 blockArm(View<int32> z, View<DynamicArray<int32>> rows) {
+    Optional<View<int32>> e = Optional::Some(value: firstOf(v: rows));
+    View<int32> w = match (e) { case Some(value: p): { := p; } case None: { := z; } };
+    rows[0] = row(k: 9);
+    return w[0];
+}
+fn int32 bareArm(View<int32> z, View<DynamicArray<int32>> rows) {
+    Optional<View<int32>> e = Optional::Some(value: firstOf(v: rows));
+    View<int32> w = match (copy e) { case Some(value: p): p; case None: z; };
+    rows[0] = row(k: 9);
+    return w[0];
+}
+fn int32 armLocal(View<int32> z, View<DynamicArray<int32>> rows) {
+    Optional<View<int32>> e = Optional::Some(value: firstOf(v: rows));
+    View<int32> w = z;
+    w = match (e) { case Some(value: p): { View<int32> q = p; := q.slice(from: 0, count: 1); } case None: { := z; } };
+    rows[0] = row(k: 9);
+    return w[0];
+}
+fn int32 payload(View<DynamicArray<int32>> rows) {   // the payload itself, which a call made of the rows
+    Optional<View<int32>> e = Optional::Some(value: firstOf(v: rows));
+    return match (e) { case Some(value: p): { rows[0] = row(k: 9); := p[0]; } case None: 0; };
+}
+
+fn uint8 main() {
+    DynamicArray<int32> b = row(k: 1);
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty(); rows.add(item: row(k: 42));
+    int32 r = blockArm(z: b.viewMut(), rows: rows.viewMut()) + bareArm(z: b.viewMut(), rows: rows.viewMut());
+    return cast<uint8>(r + armLocal(z: b.viewMut(), rows: rows.viewMut()) + payload(rows: rows.viewMut()));
+}

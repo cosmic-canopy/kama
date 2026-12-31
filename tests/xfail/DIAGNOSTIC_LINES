@@ -1507,6 +1507,7 @@ match_arm_handle_view_temp	match_arm_handle_view_temp.kama:16:23
 match_arm_member_type_mismatch	match_arm_member_type_mismatch.kama:17:26
 match_arm_stale_target	match_arm_stale_target.kama:10:35 match_arm_stale_target.kama:9:35
 match_arm_view_of_local	match_arm_view_of_local.kama:12:0
+match_arm_view_of_local_payload	match_arm_view_of_local_payload.kama:12:11 match_arm_view_of_local_payload.kama:18:11 match_arm_view_of_local_payload.kama:25:11 match_arm_view_of_local_payload.kama:29:70
 match_arm_view_outlives	match_arm_view_outlives.kama:13:8 match_arm_view_outlives.kama:22:8 match_arm_view_outlives.kama:28:8 match_arm_view_outlives.kama:34:4 match_arm_view_outlives.kama:34:73 match_arm_view_outlives.kama:34:8
 match_bad_variant	match_bad_variant.kama:7:13
 match_block_no_value	match_block_no_value.kama:6:13

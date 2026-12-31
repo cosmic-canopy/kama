@@ -46195,7 +46195,9 @@ bool CEmitter::viewStoragePlaces(SharedExpression e, std::vector<std::vector<std
         // everything, and `Grid::Two(rows: match (rv.splitAt(…)) { case Halves(before: a, after: b): a; }, first:
         // rv[0].viewMut())` built and read the row `rows` freed.
         std::vector<std::vector<std::string>> viewSubj, valueSubj, sp;
-        const bool viewKnown = dynamic_cast<InvocationNode*>(m->subject.get()) && viewStoragePlaces(m->subject, viewSubj);
+        // A payload read out of a value names no storage of its own (a `match` statement's binding, the same), though a
+        // write of what the value views ends it: through 0.10.15 an arm's view of a local's payload covered nothing.
+        const bool viewKnown = viewStoragePlaces(m->subject, viewSubj) && dynamic_cast<InvocationNode*>(m->subject.get());
         elemPlaces(m->subject, sp);
         bool valueKnown = !sp.empty();
         for (auto& p : sp) valueKnown = storageOfPlace(p, valueSubj) && valueKnown;
@@ -46241,8 +46243,34 @@ bool CEmitter::viewStoragePlaces(SharedExpression e, std::vector<std::vector<std
 
 void CEmitter::noteViewSource(Scope::ViewStorage& vs, SharedExpression e)
 {
+    if (!exactViewPlaces(e, vs.exactAt)) vs.exact = false;
+}
+
+// The places a view is exactly a view of: what exactViewPlace names, what another view local is exactly a view of, and
+// for an enum case what each view it is handed is, since it holds them whole. Through 0.10.15 a payload of `Optional::
+// Some(value: rows)` was a view somewhere inside `rows`, and `rows[0] = mk()` under its arm ended it.
+bool CEmitter::exactViewPlaces(const SharedExpression& e, std::vector<std::vector<std::string>>& at)
+{
     std::vector<std::string> p;
-    if (exactViewPlace(e, p)) vs.exactAt.push_back(p); else vs.exact = false;
+    if (exactViewPlace(e, p)) { at.push_back(p); return true; }
+    const SharedExpression x = pastHandoff(e);
+    if (isVariantLiteral(x)) {
+        auto* inv = dynamic_cast<InvocationNode*>(x.get());
+        if (inv && inv->args)
+            for (auto& a : *inv->args)
+                if (a && carriesView(a->expression) && !exactViewPlaces(a->expression, at)) return false;
+        return true;
+    }
+    auto* id = dynamic_cast<IdentifierNode*>(x.get());
+    if (!id || !id->value || (id->qualifier && !id->qualifier->empty()) || !hasViewStorage(*id->value)) return false;
+    const std::string nm = *id->value;
+    if (!_viewStorageResolving.insert(nm).second) return true;   // stored into itself, by way of another: its other sources say
+    bool exact = false;
+    std::vector<std::vector<std::string>> host;
+    viewLocalHost(nm, host, exact);
+    _viewStorageResolving.erase(nm);
+    if (exact) at.insert(at.end(), host.begin(), host.end());
+    return exact;
 }
 
 // What a view local `nm` covers, for payloadSubjects: the places it views exactly when every view stored into it is one
@@ -46259,8 +46287,7 @@ bool CEmitter::viewLocalHost(const std::string& nm, std::vector<std::vector<std:
         std::vector<std::vector<std::string>> at = it->second.exactAt;
         const ViewStore stored = [&](const SharedExpression& to, const SharedExpression& v, bool whole) {
             if (rootBinding(to) != nm) return;
-            std::vector<std::string> p;
-            if (whole && dynamic_cast<IdentifierNode*>(to.get()) && exactViewPlace(v, p)) at.push_back(p); else exact = false;
+            if (!whole || !dynamic_cast<IdentifierNode*>(to.get()) || !exactViewPlaces(v, at)) exact = false;
         };
         for (int k = i + 1; k < (int)_scopes.size() && exact; ++k)
             if (_scopes[k].isLoopBoundary && _scopes[k].loopNode)
@@ -46745,8 +46772,11 @@ bool CEmitter::refuseArmViewOfLocal(SharedExpression value, int line, const Shar
             if (d != kViewUnbounded && d < arm) continue;
             if (a->bindings && std::any_of(a->bindings->begin(), a->bindings->end(), [&](const SharedString& b) { return b && *b == nm; })) continue;
             std::vector<std::vector<std::string>> of;   // the owner it views, which is what the arm drops
-            viewStoragePlaces(synthId(nm), of);
-            for (auto& p : of) if (!p.empty() && p[0] != nm && bindingScope(p[0]) == arm) { nm = p[0]; break; }
+            const bool known = viewStoragePlaces(synthId(nm), of) && !of.empty();
+            auto own = std::find_if(of.begin(), of.end(), [&](const std::vector<std::string>& p) {
+                return !p.empty() && p[0] != nm && bindingScope(p[0]) == arm; });
+            if (own == of.end() && known) continue;   // `{ View<int32> t = p; := t; }`, `p` a payload of a call's
+            if (own != of.end()) nm = (*own)[0];
         }
         unsupported(("`" + unparseExpr(value) + "` views `" + nm + "`, which this arm declares and drops where it ends, "
                      "before the view it yields is read: declare `" + nm + "` before the `match`").c_str(), line);
@@ -55215,7 +55245,9 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     // `rv[0] = mk()` freed. A part of a split is rooted by childViewPlace before this is read.
                     Scope::ViewStorage vs;
                     vs.known = viewStoragePlaces(m->subject, vs.places) && dynamic_cast<InvocationNode*>(m->subject.get());
-                    vs.exact = false;   // a payload: somewhere in what the subject covers
+                    // A payload of a local that holds its views whole is one of them; else it is somewhere in what the
+                    // subject covers.
+                    vs.exact = dynamic_cast<IdentifierNode*>(pastHandoff(m->subject).get()) && exactViewPlaces(m->subject, vs.exactAt);
                     _scopes.back().viewStorage[bn] = vs;
                     _moveState[bn] = MoveState::NotMoved;   // live from here, as a view local is (KR-704)
                 }
