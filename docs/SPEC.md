@@ -2093,7 +2093,7 @@ pass, so it may fill no hole at all, and a `for` update clause is judged where i
 enclosing-scope local, or an in-scope field of the enclosing type (C#-aligned; one name = one binding within
 any live scope — keeps both name resolution and move tracking unambiguous). **Every** binding is covered,
 not just a declaration —
-a `for` counter, a `foreach` variable and a `match` payload binding are each refused the same three ways. <!-- xfail: binder_shadow_for_local, binder_shadow_foreach_local, binder_shadow_foreach_param, binder_shadow_foreach_field, binder_shadow_match_local, binder_shadow_match_field -->
+a `borrow` alias of a parameter or a local, a `for` counter, a `foreach` variable and a `match` payload binding are each refused the same way. <!-- xfail: borrow_alias_shadow --> <!-- xfail: binder_shadow_for_local, binder_shadow_foreach_local, binder_shadow_foreach_param, binder_shadow_foreach_field, binder_shadow_match_local, binder_shadow_match_field -->
 Nor may a binding take the name of a **function, type, module `static` or module constant in scope** — <!-- xfail: shadow_function_local, shadow_function_param, shadow_function_field, shadow_type_local, shadow_extern_own, shadow_sibling_imported, shadow_module_const_local, shadow_module_static_field, shadow_module_const_imported -->
 declared in its file or imported into it — and with nothing implicit in scope (KR-87) that needs no exception. "In scope" is what a use is held to, so a <!-- test: binding_scope_per_file -->
 sibling file's private name, a sibling's export this file does not import, and a dependency's file-private
@@ -7753,7 +7753,7 @@ caller holds it writable, `const` or not. A call made directly on what a `const 
 type, as on any handle. <!-- xfail: const_fn_handle_direct_call -->
 What it hands back through a `const` place is read-only whether it is kept or used where it stands, by a contract's
 `const fn` called through a handle too: where `Frame` holds a `Shared<Pane>`, `s.get().raise()` is refused through a <!-- xfail: const_fn_result_write -->
-`const ref Slot<Frame> s`. A result that can write nothing is used as it is: `this.panes.iterator().next()` in a <!-- test: const_fn_result_read -->
+`const ref Slot<Frame> s`, and so is a `give fn` that hands out what the result holds. A result that can write nothing <!-- xfail: const_give_fn_fresh --> is used as it is: `this.panes.iterator().next()` in a <!-- test: const_fn_result_read -->
 `const fn`.
 
 **A `const fn` that returns its type's own pointer hands each caller its own.** Where a generic type's `const fn` declares
@@ -9853,7 +9853,7 @@ the parameter's `Optional<string>`. A value `match` or a ternary of variants is 
 error is boxed: reading data returns `Result<T, Owned<Error>>`, because the format reader fails with its own
 error and a type's hand-written `deserialize` may fail with another. `e.message()` reports any of them. To branch <!-- test: as_downcast_value -->
 on one, `e.as<T>()` asks whether the box holds a `T` and answers `Optional<T>`: `Some` with a copy when it does,
-`None` when it holds something else. It is a checked test, never a reinterpretation, and the box keeps what it
+`None` when it holds something else. The copy is of what the box holds, so out of a box read through `const` its handles are read-only. <!-- xfail: const_as_downcast --> It is a checked test, never a reinterpretation, and the box keeps what it
 holds. `T` is any concrete type implementing `Error` — an enum, a value such as `IoError`, a copyable resource such as
 `DeError` (the last two have a `kind()`, which is what code branches on). A type that owns something and cannot be copied is refused, since a <!-- xfail: as_downcast_uncopyable -->
 bitwise copy would alias the box's.

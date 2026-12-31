@@ -1,0 +1,10 @@
+// kama has no shadowing, and a `borrow` alias was the one name not held to it: `borrow xs[0] as h` beside a parameter `h` built,
+// and the end of the block dropped what the compiler knew of the parameter with the alias. So a `const` parameter was writable
+// after it, in safe code, and a `ref` one was emitted as a value, which clang refused. Refused by name since 0.9.1505.
+import { std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+fn void constParam(const Shared<Leaf> h, ref DynamicArray<int32> xs) { borrow xs[0] as h { int32 k = h; } h.bump(); }    // -> REJECT
+fn void refParam(ref int32 h, ref DynamicArray<int32> xs) { borrow xs[0] as h { int32 k = h; } h = 2; }                  // -> REJECT
+fn void local(ref DynamicArray<int32> xs) { const int32 k = 1; borrow xs[0] as k { int32 j = k; } }                      // -> REJECT
+fn void nested(ref DynamicArray<int32> xs) { borrow xs[0] as a { borrow xs[0] as a { int32 j = a; } } }                  // -> REJECT
+fn uint8 main() { return 0; }

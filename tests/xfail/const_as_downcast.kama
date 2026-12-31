@@ -1,0 +1,14 @@
+// `.as<T>()` takes a copy out of a box, so a box read through `const`, or one over a `const` contract, hands out a read-only one.
+// Until 0.9.1502 the copy was typed by the name in the angle brackets alone, and wrote the caller's object in safe code.
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+type resource Bad implements Error, Copyable<This>(bare: copy) {
+    Shared<Leaf> l;
+    public ctor make(Shared<Leaf> l) { this.l = give l; }
+    public ctor copy(ref This source) { this.l = copy source.l; }
+    public const fn string message() { return "bad"; }
+    public fn void poke() { this.l.bump(); }
+}
+fn void lent(const ref Owned<Error> e) { match (e.as<Bad>()) { case Some(value: b): { b.poke(); } case None: { } }; }   // -> REJECT  a `const` box
+fn void kept(const ref Owned<Error> e) { Optional<Bad> b = e.as<Bad>(); }                                 // -> REJECT  ...kept writable
+fn void shared1(Shared<const Error> e) { match (e.as<Bad>()) { case Some(value: b): { b.poke(); } case None: { } }; }   // -> REJECT  a read-only handle
+fn uint8 main() { return 0; }

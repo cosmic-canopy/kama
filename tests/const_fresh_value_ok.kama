@@ -1,0 +1,20 @@
+// What stays open beside xfail/const_give_fn_fresh, const_as_downcast and borrow_alias_shadow: a `give fn` on a value the caller
+// owns, a `const fn` on a read-only one, a downcast read through `const`, one that holds no handle written freely, and one alias
+// name used by two blocks in turn.
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+type resource Frame implements Copyable<This>(bare: copy) { Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } public ctor copy(ref This source) { this.l = copy source.l; } public fn void poke() { this.l.bump(); } public const fn int32 get() { return this.l.get(); } public give fn int32 finish() { return this.l.bump(); } }
+type resource Box { Frame f; public ctor make(Frame f) { this.f = give f; } public fn Frame frame() { return copy this.f; } public const fn Frame seen() { return copy this.f; } }
+type value Code implements Error { public int32 n; public ctor make(int32 n) { this.n = n; } public const fn string message() { return "code"; } }
+fn int32 read(const ref Box b) { return b.seen().get(); }
+fn int32 code(const ref Owned<Error> e) { int32 r = 0; match (e.as<Code>()) { case Some(value: c): { c.n = c.n + 1; r = c.n; } case None: { } }; return r; }
+fn uint8 main() {
+    Shared<Leaf> l = new Leaf.make();
+    Box b = Box.make(f: Frame.make(l: copy l));
+    int32 r = b.frame().finish() + read(b: b);                      // 1 + 1
+    Owned<Error> e = new Code.make(n: 4);
+    r = r + code(e: e);                                             // + 5
+    InlineArray<int32>#(2) xs = [10, 20];
+    borrow xs[0] as k { r = r + k; }
+    borrow xs[1] as k { r = r + k; }
+    return cast<uint8>(r);
+}

@@ -175,6 +175,7 @@ board_clock_no_contract	main.kama:2:0
 board_clock_plain_field	main.kama:4:0
 board_clock_two	main.kama:4:0
 borrow_alias_reseat	borrow_alias_reseat.kama:15:8
+borrow_alias_shadow	borrow_alias_shadow.kama:6:71 borrow_alias_shadow.kama:7:60 borrow_alias_shadow.kama:8:63 borrow_alias_shadow.kama:9:65
 borrow_bare_host	borrow_bare_host.kama:12:4
 borrow_closing_chain_const_receiver	borrow_closing_chain_const_receiver.kama:29:30
 borrow_closing_chain_reseat	borrow_closing_chain_reseat.kama:29:93
@@ -429,6 +430,7 @@ const_arg_contract	const_arg_contract.kama:3:34
 const_arg_own_generic	const_arg_own_generic.kama:5:21
 const_arg_std_generic	const_arg_std_generic.kama:8:23
 const_arg_turbofish	const_arg_turbofish.kama:5:48
+const_as_downcast	const_as_downcast.kama:11:86 const_as_downcast.kama:12:41 const_as_downcast.kama:13:86
 const_beside_mark_copy	const_beside_mark_copy.kama:24:4 const_beside_mark_copy.kama:25:4 const_beside_mark_copy.kama:26:49 const_beside_mark_copy.kama:29:4 const_beside_mark_copy.kama:31:41
 const_contract_bound_mixed	const_contract_bound_mixed.kama:12:33
 const_contract_form_param	const_contract_form_param.kama:19:68 const_contract_form_param.kama:20:78 const_contract_form_param.kama:21:72 const_contract_form_param.kama:22:72
@@ -500,6 +502,7 @@ const_generic_noform_result	const_generic_noform_result.kama:23:48
 const_generic_qualified_private_local	main.kama:4:29 main.kama:4:4
 const_generic_read_view	const_generic_read_view.kama:14:64
 const_give	const_give.kama:7:4
+const_give_fn_fresh	const_give_fn_fresh.kama:6:33 const_give_fn_fresh.kama:7:79
 const_handle_bind_plain	const_handle_bind_plain.kama:10:36 const_handle_bind_plain.kama:11:36
 const_handle_immutable_spelled	const_handle_immutable_spelled.kama:7:27
 const_handle_not_nested	const_handle_not_nested.kama:13:4 const_handle_not_nested.kama:8:64

@@ -12418,6 +12418,11 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
     };
     std::vector<Scope::FrozenPlace> frozenNow;   // staged; registered after the loop (see below)
     std::vector<std::string> placeAliases;       // KR-123: aliases of a place, retired from the ref tables at the close
+    // kama has no shadowing, and the close below retires an alias by its name: through 0.9.1502 `borrow xs[0] as h` beside a
+    // `const` parameter `h` left that one writable after the block, and beside a `ref` one it left C that did not build.
+    if (bn->bindings)
+        for (auto& b : *bn->bindings)
+            if (b && b->alias && b->alias->value) checkBinderShadow(*b->alias->value, "`borrow` alias", b->alias->line);
     // A window reached through a `Shared` handle counts as a live borrow in that value's block for its whole extent,
     // so a mutation through ANY handle to the value traps while it is open (KR-211). Entered once its binding is made:
     // making it may itself go through the handle mutably (`borrow a.first() as x`, a non-`const` place call). And before
@@ -49825,6 +49830,11 @@ void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
         constSources(t->RHS, viaThis, viaOther);
         return;
     }
+    if (auto* ad = dynamic_cast<AsDowncastNode*>(n)) {   // a copy of what the box holds, which shares what that shares
+        if (isReadOnlyHandle(exprClass(ad->operand))) viaOther = true;
+        else constSources(ad->operand, viaThis, viaOther);
+        return;
+    }
     // The root a const place stands on: `this` (or a bare field of it), else another const binding.
     auto classify = [&](SharedExpression place) {
         SharedExpression b = place;
@@ -68312,6 +68322,8 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
 
     if (auto* ad = nodeCast<AsDowncastNode*>(n)) {        // `.as<T>()` -> Optional<T>
         std::string oc = cType(optionalTypeNode(ad->type));
+        // The copy is taken out of the box, so it is as read-only as what the box was read through (KR-532).
+        if (isReadOnlyHandle(exprClass(ad->operand)) || constDerived(ad->operand)) oc = allConst(oc);
         return isClass(oc) ? oc : "";
     }
     // A conversion is its target, and `try cast` its `Optional`, as typeOfExpr answers. With no arm here, `cast<T>(0) - x`
@@ -72159,7 +72171,9 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         std::string mcls = isSmartPtrClass(cls) ? _classes[cls].collElemClass : cls;
         ClassInfo* owner = nullptr;
         MethodInfo* mi = _classes.count(mcls) && !methodPastWrapper(mcls, method) ? findMethod(&_classes[mcls], method, &owner) : nullptr;
-        if (mi && !mi->isConst && !isConsumingMethod(mi))   // a consuming call's own refusal says it, once (KR-261)
+        // A consuming call's own refusal says it, once (KR-261), where it moves out of a `const` place. A fresh value and a
+        // `match` payload are no such place, and still read-only: `b.cell().finish()`, where `cell()` is a `const fn`.
+        if (mi && !mi->isConst && (!isConsumingMethod(mi) || (ownFormTyped(receiver) && !rootIsConst(rootBinding(receiver)))))
             if (!rejectCaptureWrite(receiver, call->line) && !refuseTernaryWrite(receiver, call->line))
                 unsupported(("cannot call non-const method `" + method + "` on a const receiver"
                          + (ownFormTyped(receiver)

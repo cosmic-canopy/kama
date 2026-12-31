@@ -1,0 +1,8 @@
+// A value read out of a `const` place is read-only with no `const` binding to say so: a call's result, a `match` payload. A
+// method that is not `const` was refused on one, and a `give fn`, which writes as freely, was let through until 0.9.1502.
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+type resource Frame implements Copyable<This>(bare: copy) { Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } public ctor copy(ref This source) { this.l = copy source.l; } public fn void poke() { this.l.bump(); } public const fn int32 get() { return this.l.get(); } public give fn int32 finish() { return this.l.bump(); } }
+type resource Box { Frame f; public ctor make(Frame f) { this.f = give f; } public const fn Frame frame() { return copy this.f; } public const fn Optional<Frame> maybe() { return Optional::Some(value: copy this.f); } }
+fn void fresh(const ref Box b) { b.frame().finish(); }                                                    // -> REJECT  a call's result
+fn void payload(const ref Box b) { match (b.maybe()) { case Some(value: v): { (give v).finish(); } case None: { } }; }   // -> REJECT  a payload
+fn uint8 main() { return 0; }
