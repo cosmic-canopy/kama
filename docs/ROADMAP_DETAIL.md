@@ -6438,7 +6438,19 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
    that is none.
 
-**What is next: the push,** on the maintainer's word. The held tip is `0.9.1502` and what follows it in docs, on origin's `f7915223b`, and its whole gate has run (*Done in a thirty-second session*). In order:
+**What is next: an audit of `const`, and then the push.** The maintainer held the push on 2026-12-30, until the two Windows logs named below are read and `const` has been audited in a session of its own, opened in plan mode.
+
+*The audit, what it starts from.* This session's two `const` defects (`0.9.1501`, `0.9.1502`) were found by asking, with every instrument green, so it is not a rerun of the gate.
+- **Known already, not to be found again:** KR-543's decision 3 (a copy of a list, a `FixedArray` or an `Optional` of raw pointers holds writable ones, in `unsafe` code), which is every accepted write the generator finds; KR-791 (a good copy constructor refused); KR-821 (one ruling).
+- **Where the instruments do not look,** by a word search of the matrix's cells and the generator's steps, so approximate: no cell and no step has a fiber, a `spawn` or a `parallel`, a channel, a `Job`, a closure, serialization, a `defer` or a recovery. Few have a lock (8), an `InlineArray` (9), a `Set` or a queue (4). Of the 309 `xfail` fixtures with
+  `const` in their name, 7 have a `spawn` or a `parallel`, 4 a closure, 2 a fiber, and none a channel, serialization or a recovery; a few that run do (`const_hold_readonly`, `const_ref_sync_cells`).
+- **What a green run does not say.** 106 of the matrix's cells test nothing, their control being refused too: each wants a program that can fail, or its reason read again. The matrix checks and never builds. No chain the generator writes is accepted and only reads, so it says nothing of good programs refused. Neither sees C, or an order of evaluation.
+- **Three passes, by somebody who has not read the emitter first:** (1) SPEC's *Immutability*, sentence by sentence, each attacked with programs that run and print, safe code first, since its claim is that safe code has no spelling that gives `const` up; (2) the features above, each handed a handle read through `const`; (3) good programs, for what the rule costs: the renderer's port had to answer 32 getters,
+  and the nine reads and 24 writes listed as `right:` are judgements to make again.
+- **Then the emitter's diff read cold** (about 4,500 lines of `src/kama.cemit.cpp` touched), for the arms that ask whether a place is `const` by themselves instead of through the type: each defect of the replays was an arm nobody had listed.
+- A finding is a cell in the same commit as its fix. One of origin's that is not `const` is asked about before it is filed.
+
+*The push, after it.* The held tip is `0.9.1502` and what follows it in docs, on origin's `f7915223b`, and its whole gate has run (*Done in a thirty-second session*). In order:
 1. Fetch. While origin's tip is still `f7915223b`, and its CI has finished, the push is a fast-forward. If origin moved, replay as the opening's first step says (its versions are counted again; `mkrenum.py <first held> <last held> <shift>` writes the renumbering on this box), run what moved, and gate again
    if the emitter is in it. A replay and a gate take about four hours. Two things to ask of a clean merge, since no test asks them:
    - *What did origin add to a section or a row this range deletes?* The one on a store through a raw pointer went as shipped, with a new line of origin's still wrong in it.
