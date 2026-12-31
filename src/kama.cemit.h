@@ -3743,8 +3743,12 @@ private:
                            bool mayNotRun = false);
     void noteContractMoved(const std::vector<std::string>& place, const std::string& what, int line);
     const std::vector<std::pair<std::vector<std::string>, int>>* contractHeldOf(const std::string& name) const;
-    // A contract local a move left pointing at nothing -> what moved and the line (checkNotMoved says so).
-    std::map<std::string, std::pair<std::string, int>> _contractGone;
+    void endContractsOf(const std::string& name, const std::string& what, int line);
+    bool boundLaterInLoop(const std::string& nm, int at, const std::vector<std::string>& place);
+    // A contract local a move left pointing at nothing, or a write that ended what it was bound from -> what, and the line
+    // (checkNotMoved says so).
+    struct ContractGone { std::string what; int line; bool written; };
+    std::map<std::string, ContractGone> _contractGone;
     const ASTNode* _contractObjectRefused = nullptr;   // the object checkContractObject last refused a contract local
     void bindContractLocal(const std::string& name, SharedExpression from, bool rebind, bool replace = false);
     const std::vector<SharedExpression>* contractLocalPlaces(SharedExpression e);
@@ -6747,6 +6751,7 @@ private:
     int usedInLoop(const std::string& nm, int at);
     int useLine(const std::string& nm, const StatementNode* s, const SharedExpression& e);
     bool testReadsRebound(const std::string& nm, const StatementNode* loop, const SharedExpression& test);
+    void noteEndedBefore(Scope& loop);
     bool endsWithItsPlace(const std::string& nm) const;
     // View-return escape check (B4): the root a returned view ultimately BORROWS. `viewReturnRoot`
     // dispatches on the return form (view ctor / chained call / bare place); `borrowArgRoot` traces a

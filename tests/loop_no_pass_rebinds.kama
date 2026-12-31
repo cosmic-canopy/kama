@@ -1,0 +1,33 @@
+// What a write ended before a loop is over after it unless every way out bound it again: a `do … while` runs its body, and
+// so does a `while (true)` that leaves by a `break` after the binding. Inside the body it is live from where it is bound.
+import { std::collections::DynamicArray, std::collections::View };
+
+fn DynamicArray<int32> row(int32 k) { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: k); return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+
+fn int32 run(View<int32> z, View<DynamicArray<int32>> rows) {
+    View<int32> w = firstOf(v: rows);
+    int32 r = w[0];                                                       // 2
+    rows[0] = row(k: 2);
+    do { w = z; } while (r < 0);
+    r += w[0];                                                            // 12
+    w = firstOf(v: rows);
+    rows[0] = row(k: 2);
+    while (true) { w = z; if (r > 0) { break; } }
+    r += w[0];                                                            // 22
+    w = firstOf(v: rows);
+    rows[0] = row(k: 2);
+    for (int32 i = 0; i < 2; i += 1) { w = z; r += w[0]; }                // 42
+    if (r > 40) { w = firstOf(v: rows); rows[0] = row(k: 2); }            // over on one path, and bound again on both
+    w = z;
+    r += w[0] - 10;
+    int32 i = 0;
+    for (DynamicArray<int32> d = row(k: 1); i < 1; i += w[0] - 9) { w = z; r += d[0] - 1; }   // the update reads what the body bound
+    return r;
+}
+
+fn uint8 main() {
+    DynamicArray<int32> b = row(k: 10);
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty(); rows.add(item: row(k: 2));
+    return cast<uint8>(run(z: b.viewMut(), rows: rows.viewMut()));
+}

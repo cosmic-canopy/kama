@@ -1,0 +1,38 @@
+// A binding later in a loop's body is what the contract local borrows on the next pass, so a move there leaves it moved
+// until it is bound again: through 0.10.15 each `c.get()` below read what the move had taken (heap-use-after-free).
+import { std::collections::DynamicArray };
+
+type contract Counter for resource { const fn int32 get(); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor of(int32 k) { this.d = DynamicArray.empty(); this.d.add(item: k); }
+    public const fn int32 get() { return this.d[0]; }
+}
+fn int32 eat(Leaf x) { return 1; }
+
+fn int32 inBody() {
+    Leaf l = Leaf.of(k: 1); Leaf m = Leaf.of(k: 2);
+    Counter c = l;
+    int32 r = 0;
+    for (int32 i = 0; i < 2; i += 1) {
+        if (i == 1) { eat(x: give m); r += c.get(); m = Leaf.of(k: 3); }
+        c = m;
+    }
+    return r;
+}
+fn int32 inTest() {
+    Leaf l = Leaf.of(k: 1); Leaf m = Leaf.of(k: 2);
+    Counter c = m;
+    int32 r = 0;
+    int32 i = 0;
+    while (eat(x: give l) > 0 && i < 2) { r += c.get(); l = Leaf.of(k: 9); c = l; i += 1; }
+    return r;
+}
+fn int32 afterLoop() {
+    Leaf l = Leaf.of(k: 1); Leaf m = Leaf.of(k: 2);
+    Counter c = m;
+    for (int32 i = 0; eat(x: give l) > 0 && i < 2; i += 1) { l = Leaf.of(k: 9); c = l; }
+    return c.get();
+}
+
+fn uint8 main() { return cast<uint8>(inBody() + inTest() + afterLoop()); }

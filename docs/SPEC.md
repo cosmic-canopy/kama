@@ -8568,6 +8568,12 @@ A local used before the move, ended by its block, or bound <!-- test: contract_l
 again first lets the object move. A `while`'s or a `for`'s test runs before the body, so after a move there, or a write
 there that ends a view, the body may bind the name again and use it: `while (eat(x: give l) > 0) { l = Leaf.make(); <!-- test: loop_test_ends_borrow -->
 c = l; … }`. Where the test reads the name itself, the body must bind it again on every path back to the test. <!-- xfail: loop_test_reads_what_it_ended -->
+A loop whose test comes first may run no pass, so a name that was over before it is over after it, whatever its body <!-- xfail: loop_may_run_no_pass -->
+binds; a `do … while`, or a `while (true)` left by a `break` after the binding, does bind it. <!-- test: loop_no_pass_rebinds -->
+A contract local also goes with the `match` payload or the view it was bound from: a write of the subject that replaces <!-- xfail: contract_local_ended_by_write -->
+the payload, or one that may free what the view covers, ends both, and the local may be bound again after it. <!-- test: contract_local_after_write -->
+A binding later in a loop's body is what the local borrows on the next pass, so a move there, or in the loop's test, <!-- xfail: contract_local_next_pass -->
+leaves it moved until it is bound again. <!-- test: contract_local_loop_rebind -->
 A widened scalar (`Formattable f = 5`) is a copy, not a <!-- test: contract_param_temporary, iface_arg_inline_ctor -->
 borrow. Rust and C++ would keep the temporary alive to the end of the block, a hidden owner; kama writes the owner
 down. Mutating a local through <!-- xfail: contract_local_over_element, contract_static -->

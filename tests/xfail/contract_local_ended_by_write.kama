@@ -1,0 +1,54 @@
+// A contract local goes with what it was bound from: a `match` payload the subject's write replaces, however the write is
+// spelled, and a view a write may have freed what it views. A use of the payload or of the view itself was refused; through
+// 0.10.15 the contract local called its method on whatever the write had put there.
+import { std::collections::DynamicArray, std::collections::View };
+
+type contract Src for resource, view { const fn int32 get(); }
+type resource Leaf implements Src {
+    DynamicArray<int32> d;
+    public ctor of(int32 k) { this.d = DynamicArray.empty(); this.d.add(item: k); }
+    public const fn int32 get() { return this.d[0]; }
+}
+type view Row implements Src { View<int32> v; public ctor of(View<int32> v) { this.v = v; } public const fn int32 get() { return this.v[0]; } }
+type enum X { A(Leaf l), M(int64 p, int64 q, int64 r), Z }
+
+fn DynamicArray<int32> row(int32 k) { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: k); return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn void clear(ref X x) { x = X::Z; }
+
+fn int32 retagged(ref X x) {
+    return match (x) { case A(l: p): { Src c = p; x = X::M(p: 4096, q: 4096, r: 4096); := c.get(); } case M(p: _, q: _, r: _): 0; case Z: 0; };
+}
+fn int32 passedOn(ref X x) {
+    return match (x) { case A(l: p): { Src c = p; const Src d = c; clear(x: ref x); := d.get(); } case M(p: _, q: _, r: _): 0; case Z: 0; };
+}
+fn int32 onePath(ref X x, bool y) {
+    return match (x) { case A(l: p): { Src c = p; if (y) { x = X::Z; } := c.get(); } case M(p: _, q: _, r: _): 0; case Z: 0; };
+}
+fn int32 nextPass(ref X x) {
+    int32 r = 0;
+    match (x) {
+        case A(l: p): { Src c = p; for (int32 i = 0; i < 2; i += 1) { r += c.get(); x = X::M(p: 4096, q: 4096, r: 4096); } }
+        case M(p: _, q: _, r: _): { }
+        case Z: { }
+    };
+    return r;
+}
+fn int32 element(DynamicArray<Optional<Leaf>> d) {
+    int32 r = 0;
+    foreach (ref Optional<Leaf> e in d) { match (e) { case Some(value: p): { Src c = p; e = Optional::None; r += c.get(); } case None: { } }; }
+    return r;
+}
+fn int32 overView(View<DynamicArray<int32>> rows) {
+    Row u = Row.of(v: firstOf(v: rows));
+    Src c = u;
+    rows[0] = row(k: 9);
+    return c.get();
+}
+
+fn uint8 main() {
+    X x = X::A(l: Leaf.of(k: 42));
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty(); rows.add(item: row(k: 42));
+    int32 r = retagged(x: ref x) + passedOn(x: ref x) + onePath(x: ref x, y: true) + nextPass(x: ref x);
+    return cast<uint8>(r + element(d: DynamicArray.empty()) + overView(rows: rows.viewMut()));
+}

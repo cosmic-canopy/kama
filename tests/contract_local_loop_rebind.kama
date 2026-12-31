@@ -1,0 +1,41 @@
+// A contract local bound later in a loop's body borrows that object on the next pass. Read before the move, or bound again
+// after it, it is fine, in the body and where the loop's test does the moving.
+import { std::collections::DynamicArray };
+
+type contract Counter for resource { const fn int32 get(); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor of(int32 k) { this.d = DynamicArray.empty(); this.d.add(item: k); }
+    public const fn int32 get() { return this.d[0]; }
+}
+fn int32 eat(Leaf x) { return 1; }
+
+fn int32 readFirst() {
+    Leaf l = Leaf.of(k: 1); Leaf m = Leaf.of(k: 2);
+    Counter c = l;
+    int32 r = 0;
+    for (int32 i = 0; i < 3; i += 1) {
+        r += c.get();                                              // 1, 2, 3
+        if (i == 1) { r += eat(x: give m); m = Leaf.of(k: 3); }    // 1
+        c = m;
+    }
+    return r;
+}
+fn int32 boundAgain() {
+    Leaf l = Leaf.of(k: 1); Leaf m = Leaf.of(k: 2);
+    Counter c = l;
+    int32 r = 0;
+    for (int32 i = 0; i < 3; i += 1) { eat(x: give m); m = Leaf.of(k: 5); c = m; r += c.get(); }
+    return r;
+}
+fn int32 inTest() {
+    Leaf l = Leaf.of(k: 1); Leaf m = Leaf.of(k: 2);
+    Counter c = m;
+    int32 r = 0;
+    int32 i = 0;
+    while (eat(x: give l) > 0 && i < 2) { l = Leaf.of(k: 9); c = l; r += c.get(); i += 1; }
+    c = m;
+    return r + c.get();
+}
+
+fn uint8 main() { return cast<uint8>(readFirst() + boundAgain() + inTest()); }   // 7 + 15 + 20

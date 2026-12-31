@@ -1,0 +1,50 @@
+// A loop whose test comes first may run no pass, so binding a name again in its body does not bind it after the loop, nor
+// on the way back to an outer loop's test: through 0.10.15 each read below read what was freed before the loop.
+import { std::collections::DynamicArray, std::collections::View };
+
+type contract Src for resource { const fn int32 get(); }
+type resource Leaf implements Src {
+    DynamicArray<int32> d;
+    public ctor of(int32 k) { this.d = DynamicArray.empty(); this.d.add(item: k); }
+    public const fn int32 get() { return this.d[0]; }
+}
+fn DynamicArray<int32> row(int32 k) { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: k); return give d; }
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn int32 zap(View<DynamicArray<int32>> p) { p[0] = row(k: 9); return 0; }
+fn void eat(Leaf x) { }
+
+fn int32 inFor(View<int32> z, View<DynamicArray<int32>> rows) {
+    View<int32> w = firstOf(v: rows);
+    rows[0] = row(k: 9);
+    for (int32 j = 0; j < 0; j += 1) { w = z; }
+    return w[0];
+}
+fn int32 inUpdate(View<int32> z, View<DynamicArray<int32>> rows) {
+    View<int32> w = firstOf(v: rows);
+    rows[0] = row(k: 9);
+    for (DynamicArray<int32> d = row(k: 0); d[0] < 0; w = z) { d[0] = 1; }
+    return w[0];
+}
+fn int32 inForeach(DynamicArray<int32> none) {
+    Leaf l = Leaf.of(k: 1); Leaf m = Leaf.of(k: 2);
+    Src c = l;
+    eat(x: give l);
+    foreach (int32 x in none) { c = m; }
+    return c.get();
+}
+fn int32 outerTest(View<int32> z, View<DynamicArray<int32>> rows) {
+    View<int32> w = firstOf(v: rows);
+    int32 i = 0;
+    while (w[0] + zap(p: rows) > 0 && i < 3) {
+        i += 1;
+        for (int32 j = 0; j < i - 1; j += 1) { w = z; }
+    }
+    return i;
+}
+
+fn uint8 main() {
+    DynamicArray<int32> b = row(k: 1);
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty(); rows.add(item: row(k: 42));
+    int32 r = inFor(z: b.viewMut(), rows: rows.viewMut()) + inUpdate(z: b.viewMut(), rows: rows.viewMut());
+    return cast<uint8>(r + inForeach(none: DynamicArray.empty()) + outerTest(z: b.viewMut(), rows: rows.viewMut()));
+}

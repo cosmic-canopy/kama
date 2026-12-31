@@ -1,0 +1,66 @@
+// A contract local bound from a `match` payload is over once a write replaces that payload, and no sooner: it reads the
+// payload before the write, keeps reading it when a sibling or another value is written, sees a payload written in place,
+// and may be bound again after the write.
+import { std::collections::DynamicArray };
+
+type contract Src for resource { const fn int32 get(); fn void set(int32 k); }
+type resource Leaf implements Src {
+    DynamicArray<int32> d;
+    public ctor of(int32 k) { this.d = DynamicArray.empty(); this.d.add(item: k); }
+    public const fn int32 get() { return this.d[0]; }
+    public fn void set(int32 k) { this.d[0] = k; }
+}
+type enum X { A(Leaf l), B(Leaf a, Leaf b), M(int64 p, int64 q), Z }
+
+fn int32 one(ref X x, ref X y, Leaf other) {
+    int32 r = 0;
+    match (x) {
+        case A(l: p): {
+            Src c = p;
+            y = X::Z;                                  // another value
+            p = Leaf.of(k: 2);                         // the payload, in place
+            r = c.get();                               // 2
+            x = X::M(p: 4096, q: 4096);
+            c = other;
+            r += c.get();                              // 12
+        }
+        case B(a: _, b: _): { }
+        case M(p: _, q: _): { }
+        case Z: { }
+    };
+    return r;
+}
+fn int32 two(ref X y) {
+    match (y) {
+        case B(a: p, b: q): {
+            Src c = p;
+            q = Leaf.of(k: 7);                         // its sibling
+            c.set(k: 8);
+            return c.get() + q.get();                  // 15
+        }
+        case A(l: _): { }
+        case M(p: _, q: _): { }
+        case Z: { }
+    };
+    return 0;
+}
+fn int32 loop(ref X x) {
+    int32 r = 0;
+    for (int32 i = 0; i < 3; i += 1) {
+        match (x) {
+            case A(l: p): { Src c = p; r += c.get(); x = X::A(l: Leaf.of(k: 6)); }      // 3 + 6 + 6
+            case B(a: _, b: _): { }
+            case M(p: _, q: _): { }
+            case Z: { }
+        };
+    }
+    return r;
+}
+
+fn uint8 main() {
+    X x = X::A(l: Leaf.of(k: 1));
+    X y = X::Z;
+    X b = X::B(a: Leaf.of(k: 1), b: Leaf.of(k: 1));
+    X l = X::A(l: Leaf.of(k: 3));
+    return cast<uint8>(one(x: ref x, y: ref y, other: Leaf.of(k: 10)) + two(y: ref b) + loop(x: ref l));   // 12 + 15 + 15
+}

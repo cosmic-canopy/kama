@@ -11488,7 +11488,9 @@ void CEmitter::popScope()
         }
         settleLoopExit(_scopes.back());
     }
-    for (const std::string& nm : _scopes.back().loopEnds) {   // over where a `break` or a `continue` left the pass
+    // Over where a `break` or a `continue` left the pass, or before the first; a `for`'s update, the pass's last step,
+    // settles its loop's instead of the body (popLoopBody).
+    if (!_scopes.back().forTail) for (const std::string& nm : _scopes.back().loopEnds) {
         auto ms = _moveState.find(nm);
         if (ms != _moveState.end() && ms->second == MoveState::NotMoved) ms->second = MoveState::MaybeMoved;
     }
@@ -11565,7 +11567,7 @@ void CEmitter::emitForUpdate(const ForNode* f, const Scope& loop, int depth)
     if (!loop.continueLabel.empty()) { indent(depth); *_out << loop.continueLabel << ": ;\n"; }
     Scope sc; sc.isLoopBoundary = true; sc.switchDepth = _switchDepth; sc.loopNode = loop.loopNode;
     sc.rearm = loop.rearm; sc.refill = loop.refill; sc.fillFirst = loop.fillFirst; sc.condMoved = loop.condMoved; sc.breakStates = loop.breakStates;
-    sc.exitsNormally = loop.exitsNormally;
+    sc.exitsNormally = loop.exitsNormally; sc.loopEnds = loop.loopEnds;
     sc.contractFlow = loop.contractFlow;   // settled once the update has run
     sc.bodyDiverges = loop.bodyDiverges && loop.continueStates.empty();   // nothing reaches the update
     _scopes.push_back(sc);
@@ -11987,7 +11989,8 @@ void CEmitter::emitBlockScoped(BlockNode* block, int depth, bool loopBoundary, b
                            sc.forTail = _nextLoopForTail; _nextLoopForTail = nullptr;
                            sc.rearm.insert(_nextLoopCondMoves.begin(), _nextLoopCondMoves.end());
                            for (auto& cm : _nextLoopCondMoves) sc.condMoved.insert(cm.first); _nextLoopCondMoves.clear();
-                           sc.contractFlow = std::move(_nextLoopFlow); _nextLoopFlow = Scope::ContractFlow(); }
+                           sc.contractFlow = std::move(_nextLoopFlow); _nextLoopFlow = Scope::ContractFlow();
+                           noteEndedBefore(sc); }
     _scopes.push_back(sc);
     // by-value smart-ptr params the callee owns drop at fn-end. Recorded FIRST in
     // the root scope, so they're destroyed LAST (after every local), at function exit.
@@ -16609,7 +16612,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
              << "); ++" << ix << ") {\n";
 
         // Loop-body scope (a loop boundary so break/continue unwind correctly).
-        Scope sc; sc.isLoopBoundary = true; sc.switchDepth = _switchDepth; sc.loopNode = fe;
+        Scope sc; sc.isLoopBoundary = true; sc.switchDepth = _switchDepth; sc.loopNode = fe; noteEndedBefore(sc);
         sc.landSpan = openLandSpan();   // F5: the pass, whose end and each `continue` check
         // The operand is frozen for the body, as every `foreach`'s is (SPEC: an element operand freezes its container;
         // see the iterator path). This path froze nothing through 0.9.1207, so `foreach (uint8 c in list[0]) {
@@ -16774,11 +16777,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     const std::string& nm = *lid->value;
                     auto ms = _moveState.find(nm);
                     if (refuseStaleStore(nm, n)) return;
-                    // A contract local drops nothing: bound again, it points at the new object whatever it was (KR-622).
+                    // A contract local drops nothing: bound again, it points at the new object whatever it was (KR-622). Nor
+                    // does a view, which owns nothing: through 0.10.15 `if (c) { rows[0] = mk(); } w = z;` was refused.
                     // A handle is nulled where it is given, so dropping its old value is right on every path.
                     const auto lt = _localTypes.find(nm);
                     if (ms != _moveState.end() && ms->second == MoveState::MaybeMoved
-                        && !(lt != _localTypes.end() && (isInterface(lt->second) || isSmartPtrClass(lt->second)))) {
+                        && !(lt != _localTypes.end() && (isInterface(lt->second) || isSmartPtrClass(lt->second)
+                                                          || (isViewCType(lt->second) && !closesWindowCType(lt->second))))) {
                         unsupported(("`" + nm + "` was given away on some paths but not others, so this assignment "
                                      "cannot know whether to drop its old value — give it away on every path or "
                                      "none before assigning it, or assign it inside each branch").c_str(), n);
@@ -17904,6 +17909,15 @@ bool CEmitter::testReadsRebound(const std::string& nm, const StatementNode* loop
     return bound;
 }
 
+// A loop whose test comes first may run no pass, so what was over when it began is over after it, whatever its body binds
+// again: through 0.10.15 `rows[0] = mk(); for (…) { w = z; } return w[0];` read the row the write freed.
+void CEmitter::noteEndedBefore(Scope& loop)
+{
+    if (!loop.exitsNormally || dynamic_cast<const DoWhileNode*>(loop.loopNode)) return;
+    for (auto& ms : _moveState)
+        if (ms.second != MoveState::NotMoved && endsWithItsPlace(ms.first)) loop.loopEnds.insert(ms.first);
+}
+
 void CEmitter::emitBody(SharedStatement stmt, int depth, bool loopBoundary)
 {
     // A branch that leaves is a region as a statement is (KR-644), and so is a loop's body.
@@ -17916,7 +17930,8 @@ void CEmitter::emitBody(SharedStatement stmt, int depth, bool loopBoundary)
                            sc.forTail = _nextLoopForTail; _nextLoopForTail = nullptr;
                            sc.rearm.insert(_nextLoopCondMoves.begin(), _nextLoopCondMoves.end());
                            for (auto& cm : _nextLoopCondMoves) sc.condMoved.insert(cm.first); _nextLoopCondMoves.clear();
-                           sc.contractFlow = std::move(_nextLoopFlow); _nextLoopFlow = Scope::ContractFlow(); }
+                           sc.contractFlow = std::move(_nextLoopFlow); _nextLoopFlow = Scope::ContractFlow();
+                           noteEndedBefore(sc); }
         _scopes.push_back(sc);
         *_out << "{\n";
         if (loopBoundary) _scopes.back().landSpan = openLandSpan();
@@ -30177,7 +30192,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         indent(depth + 1); *_out << "while (1) {\n";
     }
 
-    Scope sc; sc.isLoopBoundary = true; sc.switchDepth = _switchDepth; sc.loopNode = fe;
+    Scope sc; sc.isLoopBoundary = true; sc.switchDepth = _switchDepth; sc.loopNode = fe; noteEndedBefore(sc);
     sc.landSpan = openLandSpan();   // F5: the pass, whose end and each `continue` check
     // A `foreach` IS a window: it holds a borrowing iterator over its operand for the extent of the body,
     // which is exactly what `borrow` does — it just names the ELEMENTS instead of the view. So the operand
@@ -32051,6 +32066,32 @@ CEmitter::HeldScope::HeldScope(CEmitter& m, const SharedExpression& e, const std
     for (auto& p : ps) m.heldOf(p, what, !own.empty() && p == own, m._heldInFlight);
 }
 
+// The contract local `nm`, held at scope `at`, is bound to something in `place` anywhere in a loop between there and here,
+// the loop whose test this is included.
+bool CEmitter::boundLaterInLoop(const std::string& nm, int at, const std::vector<std::string>& place)
+{
+    bool hit = false;
+    const ViewStore stored = [&](const SharedExpression& to, const SharedExpression& v, bool whole) {
+        auto* id = dynamic_cast<IdentifierNode*>(to.get());
+        if (hit || !whole || !id || !id->value || *id->value != nm) return;
+        std::vector<SharedExpression> from;
+        contractBorrowPlaces(v, from);
+        for (auto& f : from) {
+            std::vector<std::vector<std::string>> paths;
+            const std::vector<std::string> path = placePath(f);
+            if (!path.empty()) paths.push_back(path); else elemPlaces(f, paths);
+            for (auto& q : paths) hit = hit || placesConflict(q, place);
+        }
+    };
+    for (int k = at; k < (int)_scopes.size() && !hit; ++k)
+        for (const StatementNode* loop : { k > at && _scopes[k].isLoopBoundary ? dynamic_cast<const StatementNode*>(_scopes[k].loopNode) : nullptr,
+                                           _scopes[k].loopHeadNode })
+            if (loop)
+                forEachPlaceUse(SharedStatement(SharedStatement(), const_cast<StatementNode*>(loop)), [](const std::vector<std::string>&, int) {},
+                                /*writesOnly=*/true, nullptr, nullptr, &stored);
+    return hit;
+}
+
 // A move of `place` (said as `what`) takes the object a contract local that borrows it points at: the local reads as moved
 // from here, as a payload binding does once its subject is written, and the move tracker's branch merge decides every
 // later use (KR-622). Through 0.9.1298 `const Counter c = l; eatL(x: give l); c.get(k: 1)` built and called into the
@@ -32064,9 +32105,17 @@ void CEmitter::noteContractMoved(const std::vector<std::string>& place, const st
         for (auto& kv : _scopes[i].contractHeld) {
             int bound = 0;
             for (auto& h : kv.second) if (placesConflict(h.first, place)) { bound = h.second; break; }
-            if (!bound) continue;
+            if (!bound) {
+                // Bound to it later in a loop they are both in, it borrows it when the next pass moves it: through 0.10.15
+                // `if (i == 1) { eatL(x: give m); c.get(…); m = …; } c = m;` read what the move took, and so did a use after
+                // a loop whose test moves what its body binds `c` to. Its uses in the loop are judged in the order they run.
+                if (!boundLaterInLoop(kv.first, i, place)) continue;
+                _moveState[kv.first] = MoveState::Moved;
+                _contractGone[kv.first] = { what, line, false };
+                continue;
+            }
             _moveState[kv.first] = MoveState::Moved;
-            _contractGone[kv.first] = { what, line };
+                _contractGone[kv.first] = { what, line, false };
             if (const int uLine = usedInLoop(kv.first, i))
                 unsupported(("cannot `give` `" + what + "` here — the contract local `" + kv.first + "` (line "
                              + std::to_string(bound) + ") borrows it and is used in this loop (line "
@@ -32485,10 +32534,14 @@ void CEmitter::checkNotMoved(const std::string& cVar, int line)
         }
         auto cg = _contractGone.find(cVar);
         if (cg != _contractGone.end()) {
-            unsupported(("`" + cVar + "` borrows `" + cg->second.first + "`, which was given away at line "
-                         + std::to_string(cg->second.second) + (it->second == MoveState::MaybeMoved ? " on some paths" : "")
-                         + " — the object `" + cVar + "` points at went with it. Use `" + cVar + "` before the move, "
-                           "or bind it again").c_str(), line);
+            const std::string some = it->second == MoveState::MaybeMoved ? " on some paths" : "";
+            const std::string at = std::to_string(cg->second.line);
+            unsupported((cg->second.written
+                         ? "`" + cVar + "` borrows what the write of `" + cg->second.what + "` at line " + at + some
+                           + " replaced or may have freed. Use `" + cVar + "` before the write, or bind it again"
+                         : "`" + cVar + "` borrows `" + cg->second.what + "`, which was given away at line " + at + some
+                           + " — the object `" + cVar + "` points at went with it. Use `" + cVar + "` before the move, "
+                             "or bind it again").c_str(), line);
             return;
         }
         unsupported(("use of `" + cVar + "` after it was moved (a `give` consumed it)").c_str(), line);
@@ -32561,6 +32614,7 @@ void CEmitter::notePlaceWritten(const std::vector<std::string>& p, int line, boo
                              "out of `" + o.first + "` before it, or `match` again inside it").c_str(), line);
             _moveState[o.first] = MoveState::Moved;
             _staleAlias[o.first] = { o.second, line };
+            endContractsOf(o.first, o.second, line);
         }
     }
     if (frees) endInsideViews(at, line);
@@ -32601,6 +32655,28 @@ void CEmitter::endInsideViews(const std::vector<AliasSubject>& at, int line)
                              "the loop, after the write, or read what the loop needs from it before the loop").c_str(), line);
             _moveState[nm] = MoveState::Moved;
             _staleView[nm] = { placeText(hit->place), line };
+            endContractsOf(nm, _staleView[nm].first, line);
+        }
+}
+
+// A contract local bound from `name`, a payload binding or a view the write of `what` ended, goes with it: through 0.10.15
+// `Src c = p; x = X::M(p: 4096, …); return c.get();`, `p` a payload of `x`, called `c`'s method on the integers the write
+// put there, and one bound from a view read the row `rows[0] = mk()` freed, where a use of `p` or of the view was refused.
+void CEmitter::endContractsOf(const std::string& name, const std::string& what, int line)
+{
+    for (int i = (int)_scopes.size() - 1; i >= 0; --i)
+        for (auto& kv : _scopes[i].contractHeld) {
+            auto ms = _moveState.find(kv.first);
+            if (ms != _moveState.end() && ms->second == MoveState::Moved) continue;
+            if (std::none_of(kv.second.begin(), kv.second.end(), [&](const std::pair<std::vector<std::string>, int>& h) {
+                    return !h.first.empty() && h.first[0] == name; })) continue;
+            if (const int uLine = usedInLoop(kv.first, i))
+                unsupported(("`" + what + "` is written inside this loop while `" + kv.first + "`, a contract local that "
+                             "borrows `" + name + "`, is used in the same loop (line " + std::to_string(uLine) + "), so the "
+                             "next pass would use what the write replaced or may have freed. Bind `" + kv.first
+                             + "` inside the loop, after the write").c_str(), line);
+            _moveState[kv.first] = MoveState::Moved;
+            _contractGone[kv.first] = { what, line, true };
         }
 }
 
