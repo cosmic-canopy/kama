@@ -25,6 +25,7 @@
 
 import std::collections::DynamicArray std::collections::View
 import std::collections::DynamicArrayIter std::collections::FixedArray
+import std::memory::replace std::memory::swap
 head type resource Leaf {
 head     int32 n;
 head     public ctor make() { this.n = 0; }
@@ -237,6 +238,33 @@ op ia foreachconst read int32 z = 0; foreach (const Shared<Leaf> u in {R}) { z =
 op ia read read int32 z = {R}[0].get();
 op ia srcforeach write foreach (InlineArray<Shared<Leaf>>#(1) q in {S}) { q[0].bump(); }
 op ia srcaddall write DynamicArray<InlineArray<Shared<Leaf>>#(1)> mine = DynamicArray.empty(); mine.addAll(items: {S}); mine[0][0].bump();
+# A value taken out of its place and another left there: what `give` cannot do, `const` or not, so its cells test nothing.
+op int replace write int32 e = 5; int32 q = replace(place: ref {R}, with: give e);
+op int swap write int32 q = 5; swap(a: ref {R}, b: ref q);
+op pt replace write Pt e = Pt.make(); Pt q = replace(place: ref {R}, with: give e); q.bump();
+op pt swap write Pt q = Pt.make(); swap(a: ref {R}, b: ref q); q.bump();
+op arr replace write DynamicArray<int32> e = mkArr(); DynamicArray<int32> q = replace(place: ref {R}, with: give e); q.add(item: 1);
+op arr swap write DynamicArray<int32> q = mkArr(); swap(a: ref {R}, b: ref q); q.add(item: 1);
+op sh replace write Shared<Leaf> e = mkSh(); Shared<Leaf> q = replace(place: ref {R}, with: give e); q.bump();
+op sh swap write Shared<Leaf> q = mkSh(); swap(a: ref {R}, b: ref q); q.bump();
+op ow replace write Owned<Leaf> e = mkOw(); Owned<Leaf> q = replace(place: ref {R}, with: give e); q.bump();
+op ow swap write Owned<Leaf> q = mkOw(); swap(a: ref {R}, b: ref q); q.bump();
+op wk replace write Weak<Leaf> e = mkWk(); Weak<Leaf> q = replace(place: ref {R}, with: give e);
+op wk swap write Weak<Leaf> q = mkWk(); swap(a: ref {R}, b: ref q);
+op opt replace write Optional<Shared<Leaf>> e = mkOpt(); Optional<Shared<Leaf>> q = replace(place: ref {R}, with: give e);
+op opt swap write Optional<Shared<Leaf>> q = mkOpt(); swap(a: ref {R}, b: ref q);
+op shs replace write DynamicArray<Shared<Leaf>> e = mkShs(); DynamicArray<Shared<Leaf>> q = replace(place: ref {R}, with: give e); q[0].bump();
+op shs swap write DynamicArray<Shared<Leaf>> q = mkShs(); swap(a: ref {R}, b: ref q); q[0].bump();
+op hold replace write Holder e = Holder.make(); Holder q = replace(place: ref {R}, with: give e); q.poke();
+op hold swap write Holder q = Holder.make(); swap(a: ref {R}, b: ref q); q.poke();
+op hv replace write Hv<int32> e = mkHv(); Hv<int32> q = replace(place: ref {R}, with: give e); q.put(v: 9);
+op hv swap write Hv<int32> q = mkHv(); swap(a: ref {R}, b: ref q); q.put(v: 9);
+op it replace write It<Shared<Leaf>> e = mkIt(); It<Shared<Leaf>> q = replace(place: ref {R}, with: give e);
+op it swap write It<Shared<Leaf>> q = mkIt(); swap(a: ref {R}, b: ref q);
+op pv replace write Pv e = mkPv(); Pv q = replace(place: ref {R}, with: give e); q.put(v: 9);
+op pv swap write Pv q = mkPv(); swap(a: ref {R}, b: ref q); q.put(v: 9);
+op ia replace write InlineArray<Shared<Leaf>>#(1) e = mkIa(); InlineArray<Shared<Leaf>>#(1) q = replace(place: ref {R}, with: give e); q[0].bump();
+op ia swap write InlineArray<Shared<Leaf>>#(1) q = mkIa(); swap(a: ref {R}, b: ref q); q[0].bump();
 
 # ---- the positions
 pos local

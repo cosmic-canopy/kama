@@ -19,25 +19,37 @@ ptr.tparam.list.next accepted KR-543 a raw pointer held as a type argument, hand
 # ...and any type that holds one its type arguments do not name (found 2026-12-26)
 # right as it is
 match.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.int.replace accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.int.swap accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pv.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.int.refarg accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.pt.replace accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.pt.swap accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.fieldwrite accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.pt.mutcall accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.it.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.it.next accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.hv.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum.int.replace accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum.int.swap accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum.int.refarg accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum.pt.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum.pt.replace accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum.pt.swap accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum.pt.fieldwrite accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum.pt.mutcall accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum-ref.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum-ref.int.replace accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum-ref.int.swap accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum-ref.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum-ref.int.refarg accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum-ref.pt.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum-ref.pt.replace accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match-enum-ref.pt.swap accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum-ref.pt.fieldwrite accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match-enum-ref.pt.mutcall accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 copythis.sh.assign accepted right: a fresh handle stored in the copy's own field writes nothing the source holds
