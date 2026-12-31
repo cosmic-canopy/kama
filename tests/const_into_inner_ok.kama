@@ -1,0 +1,19 @@
+// What `intoInner()` still takes out of a read-only handle: an object that shares nothing (its last owner has it to itself, and may
+// write it), one whose copy has a read-only form, one that owns what it holds, and anything out of a writable handle.
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+type resource Frame implements Copyable<This>(bare: copy) { Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } public ctor copy(ref This source) { this.l = copy source.l; } public fn void poke() { this.l.bump(); } public const fn int32 get() { return this.l.get(); } }
+type resource Bag { Owned<Leaf> l; public ctor make() { Owned<Leaf> w = new Leaf.make(); this.l = give w; } public fn int32 hit() { return this.l.bump(); } }
+type resource Holder { Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } public fn int32 hit() { return this.l.bump(); } }
+fn uint8 main() {
+    int32 r = 0;
+    Shared<Leaf> o = new Leaf.make(); o.bump();
+    Shared<const Leaf> a = new Leaf.make();
+    match (give a.intoInner()) { case Some(value: v): { Leaf k = give v; r = r + k.bump(); } case None: { } };       // 1
+    Shared<const Frame> b = new Frame.make(l: copy o);
+    match (give b.intoInner()) { case Some(value: v): { r = r + v.get(); } case None: { } };                          // 1
+    Shared<const Bag> c = new Bag.make();
+    match (give c.intoInner()) { case Some(value: v): { Bag k = give v; r = r + k.hit(); } case None: { } };          // 1
+    Shared<Holder> d = new Holder.make(l: copy o);
+    match (give d.intoInner()) { case Some(value: v): { Holder k = give v; r = r + k.hit(); } case None: { } };       // 2
+    return cast<uint8>(r);
+}

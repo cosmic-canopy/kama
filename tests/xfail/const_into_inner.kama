@@ -1,0 +1,11 @@
+// `intoInner()` of a read-only handle hands out its object by value. A `Holder` cannot be copied, so it has no read-only form to
+// say that the leaf it shares was lent to be read, and it came out writable, in safe code (0.9.1470 to 0.9.1510). Refused at the
+// call, on std's handles and a program's own. The takes that pass are tests/const_into_inner_ok.kama.
+import { std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+type resource Holder { Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } public fn void hit() { this.l.bump(); } }
+@handleFor(T) type resource Slot<T> { Shared<T> o; public ctor make(Shared<T> o) { this.o = give o; } public unsafe give fn Optional<T> grab() { Shared<T> k = give this.o; return give k.intoInner(); } }   // -> REJECT  in its `Slot<const Holder>`
+fn void one(Shared<const Holder> h) { match (give h.intoInner()) { case Some(value: v): { Holder k = give v; k.hit(); } case None: { } }; }                        // -> REJECT
+fn void list(Shared<const DynamicArray<Holder>> h) { match (give h.intoInner()) { case Some(value: v): { DynamicArray<Holder> k = give v; k[0].hit(); } case None: { } }; }   // -> REJECT
+fn void own(Slot<const Holder> h) { match (give h.grab()) { case Some(value: v): { Holder k = give v; k.hit(); } case None: { } }; }                                 // -> REJECT
+fn uint8 main() { return 0; }

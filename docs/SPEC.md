@@ -2168,7 +2168,9 @@ while (more) {
 
 A contract box and a box of an extensible type have no `intoInner()`: the object behind them may be a different type <!-- xfail: shared_into_inner_contract, shared_into_inner_extensible -->
 than the box names, which a move out by value would cut short (Rust's `T: Sized`). Such an object goes when its last
-`Shared` is dropped.
+`Shared` is dropped. Nor is one taken out of a `Shared<const T>` when a `T` cannot be copied and holds a handle, itself or in <!-- xfail: const_into_inner -->
+what it owns: it has no read-only form to say that what it shares was lent to be read. One that shares nothing leaves writable, <!-- test: const_into_inner_ok -->
+since its last owner has it alone, and a `Copyable` one leaves as its read-only form.
 
 **Two handles to one value cannot pull its storage out from under each other.** Two `Shared` handles to one value are
 two names the place rules cannot tell apart, so kama checks at run time what they check statically, with Swift's model.

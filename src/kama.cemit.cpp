@@ -39775,6 +39775,64 @@ bool CEmitter::instanceArgs(const std::string& cls, std::string& tmpl, std::vect
     return true;
 }
 
+// Does a value typed `x` still write through something it holds? What its form does not say (a move-only type has none), and a
+// handle in it not marked read-only.
+bool CEmitter::stillWrites(const SharedIdentifier& x)
+{
+    if (!x || isConstTypeArg(x)) return false;
+    const std::string c = cType(x);
+    if (_ownForms.count(c)) return false;
+    if (_holders.count(c)) return true;
+    auto co = _collections.find(c);
+    if (co != _collections.end() && co->second.kind == CollKind::Fixed) return stillWrites(co->second.elem);
+    std::string tmpl;
+    std::vector<SharedIdentifier> args;
+    if (!instanceArgs(c, tmpl, args)) return false;
+    if (_holders.count(tmpl)) return true;
+    auto t = _genericTypes.find(tmpl);
+    const bool shares = _handleParams.count(tmpl) && (t == _genericTypes.end() || copiesOut(t->second));
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (isConstTypeArg(args[i])) continue;
+        if (shares && handleParam(tmpl, i)) {
+            if (!readOnlyByClause(tmpl, i, _genericTypeParams[tmpl], args)) return true;
+        } else if (stillWrites(args[i])) return true;
+    }
+    return false;
+}
+// A read-only handle's member that hands out the `T` itself, by value (`Shared<const T>.intoInner()`): the value is its
+// read-only form, as every other copy or move out of the handle is. One that cannot be copied has no such form, so it would
+// come out writable, and what it holds is still shared with whoever lent it. Refused at the call, whatever handle it is.
+void CEmitter::refuseWritableResult(const std::string& cls, const std::string& method, InvocationNode* call)
+{
+    std::string tmpl;
+    std::vector<SharedIdentifier> args;
+    if (!isReadOnlyHandle(cls) || !instanceArgs(cls, tmpl, args) || !_classes.count(cls)) return;
+    MethodInfo* mi = findMethod(&_classes[cls], method, nullptr);
+    auto ps = _genericTypeParams.find(tmpl);
+    if (!mi || mi->isPlaceReturn || !mi->node || !mi->node->returnType || ps == _genericTypeParams.end()) return;
+    std::function<bool(const SharedIdentifier&, const std::string&)> byValue = [&](const SharedIdentifier& t, const std::string& p) {
+        if (!t || !t->value || isRawPtrName(t) || isConstTypeArg(t)) return false;
+        std::vector<SharedIdentifier> as;
+        if (t->genericArgs) as.assign(t->genericArgs->begin(), t->genericArgs->end());
+        else if (t->genericArg) as.push_back(t->genericArg);
+        if (as.empty()) return *t->value == p;
+        std::string of;
+        { ScopedClassHome home(*this, cls); of = resolveUserName(*t->value, t->qualifier); }
+        for (size_t i = 0; i < as.size(); ++i) if (!handleParam(of, i) && byValue(as[i], p)) return true;
+        return false;
+    };
+    for (size_t i = 0; i < args.size() && i < ps->second.size(); ++i) {
+        if (!handleParam(tmpl, i) || !isConstTypeArg(args[i]) || !byValue(mi->node->returnType, ps->second[i])) continue;
+        const SharedIdentifier x = constFormType(args[i]->genericArg);
+        if (!stillWrites(x)) continue;
+        const std::string shown = kamaTypeText(args[i]->genericArg);
+        unsupported(("`" + method + "()` hands the `" + shown + "` out of a `" + demangleForDisplay(cls) + "`, and it would be "
+                     "writable: a `" + shown + "` cannot be copied, so it has no read-only form to say that what it holds was "
+                     "lent to be read. Read it through the handle, or take it out of the writable one").c_str(), call);
+        return;
+    }
+}
+
 // The same of a type as it is spelled, for an instance no record is made for yet: a generic type's member names one in its
 // signature before the instance's own scan makes it. Through 0.9.1509 `View<const Bag<T>>` in a member of `Q<Rec>` kept its
 // writable elements where a signature named `Q<Rec>` first, and a caller's read-only window was refused there.
@@ -72406,6 +72464,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                     unsupported(("cannot call non-const method `" + method + "` through `" + demangleForDisplay(cls)
                                  + "`, which has no `derefMut()`: its contract is `const`, so what it points at is read "
                                    "through it and never written").c_str(), call);
+    refuseWritableResult(cls, method, call);
     // A receiver comparison queued below (`_recvAliasPending`) is placed by the emitReorderedCall this call reaches; one
     // left at return is refused (RecvAliasGuard). The later-write rule's sentence is said once the arguments are emitted.
     RecvAliasGuard recvAliasGuard{ this, call->args.get(), call->line };
