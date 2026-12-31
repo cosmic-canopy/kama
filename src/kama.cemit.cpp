@@ -54511,8 +54511,12 @@ void CEmitter::emitBindablePromote(const std::string& nm, const std::string& ty,
         if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
         return;
     }
-    // A bindable-valued rvalue (e.g. a factory call) is already moved out — plain copy.
+    // A bindable-valued rvalue (e.g. a factory call) is already moved out — plain copy. What its arguments build is held for
+    // this statement: through 0.10.15 `= bd(s: rack(n: 1).h)` and `= bd(s: match (o) { … })` had nowhere to hold it.
+    const bool ph = _hoistOK; _hoistOK = true;
     std::string src = emitExpression(init);
+    _hoistOK = ph;
+    flushHoisted(depth);
     indent(depth); *_out << nm << " = " << src << ";\n";
 }
 

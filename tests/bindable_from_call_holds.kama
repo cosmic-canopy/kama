@@ -1,0 +1,34 @@
+// What the arguments of a call that hands back a `BindableFunctionPtr` build is held for the statement, and dropped once:
+// a field read through a handle another call returned was refused by the C compiler, and a `match` for want of a statement.
+import { std::memory::Owned, std::memory::Shared };
+
+static int32 alive = 0;
+fnptr int32 Get(int32 d);
+type resource Coat {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; alive += 1; }
+    ~Coat() { alive -= 1; }
+    public const fn int32 read(int32 d) { return this.n + d; }
+}
+type resource Rack {
+    friend field[...];
+    Shared<Coat> h;
+    public ctor make(Shared<Coat> h) { this.h = h; }
+}
+
+fn Owned<Rack> rack(int32 n) { Shared<Coat> h = new Coat.make(n: n); return new Rack.make(h: h); }
+fn BindableFunctionPtr<Get> bound(Shared<Coat> s) {
+    BindableFunctionPtr<Get> b = BindableFunctionPtr.bind(obj: s, method: Coat::read);
+    return give b;
+}
+
+fn int32 field() { BindableFunctionPtr<Get> b = bound(s: rack(n: 1).h); return b(d: 20) + (alive == 1 ? 0 : 100); }
+fn int32 arm(Optional<int32> o) {
+    BindableFunctionPtr<Get> b = bound(s: match (o) { case Some(value: n): new Coat.make(n: n); case None: new Coat.make(n: 0); });
+    return b(d: 20) + (alive == 1 ? 0 : 100);
+}
+
+fn uint8 main() {
+    int32 r = field() + arm(o: Optional::Some(value: 1));
+    return cast<uint8>(r + alive);
+}
