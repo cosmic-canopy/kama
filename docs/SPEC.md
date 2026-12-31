@@ -7704,7 +7704,9 @@ enum with a handle in a payload, and a type that holds one of these. A `const Fr
 fn`s are called, a handle read out of it is a `Shared<const Leaf>`, it is compared, hashed and formatted, and it is lent or
 boxed as a contract whose members are all `const fn`s. It never becomes a `Frame` again, whichever road it took: a by-value <!-- xfail: const_holder_plain, const_holder_generic, const_holder_enum -->
 `foreach`, an iterator's `next()`, `new copy`, a function that hands back its `T`, or a box or a list that function made of <!-- xfail: const_holder_generic -->
-one. Nor does a pointer to it: the address of a `const Frame`, and of a field of one, is a pointer to what is read there, <!-- xfail: own_form_binding_raw -->
+one. `this` whole is one too, in a `const fn` and in an operator: at every sink `copy this` gives a `const Frame`, so a method <!-- xfail: const_this_whole -->
+that hands back a writable copy of its object is a plain `fn`. A generic's `const fn` boxes itself for each of its callers, <!-- test: const_this_whole_ok -->
+`return new copy this;`. Nor does a pointer to it: the address of a `const Frame`, and of a field of one, is a pointer to what is read there, <!-- xfail: own_form_binding_raw -->
 which an `UnsafePtr<const T>` takes and an `UnsafePtr<T>` does not, and a typed pointer read out of one is the read-only <!-- test: own_form_binding_read -->
 pointer, to a store through it as to a copy of it, whatever binding holds the `const Frame`.
 The members an adapter gives `Frame` are its members too, in whichever module the adapter is. No program writes the <!-- test: const_holder_module --> <!-- xfail: const_holder_module -->

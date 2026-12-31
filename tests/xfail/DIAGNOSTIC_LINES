@@ -572,6 +572,7 @@ const_route_forward_plain	const_route_forward_plain.kama:8:64
 const_route_operator	const_route_operator.kama:5:45
 const_route_optional_pointer	const_route_optional_pointer.kama:6:65
 const_route_read_only_write	const_route_read_only_write.kama:8:47
+const_this_whole	const_this_whole.kama:11:35 const_this_whole.kama:12:34 const_this_whole.kama:13:33 const_this_whole.kama:14:35 const_this_whole.kama:15:59 const_this_whole.kama:16:45 const_this_whole.kama:17:38 const_this_whole.kama:18:38 const_this_whole.kama:18:69
 const_this_write	const_this_write.kama:12:23 const_this_write.kama:7:33
 const_two_marks_crossed	const_two_marks_crossed.kama:13:59 const_two_marks_crossed.kama:15:4 const_two_marks_crossed.kama:16:4 const_two_marks_crossed.kama:17:41 const_two_marks_crossed.kama:19:4
 const_view_form_write	const_view_form_write.kama:10:46 const_view_form_write.kama:11:38 const_view_form_write.kama:7:39 const_view_form_write.kama:8:104 const_view_form_write.kama:9:109

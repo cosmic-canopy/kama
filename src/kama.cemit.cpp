@@ -15282,6 +15282,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         // placement-constructs T on the heap and adopts the raw ptr — ZERO copies, same
                         // as the intrinsic. `new` stays valid ONLY into an RAII owner, so it can't leak.
                         std::string T = newBoxed(ty);
+                        if (narrowsTo(T, octy, nullptr)) octy = T;   // `new copy this` in a `const fn` checked for its read-only caller
                         // `new Derived` into a `Shared`/`Owned<Base>` widens (upcast): build the DERIVED,
                         // then adopt its base subobject (offset-0 `__base` chain) — destruction stays
                         // virtual (Base__kama_vdrop), so no slicing. `octy == T` is the plain same-element case.
@@ -49709,7 +49710,11 @@ std::string CEmitter::constFormIfReadOnly(const std::string& cls, SharedExpressi
     if (cf == _constFormOf.end()) return cls;
     ASTNode* n = e.get();
     // KR-727: the copy a `const` caller makes is its type's read-only form, and each field of it is typed as its own.
-    if (dynamic_cast<ThisAccessNode*>(n)) return copyViewWhole(e) ? cf->second : cls;
+    // `this` whole in a body that reads it as `const` (a `const fn`, an operator) is the form of a type that has one of its
+    // own, as a `const` parameter of that type is. A type whose form is by its arguments says it through them: its body is
+    // checked once for each caller (point h), and there `this` is the instance the walk is in.
+    if (dynamic_cast<ThisAccessNode*>(n))
+        return copyViewWhole(e) || (ownFormsOnly(cf->second, cls) && rootIsConst("this")) ? cf->second : cls;
     if (copyViewField(e)) return cf->second;
     if (!_r3Busy.insert(n).second) return cls;
     const CopySourceLift lift(*this);   // a handle copied out of a copy constructor's source keeps its type (KR-677)
@@ -55044,6 +55049,7 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
     if (!isSmartPtrClass(targetCType)) {
         std::string T = newBoxed(targetCType);
         if (T.empty()) return "";                              // not an owning pointer — caller diagnoses
+        if (narrowsTo(T, octy, nullptr)) octy = T;             // as emitLocalVariableDeclaration's arm does
         bool upcastNew = (octy != T) && isClass(octy) && isBaseOf(T, octy);
         std::string C = upcastNew ? octy : T;                  // the concrete actually built
         if (octy != T && !upcastNew)

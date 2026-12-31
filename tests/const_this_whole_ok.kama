@@ -1,0 +1,41 @@
+// What a `const fn` still does with `this` whole: hands a copy of itself back (its caller judges it), keeps one `const`, lends
+// itself to a reader, boxes itself read-only, and answers with a `?:` of itself and another. `return new copy this;` in a
+// `Hold<Shared<Leaf>>` was refused through 0.9.1502, since the read-only caller's walk typed the box and not the value.
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+type resource Frame implements Copyable<This>(bare: copy) {
+    Shared<Leaf> l;
+    public ctor make(Shared<Leaf> l) { this.l = give l; }
+    public ctor copy(ref This source) { this.l = copy source.l; }
+    public fn void poke() { this.l.bump(); }
+    public const fn int32 get() { return this.l.get(); }
+    public const fn Frame dup() { return copy this; }
+    public const fn int32 kept() { const Frame k = copy this; return k.get(); }
+    public const fn int32 lent() { return seen(f: this) + seenOwn(f: copy this); }
+    public const fn Owned<const Frame> boxed() { return new copy this; }
+    public const fn Frame either(bool c) { return c ? copy this : fresh(n: 5); }
+}
+type resource Hold<T: Copyable<T>> implements Copyable<This>(bare: copy) {
+    T v;
+    public ctor make(T v) { this.v = give v; }
+    public ctor copy(ref This source) { this.v = copy source.v; }
+    public const fn Owned<Hold<T>> boxed() { return new copy this; }
+    public const fn Owned<T> box() { return new copy this.v; }
+    public const fn const ref T at() { return this.v; }
+}
+fn Frame fresh(int32 n) { Shared<Leaf> l = new Leaf.make(n: n); return Frame.make(l: give l); }
+fn int32 seen(const ref Frame f) { return f.get(); }
+fn int32 seenOwn(const Frame f) { return f.get(); }
+fn uint8 main() {
+    Shared<Leaf> a = new Leaf.make(n: 1);
+    Frame f = Frame.make(l: copy a);
+    Frame d = f.dup();
+    d.poke();                                                       // a writable caller's copy writes: 2
+    int32 r = f.kept() + f.lent() + f.boxed().get() + f.either(c: false).get();   // 2 + 4 + 2 + 5
+    Hold<Frame> h = Hold.make(v: give f);
+    Owned<Hold<Frame>> o = h.boxed();
+    r = r + o.at().get() + h.box().get() + a.get();                 // + 2 + 2 + 2
+    Hold<Shared<Leaf>> q = Hold.make(v: copy a);
+    Owned<Hold<Shared<Leaf>>> p = q.boxed();
+    r = r + p.at().get();                                           // + 2
+    return cast<uint8>(r);
+}

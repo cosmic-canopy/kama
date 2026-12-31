@@ -1,0 +1,22 @@
+// `this` read whole in a `const fn` is as read-only as a field of it. A type with a read-only form of its own (it holds a
+// handle its arguments do not name) copied itself out writable from 0.9.1492 to 0.9.1502, in safe code: a field of the same
+// type was refused at each of these lines, and `this` itself at none. An operator reads `this` as a `const fn` does.
+import { std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn void bump() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+type resource Frame implements Copyable<This>(bare: copy) {
+    Shared<Leaf> l;
+    public ctor make(Shared<Leaf> l) { this.l = give l; }
+    public ctor copy(ref This source) { this.l = copy source.l; }
+    public fn void poke() { this.l.bump(); }
+    public const fn void local() { Frame k = copy this; k.poke(); }                                       // -> REJECT
+    public const fn void bare() { eat(f: this); }                                                         // -> REJECT  no mark
+    public const fn void arg() { eat(f: copy this); }                                                     // -> REJECT
+    public const fn void boxed() { Owned<Frame> k = new copy this; k.poke(); }                            // -> REJECT  a box of it
+    public const fn void kept(ref DynamicArray<Frame> d) { d.add(item: copy this); }                      // -> REJECT  an element
+    public const fn void out1(ref Frame d) { d = copy this; }                                             // -> REJECT  a caller's place
+    public const fn void inferred() { Frame k = same(x: copy this); k.poke(); }                           // -> REJECT  through a generic
+    public Frame operator+(int32 n) { Frame k = copy this; k.poke(); return give k; }                     // -> REJECT  an operator's `this`
+}
+fn void eat(Frame f) { f.poke(); }
+fn T same<T>(T x) { return give x; }
+fn uint8 main() { Shared<Leaf> l = new Leaf.make(); Frame f = Frame.make(l: give l); f.local(); return 0; }
