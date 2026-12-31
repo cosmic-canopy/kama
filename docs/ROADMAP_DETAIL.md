@@ -9379,6 +9379,123 @@ registered with no result type, and its `tryUpgrade()` with one whose names the 
 
 **Fix.** Fill in each side's defaults before the counts are compared, as a written type's are; and give a contract handle's `downgrade()` its result type, as `tryUpgrade()` has. A default that is itself a parameter (`K = T`) is filled from the arguments before it. A fixture with each row above. **Size:** S.
 
+<a id="s2-merge-const-field"></a>
+### `mergeFrom` and `bytesMut()` overwrite a `const` field (KR-826)
+
+**Found 2026-12-31** by the audit of `const` (KR-532), measured on `0.9.1510`. It is safe code, and what it changes is a field's own `const`, not an object lent `const`.
+
+| the program | what it leaves |
+|---|---|
+| `v.mergeFrom(r: r)` over `{"k":9}`, `k` a `public const int32` of a `type value` | `k` is 9 |
+| the same, `V` a `type immutable value` | 9 |
+| the same, `k` a private `const` field of a `resource` | 9 |
+| `h.mergeFrom(r: r)` over `{"v":{"k":9}}`, `v` a field of `h`; or a `const I i` field | 9 |
+| `borrow v.bytesMut() as b { b[0] = 9ui8; }`, `V` a `@generate(Blittable) type value` with a `const` field, or immutable | 9 |
+| `v.k = 9` | refused: "cannot assign to the `const` field `k` outside the constructors of `V`" |
+| `v = V.make()` | replaces the value whole, as it should |
+
+**Why.** What `@generate` writes is not held to the rule for a hand-written method: the merge stores each named field in place, and the bytes are lent whatever the fields say.
+
+**Fix, recommended.** A type with a `const` field, or an immutable one, is one value: where it is a field, the merge reads a new one, with what the data leaves out taken from the old, and replaces it whole; a direct `mergeFrom` over such a type, a `const` field with a field of its own to merge into, and `bytesMut()` are refused, each with
+the spelling that works (`v = …`). A fixture per row of the table. **Size:** S.
+
+<a id="s2-shared-of-handle"></a>
+### A `Shared` over a handle cannot be named (KR-827)
+
+**Found 2026-12-31** by the audit of `const` (KR-532), measured on `0.9.1510`, and not `const`. `fn void f(const ref Shared<Shared<Leaf>> s) { }` is enough: "cannot unify type parameter 'T' (Leaf vs std::memory::Shared<const Leaf>)", raised at `moveOut(from: this.p, into: out value)` in `Shared.intoInner`.
+
+**Why.** `moveOut<T>(UnsafePtr<const T> from, out T into)` infers its `T` from both arguments, and inside the instance whose `T` is a handle the second gives what the handle points at. A program's own `mv<T>` of the same shape, called outside such an instance, infers right.
+**Not the fix:** `moveOut::<T>(…)` was tried. The three types can then be named and made, but `Shared<const T>.intoInner()` hands on a read-only `T`, and `moveOut` refuses its own store ("cannot store through `UnsafePtr<const T>`").
+
+**Fix.** The argument of a call inside a generic instance is typed as the handle it is, never as what it points at. A fixture that makes each of the three, copies it, reads through it and unwraps it with `intoInner`, under the sanitizers. **Size:** S.
+
+<a id="s2-weak-upcast"></a>
+### A `Weak` of a derived type passes the check where a `Weak` of its base is wanted (KR-828)
+
+**Found 2026-12-31** by the audit of `const` (KR-532), measured on `0.9.1510`, and not `const`. `Shared<Der> s`, `Der` extends `Base`.
+
+| the program | `kama check` | the C |
+|---|---|---|
+| `Weak<Base> w = s.downgrade();` | passes | clang: initializing with an expression of an incompatible type |
+| `f(w: s.downgrade())` with `f(Weak<Base> w)`; `return s.downgrade();` from a `fn Weak<Base>` | passes | the same |
+| `Weak<Der> d = s.downgrade(); Weak<Base> w = give d;` | refused: "cannot widen this handle into a `Weak<Base>`" | |
+| `Shared<Base> b = s; Weak<Base> w = b.downgrade();` | passes | builds |
+| `Shared<Base> w = mk();`, `mk` returning a `Shared<Der>` | passes | builds and runs |
+
+**Fix.** The check asks the question of a place alone; ask it of a call's result too. Then either refuse it in the words of the third row, or widen a `Weak` as a `Shared` widens. The second is the better answer if the control block is one for both, which it is for `Shared`. **Size:** S.
+
+<a id="s2-bound-type-named-t"></a>
+### A program's type named `T` or `E` is not held to a generic's bound (KR-829)
+
+**Found 2026-12-31** by the audit of `const` (KR-532), measured on `0.9.1510`, and not `const`. The generic is `fn int32 two<X: Shape>(X x) { return 1; }`; the type does not implement `Shape`.
+
+| the argument | a type named `T` or `E` | named `K`, `X` or `Zed` |
+|---|---|---|
+| a local, by value or `const ref` | **accepted** | refused |
+| a fresh value, `two(x: T.make(n: 1))` | refused | refused |
+| a turbofish, `two::<T>(x: e)` | refused | refused |
+| a type's argument, `Hold<T>` with `type value Hold<X: Shape>` | refused | refused |
+
+A body that uses the bound is refused in the generic's own line ("`T` has no method `area`"), so what is lost is the check and the right message, not soundness. **Likely cause, not verified:** the inferred argument's bare name is taken for a type parameter in scope, `T` and `E` being the ones the prelude's own templates declare, and a bound on
+a parameter is left for its instance.
+
+**Fix.** Resolve the inferred argument as a type before asking whether it is a parameter. A fixture with each row. **Size:** S.
+
+<a id="s2-infer-from-this"></a>
+### A generic does not infer from `this` (KR-830)
+
+**Found 2026-12-31** by the audit of `const` (KR-532), measured on `0.9.1510`, and not `const`. In a method of `Box<T>`, `peek(g: this)` with `fn int32 peek<T: Copyable<T>>(const ref Box<T> g)` is refused, "cannot infer type parameter 'T' from the call arguments"; from outside, `peek(g: b)` builds. With `peek<T>(const ref T g)`, `this`
+infers. So the type of `this` is known by name and not as `Box` over its argument.
+
+**Fix.** Give `this` the written type `Box<T>` in the instance where the inference reads its arguments. A turbofish works today. **Size:** S.
+
+<a id="s2-foreach-bound"></a>
+### `foreach` does not loop a container known by its bound (KR-831)
+
+**Found 2026-12-31** by the audit of `const` (KR-532), measured on `0.9.1510`, and not `const`. The caller hands a `DynamicArray<int32>`, which a plain `foreach` loops.
+
+| the bound | the loop | answer |
+|---|---|---|
+| `C: Iterable<int32>` | `foreach (int32 x in c)`, `ref C c` | "`foreach` over `C` needs a nullary `iterator()`, or a nullary `next()` returning `Optional<T>`" |
+| `T: Copyable<T>, C: Iterable<T>` | `foreach (T x in c)` | the same |
+| `C: IterableConst<int32>` | `foreach (const ref int32 x in c)`, `const ref C c` | "a read-only iterator (`RefIterator<const int32>`) needs `hasNext()` and a place-returning `const ref T next()`" |
+| `C: IterableMut<int32>` | `foreach (ref int32 x in c)`, `ref C c` | "a mutable iterator (`RefIterator<int32>`) needs `hasNext()` and a place-returning `ref T next()`" |
+
+**Why it matters.** The three contracts exist so that generic code can loop a container it does not know. No fixture and no std file does so today, which is how it went unseen.
+
+**Fix.** Where the subject is a type parameter, the loop asks its bound's contract for the mint, and the iterator it returns is a contract too (`Iterator<T>`, `RefIterator<T>`), so its `next` and `hasNext` are looked up there; or the body is checked over the instance's own type, as other calls through a bound are. Say in SPEC which. A
+fixture per row over a `DynamicArray`, a `Set` and a program's own container. **Size:** M.
+
+<a id="s2-window-bound-of-t"></a>
+### A window over a container's bound is lost when its element is a parameter (KR-832)
+
+**Found 2026-12-31** by the audit of `const` (KR-532), measured on `0.9.1510`, and not `const`. `fn int32 fst<C: Viewable<View<const int32>>>(const ref C c) { borrow c.view() as v { return v[0]; } }` builds and runs. With `<T: Copyable<T>, C: Viewable<View<const T>>>` it is refused, "`C.view()` does not return a `type view`", and so is
+`ViewableMut<View<T>>` with `c.viewMut()`, both called with a turbofish.
+
+**Fix.** Put the function's own arguments into the bound's before asking what its member returns. Beside KR-831, whose fixtures want the same. **Size:** S.
+
+<a id="s2-query-bindings"></a>
+### `kama query --type` is wrong or silent on a binding (KR-833)
+
+**Found 2026-12-31** by the audit of `const` (KR-532), measured on `0.9.1510`: two tools that disagree.
+
+| asked at | answer | the checker's |
+|---|---|---|
+| a use of `x`, `case Has(l: x)` in a `match` on a `const ref Ev e` | `local x: Shared<Leaf> x` | `Shared<const Leaf>` |
+| `x` in the pattern itself | "no type" | the same |
+| `v`, in `borrow d.view() as v { … v[0] … }`, at its binding and at a use | "no type" | `View<const int32>` |
+
+**Fix.** The query reads a binding's type where the checker files it, not from the payload's declaration; a `borrow` name files one as a local does. Rows in `tools/check-query.sh`'s set. **Size:** S.
+
+<a id="s2-messages-no-spelling"></a>
+### Two messages advise what cannot be written (KR-834)
+
+**Found 2026-12-31** by the audit of `const` (KR-532), measured on `0.9.1510`.
+- `Der b = copy a;`, `Der` extending `Base`: "`Der` has no `copy` method — add `implements Copyable<This>(bare: …)`, or use `give` to move it". Added, it is refused: "a deriving type may not declare `implements`". The message should say that the contract is declared on `Base`, or that the type is composed instead.
+- `f(x: s)`, `s` a `const ref Shape` and `fn int32 f<T: Shape>(const ref T x)`: "type argument `Shape` for type parameter `T` does not satisfy bound `Shape`". The message should say that a contract is no type argument here, and that a function over any `Shape` takes a `const ref Shape`.
+
+**Fix.** The two texts, each with an `xfail` fixture. **Size:** S.
+
 <a id="s2-contract-refines-instance"></a>
 ### A contract that refines a generic contract's instance (KR-789)
 
