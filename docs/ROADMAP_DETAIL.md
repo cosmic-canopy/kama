@@ -5008,6 +5008,16 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
   each in a statement of its own are stopped. The same key is why two dumps of the corpus with one compiler differ in ten files: a node that lowering made is freed, the next one gets its address, and the two share a number or not by where the heap puts them. No C but the numbers' comments differed. All three run so on origin's `5b24af38a` and `56d7c9bae`.
 - **The whole gate,** on `0.9.1499`: native and the recovery frames 4,897 programs each, none failed (the frames' first run under the arc). Sanitizers 4,897 and one failed, `shared_operands_bound` (origin's, closed there since by `d8b2b10e7`); wasm 4,735 and one failed, `check-test-wasm` (KR-795). All 145 guards, the compiler under
   the address sanitizer among them. The generator at 3 moves with `rebox`: 486,198 chains, 1,174 minimal, each explained by a filed row. Two of its programs aborted and their chains were asked again alone: that is KR-805, whose panic needs another chain in the program to name a `Shared` of the payload's type.
+- **Then onto origin's `f7915223b`, renumbered by eighteen,** the same day: origin's 22 commits, this box's filing, and one fix of origin's own, made here on the maintainer's word. Its tip was red in its CI on `contract_handle_collection`, a use after free since `c36c2d9e2`: a declaration's
+  `copy` of a contract's handle out of a raw pointer took no count, and `FixedArray.filled` copies so. The emitter merged with no conflict, the held diff is the same 57,978 lines, and 74 new or changed fixtures of origin's pass. **Two things the merge hid,** each found by asking and not by a red test:
+  - *A row dropped too early.* The arc deletes as shipped the section on a store through a raw pointer, and origin had added two lines to it. One, `q[0] = copy h;` over a raw pointer, was still wrong, and wider than written: a marked `copy` stored bitwise for every owner but a `string` or a built-in collection, so a `Shared` took no
+    count, a `DynamicArray` shared its buffer, and an `Owned` or a move-only resource was duplicated. It takes the rule a list's element has (**`0.9.1501`**, `raw_slot_copy`).
+  - *An arm of the arc's that origin's order did not reach.* Origin made a plain `=` run its value before it reaches its place, in every arm there was. The arc has one more, the untracked store through a local pointer, which wrote `slot = value` in one C assignment: `q[0] = moved(p: ref q, …)` stored through the old pointer under gcc,
+    and a value that builds an object did so under clang too (**`0.9.1502`**, `raw_slot_store_order`: 42 on origin's compiler, 1 on the arc's before it). Origin's note in KR-821's section is what led to it.
+  - The five things that section asked for are run and hold, and the read through an `Owned` field of a list's element closed by typing.
+  - *The packages, on `0.9.1502`:* the renderer's port needed two lines more, both for origin's rules (*What is next*'s step 3, and an import of `std::memory::replace` in its tests), and checks clean; the other eleven are as they were. The same eight packages pass all their own tests, debug and release (2,129 cases in the renderer's).
+- **The whole gate on `0.9.1502`,** in three trees at once: native and the recovery frames 4,963 programs each, none failed. Sanitizers 4,964, none failed. Wasm 4,799 and one failed, `check-test-wasm` (KR-795). All 146 guards, the compiler under the address sanitizer among them.
+  The generator at 3 moves with `rebox`: 486,198 chains, 1,174 minimal, each explained by a filed row, as on `0.9.1499`, and two programs aborted as there (KR-805). The matrix's 3,310 cells are unmoved, and recovery is origin's over 854 programs but for the one known body.
 
 **Done in a thirty-first session (2026-12-29).**
 - **Replayed onto origin's `0d727c89b`, renumbered by five.** One regression, the arc's: a table for a contract at a `const` argument was written whether or not anything converted. It waits to be named, as every table
@@ -6407,8 +6417,8 @@ the last (*Done in a thirtieth session*): native 4,992 with its 141 guards, sani
 ASan, the generator at 3 moves (401,733 chains, 864 minimal, all explained), recovery as origin's over 842 programs. On `0.9.1489`: that guard to its end, native 4,851, wasm
 4,690 and one failure (`check-test-wasm`), and no verdict, package, chain or line of corpus C moved against `0.9.1488`. In a thirty-first session, onto origin's `0d727c89b`
 and then its `7577c892f`, renumbered by five each time, with `0.9.1490` to `0.9.1496` on top (*Done in a thirty-first session*, the last of them the head the whole gate ran on). In a thirty-second session, onto origin's `5b24af38a`, renumbered by five, with
-`0.9.1497` to `0.9.1499` on top and the whole gate on the last of them, then `0.9.1500` (what ran on it is in *What is next*). Nothing is left running, and nothing red is left but those two failures,
-both origin's rows. macOS and Windows were not run. **`./dev test all` stops at its first red leg:** while one leg is red the next is run by itself, and a step is not gated until
+`0.9.1497` to `0.9.1499` on top and the whole gate on the last of them, then `0.9.1500`. Then, the same day, onto origin's `f7915223b`, renumbered by eighteen, with `0.9.1501` and `0.9.1502` on top, the
+last of them the head the whole gate ran on (*Done in a thirty-second session*). Nothing red is left but `check-test-wasm`, which is this machine's (KR-795). macOS and Windows were not run. **`./dev test all` stops at its first red leg:** while one leg is red the next is run by itself, and a step is not gated until
 `tools/check-compiler-asan.sh` has run on it.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -6428,24 +6438,18 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
    that is none.
 
-**What is next: one more replay, its gate and the push, in one session,** on the maintainer's word. The held tip is `0.9.1500`, the copies a constant's sandbox makes (*Done in a thirty-second session*); the whole gate ran on `0.9.1499` before it, and on `0.9.1500` the native suite, the matrix, the generator at 2 moves,
-the recovery comparison and the compiler under ASan. Origin gained 22 commits during that gate, about ten of them in the emitter, and then this box's own filing of the three recovery gaps (docs only, `9e68466b8`). In order:
-1. Fetch, replay as the opening's first step says, and gate. What it takes was measured on 2026-12-30 by a trial merge of origin's `56d7c9bae`, built and run (origin's commits are named by hash here, since a replay renumbers every version this file holds):
-   - **The shift is 17** while origin's last version is that commit's, and is counted again if origin issued more. On this box `mkrenum.py <first held> <last held> <shift>` writes the renumbering, and has been run for 17.
-   - **No conflict in the emitter.** Five files stop: `VERSION`, `ROADMAP.md`, this one, `tests/write_beside_held_order.kama` (origin's text, respelled) and `tests/xfail/DIAGNOSTIC_LINES` (both sides' lines; for `store_value_moves_collection` origin's six places, and
-     the two fixtures origin deleted go). Four of origin's fixtures name a type the arc retires and are respelled.
-   - **The native suite, 4,958 programs, fails only on those two test files, and passes with them so resolved.** The matrix's 3,310 cells are unmoved, `check-onpanic-disarm` passes, and recovery is origin's over 853 programs but for the one known body. Run that comparison again on the replay itself: a clean merge once kept
-     43 bodies from recovering, and nothing else showed it.
-   - Origin's note for the rebase is in the section *What a plain `=` and a handle's copy take from `const`*, which arrives with it: an arm that stores an owner takes three things now. Its row is this box's, after the arc lands and before the release. On the trial its `sneak` is refused where it is declared, and a generic that copies an `Optional<T>` with no bound is still accepted.
-   - **Origin's tip is red in its own CI, and not by the arc.** `tests/contract_handle_collection.kama` is a use after free there: the three sanitizers report it and wasm answers 1 for 42, while the native suite passes. `c36c2d9e2` made it and its parent does not have it: `T k = copy p[0];`, with `p` an `UnsafePtr` to a `Shared` or a
-     `Weak` over a contract, stores the handle and counts nothing, since the declaration's arm asks for the source's class (`isSmartPtrExpr`) and a raw pointer's element has none. `FixedArray.filled` copies so, so a program with no `unsafe` in it reaches the fault. The held tip runs the same ten shapes right, and a replay takes the defect with origin's
-     lines. One condition closes it (a `copy` of a named value counts whatever its class reads as): on origin's tip with it the shapes run right, and 184 handle and contract fixtures pass natively, under ASan and under MSan. TSan, wasm and the rest of the suite were not run with it. The gate is not green until origin has a fix or the replay carries one.
-     With the same source, `k = copy p[0];` over a live `k` is refused on origin as a marker on a fresh value, before that commit too; the held tip takes it.
-   - A replay and a gate take about four hours and origin moved 22 commits in that time, so the push wants the other machines' pushes to `dev` held for that long.
-2. macOS and Windows, each on its own box.
-3. The push, fast-forward, once origin's CI on its tip has finished.
-4. The packages, each in its own repo, once a release carries the spelling. Three substitutions, and nothing in twelve packages needed a fourth: `UnsafeConstPtr<T>` is `UnsafePtr<const T>`, bare it is `UnsafePtr<const void>`, and `ConstView<T>` is `View<const T>`, with one import of `View`.
-   What is left is R4's: a `const fn` that hands out a writable handle to what it holds loses its `const`, or hands out `Shared<const T>`. One package has those, 32 of them; the compiler names each.
+**What is next: the push,** on the maintainer's word. The held tip is `0.9.1502` and what follows it in docs, on origin's `f7915223b`, and its whole gate has run (*Done in a thirty-second session*). In order:
+1. Fetch. While origin's tip is still `f7915223b`, and its CI has finished, the push is a fast-forward. If origin moved, replay as the opening's first step says (its versions are counted again; `mkrenum.py <first held> <last held> <shift>` writes the renumbering on this box), run what moved, and gate again
+   if the emitter is in it. A replay and a gate take about four hours. Two things to ask of a clean merge, since no test asks them:
+   - *What did origin add to a section or a row this range deletes?* The one on a store through a raw pointer went as shipped, with a new line of origin's still wrong in it.
+   - *Which arm of the emitter does the arc add beside the ones origin's commit went through?* The untracked store through a local raw pointer missed origin's order for a plain `=`.
+   And run the recovery comparison: a clean merge once kept 43 bodies from recovering, and nothing else showed it.
+   *Origin's CI on `f7915223b`:* Linux, macOS, wasm, MSan, TSan, the frames and the compiler under ASan are green. iOS found no runner. **Both Windows legs are red, and why is not known here:** the logs ask for a sign-in this box does not have. The MSVC one was red on `9e68466b8` too and green on `5b24af38a`; the other was green on `9e68466b8`,
+   so the fix's own fixture, `contract_handle_from_pointer`, is not cleared. Read those two logs before the push: what the arc breaks on Windows cannot be told from what was broken there already.
+2. macOS and Windows: `dev`'s CI runs on a push to `dev` or `main` alone, so the first run of either is the push's own, or each box's by hand.
+3. The packages, each in its own repo, once a release carries the spelling. Three substitutions, and nothing in twelve packages needed a fourth: `UnsafeConstPtr<T>` is `UnsafePtr<const T>`, bare it is `UnsafePtr<const void>`, and `ConstView<T>` is `View<const T>`, with one import of `View`.
+   What is left is R4's: a `const fn` that hands out a writable handle to what it holds loses its `const`, or hands out `Shared<const T>`. One package has those, 32 of them; the compiler names each. A getter that lost its `const` so may write, so origin's order for a plain `=` refuses it in the value of a store whose
+   place is a call on the same object (`t.generateMipmapsMut() = !t.source().isData() …`); its read-only twin is the answer, one line.
 
 After the push: decision 3 of KR-543, and KR-791, which the move-only member raised in weight (*Done in a thirtieth session*). The prototype stays on
 `proto/kr532-copies` (tip `e86a20a7c`) as the reference for what was ruled. S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
@@ -7653,7 +7657,8 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   **Again at session 31's end (2026-12-30):** those leftovers, *Immutability* and the whole gate are done, and origin moved eleven commits, 800 lines of them in the emitter. Two more: the replay with the whole gate again, one;
   the push, macOS and Windows and the packages, one. One if the replay is clean and origin holds still, three if it finds something, as most have. The packages are the unmeasured part: 12 of them spell a retired name in 165 files, which
   the rename's script respells and each package's own tests then have to pass. After the push, and holding nothing up: decision 3 of KR-543 and KR-791, one or two.
-  **Again at session 32's end (2026-12-30):** one, with a replay and a gate in it. The packages are measured: they respell by script, and one needs 32 getters answered by hand. Two if origin moves again while that gate runs.
+  **Again at session 32's end (2026-12-30):** one, with a replay and a gate in it. The packages are measured: they respell by script, and one needs 32 getters answered by hand. Two if origin moves again while that gate runs. That replay and its gate then ran the same day, so what is left is the push and
+  what macOS and Windows find after it: none if they find nothing, one if they do.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
