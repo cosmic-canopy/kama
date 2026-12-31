@@ -530,6 +530,7 @@ const_override_drops	const_override_drops.kama:14:0
 const_owned_reach	const_owned_reach.kama:29:34 const_owned_reach.kama:31:47 const_owned_reach.kama:32:66 const_owned_reach.kama:33:121 const_owned_reach.kama:34:47 const_owned_reach.kama:35:50
 const_param_contract_drops	const_param_contract_drops.kama:9:0
 const_param_override_drops	const_param_override_drops.kama:17:0
+const_param_signature	const_param_signature.kama:11:0 const_param_signature.kama:13:0 const_param_signature.kama:14:0 const_param_signature.kama:16:0 const_param_signature.kama:20:4 const_param_signature.kama:21:4
 const_part_widen	const_part_widen.kama:26:4 const_part_widen.kama:30:42 const_part_widen.kama:31:63 const_part_widen.kama:33:4 const_part_widen.kama:42:4
 const_place_return	const_place_return.kama:8:0 const_place_return.kama:8:40
 const_ptr_call_nonconst	const_ptr_call_nonconst.kama:14:35

@@ -7906,7 +7906,10 @@ The same holds for a **parameter** passed `ref`/`out`: a contract member declari
 be implemented as `ref T other` (a caller holding a `const` place hands it through the slot, and the body <!-- xfail: const_param_contract_drops -->
 would write through it), nor the reverse, and an `override` may not change it either. One spelling per <!-- xfail: const_param_override_drops -->
 member, so a reader knows where const is without opening the implementation. A by-value `const T x` is the
-callee's own copy, invisible to every caller, and is not compared. A contract value is no copy: it borrows the <!-- xfail: const_contract_param_impl_drops, const_contract_param_impl_adds -->
+callee's own copy, invisible to every caller, and is not compared, unless a copy still reaches what the caller holds: a
+handle, a value or a list that holds one, a view, a typed raw pointer. Its `const` is then a promise to the caller, which <!-- xfail: const_param_signature -->
+nothing bound to the signature may drop: not a conformance, an adapter's and an enum's included, an `override`, nor what a
+`fnptr` or a bindable is given. It may be added, since what a callee does not write is its own business. <!-- test: const_param_signature_ok --> A contract value is no copy: it borrows the <!-- xfail: const_contract_param_impl_drops, const_contract_param_impl_adds -->
 caller's object (*Contracts*), so `const Counter d` is compared as `const ref` is, in both directions, at a
 conformance and at an `override`. Until `0.9.1172` an implementation could drop it, and wrote the `const` place a <!-- xfail: const_contract_param_override_drops -->
 caller handed through the contract.

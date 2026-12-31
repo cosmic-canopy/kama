@@ -1,0 +1,16 @@
+// What binds beside xfail/const_param_signature: the same `const`, a promise the signature does not ask for, and a type whose copies
+// share nothing, where a by-value `const` is the callee's own business.
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+fnptr int32 See(const Shared<Leaf> l);
+fnptr int32 Plain(Shared<Leaf> l);
+fnptr int32 Num(const int32 n);
+type contract Eats for resource { fn int32 eat(Shared<Leaf> l); fn int32 num(const int32 n); }
+type resource E implements Eats { public ctor make() { } public fn int32 eat(const Shared<Leaf> l) { return l.get(); } public fn int32 num(int32 n) { n = n + 1; return n; } }
+fn int32 look(const Shared<Leaf> l) { return l.get(); }
+fn int32 next(int32 n) { n = n + 1; return n; }
+fn uint8 main() {
+    Shared<Leaf> l = new Leaf.make(); l.bump();
+    See s = look; Plain p = look; Num n = next;
+    E e = E.make();
+    return cast<uint8>(s(l: l) + p(l: l) + n(n: 2) + e.eat(l: l) + e.num(n: 4));   // 1 + 1 + 3 + 1 + 5
+}

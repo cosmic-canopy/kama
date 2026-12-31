@@ -1,0 +1,23 @@
+// A by-value `const` parameter of a type whose copies share (a handle, a value that holds one, a view, a raw pointer) promises that
+// the caller's object is only read, so what is bound to a signature that promises it must promise it too. It was not compared
+// until 0.9.1511, and a caller's read-only handle was written through a function pointer, a contract, an adapter or an override, in safe code.
+// The other way round is fine, and so is an `int32`: tests/const_param_signature_ok.kama.
+import { std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+type resource Frame implements Copyable<This>(bare: copy) { Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } public ctor copy(ref This source) { this.l = copy source.l; } public fn void poke() { this.l.bump(); } public const fn int32 get() { return this.l.get(); } }
+fnptr void See(const Shared<Leaf> l);
+fnptr void SeeFrame(const Frame f);
+type contract Eats for resource { fn void eat(const Shared<Leaf> l); fn void all(const DynamicArray<Shared<Leaf>> d); }
+type resource E implements Eats { public ctor make() { } public fn void eat(Shared<Leaf> l) { l.bump(); } public fn void all(DynamicArray<Shared<Leaf>> d) { d[0].bump(); } }   // -> REJECT  a contract's
+type contract Bites for enum, intrinsic { fn void eat(const Shared<Leaf> l); }
+type enum En implements Bites { A, B; public fn void eat(Shared<Leaf> l) { l.bump(); } }   // -> REJECT  an enum's
+type adapter <int32> implements Bites { public fn void eat(Shared<Leaf> l) { l.bump(); } }   // -> REJECT  an adapter's
+type virtual(maxDepth: 1) resource B { public ctor make() { } protected virtual fn void eat(const Shared<Leaf> l) { } }
+type final resource D extends B { public ctor make() { this.base = B.make(); } protected override fn void eat(Shared<Leaf> l) { l.bump(); } }   // -> REJECT  an override
+fn void hit(Shared<Leaf> l) { l.bump(); }
+fn void hitFrame(Frame f) { f.poke(); }
+fn uint8 main() {
+    See s = hit;                                                                                          // -> REJECT  a function pointer
+    SeeFrame t = hitFrame;                                                                                // -> REJECT
+    return 0;
+}

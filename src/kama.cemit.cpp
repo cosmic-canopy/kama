@@ -37326,7 +37326,28 @@ void CEmitter::reportSigMismatch(const ConfSig& want, const ConfSig& have, const
             unsupported((lead + "declares " + pos + " " + spell(have) + " — " + authority + " declares it " + spell(want)
                          + ", and a contract value borrows its object, so its `const` is part of the signature" + tail).c_str(), at);
         }
+        // ...and with another: a copy of what shares an object (copySharesObject) reaches the caller's, so the `const` a
+        // caller was promised may not be dropped. It may be added: what the callee does not write is its own business.
+        // An adapter's or an enum's is compared as it is collected, before any type has its read-only form, so each is asked
+        // of the finished table: by the sweep below.
+        else if (!want.byRef[i] && want.isConst[i] && !have.isConst[i])
+            _droppedConst.push_back({ want.cParam[i],
+                                      lead + "declares " + pos + " `" + shownType(have.kamaParam[i], have.cParam[i]) + "` — " + authority
+                                      + " declares it `const " + shownType(want.kamaParam[i], want.cParam[i]) + "`, and a copy of one "
+                                        "still reaches the caller's object, so its `const` is kept" + tail,
+                                      _collectingUnitPath, at });
     }
+    if (_droppedConstSwept) reportDroppedConst();
+}
+void CEmitter::reportDroppedConst()
+{
+    _droppedConstSwept = true;
+    for (auto& d : _droppedConst) {
+        if (!copySharesObject(d.cType)) continue;
+        ScopedStr _cu(_collectingUnitPath, d.unit);
+        unsupported(d.text.c_str(), d.line);
+    }
+    _droppedConst.clear();
 }
 
 // The sweep. Mirrors checkViewContractCtors' shape: every `_classes` entry against every contract it
@@ -44988,6 +45009,12 @@ static bool sigShapeMatches(const SigInfo& sig, const FuncSig& fn)
     }
     return true;
 }
+// Does a copy of a `c` still reach what the original does: a handle, a view, a type holding one, a typed raw pointer? It is
+// what has a read-only form, so a by-value `const` of it is a promise about the caller's object, not about the copy alone.
+bool CEmitter::copySharesObject(const std::string& c) const
+{
+    return _constFormOf.count(c) || (c.size() > 1 && c.back() == '*' && c != "void*" && !isConstRawCType(c));
+}
 bool CEmitter::sigMatches(const SigInfo& sig, const FuncSig& fn) const
 {
     return sigShapeMatches(sig, fn) && sigConstMismatch(sig, fn).empty();
@@ -45002,6 +45029,11 @@ std::string CEmitter::sigConstMismatch(const SigInfo& sig, const FuncSig& fn) co
         const ParamSig& want = sig.params[i];
         const ParamSig& have = fn.params[i];
         const bool contract = !want.byRef && isInterface(want.className);
+        if (!want.byRef && !contract && want.isConst && !have.isConst
+            && copySharesObject(want.className.empty() ? want.kindCType : want.className))
+            return ": parameter " + std::to_string(i + 1) + " (`" + have.name + "`) is not `const`, and the signature's is — a "
+                   "copy of a `" + demangleForDisplay(want.className.empty() ? want.kindCType : want.className)
+                 + "` still reaches the caller's object, so its `const` is kept";
         if (!(want.byRef || contract) || (want.isConst == have.isConst && want.isOut == have.isOut)) continue;
         auto spell = [&](const ParamSig& p) {
             return contract ? std::string(p.isConst ? "a `const` contract value" : "a contract value it may write")
@@ -74549,6 +74581,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
 #if KAMA_INHERITANCE
     checkOverrideSignatures();
 #endif
+    reportDroppedConst();
 
     // A `view` may not promise a contract that requires it to be CONSTRUCTED out of nothing borrowable.
     // After the kind gate, so a view failing a `for resource` clause hears that first — it is the more

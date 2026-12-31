@@ -4435,6 +4435,11 @@ private:
     // One report per (type-or-template, contract, member): a generic type's conformance is checked on
     // its INSTANCES, so a template-level mismatch would otherwise repeat per instantiation.
     std::set<std::string> _conformanceSigChecked;
+    // A by-value `const` the implementation dropped: a mismatch only when a copy of the type shares its object.
+    struct DroppedConst { std::string cType, text, unit; int line; };
+    std::vector<DroppedConst> _droppedConst;
+    bool _droppedConstSwept = false;   // the forms are known: an instance made from here on is asked at once
+    void reportDroppedConst();
     void checkViewableContracts();   // a `@viewable` contract must have a member that could mint
     bool paramCanCarryBorrow(FunctionParameterNode* p, const std::string& selfParam) const;
     // The `UnsafePtr` containment rule (the unsafe seam). `namesUnsafePtr` is TRUE when a type node IS
@@ -6701,6 +6706,7 @@ private:
     void checkForeignCrossing(const std::string& calleeCName, const ParamSig& p,
                               SharedExpression argExpr, int line);
     bool        sigMatches(const SigInfo& sig, const FuncSig& fn) const;
+    bool        copySharesObject(const std::string& c) const;   // a by-value `const` of it promises something of the caller's object
     // KR-534: `const` on a borrowed parameter (a `ref` one, a contract value) is part of a signature, so a function
     // binds only to a `fnptr` that agrees on it. What to say when that alone keeps `fn` from `sig`; "" otherwise.
     std::string sigConstMismatch(const SigInfo& sig, const FuncSig& fn) const;
