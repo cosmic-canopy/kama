@@ -75,20 +75,22 @@
 #                                    ^^^ source.kama
 #                                       ^ source.kama keyword.operator.assignment.kama
 #                                        ^^^^^^ source.kama
->    public fn int32 get() { return this.x; }
+>    public const fn int32 get() { return this.x; }
 #^^^^ source.kama
 #    ^^^^^^ source.kama keyword.other.modifier.kama
 #          ^ source.kama
-#           ^^ source.kama keyword.other.kama
-#             ^ source.kama
-#              ^^^^^ source.kama storage.type.primitive.kama
+#           ^^^^^ source.kama keyword.other.modifier.kama
+#                ^ source.kama
+#                 ^^ source.kama keyword.other.kama
 #                   ^ source.kama
-#                    ^^^ source.kama entity.name.function.kama
-#                       ^^^^^ source.kama
-#                            ^^^^^^ source.kama keyword.control.kama
-#                                  ^ source.kama
-#                                   ^^^^ source.kama variable.language.kama
-#                                       ^^^^^^ source.kama
+#                    ^^^^^ source.kama storage.type.primitive.kama
+#                         ^ source.kama
+#                          ^^^ source.kama entity.name.function.kama
+#                             ^^^^^ source.kama
+#                                  ^^^^^^ source.kama keyword.control.kama
+#                                        ^ source.kama
+#                                         ^^^^ source.kama variable.language.kama
+#                                             ^^^^^^ source.kama
 >}
 #^^ source.kama
 >
