@@ -11288,7 +11288,8 @@ Nothing is a runtime type registry: a type that did not opt in gets nothing.
     (`mergeJsonBuffer(src:, into: limits, strict: false)`). **Every other field the data names is replaced whole**: a number, a
     `string`, an enum, an `Optional` (`null` is `None`), a list. A key the data leaves
     out is untouched, and an unknown key is skipped, as in a full read — or refused, through a strict reader. No
-    field is required.
+    field is required. An `Owned<const T>` field is written and read as an `Owned<T>` is, over a contract too, and is <!-- test: ser_readonly_owner -->
+    replaced whole, since what it holds is only read.
   - **Atomic.** If the data is wrong anywhere, the value is left as it was, and the error still names where: <!-- test: ser_merge_json -->
     `{"voices":99,"mix":{"pan":"left"}}` is ``type mismatch at `mix.pan` `` and `voices` keeps what it held. Each
     new value is staged as it is read and written into place once the whole input has been.

@@ -34521,6 +34521,28 @@ void CEmitter::registerContractBoxSerde()
             if (!hasItf(n)) bc->second.interfaces.push_back(n);
         }
     }
+    // ...and a read-only box takes the plain one's, whose C is its own: it is written alike, and read back it narrows.
+    for (const std::string& b : _collectionOrder) {
+        if (!hasConstMark(b)) continue;
+        auto plain = _classes.find(eraseConstMark(b));
+        auto bc = _classes.find(b);
+        auto co = _collections.find(b);
+        if (plain == _classes.end() || bc == _classes.end() || co == _collections.end() || co->second.kind != CollKind::Owned
+            || !co->second.elemIsInterface) continue;
+        for (const char* which : { "serialize", "deserialize" }) {
+            auto m = plain->second.methods.find(which);
+            if (m == plain->second.methods.end() || !m->second.isIntrinsic || bc->second.methods.count(which)) continue;
+            MethodInfo mi = m->second;
+            const bool reads = mi.isCtor;
+            if (reads) {
+                mi.returnType = resultOwnedErrorTypeNode(constFormType(ownedTypeNode(synthId(_collections[plain->first].elemClass))));
+                scanTypeForCollections(mi.returnType);
+                bc->second.ctors[which] = CtorInfo{ nullptr, mi.params, Visibility::Public, true, mi.returnType };
+            }
+            bc->second.methods[which] = mi;
+            bc->second.interfaces.push_back(preludeKey(reads ? synthConformanceName("Deserializable", b) : "Serializable"));
+        }
+    }
 }
 
 // The box's two members. Header-inline, after every class's prototype and contract vtable declaration, since they name
@@ -63143,7 +63165,9 @@ void CEmitter::emitSerFieldWrite(SharedIdentifier ty, const std::string& access,
     }
     // `Owned<T>` — walk THROUGH the handle and write the pointee inline. See ownedPointeeOf.
     if (SharedIdentifier pointee = ownedPointeeOf(ty)) {
-        emitSerFieldWrite(pointee, "(*" + derefFnName(cType(ty), /*wantMut=*/true) + "(&(" + access + ")))",
+        // An `Owned<const T>` has only `deref()`, a `T const*`; a `serialize` is a `const fn`, whose C takes a plain one.
+        const std::string mut = isReadOnlyHandle(cType(ty)) ? "(" + cType(pointee) + "*)" : std::string();
+        emitSerFieldWrite(pointee, "(*" + mut + derefFnName(cType(ty), /*wantMut=*/true) + "(&(" + access + ")))",
                           depth, resultCType);
         return;
     }
@@ -64327,9 +64351,11 @@ void CEmitter::emitMergeFieldRead(SharedIdentifier ty, const std::string& dst, i
     std::string place = "&(" + dst + ")";
     // ...except a box of an extended class, which merges through its own step (emitOwnedMergeStep, KR-408): the data may
     // name another class, which replaces the object rather than merging into it.
-    const bool boxStep = _classes.count(cType(ty)) && ownedBoxMerges(_classes[cType(ty)]);
+    // ...and except an `Owned<const T>`, whose object is only read (KR-532): a new object replaces it.
+    const bool readOnly = isReadOnlyHandle(cType(ty));
+    const bool boxStep = !readOnly && _classes.count(cType(ty)) && ownedBoxMerges(_classes[cType(ty)]);
     if (SharedIdentifier p = ownedPointeeOf(ty)) {
-        if (!boxStep) { rec = deepSubstType(p); place = derefFnName(cType(ty), /*wantMut=*/true) + "(&(" + dst + "))"; }
+        if (!boxStep && !readOnly) { rec = deepSubstType(p); place = derefFnName(cType(ty), /*wantMut=*/true) + "(&(" + dst + "))"; }
     }
     const std::string rc = cType(rec);
     // A per-key map (KR-136) merges only a keyed OBJECT; its pair array is replaced whole, as before.
@@ -65616,6 +65642,17 @@ void CEmitter::computeGraphNodeTypes()
                 fwd.params.push_back(r);
                 sc.methods["deserialize"] = fwd;
                 sc.ctors["deserialize"] = CtorInfo{ nullptr, fwd.params, Visibility::Public, true, fwd.returnType };
+            }
+            // ...and a `Shared<const Node>` root is read as the writable one is, and narrows.
+            const SharedIdentifier ro = constFormType(sh);
+            auto rc = ro == sh ? _classes.end() : _classes.find(cType(ro));
+            if (rc != _classes.end() && !rc->second.methods.count("deserialize")) {
+                MethodInfo fwd = _classes[cType(sh)].methods["deserialize"];
+                fwd.returnType = resultOwnedErrorTypeNode(ro);
+                scanTypeForCollections(fwd.returnType);
+                rc = _classes.find(cType(ro));
+                rc->second.methods["deserialize"] = fwd;
+                rc->second.ctors["deserialize"] = CtorInfo{ nullptr, fwd.params, Visibility::Public, true, fwd.returnType };
             }
         }
         _nsCtx = saved;

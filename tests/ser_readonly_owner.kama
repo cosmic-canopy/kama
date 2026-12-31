@@ -1,0 +1,25 @@
+// A read-only owner in the wire form. An `Owned<const Rec>` field is written as its object and read back, and a merge replaces it
+// whole, since what is there is only read. An `Owned<const Src>` over a contract is written as the class it holds and read back
+// as the class the data names, and a graph is read behind a `Shared<const Node>` as behind a `Shared<Node>`. Through 0.9.1502
+// the first emitted C that clang refused, and the other two were refused, each with a reason that was not so.
+import { core::println, std::serialization::text::json::serializeJsonBuffer, std::serialization::text::json::deserializeJsonBuffer };
+type contract Src for resource { const fn int32 get(); }
+@generate(Serializable, Deserializable) type resource Rec { @field(default) int32 gain = 1; public ctor make(int32 gain) { this.gain = gain; } public const fn int32 at() { return this.gain; } }
+@generate(Serializable, Deserializable) type resource A1 implements Src { @field int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 get() { return this.v; } }
+@generate(Serializable, Deserializable) type resource Cfg {
+    @field Owned<const Rec> rec; @field Owned<const Src> src;
+    public ctor make() { this.rec = newRec(g: 3); this.src = newSrc(v: 4); }
+    public const fn int32 sum() { return this.rec.at() * 10 + this.src.get(); }
+}
+@generate(Serializable, Deserializable) type resource Node { @field int32 v; @field Shared<Rec> r; public ctor make(int32 v) { this.v = v; Shared<Rec> q = new Rec.make(gain: 2); this.r = give q; } public const fn int32 sum() { return this.v + this.r.at(); } }
+fn Owned<const Rec> newRec(int32 g) { return new Rec.make(gain: g); }
+fn Owned<const Src> newSrc(int32 v) { return new A1.make(v: v); }
+fn string js<T: Serializable>(const ref T v) { return match (serializeJsonBuffer(v: v)) { case Ok(value: x): give x; case Err(error: e): e.message(); }; }
+fn uint8 main() {
+    int32 r = 0;
+    Cfg c = Cfg.make();
+    match (deserializeJsonBuffer::<Cfg>(src: js(v: c), strict: true)) { case Ok(value: x): { r = x.sum(); } case Err(error: e): { println(s: e.message()); } };        // 34
+    Shared<Node> n = new Node.make(v: 5);
+    match (deserializeJsonBuffer::<Shared<const Node>>(src: js(v: n), strict: true)) { case Ok(value: x): { r = r + x.sum(); } case Err(error: e): { println(s: e.message()); } };   // + 7
+    return cast<uint8>(r);
+}
