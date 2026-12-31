@@ -7930,52 +7930,23 @@ object is probed when this is built and held to the same rule.
 
 <a id="s2-contract-hold-routes"></a>
 
-### A contract local's hold misses three routes to its object (KR-685)
+### A contract local bound again on some paths, or by a call, is held to what it no longer borrows (KR-685)
 
-Found by the review of `0.9.1299` (2026-12-22). `0.9.1299` reads a contract local as moved once what it borrows is
-given away: a name, a field, an element's container, a payload binding's subject. Two routes still reach freed
-memory, and both predate it (a third, a `ref c` argument the callee points at another of the caller's objects, was
-closed by `0.9.1313`, which holds `c` over every object such a call is lent):
+Found by the reviews of `0.9.1299` to `0.9.1313` (2026-12-22). The routes that read freed memory are closed: a write that replaces the
+payload or ends the view a contract local was bound from, and a binding later in a loop's body that the next pass's move
+or the loop's test takes (both `0.10.17`). What is left refuses programs that are sound; each was run again on `0.10.18`:
 
-- **A rebind on a loop's back edge** (probes `p12`, `p35`). In
-  `while (…) { if (i == 1) { eatL(x: give m); …; m = Leaf.make(); } c = m; … }`, the hold on `m` is recorded at `c = m`.
-  The next pass's `give m` comes before it in the text, so it is never judged. A rebind in a loop body is to be judged
-  against the moves anywhere in that body, as the move rule judges a loop's back edge.
-- **A store that drops a payload** (`p33`). In `case Some(value: v): { const Counter c = v; o = Optional::None; c.get(…) }`,
-  the store frees the payload `c` borrows. The program panics, or reads -76 from a `string` payload (`p33b`). Reading
-  `v` itself after the store is refused (`p33c`). The store is to be judged against the hold as a move is, where it
-  drops what the hold points into. The review of `0.9.1303` found the same through every other write of the subject,
-  each still open on `0.9.1308` (ASan heap-use-after-free or a SIGBUS): a store of another variant (`q09`), a `ref`
-  argument (`clear(o: ref o)`, `q37`), a method that writes the receiver of a `match` on its call (`h.forge()` in
-  `match (h.pick())`, `q58`), and `replace(place: t, with: Two::B(…))`, after which `c` read the integers as a `Leaf`
-  (`q63` of the `0.9.1299` review). The hold records a payload binding as its subject, so it no longer knows the
-  place was a payload: the fix keeps that, and judges a write of the subject that replaces the payload (every write
-  `notePlaceWritten` reports to the binding's own `_staleAlias`) against the holds built through one.
+- **Bound again on every path** (`q53`, `q56`): `match (k) { case A: c = m; case B: c = n; }; eatL(x: give l); c.get(…)`, and the same
+  over an `if`, is refused as `c` borrowing `l`. A local bound again by a statement of its own block stands for the new object
+  alone; bound again in a branch, it adds to what it may point at. The holds of the branches are to be merged as the move state
+  is, each path's replacing what the local held before it.
+- **At the top of a loop's body** (`g06`, `g09`): `while (…) { c = m; eatL(x: give l); c.get(…); l = Leaf.make(); }` is refused at the
+  `give`: a loop's body is such a branch.
+- **By a `ref c` call on one branch** (`o18`): `if (k) { viaRef(sh: ref c, other: ref b); } else { eatL(x: give b); } c.get(…)` is refused
+  as `c` borrowing what the other path gave away. The merge above answers it.
+- **Into a `ref` contract parameter** (`v02`): `while (k < 2) { t = q; p = t; … }`, with `t` bound before the loop to the function's own
+  `m`, is refused as storing `m`; the same rebind by a statement of the local's own block builds.
 
-A local bound again by a statement of its own scope stands for the new object alone (`Counter c = l; c = m; give l;`
-then `c.get(…)` builds); bound again in a branch, it adds to what it may point at. That over-refuses a rebind on every
-path (`q53`, `q56` of the `0.9.1303` review: `match (k) { case A: c = m; case B: c = n; }; eatL(x: give l); c.get(…)`
-is refused, and is sound): the holds of the branches are to be merged as the move state is, each path's replacing
-what the local held before it. The `0.9.1308` review found two more, both refused on `0.9.1303` too. A loop body is
-such a branch, so a rebind at its top still holds the old object (`g06`, `g09`:
-`while (…) { c = m; eatL(x: give l); c.get(…); l = Leaf.make(); }` is refused at the `give`, and is sound). And the
-argument rules read an older record of what a contract local borrows, which adds each binding to the last, so
-`Counter c = g; c = h;` then `give g.eatWith(c: c)` is refused as though `c` still borrowed `g` (`f13`); they are to
-read the hold itself. A `ref c` call is such a binding, so one on a single branch is held on every path: `if (k) {
-viaRef(sh: ref c, other: ref b); } else { eatL(x: give b); } c.get(…)` is refused as `c` borrowing what the other
-path gave away, and is sound (`o18` of the `0.9.1313` review); the merge above answers it too. So does what a store into
-a `ref` contract parameter is judged by: `while (k < 2) { t = q; p = t; … }`, with `t` bound before the loop to the
-function's own `m`, is refused as storing `m`, and is sound (`v02` of the reviews of `0.9.1313`); the same rebind by a
-statement of the local's own block builds (`v01`).
-
-The review of `0.9.1308` found two more routes, both on `0.9.1308` before its fixes too. **A hold the body makes, against
-the condition's next move** (`a04`): `Counter c = m; while (eatL(x: give l) > 0 && i < 2) { l = Leaf.make(); c = l; … }`
-then `c.get(k: 2)`. The condition's moves are judged once, against what the local held before the loop, so a local the
-body binds to what the next test gives, or one already stale before the loop (`a01`), is not stale after it; the same
-through a `for` (`a05`), a nested loop (`a10`), a `match` arm (`a12`), a generic (`a13`), and a read of `c` in the body
-on the next pass (`a06`, `a14`). The condition's moves are to be judged against the holds at the loop's back edge as
-well. **A write of what the local borrows** (`f01`–`f04`, `d13`): `case L(l: v): { Counter c = v; o = K::N(…); c.get(…) }`,
-and the same over an `Optional`, a `foreach` element and an `InlineArray` element, is the payload-dropping store above.
 **Size:** M.
 
 <a id="s2-ref-optional-contract"></a>
@@ -8070,7 +8041,11 @@ where the parameter does for the view-return rule.
 
 A view type's constructor reads even less (run on `0.10.14`): `this.v = c ? y : z`, both parameters, is refused as "a view
 constructor may only borrow its parameters", and so is `this.v = match (o) { case Some(value: p): p; case None: z; }`. It is to ask
-every arm, as a `return` does. **Size:** S.
+every arm, as a `return` does.
+
+A view minted on a field's payload, yielded by an arm, is refused as well (`0.10.15`): `return match (this.o) { case Some(value: p):
+p.viewMut(); case None: z; };` over an `Optional<DynamicArray<int32>>` field `o` says it returns a view over a local, where the same
+arms as statements, each a `return`, build. A payload that aliases a field roots where the field does. **Size:** S.
 
 <a id="s2-view-in-value-window"></a>
 
@@ -9623,6 +9598,70 @@ The first two say "`give`/`copy` mark a value being handed off — … — not a
 element as a hand-off. The third says "a value-producing `match` must appear in a typed position". **Fix:** the literal's element registers a
 `?:` as the other hand-offs do (`noteHandoffValue`) and its repeat reads a marker as its element does; the assignment to a contract handle gives
 the `match` its target, as the assignment to any other type does. **Size:** S.
+
+<a id="s2-shared-immutable-widened"></a>
+### A `Shared` of an immutable type is counted without atomics once it is widened (KR-850)
+
+**Found 2026-12-30** by the second review of this batch; it is older (the same on `0.9.1419`). Run on `0.10.15`, natively under
+ThreadSanitizer and AddressSanitizer:
+
+```kama fragment
+type contract Tone for resource { const fn int32 shade(); }
+type immutable resource Paint implements Sendable, Tone { … }
+fn int32 hold(Shared<Tone> q) { return q.shade(); }
+fn void churn(Shared<Paint> p) { for (…) { hold(q: p); } }        // Shared<Paint> as a Shared<Tone>
+scope { spawn churn(p: copy p); spawn churn(p: copy p); }         // two isolates, one count: double free
+```
+
+| the handle, inside an isolate | answer |
+|---|---|
+| `Shared<Paint>` copied and dropped as itself | atomic, sound |
+| widened to `Shared<Tone>` as an argument or a local, or to a `Weak<Tone>` | data race on the count, then a use after free or a double free |
+| `Shared<K>` widened to `Shared<B>`, both `type immutable`, `K` extending `B` | the same |
+| a `Shared<Base>` of an `immutable` `Base` crosses while this isolate copies a `Shared<Kid>` of the same object, `Kid` extending `Base` and not `immutable` | the same, and `Kid`'s own fields may change under the other isolate |
+
+**Why.** Whether a count is atomic is read off the handle's static type at each site (`kama_ctrl_retain_strong(c, atomic)`), and a handle over
+a contract writes `kama_strong++` itself. The block is one, and the types that reach it are several. So the count has to be decided by
+the object, not by the handle.
+
+**What others do** (from memory: to be read and cited before the ruling is asked). Swift counts atomically always. Rust keeps `Rc` and `Arc` apart, and an `Arc<Paint>` widens only to an `Arc<dyn Tone>`,
+which counts atomically. C++'s `shared_ptr` counts atomically in any program that has threads.
+
+**Decisions wanted.**
+
+1. **Where the kind of count is kept.** Recommended: in the control block, set when the object is made from its own type, and asked by the
+   handles whose static type cannot tell (over a contract, or over a type that can be extended). *The sacrifice:* those handles test it on each
+   copy and drop, to be measured. A `Shared<Paint>` or a `Shared<Coat>` of a final type stays decided at compile time and pays nothing. The other
+   way, refusing to widen a `Shared` of an immutable type, costs nothing at run time and takes away a list of `Shared<Drawable>` holding assets.
+2. **A type that extends an `immutable` one.** Recommended: it must be `immutable` too, or the declaration is refused.
+
+**Size:** M?.
+
+<a id="s2-view-reseated-by-contract"></a>
+### A view re-aimed through a contract is not held to what it outlives (KR-842)
+
+**Found 2026-12-30** by the second review of this batch; it is older. `Two` is a `type view` with `fn void aim(View<int32> to) { this.v = to; }`,
+`Aim` a contract with that method. Run on `0.10.15`:
+
+| the call | answer |
+|---|---|
+| `t.aim(to: d.viewMut())`, `d` declared in a block inside `t`'s | refused: "`aim` may store `to` into `t`, which outlives what it views" |
+| `lend(a: t, to: d.viewMut())`, `fn void lend(Aim a, View<int32> to) { a.aim(to: to); }` | builds, and `t` reads freed memory (ASan) |
+| `Aim a = t; borrow d.viewMut() as q { a.aim(to: q); }` | the same |
+
+**Fix:** a contract local is judged as each object it borrows (`contractHeldOf`), so `a.aim(to: q)` is `t.aim(to: q)`. A call handed a view as a
+contract with a method that may keep a view (not a `const fn`, and taking one) may store any other view argument in it, so its views are judged
+against that argument as a `ref` contract argument's are; a `const` contract parameter keeps nothing. **Size:** S?.
+
+<a id="s2-sibling-owning-payloads"></a>
+### Two payloads of one case, passed as two `ref` arguments, are taken for one place (KR-843)
+
+**Found 2026-12-30** by the second review of this batch; it is older. In `match (w) { case In(v: x1, b: _, v2: x2): { sw(a: ref x1, b: ref x2); } … }`, run on
+`0.10.15`, the call is refused, "`w` is passed as two overlapping mutable arguments", where `v` and `v2` own something (an enum with a `string` payload). It
+builds where they own nothing. The two are apart, as two fields of one object are.
+
+**Why.** A binding that aliases its subject is judged as the subject whole. The write rule tells the payloads of one case apart since `0.10.8`
+(the case and field in `payloadSubjects`' `#p` step). **Fix:** the argument rule asks the same places. **Size:** S.
 
 <a id="s2-literal-type-name"></a>
 ### A message prints nothing for a type taken from a bare literal (KR-804)
