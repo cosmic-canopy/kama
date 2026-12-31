@@ -4927,6 +4927,18 @@ private:
     // KR-532's step 2: `@handleFor(T)` marks the parameter a handle points at, read at pre-registration.
     std::map<std::string, std::set<size_t>> _handleParams;   // a template -> the parameter positions it marks
     bool handleParam(const std::string& tmpl, size_t i) const;
+    std::map<std::string, std::set<size_t>> _cellParams;     // ...and what a cell guards, found by noteCellHolders
+    bool cellParam(const std::string& tmpl, size_t i) const;
+    std::map<std::string, std::set<size_t>> _cellBeside;     // ...a parameter kept both in a cell and beside it (noteCellHolders)
+    bool cellBeside(const std::string& tmpl, size_t i) const;
+    void noteCellHolders();
+    bool writesThroughConst(const ClassInfo& ci, const std::string& p);
+    bool hidesParam(const ClassInfo& ci, const std::string& p, bool cell);
+    static bool castsTo(const SharedStatement& body, const std::function<bool(const SharedIdentifier&)>& names);
+    bool namesCellAlone(const SharedIdentifier& t, const std::string& owner);
+    bool _cellResult = false;                                // is the body being emitted a `const fn` whose result is what a cell guards?
+    void cellPositions(const SharedIdentifier& t, const std::string& p, bool& under, bool& beside);
+    bool resultFromCell(const MethodInfo* mi, const std::string& owner);
     std::map<std::string, ClassDeclarationNode*> _genericContractDecls;   // each generic contract as written, from the first pass
     std::map<std::string, bool> _onlyReads;                 // `<contract>#<i>`: does every member only read that parameter?
     bool onlyReads(const std::string& tmpl, size_t i);
@@ -4947,6 +4959,7 @@ private:
     // (`Optional<const Frame>`).
     std::set<std::string> _holders;
     std::set<std::string> _ownForms;
+    std::set<std::string> _splitForms;                       // ...those a type has for its `T` alone (_cellBeside), with no handle of its own
     void registerPlainForms();
     void fileOwnForm(const std::string& cls);
     static bool copiesOut(const ClassInfo& ci) { return (ci.isBorrow ? !ci.closesWindow : ci.copyable || ci.kind == TypeKind::Value || !ci.variants.empty()); }
@@ -5018,6 +5031,7 @@ private:
     std::string dotOnTypeInstanceImpl(MemberAccessNode* recv, const std::string& typeName, InvocationNode* call);
     bool bindReadView(const ClassInfo& owner);
     std::set<std::string> markedParams(const ClassInfo& owner);
+    std::set<std::string> viewPlainParams(const ClassInfo& owner, bool besideToo = true);
     void scanReadViews(const ClassInfo& ci, const std::set<const ASTNode*>* of = nullptr);
     // KR-727: ...and the generic calls a copy constructor makes in its second walk (`_copyView`), which no other scan is
     void scanCopyView(const ClassInfo& ci);

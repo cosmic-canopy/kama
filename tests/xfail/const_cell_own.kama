@@ -1,0 +1,29 @@
+// A program's own cell or shared handle, with nothing to say what it is: its `T` sits behind an untyped pointer or a number, so a copy
+// shares it and no `cast` says so. A copy of a `const Cell<Span>` is then no `Cell<const Span>`, which would take in what was only lent
+// where a writable `Cell<Span>` reads it. Until 0.9.1513 each was accepted, and the lent object was written.
+type value Span { UnsafePtr<int32> at; public unsafe ctor over(UnsafePtr<int32> at) { this.at = at; } public unsafe fn void put(int32 v) { this.at[0] = v; } }
+type resource Cell<T: Copyable<T>> implements Copyable<This>(bare: give) {               // written through `const`
+    UnsafePtr h;
+    public unsafe ctor over(UnsafePtr<T> p) { this.h = cast<UnsafePtr>(p); }
+    public unsafe ctor copy(ref This source) { this.h = source.h; }
+    public unsafe const fn void put(T x) { UnsafePtr<T> w = cast<UnsafePtr<T>>(this.h); w[0] = give x; }
+}
+type resource Addr<T: Copyable<T>> implements Copyable<This>(bare: give) {               // the address, as a number
+    usize h;
+    public unsafe ctor over(UnsafePtr<T> p) { this.h = cast<usize>(p); }
+    public unsafe ctor copy(ref This source) { this.h = source.h; }
+    public unsafe fn void put(T x) { UnsafePtr<T> w = cast<UnsafePtr<T>>(this.h); w[0] = give x; }
+}
+type resource Keep<T: Copyable<T>> implements Copyable<This>(bare: give) {               // a holder of one
+    Cell<T> c;
+    public ctor of(Cell<T> c) { this.c = give c; }
+    public ctor copy(ref This source) { this.c = copy source.c; }
+    public const fn void put(T x) { this.c.put(x: give x); }
+}
+fn void inCell<T: Copyable<T>>(Cell<T> c, T x) { c.put(x: give x); }
+fn void inAddr<T: Copyable<T>>(Addr<T> c, T x) { c.put(x: give x); }
+fn void inKeep<T: Copyable<T>>(Keep<T> c, T x) { c.put(x: give x); }
+fn void cell(const ref Cell<Span> c, const ref Span s) { inCell(c: copy c, x: s); }      // -> REJECT
+fn void addr1(const ref Addr<Span> c, const ref Span s) { inAddr(c: copy c, x: s); }     // -> REJECT
+fn void keep(const ref Keep<Span> c, const ref Span s) { inKeep(c: copy c, x: s); }      // -> REJECT
+fn uint8 main() { return 0; }

@@ -1,0 +1,15 @@
+// An honest container over untyped memory casts to a writable pointer only to read its `T`, which is what a cell does. Taken for one it
+// would hand out what it holds writable, so a program's type is never opened by what its code looks like: through `const` its `T` is
+// read-only, and a copy of a `const` one is not a writable one.
+type value Span { UnsafePtr<int32> at; public unsafe ctor over(UnsafePtr<int32> at) { this.at = at; } public unsafe fn void put(int32 v) { this.at[0] = v; } public unsafe const fn int32 see() { return this.at[0]; } }
+type resource Box1<T: Copyable<T>> implements Copyable<This>(bare: give) {
+    UnsafePtr h;
+    public unsafe ctor over(UnsafePtr<T> p) { this.h = cast<UnsafePtr>(p); }
+    public unsafe ctor copy(ref This source) { this.h = source.h; }
+    public unsafe const fn bool has(T x) { return true; }
+    public unsafe const fn T get() { UnsafePtr<T> w = cast<UnsafePtr<T>>(this.h); return copy w[0]; }
+}
+unsafe fn int32 reads(const ref Box1<Span> b) { return b.get().see(); }                  // fine
+unsafe fn void writes(const ref Box1<Span> b) { b.get().put(v: 1); }                     // -> REJECT
+unsafe fn void copies(const ref Box1<Span> b) { Box1<Span> k = copy b; k.get().put(v: 1); }   // -> REJECT
+fn uint8 main() { return 0; }

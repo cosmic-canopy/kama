@@ -7858,8 +7858,25 @@ operation of theirs whose each effect the cell synchronizes, by an atomic instru
 `const fn`, as Rust's take `&self`: a `const` holder loads and updates an `Atomic`, locks a `Locked` and writes its
 payload, puts into a `ConcurrentMap`, sends and receives, and readers that share one cell may all use it. <!-- test: const_ref_sync_cells -->
 What a lock's mint hands out is the payload inside the cell, under the lock, not a place of the handle, so its window
-is as writable through a `const` handle as through a writable one, an element of a `const` collection included. A
-lock's mint is a `const fn` that returns a lock guard: std's `lock()` and `lockShared()`, and a program's own forwarder, <!-- test: lock_mint_const_forwarder -->
+is as writable through a `const` handle as through a writable one, an element of a `const` collection included.
+
+**A cell guards what it was given,** so through a `const` cell its window, its message and its value are as they went in, writable <!-- test: const_cells_ok -->
+handles included, and nothing read through `const` goes into one that a writer may read. A type that keeps its `T` in a cell <!-- xfail: const_cell_launder -->
+alone is a cell of `T` too, and reaches the `T` through the cell; a `T` it keeps beside the cell is a field like any other, read-only
+through `const`.
+
+**A program's own cell or shared handle needs no mark: the compiler sees that a type may be one, and gives it no read-only twin.** A
+type may be one where its code can write its `T` through `const` or hides where the `T` is:
+- an `unsafe const fn` of it takes a `T`, and not as `const`, or a `const fn` of it casts to a writable `UnsafePtr<T>`;
+- no field names the `T`, as when it is behind an `UnsafePtr` or a number, and a member hands one out or takes one, and not as `const`.
+
+With `Slot<T>` such a type and `Span` a type that holds a handle, a copy of a `const Slot<Span>` is refused both as a `Slot<const Span>` <!-- xfail: const_cell_own -->
+and as a writable `Slot<Span>`. What a `const` one hands out is read-only, as from any type, so a container that only looks like a <!-- xfail: const_cell_guess -->
+cell is never opened by it. A method that only reads its argument takes it `const T x`, and a handle that says what it points at,
+with `@handleFor(T)`, has its read-only twin. A typed pointer needs no such care: a copy constructor stores a `const` source's only
+with a `cast`, and with it the type's author says that the copies share, and write, what it points at (*Copyable*).
+
+A lock's mint is a `const fn` that returns a lock guard: std's `lock()` and `lockShared()`, and a program's own forwarder, <!-- test: lock_mint_const_forwarder -->
 which outside `unsafe` code only forwards one (*`Locked`* below). `Lockable.lock` and `LockableShared.lockShared` are
 `const fn`s too, so generic code over a lock locks through `const ref`, and a mint that writes its handle is refused. <!-- test: lock_generic_const_ref --> <!-- xfail: lock_mint_plain_fn_beside_reader -->
 Every link above a mint is judged as any other: a `lockShared()` window's value is `const ref`, and so is a `const`

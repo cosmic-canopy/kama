@@ -4288,6 +4288,19 @@ void CEmitter::noteHandleParams(const std::string& tmpl, const SharedAttributeLi
     else _handleParams[tmpl] = pos;
 }
 
+// A cell of its parameter `i` (noteCellHolders): its `const fn`s write the `T` it keeps, so reading the cell through `const` says
+// nothing of that `T`. It has no read-only form there (readOnlyFormArgs), and no read-only caller's view.
+bool CEmitter::cellParam(const std::string& tmpl, size_t i) const
+{
+    auto h = _cellParams.find(tmpl);
+    return h != _cellParams.end() && h->second.count(i);
+}
+bool CEmitter::cellBeside(const std::string& tmpl, size_t i) const
+{
+    auto h = _cellBeside.find(tmpl);
+    return h != _cellBeside.end() && h->second.count(i);
+}
+
 bool CEmitter::handleParam(const std::string& tmpl, size_t i) const
 {
     auto h = _handleParams.find(tmpl);
@@ -15613,7 +15626,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         noteCellResult(retExpr);   // KR-763
         // A `const fn` hands back what it reads through `this`, whose caller holds it as `const` as the receiver. An operator's
         // caller holds its result as it holds any value, never as `const` (KR-579).
-        if (retExpr && !_returnIsPlace) noteConstHandOff(retExpr, false, _constLocals.count("this") != 0 && !_operatorReadsThisBody);
+        if (retExpr && !_returnIsPlace) noteConstHandOff(retExpr, false, _constLocals.count("this") != 0 && !_operatorReadsThisBody && !_cellResult);
         // A place return hands back the place, not a pointer value: its read-only check is the `ref T` result's own.
         if (!_returnIsPlace) rejectConstPtrWiden(_currentReturnCType, retExpr, "this `return`", n->line);
         // A `ref T operator[]` returns a PLACE: address the lvalue directly (`return &(place)`) — no
@@ -23846,6 +23859,7 @@ bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mang
     bool any = false;
     if (!_handleParams.count(tmpl)) {
         for (size_t i = 0; i < form.size(); ++i) {
+            if (cellParam(tmpl, i) || cellBeside(tmpl, i)) continue;
             if (onlyReads(tmpl, i)) continue;
             SharedIdentifier f = constFormType(form[i]);
             any = any || f != form[i];
@@ -23867,6 +23881,7 @@ bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mang
             return false;
         for (size_t i = 0; i < form.size(); ++i) {
             if (!form[i]) continue;
+            if (cellParam(tmpl, i)) continue;
             if (!handleParam(tmpl, i)) {   // what it holds beside what it points at, as any type's argument (S4-6)
                 SharedIdentifier f = constFormType(form[i]);
                 any = any || f != form[i];
@@ -23918,17 +23933,22 @@ std::string CEmitter::readOnlyFormName(const std::string& tmpl, const std::strin
     const bool byArgs = readOnlyFormArgs(tmpl, mangled, form, &unmet);
     if (!byArgs) form = concrete;
     own = false;
+    bool split = false;   // a `T` it may write through `const` or hide, and no handle of its own beside it
     auto t = _genericTypes.find(tmpl);
     if (t != _genericTypes.end() && copiesOut(t->second)) {
         own = unmet;
+        for (size_t i = 0; !own && !split && i < concrete.size(); ++i) split = cellBeside(tmpl, i) && constFormType(concrete[i]) != concrete[i];
         if (!own && _holders.count(tmpl)) {
             BoundCtxScope bc(this, tmpl);
             own = anyFieldHolds(tmpl, t->second, _genericTypeParams[tmpl], &concrete);
         }
     }
+    split = split && !own;
+    own = own || split;
     if (!byArgs && !own) return "";
     std::string name = instanceOf(tmpl, form);
     if (own) name += kConstMark;
+    if (split) _splitForms.insert(name);
     return name;
 }
 
@@ -23985,7 +24005,7 @@ bool CEmitter::writtenHolds(const SharedIdentifier& t, const std::string& owner,
         }
     }
     for (size_t i = 0; i < args.size(); ++i)
-        if (!(handle && handleParam(n, i)) && writtenHolds(args[i], owner, own, conc)) return true;
+        if (!(handle && handleParam(n, i)) && !cellParam(n, i) && writtenHolds(args[i], owner, own, conc)) return true;
     return false;
 }
 
@@ -23998,11 +24018,178 @@ bool CEmitter::anyFieldHolds(const std::string& owner, const ClassInfo& ci, cons
     return false;
 }
 
+// Where the parameter `p` stands in what a field is written: under a cell's (`Locked<DynamicArray<T>>`), or anywhere else.
+void CEmitter::cellPositions(const SharedIdentifier& t, const std::string& p, bool& under, bool& beside)
+{
+    if (!t || !t->value) return;
+    std::vector<SharedIdentifier> args;
+    if (t->genericArgs) args.assign(t->genericArgs->begin(), t->genericArgs->end());
+    else if (t->genericArg) args.push_back(t->genericArg);
+    if (args.empty()) { beside = beside || (*t->value == p && (!t->qualifier || t->qualifier->empty())); return; }
+    const std::string n = isRawPtrName(t) || isConstTypeArg(t) ? std::string() : resolveUserName(*t->value, t->qualifier);
+    for (size_t i = 0; i < args.size(); ++i) {
+        const bool cell = cellParam(n, i), split = cellBeside(n, i);   // a holder of one with no twin has none
+        if (!cell && !split) { cellPositions(args[i], p, under, beside); continue; }
+        bool u = false, b = false;
+        cellPositions(args[i], p, u, b);
+        under = under || u || b;
+        beside = beside || (split && (u || b));
+    }
+}
+
+// Every expression a statement holds, at any depth, until `pred` holds (anyExpr is the same of an expression, and leaves the nested
+// statements of a `match` arm's block to this).
+static bool anyStmtExpr(const SharedStatement& st, const std::function<bool(ExpressionNode*)>& pred)
+{
+    if (!st) return false;
+    ASTNode* n = st.get();
+    auto stmt = [&](const SharedStatement& x) { return anyStmtExpr(x, pred); };
+    auto list = [&](const SharedStatementList& xs) {
+        if (xs) for (auto& x : *xs) if (stmt(x)) return true;
+        return false;
+    };
+    auto expr = [&](const SharedExpression& e) {
+        return anyExpr(e, [&](ExpressionNode* x) {
+            if (pred(x)) return true;
+            if (auto* m = dynamic_cast<MatchNode*>(x))
+                if (m->arms) for (auto& a : *m->arms) if (a && a->block && list(a->block->statements)) return true;
+            if (auto* iso = dynamic_cast<IsolateNode*>(x)) return anyExpr(iso->call, pred) || anyExpr(iso->stack, pred);
+            return false;
+        });
+    };
+    if (auto e = std::dynamic_pointer_cast<ExpressionNode>(st)) return expr(e);
+    if (auto* b = dynamic_cast<BlockNode*>(n)) return list(b->statements);
+    if (auto* r = dynamic_cast<ReturnNode*>(n)) return expr(r->expression);
+    if (auto* v = dynamic_cast<ArmValueNode*>(n)) return expr(v->value);
+    if (auto* d = dynamic_cast<LocalVariableDeclaration*>(n)) {
+        if (d->variables) for (auto& v : *d->variables) if (v && expr(v->initializer)) return true;
+        return false;
+    }
+    if (auto* d = dynamic_cast<ConstLocalVariableDeclaration*>(n)) {
+        if (d->variables) for (auto& v : *d->variables) if (v && expr(v->initializer)) return true;
+        return false;
+    }
+    if (auto* f = dynamic_cast<IfNode*>(n)) return expr(f->booleanExpression) || stmt(f->ifStatement) || stmt(f->elseStatement);
+    if (auto* w = dynamic_cast<WhileNode*>(n)) return expr(w->booleanExpression) || stmt(w->whileStatement);
+    if (auto* w = dynamic_cast<DoWhileNode*>(n)) return expr(w->booleanExpression) || stmt(w->doWhileStatement);
+    if (auto* f = dynamic_cast<ForNode*>(n))
+        return list(f->initializerStatements) || expr(f->booleanExpression) || list(f->iteratorStatements) || stmt(f->body);
+    if (auto* f = dynamic_cast<ForEachNode*>(n)) return expr(f->expression) || stmt(f->body);
+    if (auto* f = dynamic_cast<ParallelForNode*>(n)) return expr(f->expression) || expr(f->chunks) || expr(f->stack) || stmt(f->body);
+    if (auto* c = dynamic_cast<ScopeNode*>(n)) return stmt(c->body);
+    if (auto* b = dynamic_cast<BorrowNode*>(n)) {
+        if (b->bindings) for (auto& w : *b->bindings) if (w && expr(w->host)) return true;
+        return stmt(b->body);
+    }
+    return false;
+}
+
+// Does the template `ci`, read through `const`, write a `T` it keeps, `T` its parameter `p`? Only `unsafe` code can, and it shows in
+// one of two ways: an `unsafe const fn` takes a `T` it does not say it only reads (`send(T item)`, `recvInto(out T dst)`), or a
+// `const fn` casts to a writable pointer to one (`lock()`). So does an honest container over untyped memory, to read its `T`:
+// noteCellHolders takes this for a guess wherever the type is a program's.
+bool CEmitter::writesThroughConst(const ClassInfo& ci, const std::string& p)
+{
+    const std::function<bool(const SharedIdentifier&)> names = [&](const SharedIdentifier& t) {   // a `T`, and not only as `const T`
+        if (!t || isConstTypeArg(t)) return false;
+        if (!t->genericArg && (!t->genericArgs || t->genericArgs->empty())) return t->value && *t->value == p;
+        if (names(t->genericArg)) return true;
+        if (t->genericArgs) for (auto& a : *t->genericArgs) if (names(a)) return true;
+        return false;
+    };
+    for (auto& kv : ci.methods) {
+        const MethodInfo& mi = kv.second;
+        if (!mi.isConst || mi.isStatic || mi.isCtor || !mi.node) continue;
+        if (mi.isUnsafe && mi.node->params)
+            for (auto& a : *mi.node->params) if (a && !a->isConst && names(a->type)) return true;
+        if (castsTo(mi.node->body, names)) return true;
+    }
+    return false;
+}
+
+// Does `body` cast to a pointer to what `names` picks out?
+bool CEmitter::castsTo(const SharedStatement& body, const std::function<bool(const SharedIdentifier&)>& names)
+{
+    return anyStmtExpr(body, [&](ExpressionNode* x) {
+        auto* c = dynamic_cast<CastNode*>(x);
+        return c && isRawPtrName(c->type) && names(c->type->genericArg);
+    });
+}
+
+// Does the code of the template `ci` reach a `T`, its parameter `p`, that no field of it shows: one behind an untyped pointer, or an
+// address kept as a number? Then a copy may share the `T` with what it was made from, and no `cast` in the copy constructor says so,
+// as one must for a typed pointer. A member that takes a `T` it says it only reads keeps none (a comparator). `cell`: a field shows
+// the `T` inside a cell, and then only what `unsafe` code or a `cast` reaches may lie past it.
+bool CEmitter::hidesParam(const ClassInfo& ci, const std::string& p, bool cell)
+{
+    const std::vector<std::string> ps{ p };
+    const std::function<bool(const SharedIdentifier&)> names = [&](const SharedIdentifier& t) { return namesTypeParamIn(t, ps); };
+    for (auto& kv : ci.methods) {
+        const MethodInfo& mi = kv.second;
+        if (!mi.node || (mi.isCtor ? kv.first != "copy" : mi.isStatic)) continue;
+        if (castsTo(mi.node->body, names)) return true;
+        if (mi.isCtor || (cell && !mi.isUnsafe)) continue;
+        if (names(mi.node->returnType)) return true;
+        if (mi.node->params) for (auto& a : *mi.node->params) if (a && !a->isConst && names(a->type)) return true;
+    }
+    return false;
+}
+
+// Which types are cells, and of which of their parameters.
+// - std's own say so by what they do (writesThroughConst), and `Channel`, whose memory is C's, by what an `unsafe const fn` hands out.
+// - A type that keeps its `T` in a cell alone is a cell of `T` itself, by construction and through any depth of such types: its code
+//   reaches the `T` through the cell, so a body that hands out what it read through `this` is refused (_cellResult).
+// - Every other type whose code may write its `T` through `const`, or hide where it is, or that keeps one in a cell and another
+//   beside it, is no cell and has no read-only twin either (_cellBeside): a `const C<T>` hands out what is read as `const`, and no copy
+//   of it is a `C<const T>`, which would take in what is read as `const` where a writable `C<T>` reads it. A guess can only refuse.
+void CEmitter::noteCellHolders()
+{
+    const auto ofStd = [](const std::string& tmpl) { return tmpl.compare(0, 5, "std__") == 0; };
+    std::map<std::string, std::set<size_t>> guessed;
+    for (auto& kv : _genericTypes) {
+        auto ps = _genericTypeParams.find(kv.first);
+        if (ps == _genericTypeParams.end()) continue;
+        for (size_t i = 0; i < ps->second.size(); ++i) {
+            const std::string& p = ps->second[i];
+            if (handleParam(kv.first, i)) continue;   // a handle says what it points at
+            const bool writes = writesThroughConst(kv.second, p);
+            if (ofStd(kv.first)) { if (writes) _cellParams[kv.first].insert(i); continue; }
+            bool shown = false;
+            for (auto& f : kv.second.fields) shown = shown || namesTypeParamIn(f.type, { p });
+            for (auto& v : kv.second.variants) for (auto& f : v.payload) shown = shown || namesTypeParamIn(f.type, { p });
+            if (writes || (!shown && hidesParam(kv.second, p, false))) { _cellBeside[kv.first].insert(i); guessed[kv.first].insert(i); }
+        }
+    }
+    for (bool grew = true; grew; ) {
+        grew = false;
+        for (auto& kv : _genericTypes) {
+            auto ps = _genericTypeParams.find(kv.first);
+            if (ps == _genericTypeParams.end()) continue;
+            BoundCtxScope bc(this, kv.first);
+            for (size_t i = 0; i < ps->second.size(); ++i) {
+                if (cellParam(kv.first, i) || handleParam(kv.first, i) || guessed[kv.first].count(i)) continue;
+                bool under = false, beside = false;
+                for (auto& f : kv.second.fields) cellPositions(f.type, ps->second[i], under, beside);
+                for (auto& v : kv.second.variants) for (auto& f : v.payload) cellPositions(f.type, ps->second[i], under, beside);
+                if (!under && !beside)
+                    for (auto& m : kv.second.methods)
+                        if (m.second.isConst && m.second.isUnsafe && !m.second.isStatic && m.second.node)
+                            cellPositions(m.second.node->returnType, ps->second[i], under, beside);
+                if (!under) continue;
+                beside = beside || (!ofStd(kv.first) && hidesParam(kv.second, ps->second[i], true));
+                std::set<size_t>& to = beside ? _cellBeside[kv.first] : _cellParams[kv.first];
+                if (to.insert(i).second) { grew = true; if (!beside) _cellBeside[kv.first].erase(i); }
+            }
+        }
+    }
+}
+
 // S4-6: every holder, plain types and templates alike, to a fixed point over the types their fields are written with, before
 // any instance is made over one; and a plain type's form, where a value of it can be copied. A move-only type is a holder
 // too, since a copyable one may hold it and copy what it holds, and has no form: nothing takes it out of a `const` place.
 void CEmitter::registerPlainForms()
 {
+    noteCellHolders();
     for (bool grew = true; grew; ) {
         grew = false;
         for (auto& kv : _classes) {
@@ -39820,7 +40007,7 @@ bool CEmitter::stillWrites(const SharedIdentifier& x)
     auto t = _genericTypes.find(tmpl);
     const bool shares = _handleParams.count(tmpl) && (t == _genericTypes.end() || copiesOut(t->second));
     for (size_t i = 0; i < args.size(); ++i) {
-        if (isConstTypeArg(args[i])) continue;
+        if (cellParam(tmpl, i) || isConstTypeArg(args[i])) continue;
         if (shares && handleParam(tmpl, i)) {
             if (!readOnlyByClause(tmpl, i, _genericTypeParams[tmpl], args)) return true;
         } else if (stillWrites(args[i])) return true;
@@ -49739,7 +49926,14 @@ bool CEmitter::copyViewField(SharedExpression e)
         return owner && (_copyView == _currentClass || (owner->name == _currentClass->name && owner->fieldIsConst(*id->value)));
     }
     auto* ma = dynamic_cast<MemberAccessNode*>(e.get());
-    return ma && copyViewWhole(ma->expression);
+    if (!ma || !copyViewWhole(ma->expression)) return false;
+    // A cell's copy is a cell as good as the one it was made from, so a field that keeps the `T` is one of a writable `T`.
+    auto g = _genericTypeInstOf.find(eraseConstMark(_copyView->name));
+    auto t = g == _genericTypeInstOf.end() || !_cellParams.count(g->second) ? _genericTypes.end() : _genericTypes.find(g->second);
+    if (t != _genericTypes.end() && ma->identifier && ma->identifier->value)
+        for (auto& f : t->second.fields)
+            if (f.name == *ma->identifier->value && namesCellAlone(f.type, _copyView->name)) return false;
+    return true;
 }
 // What such a field is typed as, `ct` its declared type: its read-only form. A typed raw pointer has none, and is the
 // read-only pointer where the type is marked itself: read out of a `const` copy it is one (R3), and a store of the source's
@@ -49747,9 +49941,11 @@ bool CEmitter::copyViewField(SharedExpression e)
 // writable: the type counts what it points at itself, and its constructor says so with a `cast`.
 std::string CEmitter::copyViewFieldCType(const std::string& ct)
 {
-    if (_inDtorBody && isTypedMutRawCType(ct)) return ct;   // the type's own to free, in `unsafe` code
+    if (_inDtorBody) return isTypedMutRawCType(ct) ? ct : allConst(ct);   // a pointer is the type's own to free, in `unsafe` code
     const std::string f = allConst(ct);
-    return f == ct && isTypedMutRawCType(ct) && _ownForms.count(allConst(_copyView->name)) ? constRawCType(ct) : f;
+    const std::string whole = allConst(_copyView->name);   // set in a copy constructor's walk; a destructor's own has none
+    // Where the form is there for the `T` alone, a pointer that names none is as it is in a type with no form (a count, `this.c[0]`).
+    return f == ct && isTypedMutRawCType(ct) && _ownForms.count(whole) && !_splitForms.count(whole) ? constRawCType(ct) : f;
 }
 // A `Copyable` resource's copy constructor: `ctor copy(ref This source)`.
 bool CEmitter::isCopyCtor(const ClassInfo& owner, const char* memberName, const SharedParameterList& params)
@@ -49858,7 +50054,7 @@ bool CEmitter::pointHApplies(const ClassInfo& owner, bool isConstMethod, bool is
 {
     if (!isConstMethod || isStatic || _inNamedCtorBody || _typeSubst.empty()) return false;
     if (!_genericTypeInstOf.count(owner.name)) return false;
-    const std::set<std::string> marked = markedParams(owner);
+    const std::set<std::string> marked = viewPlainParams(owner);
     if (!_probingTemplate)
         for (auto& kv : _typeSubst)
             if (kv.second && !marked.count(kv.first) && constFormType(kv.second) != kv.second) return true;
@@ -49877,7 +50073,7 @@ bool CEmitter::resultCarriesPointer(const std::string& cls, const SharedIdentifi
     auto ci = _classes.find(inst);
     auto ps = g == _genericTypeInstOf.end() ? _genericTypeParams.end() : _genericTypeParams.find(g->second);
     if (ps == _genericTypeParams.end() || ci == _classes.end()) return false;
-    const std::set<std::string> marked = markedParams(ci->second);
+    const std::set<std::string> marked = viewPlainParams(ci->second, false);   // a pointer kept beside a cell is each caller's own
     std::vector<std::string> own;
     for (auto& p : ps->second) if (!marked.count(p)) own.push_back(p);
     ScopedClassHome home(*this, inst);
@@ -49927,11 +50123,23 @@ std::set<std::string> CEmitter::markedParams(const ClassInfo& owner)
         for (size_t k : hp->second) if (k < ps->second.size()) r.insert(ps->second[k]);
     return r;
 }
+// ...and those a read-only caller's view leaves as they are: the marked ones, and what a cell guards.
+std::set<std::string> CEmitter::viewPlainParams(const ClassInfo& owner, bool besideToo)
+{
+    std::set<std::string> r = markedParams(owner);
+    auto g = _genericTypeInstOf.find(owner.name);
+    if (g == _genericTypeInstOf.end()) return r;
+    auto ps = _genericTypeParams.find(g->second);
+    if (ps != _genericTypeParams.end())
+        for (size_t k = 0; k < ps->second.size(); ++k)
+            if (cellParam(g->second, k) || (besideToo && cellBeside(g->second, k))) r.insert(ps->second[k]);
+    return r;
+}
 // ...and binds that view: each such parameter to its read-only form. Whether one had a form.
 bool CEmitter::bindReadView(const ClassInfo& owner)
 {
     bool any = false;
-    const std::set<std::string> marked = markedParams(owner);
+    const std::set<std::string> marked = viewPlainParams(owner);
     for (auto& kv : _typeSubst) {
         SharedIdentifier f = kv.second && !marked.count(kv.first) ? constFormType(kv.second) : kv.second;
         if (f == kv.second) continue;
@@ -50029,6 +50237,23 @@ bool CEmitter::contractResultCarries(InterfaceInfo& ii, const InterfaceMethod& m
     ScopedContractNs _cns(_nsCtx, _collectingUnitPath, ii);
     return carriesPointerTo(m.returnType, cp->second, true);
 }
+// Is what `mi` hands back a value of what a cell guards (`recv()`'s `Optional<T>`, a map's `get`)? It is a copy, or the value
+// moved out, that the cell's own operation made: no more read through the caller's `const` than a lock's window is. So its body is
+// held to a writable one (_cellResult), which nothing read through `this` is without a `cast`.
+bool CEmitter::resultFromCell(const MethodInfo* mi, const std::string& owner)
+{
+    return mi && !mi->isPlaceReturn && mi->node && namesCellAlone(mi->node->returnType, owner);
+}
+bool CEmitter::namesCellAlone(const SharedIdentifier& t, const std::string& owner)
+{
+    auto g = _genericTypeInstOf.find(eraseConstMark(owner));
+    if (g == _genericTypeInstOf.end() || !_cellParams.count(g->second)) return false;
+    auto ps = _genericTypeParams.find(g->second);
+    if (ps == _genericTypeParams.end()) return false;
+    std::vector<std::string> cell, rest;
+    for (size_t i = 0; i < ps->second.size(); ++i) (cellParam(g->second, i) ? cell : rest).push_back(ps->second[i]);
+    return namesTypeParamIn(t, cell) && !namesTypeParamIn(t, rest);
+}
 bool CEmitter::resultNamesParam(const MethodInfo* mi, const ClassInfo* oc)
 {
     // An inline array's `dataPtr()` is `const fn UnsafePtr<T> dataPtr()`, written by the compiler: each caller's own.
@@ -50039,7 +50264,10 @@ bool CEmitter::resultNamesParam(const MethodInfo* mi, const ClassInfo* oc)
     auto io = _genericTypeInstOf.find(eraseConstMark(on));
     if (io == _genericTypeInstOf.end()) return false;
     auto ps = _genericTypeParams.find(io->second);
-    return ps != _genericTypeParams.end() && namesTypeParamIn(mi->node->returnType, ps->second);
+    if (ps == _genericTypeParams.end()) return false;
+    std::vector<std::string> named;
+    for (size_t i = 0; i < ps->second.size(); ++i) if (!cellParam(io->second, i)) named.push_back(ps->second[i]);
+    return namesTypeParamIn(mi->node->returnType, named);
 }
 
 // R3 (KR-532's step 2): a handle read through a `const` place has the type `H<const T>`, so what may be done with it, and
@@ -50165,9 +50393,9 @@ void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
             bool isConst = false, isConstPlace = false;
             std::string holder = rcls;   // whose method it is: the receiver's, or down its `Deref` chain
             if (MethodInfo* mi = (rcls.empty() || m.empty()) ? nullptr : placeMethodOf(rcls, m)) {
-                isConst = mi->isConst && !mi->isStatic && !resultIsSpelledHandle(mi, rcls, typeOfExpr(e));
                 isConstPlace = mi->isConstPlace;
                 holder = memberHolder(rcls, m, /*field=*/false);
+                isConst = mi->isConst && !mi->isStatic && !resultIsSpelledHandle(mi, rcls, typeOfExpr(e)) && !resultFromCell(mi, holder);
             } else {
                 // ...a contract's, by itself or behind a handle: through 0.9.1460 the second was looked for on the handle
                 // alone, so what `this.src.get()` handed back in a `const fn` counted as a fresh value, and was written through
@@ -62343,7 +62571,7 @@ bool CEmitter::sharesByHandle(const std::string& c, std::set<std::string>& seen)
     std::vector<SharedIdentifier> args;
     if (!instanceArgs(c, tmpl, args)) return true;
     for (size_t i = 0; i < args.size(); ++i)
-        if (args[i] && (handleParam(tmpl, i) || sharesByHandle(cType(args[i]), seen))) return true;
+        if (args[i] && !cellParam(tmpl, i) && (handleParam(tmpl, i) || sharesByHandle(cType(args[i]), seen))) return true;
     return false;
 }
 // ...by a field or a payload (a type that has a read-only form has no base); `seen` ends a type that holds a list of itself.
@@ -62570,6 +62798,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     const SharedIdentifier declRes = isConstMethod && !isStatic ? declaredResult(owner, cName, memberName) : SharedIdentifier();
     // An operator's result is typed where no receiver is asked, so one hands every caller the same: not the typed route's.
     const SharedIdentifier routed = memberName ? declRes : SharedIdentifier();
+    ScopedBool _cr(_cellResult, routed && namesCellAlone(routed, owner.name));   // held to a writable `T`: no caller's `const` types it
     if (!_emittingCheckedTwin && pointHApplies(owner, isConstMethod, isStatic, routed)) {
         ScopedBool _mv(_emittingMutView, true);
         ScopedBool _tw(_emittingCheckedTwin, true);

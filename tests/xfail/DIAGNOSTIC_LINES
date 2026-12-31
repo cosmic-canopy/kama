@@ -432,6 +432,9 @@ const_arg_std_generic	const_arg_std_generic.kama:8:23
 const_arg_turbofish	const_arg_turbofish.kama:5:48
 const_as_downcast	const_as_downcast.kama:11:86 const_as_downcast.kama:12:41 const_as_downcast.kama:13:86
 const_beside_mark_copy	const_beside_mark_copy.kama:24:4 const_beside_mark_copy.kama:25:4 const_beside_mark_copy.kama:26:49 const_beside_mark_copy.kama:29:4 const_beside_mark_copy.kama:31:41
+const_cell_guess	const_cell_guess.kama:13:48 const_cell_guess.kama:14:48
+const_cell_launder	const_cell_launder.kama:19:92 const_cell_launder.kama:20:64 const_cell_launder.kama:21:75 const_cell_launder.kama:22:59 const_cell_launder.kama:23:47
+const_cell_own	const_cell_own.kama:26:57 const_cell_own.kama:27:58 const_cell_own.kama:28:57
 const_contract_bound_mixed	const_contract_bound_mixed.kama:12:33
 const_contract_form_param	const_contract_form_param.kama:19:68 const_contract_form_param.kama:20:78 const_contract_form_param.kama:21:72 const_contract_form_param.kama:22:72
 const_contract_handle_widen	const_contract_handle_widen.kama:13:34 const_contract_handle_widen.kama:14:34 const_contract_handle_widen.kama:15:53 const_contract_handle_widen.kama:16:49 const_contract_handle_widen.kama:17:34 const_contract_handle_widen.kama:18:34 const_contract_handle_widen.kama:19:41

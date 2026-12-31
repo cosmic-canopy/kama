@@ -1,0 +1,40 @@
+// A synchronized cell is written through `const` by design, so what it guards is what it was given: the compiler finds each
+// of std's (`Locked`, `ReadWriteLocked`, `Atomic`, `Channel`, `Sender`, `Receiver`, `ConcurrentMap`) by what it does, and a type
+// that keeps its `T` in one alone is a cell of `T` too. Each function here takes its cell `const ref` over a value that holds a
+// pointer. From 0.9.1488 to 0.9.1513 the window, the message and the map's value came out read-only, and the lines were refused.
+import { std::concurrent::Locked, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver, std::concurrent::ConcurrentMap, std::collections::DynamicArray };
+type value Span implements Sendable { UnsafePtr<int32> at; public unsafe ctor over(UnsafePtr<int32> at) { this.at = at; } public unsafe fn void put(int32 v) { this.at[0] = v; } public unsafe const fn int32 get() { return this.at[0]; } }
+type resource Pool<T: Sendable + Copyable<T>> implements Copyable<This>(bare: give), Sendable {
+    Locked<DynamicArray<T>> all;
+    public ctor make() { this.all = Locked.make(value: DynamicArray.empty()); }
+    public ctor copy(ref This source) { this.all = copy source.all; }
+    public const fn void add(T x) { borrow this.all.lock().value() as d { d.add(item: give x); } }
+    public const fn Optional<T> first() { Optional<T> r = Optional::None; borrow this.all.lock().value() as d { r = Optional::Some(value: copy d[0]); } return give r; }
+}
+type resource Pair<T: Sendable + Copyable<T>> {                      // a `T` in a cell, and one beside it
+    Locked<T> l; T beside;
+    public ctor make(T a, T b) { this.l = Locked.make(value: give a); this.beside = give b; }
+    public const fn void put(T x) { borrow this.l.lock().value() as d { d = give x; } }
+    public const fn T side() { return copy this.beside; }
+}
+unsafe fn void window(const ref Locked<Span> l) { borrow l.lock().value() as v { v.put(v: 1); } }
+unsafe fn void store(const ref Locked<Span> l, Span s) { borrow l.lock().value() as v { v = s; } }
+unsafe fn void take(const ref Receiver<Span> rx) { match (rx.recv()) { case Some(value: v): { v.put(v: 2); } case None: { } }; }
+fn Sender<Span> mint(const ref Channel<Span> c) { return c.sender(); }
+unsafe fn void look(const ref ConcurrentMap<int32, Span> m) { match (m.get(key: 1)) { case Some(value: v): { v.put(v: 3); } case None: { } }; }
+unsafe fn void pooled(const ref Pool<Span> p, Span s) { p.add(x: s); match (p.first()) { case Some(value: v): { v.put(v: 4); } case None: { } }; }
+unsafe fn int32 aside(const ref Pair<Span> p, Span s) { p.put(x: s); return p.side().get(); }
+unsafe fn int32 run() {
+    int32 a = 0, b = 0, c = 0, d = 0, e = 5;
+    Locked<Span> l = Locked.make(value: Span.over(at: addr(of: b)));
+    store(l: l, s: Span.over(at: addr(of: a))); window(l: l);
+    Channel<Span> ch = Channel.bounded(capacity: 1);
+    Sender<Span> tx = mint(c: ch); Receiver<Span> rx = ch.receiver();
+    _ = tx.send(item: Span.over(at: addr(of: b))); take(rx: rx);
+    ConcurrentMap<int32, Span> m = ConcurrentMap.withShards(count: 1);
+    m.put(key: 1, value: Span.over(at: addr(of: c))); look(m: m);
+    Pool<Span> p = Pool.make(); pooled(p: p, s: Span.over(at: addr(of: d)));
+    Pair<Span> q = Pair.make(a: Span.over(at: addr(of: a)), b: Span.over(at: addr(of: e)));
+    return a + b + c + d + aside(p: q, s: Span.over(at: addr(of: b)));   // 1 + 2 + 3 + 4 + 5
+}
+fn uint8 main() { return cast<uint8>(run()); }

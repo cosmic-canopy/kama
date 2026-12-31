@@ -1,0 +1,24 @@
+// A cell hands out what it was given, so it is given nothing that was only lent: a value read through `const` goes into no cell that
+// a writer may read, std's or a type's that keeps its `T` in one. And a `T` such a type keeps beside its cell is read-only through
+// `const`, as any field is. Until 0.9.1513 a `Locked<const Span>` was a type of its own, a second name for the one cell, and a value
+// put in through it came out writable through the other.
+import { std::concurrent::Locked, std::concurrent::Sender, std::concurrent::ConcurrentMap, std::collections::DynamicArray };
+type value Span implements Sendable { UnsafePtr<int32> at; public unsafe ctor over(UnsafePtr<int32> at) { this.at = at; } public unsafe fn void put(int32 v) { this.at[0] = v; } public unsafe const fn int32 get() { return this.at[0]; } }
+type resource Pool<T: Sendable + Copyable<T>> implements Copyable<This>(bare: give), Sendable {
+    Locked<DynamicArray<T>> all;
+    public ctor make() { this.all = Locked.make(value: DynamicArray.empty()); }
+    public ctor copy(ref This source) { this.all = copy source.all; }
+    public const fn void add(T x) { borrow this.all.lock().value() as d { d.add(item: give x); } }
+}
+type resource Pair<T: Sendable + Copyable<T>> {
+    Locked<T> l; T beside;
+    public ctor make(T a, T b) { this.l = Locked.make(value: give a); this.beside = give b; }
+    public const fn T side() { return copy this.beside; }
+}
+fn void put<T: Sendable + Copyable<T>>(Pool<T> p, T x) { p.add(x: give x); }
+fn void locked(const ref Locked<Span> l, const ref Span s) { borrow l.lock().value() as v { v = s; } }    // -> REJECT
+fn void sent(const ref Sender<Span> tx, const ref Span s) { _ = tx.send(item: s); }                       // -> REJECT
+fn void mapped(const ref ConcurrentMap<int32, Span> m, const ref Span s) { m.put(key: 1, value: s); }     // -> REJECT
+fn void pooled(const ref Pool<Span> p, const ref Span s) { put(p: copy p, x: s); }                        // -> REJECT  through a generic
+unsafe fn void aside(const ref Pair<Span> p) { p.side().put(v: 1); }                                     // -> REJECT  beside the cell
+fn uint8 main() { return 0; }
