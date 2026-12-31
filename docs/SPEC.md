@@ -7621,7 +7621,12 @@ Who makes a copy says who answers for it:
 
 One case is open: a copy of a whole `const DynamicArray<UnsafePtr<Leaf>>`, or of an `Optional` or an `InlineArray` of
 pointers, holds writable ones, in `unsafe` code (KR-543). An element read out of it and a by-value `foreach` over it are <!-- xfail: const_ptr_copy_const_element, const_ptr_foreach_const_list -->
-read-only. A `const` object's destructor runs as any other's, since the object's life is over. <!-- test: const_given_up -->
+read-only.
+
+**A destructor is checked a second time as the copy a `const` caller makes runs it,** as a copy constructor is: the copy's life is <!-- xfail: const_dtor_writes -->
+over, and what it shares is not. So the destructor of a type that is copied reads through its handles, and clears, closes and
+frees what is its own, and calls no member that writes what a handle leads to. A raw pointer is its own to free, in `unsafe` code, <!-- test: const_dtor_ok -->
+and a type that is not copied writes through its handles as anywhere: nothing makes a second one behind a `const`.
 
 ### A `const` field
 
@@ -7637,7 +7642,8 @@ A handle in it copies out as it does from any `const` place: into a `const` loca
   `const` (`this.list.add(item: 30);`). That holds for the fields its own type declares only. Another object's `const` <!-- xfail: const_field_other_in_ctor -->
   field is read-only in a constructor too, and so is a base's: the base's constructor built it, and a derived type <!-- xfail: const_field_base_ctor, const_field_base_bare -->
   reads it through `this.`, `base.` and its bare name as every other body does. <!-- test: const_field_base_built -->
-- **The destructor may close it** (a call that is not `const`, since the object's life is over) and may not assign it; <!-- xfail: const_field_assign_in_dtor -->
+- **The destructor may close it** (a call that is not `const`, since the object's life is over) and may not assign it, nor write <!-- xfail: const_field_assign_in_dtor, const_dtor_writes -->
+  through a handle in it, whose object lives on;
   a base's `const` field is read-only in a derived type's destructor. <!-- xfail: const_field_base_dtor -->
 - **`const` is the field's, not the value's.** The whole object is still replaced (`h = Holder.make(id: 7);`, or an
   element of a list of them), which builds a new one in its place.

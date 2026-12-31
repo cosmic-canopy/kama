@@ -4999,7 +4999,7 @@ private:
     // that field's own form.
     ClassInfo* _copyView = nullptr;
     bool copyViewWhole(SharedExpression e) const;            // `this` in that walk
-    bool copyViewField(SharedExpression e) const;            // ...and a field of it, `this.f`
+    bool copyViewField(SharedExpression e);            // ...and a field of it, `this.f`
     std::string copyViewFieldCType(const std::string& ct);   // what such a field is typed as
     static bool isCopyCtor(const ClassInfo& owner, const char* memberName, const SharedParameterList& params);
     bool _readView = false;          // point h: a generic `const fn` checked as its read-only caller sees it (emitted)
@@ -5896,6 +5896,9 @@ private:
     bool ownsNothing(const AccessTarget& t);   // a field that holds nothing a mutation could free
     bool matchAliasesPayload(MatchNode* m, ClassInfo& ci, const std::string& subjCls);
     void emitDtorDefinition(ClassInfo& ci);
+    bool sharesByHandle(const std::string& c, std::set<std::string>& seen);
+    bool fieldSharesByHandle(const std::string& c, std::set<std::string>& seen);
+    bool dtorViewed(const ClassInfo& ci);
 
     // Expressions -> C expression text
     static std::string cEscapeStringBody(const std::string& s);   // escape a string's bytes for a C `"..."` body (no quotes/wrapper)

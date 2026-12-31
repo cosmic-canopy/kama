@@ -1,0 +1,13 @@
+// A copy made of what is read through `const` runs its destructor like any other, and shares what the type holds with the object it
+// was read from. So a destructor is checked a second time as that copy runs it, as a copy constructor is; and a `const` field is
+// read-only in it past the field's own value. Until 0.9.1512 each destructor here wrote a leaf its caller had lent `const`.
+import { std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+type resource A implements Copyable<This>(bare: copy) { Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } public ctor copy(ref This source) { this.l = copy source.l; } ~A() { this.l.bump(); } }   // -> REJECT  through its handle
+type resource B implements Copyable<This>(bare: copy) { Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } public ctor copy(ref This source) { this.l = copy source.l; } ~B() { Shared<Leaf> h = this.l; h.bump(); } }   // -> REJECT  a copy of it
+type resource C implements Copyable<This>(bare: copy) { Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } public ctor copy(ref This source) { this.l = copy source.l; } ~C() { this.shut(); } fn void shut() { this.l.bump(); } }   // -> REJECT  by a member that is no `const fn`
+type resource D implements Copyable<This>(bare: copy) { DynamicArray<Shared<Leaf>> l; public ctor make(Shared<Leaf> l) { this.l = DynamicArray.empty(); this.l.add(item: give l); } public ctor copy(ref This source) { this.l = copy source.l; } ~D() { foreach (ref Shared<Leaf> h in this.l) { h.bump(); } } }   // -> REJECT  a list's
+type enum Ev { H(Shared<Leaf> l), Z; }
+type resource G implements Copyable<This>(bare: copy) { Ev e; public ctor make(Shared<Leaf> l) { this.e = Ev::H(l: give l); } public ctor copy(ref This source) { this.e = copy source.e; } ~G() { match (this.e) { case H(l: x): { x.bump(); } case Z: { } }; } }   // -> REJECT  a payload's
+type resource E { const Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } ~E() { this.l.bump(); } }   // -> REJECT  a `const` field
+fn uint8 main() { return 0; }

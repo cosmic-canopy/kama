@@ -1,0 +1,24 @@
+// What a destructor still does: reads through its handles, clears what is its own, writes behind a cell, writes through a handle
+// when its type is not copied (nothing makes a second one), frees a raw pointer, and closes a `const` field. A type that holds a list of itself is asked once.
+import { std::collections::DynamicArray, std::concurrent::Atomic };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+static int32 seen = 0;
+type resource Reads implements Copyable<This>(bare: copy) { Shared<Leaf> l; DynamicArray<int32> d; public ctor make(Shared<Leaf> l) { this.l = give l; this.d = DynamicArray.empty(); this.d.add(item: 1); } public ctor copy(ref This source) { this.l = source.l; this.d = copy source.d; } ~Reads() { seen = seen + this.l.get() + this.d[0]; this.d.clear(); } }
+type resource Count { Atomic<int32> n; public ctor make() { this.n = Atomic.make(value: 0); } public const fn void add() { int32 k = this.n.fetchAdd(delta: 1); } public const fn int32 get() { return this.n.load(); } }
+type resource Tick implements Copyable<This>(bare: copy) { Shared<Count> c; public ctor make(Shared<Count> c) { this.c = give c; } public ctor copy(ref This source) { this.c = source.c; } ~Tick() { this.c.add(); } }
+type resource Guard { Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } ~Guard() { this.l.bump(); } }
+type resource Raw implements Copyable<This>(bare: copy) { UnsafePtr<int32> p; public unsafe ctor over(UnsafePtr<int32> p) { this.p = p; } public unsafe ctor copy(ref This source) { this.p = cast<UnsafePtr<int32>>(source.p); } unsafe ~Raw() { this.p[0] = this.p[0] + 1; } }
+type resource Keeps { const DynamicArray<Shared<Leaf>> d; public ctor make(Shared<Leaf> l) { this.d = DynamicArray.empty(); this.d.add(item: give l); } ~Keeps() { this.d.clear(); } }
+type resource Tree implements Copyable<This>(bare: copy) { DynamicArray<Tree> kids; Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.kids = DynamicArray.empty(); this.l = give l; } public ctor copy(ref This source) { this.kids = copy source.kids; this.l = copy source.l; } ~Tree() { seen = seen + this.l.get(); this.kids.clear(); } public fn void put(Tree t) { this.kids.add(item: give t); } }
+fn void again(const ref Tick t) { const Tick k = copy t; }
+unsafe fn int32 raw() { int32 n = 0; { Raw r = Raw.over(p: addr(of: n)); Raw q = copy r; } return n; }
+fn uint8 main() {
+    Shared<Leaf> l = new Leaf.make();
+    { Guard g = Guard.make(l: copy l); }                            // leaf 1
+    { Reads r = Reads.make(l: copy l); }                            // seen 2
+    { Keeps k = Keeps.make(l: copy l); }
+    { Tree a = Tree.make(l: copy l); a.put(t: Tree.make(l: copy l)); }   // seen 4
+    Shared<Count> c = new Count.make();
+    { Tick t = Tick.make(c: copy c); again(t: t); }                 // count 2
+    return cast<uint8>(l.get() + seen + c.get() + raw());           // 1 + 4 + 2 + 2
+}

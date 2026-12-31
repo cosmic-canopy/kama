@@ -722,7 +722,12 @@ void CEmitter::unsupportedAt(const char* rawWhat, int srcLine, int column, int e
         what = display.c_str();
     }
     // KR-727: ...and what the second walk of a copy constructor finds says which walk found it, and what to write.
-    if (_copyView) {
+    if (_copyView && _inDtorBody) {
+        display += " (found checking this destructor as the copy a `const` caller makes runs it: that copy shares what the "
+                   "type holds with the object it was read from, and may only read it. Do it through a `const fn`, or keep "
+                   "what it writes behind a cell, as `Locked` or `Atomic`)";
+        what = display.c_str();
+    } else if (_copyView) {
         display += " (found checking this copy constructor as the copy a `const` caller makes: there the source is `const` "
                    "and the copy shares what it holds, so the copy is read-only too. Store what the source holds in a field "
                    "of `this`, in this constructor; a pointer the type counts itself is `cast` here, or named by "
@@ -28013,12 +28018,14 @@ void CEmitter::scanCopyView(const ClassInfo& ci)
 {
     auto m = ci.methods.find("copy");
     if (m == ci.methods.end() || !m->second.isCtor || !m->second.node || !isCopyCtor(ci, "copy", m->second.node->params)) return;
+    ASTNode* const dtor = dtorViewed(ci) ? static_cast<ASTNode*>(ci.dtorNode) : nullptr;
     const std::string form = allConst(ci.name);
     auto fi = form == ci.name ? _genericTypeInsts.end() : _genericTypeInsts.find(form);
     std::vector<SharedIdentifier> formArgs;
     std::vector<std::string> formParams;
     if (fi != _genericTypeInsts.end()) { formArgs = fi->second.typeArgs; formParams = _genericTypeParams[fi->second.templateKey]; }
-    visitBody(m->second.node, [&](SharedParameterList params, SharedIdentifier, SharedStatement body) {
+    for (ASTNode* walked : { static_cast<ASTNode*>(m->second.node), dtor }) if (walked)
+    visitBody(walked, [&](SharedParameterList params, SharedIdentifier, SharedStatement body) {
         if (!body) return;
         std::map<std::string, SharedIdentifier> lt;
         if (params) for (auto& p : *params)
@@ -49720,8 +49727,17 @@ bool CEmitter::copyViewWhole(SharedExpression e) const
 }
 // ...or a field of it, `this.f`: a constructor reaches its fields through `this` alone. One step: what lies past a field
 // is typed by the field's form.
-bool CEmitter::copyViewField(SharedExpression e) const
+bool CEmitter::copyViewField(SharedExpression e)
 {
+    if (_inDtorBody && _currentClass) {   // ...whose fields a destructor names bare too, and whose `const` ones no caller holds writable
+        auto* ma = dynamic_cast<MemberAccessNode*>(e.get());
+        auto* id = ma ? (dynamic_cast<ThisAccessNode*>(ma->expression.get()) && !dynamic_cast<BaseThisNode*>(ma->expression.get())
+                             ? ma->identifier.get() : nullptr)
+                      : dynamic_cast<IdentifierNode*>(e.get());
+        if (!id || !id->value || (!ma && !isImplicitField(id))) return false;
+        ClassInfo* owner = findFieldOwner(_currentClass, *id->value);
+        return owner && (_copyView == _currentClass || (owner->name == _currentClass->name && owner->fieldIsConst(*id->value)));
+    }
     auto* ma = dynamic_cast<MemberAccessNode*>(e.get());
     return ma && copyViewWhole(ma->expression);
 }
@@ -49731,6 +49747,7 @@ bool CEmitter::copyViewField(SharedExpression e) const
 // writable: the type counts what it points at itself, and its constructor says so with a `cast`.
 std::string CEmitter::copyViewFieldCType(const std::string& ct)
 {
+    if (_inDtorBody && isTypedMutRawCType(ct)) return ct;   // the type's own to free, in `unsafe` code
     const std::string f = allConst(ct);
     return f == ct && isTypedMutRawCType(ct) && _ownForms.count(allConst(_copyView->name)) ? constRawCType(ct) : f;
 }
@@ -62315,6 +62332,40 @@ void CEmitter::emitGraphTwinProtos(ClassInfo& ci)
 
 // void Name__kama_dtor(Name* self): user body first, then destructible fields in
 // reverse declaration order. (Early return inside a dtor body is unsupported.)
+// Does a value of the class `c` share an object by a handle: is it one, or does it hold one, by its arguments or in a field? A raw
+// pointer is not one: what it points at the type answers for, in `unsafe` code.
+bool CEmitter::sharesByHandle(const std::string& c, std::set<std::string>& seen)
+{
+    const std::string f = allConst(c);
+    if (f == c) return false;
+    if (_ownForms.count(f)) return fieldSharesByHandle(c, seen);
+    std::string tmpl;
+    std::vector<SharedIdentifier> args;
+    if (!instanceArgs(c, tmpl, args)) return true;
+    for (size_t i = 0; i < args.size(); ++i)
+        if (args[i] && (handleParam(tmpl, i) || sharesByHandle(cType(args[i]), seen))) return true;
+    return false;
+}
+// ...by a field or a payload (a type that has a read-only form has no base); `seen` ends a type that holds a list of itself.
+bool CEmitter::fieldSharesByHandle(const std::string& c, std::set<std::string>& seen)
+{
+    auto ci = _classes.find(c);
+    if (ci == _classes.end() || !seen.insert(c).second) return false;
+    std::vector<FieldInfo> held = ci->second.fields;   // copied: naming a type may register one
+    for (auto& v : ci->second.variants) held.insert(held.end(), v.payload.begin(), v.payload.end());
+    for (auto& f : held) if (sharesByHandle(fieldCType(c, f), seen)) return true;
+    return false;
+}
+// Is `ci`'s destructor checked once more, as a read-only copy of it runs it? One with a body, of a type a `const` caller may copy,
+// that shares an object by a field. A handle's own destructor counts through raw pointers, and is not.
+bool CEmitter::dtorViewed(const ClassInfo& ci)
+{
+    if (!ci.dtorNode || !ci.dtorNode->body || !ci.dtorNode->body->statements || ci.dtorNode->body->statements->empty()
+        || !ci.copyable || hasConstMark(ci.name)) return false;
+    std::set<std::string> seen;
+    return fieldSharesByHandle(ci.name, seen);
+}
+
 void CEmitter::emitDtorDefinition(ClassInfo& ci)
 {
     ScopedStr _mg(_mintGrant, std::string());   // no `@viewable` member is a destructor (see emitMethodOrCtorBody)
@@ -62442,6 +62493,22 @@ void CEmitter::emitDtorDefinition(ClassInfo& ci)
 
     _scopes.clear();
     _currentClass = nullptr;
+
+    // KR-727's second walk, for the destructor: the copy a `const` caller makes is dropped as any value is, so what it shares is
+    // written there too, as its copy constructor would have written it. The body is checked once more with each field read as
+    // its read-only form, and nothing of the walk is kept.
+    if (!_copyView && !_emittingCheckedTwin && !_probingTemplate && dtorViewed(ci)) {
+        ScopedPtr<ClassInfo> _cv(_copyView, &ci);
+        ScopedBool _tw(_emittingCheckedTwin, true);
+        ScopedSubst _vs(_typeSubst, _typeSubst);
+        auto fi = _genericTypeInsts.find(allConst(ci.name));
+        if (fi != _genericTypeInsts.end()) {
+            const std::vector<std::string>& ps = _genericTypeParams[fi->second.templateKey];
+            for (size_t i = 0; i < ps.size() && i < fi->second.typeArgs.size(); ++i) _typeSubst[ps[i]] = fi->second.typeArgs[i];
+        }
+        DiscardC _drop(*this, true);
+        emitDtorDefinition(ci);
+    }
 }
 
 // Emit a method or constructor body with `self`/field/param context set up.
