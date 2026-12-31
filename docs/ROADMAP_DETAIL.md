@@ -2395,6 +2395,7 @@ For 3, saying `const` does not follow a raw pointer through a type argument: che
 2. **The read-only form of a value that holds a raw pointer, with `Allocator` as it is** (KR-543; KR-532's decision 9). Recommended: yes, now, as one commit after 1. **Ruled: yes.**
 3. **The raw pointer as a type argument** (KR-543). Recommended: yes, but after the arc is pushed. Nothing in the arc rests on it, origin has the same hole, and it is `unsafe` code only, while holding the arc
    costs a replay every session. KR-543 then stays open for this alone. **Ruled: after the push.**
+   *The audit, 2026-12-31:* a `foreach` over a `const` list of raw pointers takes `const UnsafePtr<Leaf> p` and refuses `UnsafePtr<const Leaf> p`, though the second is what the element is there; decision 3 makes them one.
 
 #### A C struct's read-only form: one decision (2026-12-29)
 
@@ -4982,6 +4983,56 @@ what the prototype measured and the commits it needs are *Increment 3, prepared*
 - **Origin moved 13 commits during the session** (to `7409531b`), issuing ten numbers past `0.9.1258` and two row
   ids: the next session opens with a renumbering replay.
 
+**Done in a thirty-third session (2026-12-30 and 31): the audit of `const`.** Every program was judged by one harness beside its twin without the one `const`, built and run on this compiler and on origin's `f7915223b`, and a finding counted only once it was run again. Three readers besides this
+session: two wrote programs without reading the emitter, one read its diff cold. **The claim, that safe code has no spelling that gives `const` up, was false in nine ways.** Five are closed on `dev`, four need a rule and wait on a ruling (*The audit's rules*, below).
+- **Safe code wrote what it was lent `const`, closed on `dev`:**
+  - `copy this` in a `const fn` or an operator came out writable for a type that holds a handle (`0.9.1503`; the arc's own, since `0.9.1492`).
+  - An `InlineArray` of handles had no read-only form: copied, looped over or handed out, its handles were writable (`0.9.1504`; the arc's own).
+  - A `give fn` called on what a `const fn` had just handed back; `e.as<T>()` on a box read through `const`; and a `borrow` alias that took the name of a `const` binding (`0.9.1505`; the last two origin's too).
+- **`unsafe` code did so without a `cast`** (`0.9.1506`): a store into a slot, an element, a payload or a field through a raw pointer did not compare the pointers' `const`. Origin's too.
+- **Wrong C, closed:** a marked store into a raw slot dropped bytes nothing had built, and `InlineArray.dataPtr()` of a writable array was `T const*` (`0.9.1506`, both the arc's); an `Owned<const Rec>` field in the writer and the merge (`0.9.1507`); a `foreach` over an element of a `const` list of arrays (`0.9.1504`).
+- **Good programs refused, the arc's own, closed:**
+  - a list of handles met as `Viewable<View<const Shared<Leaf>>>`, a generic type as its own contract, and `T` inferred in a `const fn` from what its field is there (`0.9.1508`);
+  - `isSortedWith`, `lowerBoundWith` and any generic with an `Order<T>`, over a `const` list of a type that holds a handle; a contract's `View<const T>` member, which nothing could implement; and a generic's own `E<T>` lent or boxed as a contract (`0.9.1509`). *One listed answer moved with it:* `genbody.visitor.borrowed` was `right:` by
+    decision 7's second part, and is accepted now, since a visitor that only reads is one contract over both forms;
+  - a generic type whose instance a signature names first, and every `fnptr` that takes or returns a read-only handle over a type that holds one, which matched no function at all (`0.9.1510`).
+- **`kama check` took a minute over six nested handle types**, 3.5 times more per level (`0.9.1504`); five levels take 1.1 s now, and origin's compiler 0.2.
+- **SPEC:** where `const` may appear is a whole table now (it said "exactly seven positions" and left out three), and `Atomic` no longer "marks nothing". How a generic keeps what a window hands it is written down.
+
+*What was attacked.* The three passes' 2,248 programs, by feature, and how many wrote through `const` on `0.9.1502`. One program counts in every feature it uses, so the rows overlap; 241 programs wrote in all. 433 of the 2,248 prove nothing: 388 whose twin without `const` is refused too or changes nothing either, and 45 that do not parse.
+
+| ground | programs | wrote on `0.9.1502` |
+|---|---|---|
+| collections; `InlineArray` | 1,165; 239 | 112; 60 |
+| enums, `match`, `Optional`, `Result` | 803 | 85 |
+| raw pointers; allocators (`unsafe` code) | 318; 79 | 41; 0 |
+| contracts; statics; operators; inheritance | 209; 97; 39; 25 | 25; 13; 10; 4 |
+| closures and function values | 102 | 11 |
+| serialization, deserialization, merge | 86 | the merges below |
+| `spawn` and `parallel`; fibers; `Job` | 62; 36; 4 | 1; 0; 0 |
+| locks; channels; `Atomic`; `ConcurrentMap` | 44; 27; 26; 12 | 6; 4; the rest below |
+| `replace` and `swap`; `give fn`; destructors; `Error` and `as` | 38; 33; 29; 24 | 0; 17; 15; 10 |
+| recovery regions (they take nothing writable that the caller holds, by their own rule) | 16 | 0 |
+
+With the fixes and the four rules 44 still flag, each read: 19 merges that write a `const` field (row 5 of the rules), 19 that take out what a synchronized cell guards, which the first rule says stays writable, 2 merges that replace the object whole, 3 whose `main` holds the object writable, and 1 value moved out by its last owner.
+Then, over a list lent `const` or a type first named by a signature: 320 conformances, 496 programs of the grid, 64 whole generic programs and 40 of the shapes under *What the rules cost*, for what a good program loses; some 650 attacks on the arms that were loosened, none accepted; and 30 programs split over three modules, in both orders, debug and release.
+
+The matrix went from 3,310 cells to 4,585, with the groups `contractread`, `early` and `fnsig` new. 75 of its 106 cells that tested nothing were a `give` that is refused either way, and `replace` and `swap` ask the same places now.
+
+*What was not attacked:* macOS and Windows; wasm, before the gate; C callbacks (`qsort`, an audio thread) but for one program each; std's types that hold nothing of the caller's `T` (counted, not run); and three suspicions of the cold reader's that nothing could show, each a table filled during a check and read after it (`_clsMemo` under a
+copy constructor's second walk, the sets keyed by a node's address, `_elemHoldsHandle`). A serializer, a deserializer and `Castable` carry only numbers and text, so no handle passes through one. *What the audit cannot say* is that `const` is sound. It ended when two batches in a row brought no new kind of finding.
+
+*What the rules cost a program,* each with a spelling:
+- A generic lent `View<const Optional<T>>` or `View<const DynamicArray<T>>` keeps what is inside only for a `const` caller. One that serves a writable caller too takes the writable window, so `flatten` and `compact` are two functions. On origin one did. The other reading, `const` over a type made from `T` keeping its handles as they are, was weighed and is not
+  recommended: `type resource Store<T> { Shared<const Bag<T>> b; }` could then not be given a `Shared<const Bag<Rec>>`, which it can today.
+- A contract member handed a window (`View<const T>`) is not met by an implementation over the plain type for a `const` list, through a contract's value or a box. Lend the list, or write the contract over the type.
+- `Iterator<Frame>` over a `const` list, spelled over the type; a generic's `Iterator<T>` works. An allocator with a typed, writable pointer field (ruled 2026-12-29).
+
+*Its checks.* On `0.9.1510`: the native suite 4,994 passed and none failed, and under the four rules (`0.9.1514`) 5,003 and none; the matrix; the generator at two moves on `0.9.1509`, 29,677 chains, each of its 374 minimal ones explained by a filed row. The bodies that run with recovery off are origin's over 850 of 854 programs. The four others recover here: origin's
+`FixedArray.fillCopies` casts its value's `const` away, which the analysis has to count as a write, and the arc's does not (origin's own compiler gives this branch's answer once the cast is taken out of its library).
+
+*Origin's, met on the way, not `const`:* one is filed (KR-825). The rest were put to the maintainer with this record.
+
 **Done in a thirty-second session (2026-12-30).**
 - **Replayed onto origin's `5b24af38a`, renumbered by five** (`0.9.1421` to `0.9.1496`). Three stops by hand, as measured. One line of the plan was wrong: origin's `cellFactsOf` does not call the arc's `ownBodyName`, which also takes a checked
   twin's suffix off, and a twin's steps are filed under its own name. Both functions stay. Origin's 24 new or changed fixtures pass, and the five programs that reach a place while widening reach it once.
@@ -6438,22 +6489,33 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
    that is none.
 
-**What is next: an audit of `const`, and then the push.** The maintainer held the push on 2026-12-30, until the two Windows logs named below are read and `const` has been audited in a session of its own, opened in plan mode.
+**What is next: four rulings, and then the push.** The maintainer held the push on 2026-12-30, until the Windows failure is named and `const` had been audited in a session of its own. The audit is done (*Done in a thirty-third session*). The Windows failure is still open, and is the Windows box's (step 1 below).
 
-*The audit, what it starts from.* This session's two `const` defects (`0.9.1501`, `0.9.1502`) were found by asking, with every instrument green, so it is not a rerun of the gate.
-- **Known already, not to be found again:** KR-543's decision 3 (a copy of a list, a `FixedArray` or an `Optional` of raw pointers holds writable ones, in `unsafe` code), which is every accepted write the generator finds; KR-791 (a good copy constructor refused); KR-821 (one ruling).
-- **Where the instruments do not look,** by a word search of the matrix's cells and the generator's steps, so approximate: no cell and no step has a fiber, a `spawn` or a `parallel`, a channel, a `Job`, a closure, serialization, a `defer` or a recovery. Few have a lock (8), an `InlineArray` (9), a `Set` or a queue (4). Of the 309 `xfail` fixtures with
-  `const` in their name, 7 have a `spawn` or a `parallel`, 4 a closure, 2 a fiber, and none a channel, serialization or a recovery; a few that run do (`const_hold_readonly`, `const_ref_sync_cells`).
-- **What a green run does not say.** 106 of the matrix's cells test nothing, their control being refused too: each wants a program that can fail, or its reason read again. The matrix checks and never builds. No chain the generator writes is accepted and only reads, so it says nothing of good programs refused. Neither sees C, or an order of evaluation.
-- **Three passes, by somebody who has not read the emitter first:** (1) SPEC's *Immutability*, sentence by sentence, each attacked with programs that run and print, safe code first, since its claim is that safe code has no spelling that gives `const` up; (2) the features above, each handed a handle read through `const`; (3) good programs, for what the rule costs: the renderer's port had to answer 32 getters,
-  and the nine reads and 24 writes listed as `right:` are judgements to make again.
-- **Then the emitter's diff read cold** (about 4,500 lines of `src/kama.cemit.cpp` touched), for the arms that ask whether a place is `const` by themselves instead of through the type: each defect of the replays was an arm nobody had listed.
-- A finding is a cell in the same commit as its fix. One of origin's that is not `const` is asked about before it is filed.
-- **How it runs (session 33, 2026-12-30).** The three passes write programs without reading the emitter, and the diff is read cold by a reader given none of their results; each finding is rerun on both compilers before it counts. One harness judges every program: a write through a lend that is only `const`,
-  beside its twin without the one `const`, which must compile and change the object or the pair proves nothing; both are built and run, and run again under the sanitizers. A syntax error is a verdict of its own, never a refusal. A finding is one of five: safe code that writes (A) and wrong C (B) are fixed
-  before the push, a good program with no spelling (C) is briefed, a false or unguarded sentence of SPEC (D) is corrected with its fixture, and a defect that is not `const` (E) is asked about. A hole that is a new axis, not one more cell, goes into the matrix or the generator whole. It ends when a batch brings no new class.
+<a id="s2-const-audit-rules"></a>
+**The audit's rules, for a ruling (2026-12-31).** The audit found nine ways out of `const` in safe code. Five were arms that did not ask the type and are fixed (`0.9.1503` to `0.9.1505`). Four need a rule, since each refuses programs or adds a word. All four are built, on
+the local branch `kr532-rulings` (`0.9.1511` to `0.9.1514`), and are not on `dev`. The native suite ran under all four: 5,003 passed, none failed, so no program of the corpus is refused by them. What each does, with what is against it:
 
-*The push, after it.* The held tip is `0.9.1502` and what follows it in docs, on origin's `f7915223b`, and its whole gate has run (*Done in a thirty-second session*). In order:
+1. **A synchronized cell guards what it was given (`@cellFor(T)`).** *The hole:* `Locked<Span>` read through `const` is a `Locked<const Span>` today, as a list would be. It is a second name for one cell, so a value lent `const` goes in by the one name and comes out writable by the other:
+
+   ```kama fragment
+   unsafe fn void f(const ref Locked<Span> l, const ref Span s) { borrow l.lock().value() as v { v = s; } }   // builds; the owner's next lock() writes through `s`
+   ```
+   It is the other way round too: a window, a message or a map's value got through a `const` cell is read-only, though SPEC says a cell writes through `const`, so good programs are refused (from `0.9.1488`). *The rule:* a cell has no read-only form in what it guards. `@cellFor(T)` marks the parameter on std's seven cells,
+   beside `@handleFor(T)`. A type that keeps its `T` in a cell alone is a cell of `T` with nothing written; a `T` kept beside a cell is a field like any other. *For it:* by construction, one mark a cell, and none for the types built from cells. *Against it:* a new word, though only whoever writes a new kind of cell meets it; a program's
+   own cell left unmarked is as today. *Elsewhere:* Rust's `&Mutex<T>` gives a `&mut T`, and storing a `&Leaf` where a `&mut Leaf` is held is a type error (compiled). **Recommended: yes.**
+2. **`intoInner()` of a read-only handle keeps what would leave writable.** *The hole:* `Shared<const Holder>.intoInner()` hands a `Holder` out by value. One that is not `Copyable` has no read-only form, so the `Shared<Leaf>` inside it, lent to be read, is written. *The rule:* the call is refused when the object holds a handle that shares and has no form. One that shares nothing
+   leaves as it does today, and a `Copyable` one as its form. It is asked of any member that hands out the `T` of a read-only handle by value, so a program's own handle is held to it. *Against it:* the last owner of such an object can only drop it. *Not chosen:* a read-only form for a move-only type, which nothing else needs. *Elsewhere:* Rust's
+   `Rc::try_unwrap` hands the value out, and the `Rc` in it still only reads (compiled). **Recommended: yes.**
+3. **A by-value `const` is part of a signature, for a type whose copy shares its object.** *The hole:* a contract declares `eat(const Shared<Leaf> l)`, a type implements it `eat(Shared<Leaf> l) { l.bump(); }`, and a caller's read-only handle is written. SPEC says such a `const` "is not compared". A `fnptr`, a bindable, an adapter, an enum and an `override` are the same.
+   *The rule:* it is compared for a handle, a value or a list that holds one, a view and a typed raw pointer, and may be added but not dropped. On an `int32` it stays the callee's own. The same change refuses a `borrow` alias that takes a parameter's or a local's name (built, on `dev`), which SPEC already said of every binder. *Against it:* one rule for `int32` and another for `Shared<Leaf>`,
+   where `const ref` has one; comparing it in both directions for every type would be simpler to say, and would refuse `look(const Shared<Leaf>)` as an `fnptr void Plain(Shared<Leaf>)`, which promises more than it is asked. *Elsewhere:* C++ compares neither and writes the leaf; with the `const` inside, `shared_ptr<const Leaf>`, it refuses (g++ 13.3 and clang 18.1). Rust: E0053 and E0308. **Recommended: yes.**
+4. **A destructor is checked a second time, as the copy a `const` caller makes runs it.** *The hole:* `~Bomb() { this.l.bump(); }` with `l` a `Shared<Leaf>` and `Bomb` `Copyable`. A `const` caller's copy is read-only and its destructor was not. SPEC says "a `const` object's destructor runs as any other's, since the object's life is over", and the leaf's is not. *The rule:* what a copy constructor has had since
+   `0.9.1487`, for the destructor of a type that is copied and holds a handle, and past a `const` field in any type. It may clear, close and free what is its own, write behind a cell, and free a raw pointer in `unsafe` code. A type that is not copied is not asked, so a subscription that unregisters itself is written as before. *Against it:* a `Copyable` handle that gives its place back to a pool in its
+   destructor needs the pool behind a `Locked`, as its copy constructor already does. The prototype missed a handle in an enum's payload and hung on a type that holds a list of itself; both were found by attacking it and are fixed, with cells. *Elsewhere:* C++ accepts it and writes the leaf, Rust refuses it (E0596). **Recommended: yes.**
+5. **A merge writes a `const` field (not built).** `mergeJsonBuffer(src: "{\"gain\":99}", into: ref cfg, …)` sets a `const int32 gain`, and a field of a `type immutable value`, where every other body is refused; `bytesMut()` over a `@generate(Blittable)` value does too. It is origin's, not the arc's. *Recommended:* a merge writes in place only what may be written in place, so a type with a `const` field is replaced whole where it is a field,
+   as SPEC says of "any value it cannot merge into", and `mergeFrom` over one directly is refused at the call, saying so. That is what `0.9.1507` does with an `Owned<const T>`. *Against it:* a record with a `const` id and settable fields has to be split to be merged into. *The other way:* say in SPEC that a merge builds the field again. Either way it is a row of its own and does not hold the push.
+
+*The push, after the rulings.* The held tip is `0.9.1510` and what follows it in docs, on origin's `f7915223b`; the whole gate runs on `kr532-rulings`' head, which is that tip with the four rules on it, and its result is under *Its checks* in the record above. If all four are ruled yes, that branch is what is pushed, and its gate has run. If fewer, those commits are taken onto `dev` in order and the gate runs again. Then:
 1. Fetch. While origin's tip is still `f7915223b`, and its CI has finished, the push is a fast-forward. If origin moved, replay as the opening's first step says (its versions are counted again; `mkrenum.py <first held> <last held> <shift>` writes the renumbering on this box), run what moved, and gate again
    if the emitter is in it. A replay and a gate take about four hours. Two things to ask of a clean merge, since no test asks them:
    - *What did origin add to a section or a row this range deletes?* The one on a store through a raw pointer went as shipped, with a new line of origin's still wrong in it.
