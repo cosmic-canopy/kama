@@ -9624,20 +9624,33 @@ scope { spawn churn(p: copy p); spawn churn(p: copy p); }         // two isolate
 a contract writes `kama_strong++` itself. The block is one, and the types that reach it are several. So the count has to be decided by
 the object, not by the handle.
 
-**What others do** (from memory: to be read and cited before the ruling is asked). Swift counts atomically always. Rust keeps `Rc` and `Arc` apart, and an `Arc<Paint>` widens only to an `Arc<dyn Tone>`,
-which counts atomically. C++'s `shared_ptr` counts atomically in any program that has threads.
+**What others do.** None keeps the choice in the object, and none loses it by widening.
+
+| | how a count is made atomic | widened | source |
+|---|---|---|---|
+| Rust | by the handle's type: `Arc` is, `Rc` is not and may not cross a thread | an `Arc<Paint>` is an `Arc<dyn Tone>`, counted atomically; as an `Rc<dyn Tone>` it is a type error | std's `Arc` page ("uses atomic operations for its reference counting"); rustc 1.97.1 run here: `ldadd` for `Arc<dyn Tone>`, a plain add for `Rc<dyn Tone>` |
+| Swift | always; `-assume-single-threaded` turns it off for a whole program | the same count | swiftc 6.4.2 run here: `swift_retain`, or `swift_nonatomic_retain` under the flag |
+| C++, libc++ | always, in a build with threads | the same count | `__memory/shared_count.h`: `__atomic_add_fetch` |
+| C++, libstdc++ | asked at run time, for the whole program: plain while it has no second thread | the same count | the libstdc++ manual, "Selecting Lock Policy" |
 
 **Decisions wanted.**
 
-1. **Where the kind of count is kept.** Recommended: in the control block, set when the object is made from its own type, and asked by the
-   handles whose static type cannot tell (over a contract, or over a type that can be extended). *The sacrifice:* those handles test it on each
-   copy and drop, to be measured. A `Shared<Paint>` or a `Shared<Coat>` of a final type stays decided at compile time and pays nothing. The other
-   way, refusing to widen a `Shared` of an immutable type, costs nothing at run time and takes away a list of `Shared<Drawable>` holding assets.
-2. **A type that extends an `immutable` one.** Recommended: it must be `immutable` too, or the declaration is refused.
+1. **A type that extends an `immutable` one.** Recommended: it must be `immutable` too, or the declaration is refused. The other way round is
+   refused already (an `immutable` type's base is one of its members, and must be immutable), so a hierarchy is then all one or all the other,
+   and a handle over a base can tell from its own type. Its widening only has to count as that type says.
+2. **A handle over a contract, which cannot tell.** Recommended: it counts atomically when some `immutable` type in the program implements the
+   contract, and as now when none does; the compiler sees the whole program, so this is known when it is built. Mixing the two on one
+   object is sound: a mutable object never leaves its isolate, and an immutable one is then counted atomically by every handle. *The
+   sacrifice:* a contract with one `immutable` implementor makes its handles over mutable objects pay for an atomic count too, and that
+   implementor may be in another file. To be measured before it ships.
+   - *Instead, a mark in the control block,* set when the object is made and tested at each copy and drop of such a handle: a mutable object
+     keeps its plain count, for a load and a branch each time and a rule no other language here needs.
+   - *Or refuse to widen a `Shared` of an immutable type:* free at run time, and it takes away a list of `Shared<Drawable>` holding assets.
 
 **Size:** M?.
 
 <a id="s2-view-reseated-by-contract"></a>
+
 ### A view re-aimed through a contract is not held to what it outlives (KR-842)
 
 **Found 2026-12-30** by the second review of this batch; it is older. `Two` is a `type view` with `fn void aim(View<int32> to) { this.v = to; }`,
