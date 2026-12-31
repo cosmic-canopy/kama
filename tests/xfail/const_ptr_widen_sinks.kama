@@ -1,0 +1,11 @@
+// `UnsafePtr<const T>` does not become `UnsafePtr<T>` without a `cast`, at any place a pointer is stored. Until 0.9.1502 the check
+// read the type of a local, a field and a parameter only: a `static`, an element, and a slot behind a pointer to a pointer took a
+// read-only pointer as a writable one, and `fn ref T` handed out a place behind one.
+type value Pt { public int32 x; public ctor make() { this.x = 0; } }
+type value Two { public UnsafePtr<const Pt> p; public unsafe ctor over(UnsafePtr<const Pt> p) { this.p = p; } }
+static UnsafePtr<Pt> kept = null;
+unsafe fn void toStatic(UnsafePtr<const Pt> p) { kept = p; }                                              // -> REJECT
+unsafe fn void toElement(UnsafePtr<const Pt> p, ref InlineArray<UnsafePtr<Pt>>#(1) a) { a[0] = p; }       // -> REJECT
+unsafe fn void toSlot(const ref Two t, UnsafePtr<UnsafePtr<Pt>> pp) { pp[0] = t.p; }                      // -> REJECT
+unsafe fn ref Pt place(UnsafePtr<const Pt> p) { return p[0]; }                                            // -> REJECT  a writable place behind it
+fn uint8 main() { return 0; }

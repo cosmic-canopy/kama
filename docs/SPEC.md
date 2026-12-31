@@ -5432,7 +5432,7 @@ first: `UnsafePtr<uint8> b = cast<UnsafePtr<uint8>>(q);`, or the element's own t
 pointee's type whatever names the pointer (a local, a parameter, a field, a call's result), so every rule a value meets
 judges it as it judges a list's element: `int32 a = q[0];`, `q[0] + 1` and `if (q[0])` over an `UnsafePtr<Pt>` are <!-- xfail: raw_elem_typed -->
 refused. What the element is not is **tracked**: an unmarked store into a slot a local pointer names, `p[i] = v`, is a
-plain store (the old bytes are overwritten, no destructor runs), and `nd[i] = od[i]` is a bitwise relocate, which <!-- test: raw_elem_typed_ok -->
+plain store (the old bytes are overwritten, no destructor runs), marked `copy` or not, and <!-- test: raw_slot_marked_store --> `nd[i] = od[i]` is a bitwise relocate, which <!-- test: raw_elem_typed_ok -->
 neither drops the slot's stale bytes nor consumes its source — exactly what a collection's own buffer needs. It runs in a plain `=`'s order: <!-- test: raw_slot_store_order -->
 its index, its value, then the slot. A **method call** on a raw element
 (`p[0].m()`) is not a store: it borrows the element in place, so it resolves, through a local pointer as <!-- test: unsafe_ptr_elem_method -->
@@ -5490,14 +5490,14 @@ project. It is lowered east-const as `T const*`, so that `UnsafePtr<const Unsafe
 **store** through it — `q[i] = x`, `q[i] = give x`, `q[i].f = x`, a `ref`/`out` borrow of `q[i]` — is rejected; <!-- xfail: const_ptr_store, const_ptr_store_give, const_ptr_store_field, const_ptr_ref_arg -->
 a **non-`const fn` call** on `q[i]` is rejected as a call on a const receiver; and it <!-- xfail: const_ptr_call_nonconst -->
 **does not convert to `UnsafePtr<T>`** — at a local's initializer, an assignment, an argument, a `return`, a `match` arm, <!-- xfail: const_ptr_to_mut_local, const_ptr_to_mut_arg, const_addr, const_ptr_match_arm -->
-a payload, an array literal's element — <!-- xfail: const_ptr_into_payload, const_ptr_into_element, const_ptr_into_fill -->
+an element, a slot a raw pointer names, a payload, an array literal's element — <!-- xfail: const_ptr_widen_sinks --> <!-- xfail: const_ptr_into_payload, const_ptr_into_element, const_ptr_into_fill -->
 while `UnsafePtr<T>` → `UnsafePtr<const T>` is implicit, as in C, and `cast<UnsafePtr<T>>(q)` inside an
 `unsafe fn` is the explicit launder. A pointer lent `ref` or `out` comes back as the call left it, so there it is the
 parameter's own type: a writable pointer is not lent as `ref UnsafePtr<const T>`, which could return holding a <!-- xfail: const_ptr_lend_ref -->
 read-only one; a `const ref UnsafePtr<const T>` stores nothing back and reads either. <!-- test: const_ptr_const_ref_read --> Every typed pointer and the opaque one convert to `UnsafePtr<const void>`
 implicitly, and it converts implicitly to a typed read-only pointer, as C's does, and to a writable one only by
 `cast`. A generic `fn f<T>(UnsafePtr<const T> p)` takes either pointer with `T` the plain element. <!-- test: unsafeptr_const_arg --> It is what a `const fn` may honestly hand out: `addr(of: …)` on a
-const root yields one, and so do `dataPtr()` on every contiguous container and `string.cstr()` (the <!-- test: const_dataptr -->
+const root yields one, and so do `dataPtr()` on every contiguous container read through `const` and `string.cstr()` (the <!-- test: const_dataptr -->
 writable halves are `dataPtrMut()` and `addr(of:)` on a mutable root), so a buffer held `const` reaches
 a `const T*` C API with no cast and no mutable borrow — Rust's `*const T`, Swift's `UnsafePointer<T>`, the stdlib's own `get`/`getRef` split applied at
 the FFI seam. A `const UnsafePtr<T>` *parameter* is unchanged: a const binding of a mutable pointer, <!-- test: unsafe_const_ptr -->
@@ -7773,7 +7773,7 @@ public unsafe const fn RingIter<T> iterator() { return RingIter::<T>.make(data: 
 The body is checked once for each caller and must pass both; it is one C function. In the read-only check a marked type's
 constructor, handed the read-only pointer, makes the read-only form, which is how one line mints both. A caller that holds
 the object `const` is refused the writable pointer even where the body casts. An `InlineArray`'s `dataPtr()` is such a <!-- xfail: const_route_read_only_write -->
-member. What follows from it:
+member: through a writable array it is the writable pointer, as its `dataPtrMut()` is. <!-- test: inline_array_data_ptr --> What follows from it:
 
 - `Cursor::<const T>.make(…)`, over a `T` that is a handle, is refused: that form is read-only slots of writable handles, <!-- xfail: const_route_ctor_shallow -->
   and only narrowing a `Cursor<T>` makes one. Write `Cursor::<T>.make(…)`, which narrows where a `Cursor<const T>` is expected.

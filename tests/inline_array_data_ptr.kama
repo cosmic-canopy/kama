@@ -1,0 +1,7 @@
+// `dataPtr()` of an `InlineArray` and an `InlineStorage` hands each caller its own pointer: a writable one from a writable array, a
+// read-only one from a `const` one. From 0.9.1423 to 0.9.1502 the C function said `T const*` for both, and clang refused the first.
+type resource Slots { InlineStorage<int32>#(4) s; public ctor make() { } public unsafe fn void put(int32 v) { UnsafePtr<int32> p = this.s.dataPtr(); p[0] = v; } public unsafe const fn int32 at() { UnsafePtr<const int32> p = this.s.dataPtr(); return p[0]; } }
+unsafe fn void fill(ref InlineArray<int32>#(4) a) { UnsafePtr<int32> p = a.dataPtr(); p[1] = 6; }
+unsafe fn int32 read(const ref InlineArray<int32>#(4) a) { UnsafePtr<const int32> p = a.dataPtr(); return p[1]; }
+unsafe fn int32 run() { InlineArray<int32>#(4) a = [0, 0, 0, 0]; fill(a: ref a); Slots s = Slots.make(); s.put(v: 5); return read(a: a) + s.at(); }
+fn uint8 main() { return cast<uint8>(run()); }

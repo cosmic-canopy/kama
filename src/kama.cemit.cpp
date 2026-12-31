@@ -8479,7 +8479,12 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                 return "({ " + pre + w + "; })";
             }
         }
-        if (v->token == EQ) rejectConstPtrWiden(lvalueCType(v->unaryExpression), v->expression, "this assignment", v->line);
+        if (v->token == EQ) {
+            std::string to = lvalueCType(v->unaryExpression);
+            if (to.empty()) to = typeOfExpr(v->unaryExpression);   // a `static`, an element
+            if (to.empty()) to = rawPtrIndexElem(v->unaryExpression);   // ...a slot behind a pointer to a pointer
+            rejectConstPtrWiden(to, v->expression, "this assignment", v->line);
+        }
         // A plain `=` STORES to its target: the LHS mention that follows is a write, not a read, and the
         // foreign-entry walk must not count it (writing a static inside the region is per-thread scratch).
         // A compound `+=` reads first, so it keeps the read; `recordStaticRead` consumes this once.
@@ -15714,9 +15719,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             else if (!_returnIsConstPlace && retExpr && rootsInComptimeConst(retExpr))
                 unsupported("a `ref T` result is a writable place, and this one is in a `comptime` constant, which "
                             "is stored read-only. Return `const ref T` instead", n);
-            else if (!_returnIsConstPlace && retExpr && (rootIsConst(root) || chainThroughConstPlace(retExpr)))
+            else if (!_returnIsConstPlace && retExpr
+                     && (rootIsConst(root) || chainThroughConstPlace(retExpr) || chainThroughConstRawPtr(retExpr)))
                 unsupported("a `ref T` result is a writable place, and this one is read-only — it roots in a "
-                            "`const` binding or passes through a `const ref` place. Return `const ref T` "
+                            "`const` binding or passes through a `const ref` place or an `UnsafePtr<const T>`. Return `const ref T` "
                             "instead, or take the mutable form (`…Mut`) where the place was made", n);
             // Every place is an lvalue we address with `&` — a structural one (`this.f[i]`) directly, and a
             // place-returning CALL (`return this.at(i: 0)`) through the `(*call)` placeWrap gives every
@@ -16559,7 +16565,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 line(n->line);
                 flushHoisted(depth);
                 const std::string key = lvalueMoveKey(as->unaryExpression);
-                storeOwner(as->unaryExpression, b, lty0, e, storeTargetLive(key, n->line), depth);
+                // A raw pointer's slot is storage, and its old bytes no value to drop, as for a value that needs no conversion.
+                const bool live = storeTargetLive(key, n->line) && rawPtrIndexElem(as->unaryExpression).empty();
+                storeOwner(as->unaryExpression, b, lty0, e, live, depth);
                 // A constructor's field holds a value from here. Through 0.9.1418 this arm alone left it unset, so a second
                 // store dropped nothing and a recovery missed the field: `this.p = leaf(); this.p = leaf();` leaked one.
                 if (!key.empty()) _moveState[key] = MoveState::NotMoved;
@@ -16739,6 +16747,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // only an explicit `give`/`copy` is a tracked move. A FIELD slot keeps the implicit-owned guard.
         std::string pfield = ptrElemType(as->unaryExpression);                              // `this.data[i]` FIELD slot
         std::string plocal = pfield.empty() ? ptrLocalElemType(as->unaryExpression) : "";   // bare-LOCAL `buf[i]` slot
+        // ...and one a call, an element or another pointer hands (`same(p: p)[0]`, `pp[0][0]`), raw storage as well.
+        if (pfield.empty() && plocal.empty()) plocal = rawPtrIndexElem(as->unaryExpression);
         if (as->token == EQ && (!pfield.empty() || !plocal.empty())) {
             SharedExpression rhs = as->expression;
             bool give = false, marked = false;
@@ -16752,6 +16762,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             if (!tgtField && !marked && !needsTargetType(rhs.get()) && !isVariantCtorExpr(rhs.get())
                 && !dynamic_cast<ArrayLiteralNode*>(rhs.get()) && !isGenericDotCtorCall(rhs.get())) {
                 checkConstWrite(as->unaryExpression, n->line);   // a read-only pointer's slot is never stored through
+                rejectConstPtrWiden(rawPtrIndexElem(as->unaryExpression), rhs, "this assignment", n->line);   // ...nor is one kept in a writable one
                 std::string b, src;
                 if (!storeValueFirst(as)) b = emitPlace(as->unaryExpression);
                 bool ph = _hoistOK; _hoistOK = true;

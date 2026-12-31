@@ -1560,7 +1560,8 @@ static inline ptrdiff_t NAME##__length(const NAME* self) { (void)self; return (p
    pointer is safe, DEREFERENCING it needs an `unsafe fn` — a rule that falls out of the `*`-suffixed \
    return type, not from anything special-cased here. This is the one container that is stack-        \
    allocated, fixed-size and allocation-free, so it is what a `@noheap` region has to hand to C.     */\
-static inline T const* NAME##__dataPtr(NAME* self) { return self->kama_v; }                          \
+/* `dataPtr` is a `const fn` whose pointer is each caller's own (KR-532): read-only is the type's to say, not C's. */\
+static inline T*     NAME##__dataPtr(NAME* self) { return self->kama_v; }                            \
 static inline T*     NAME##__dataPtrMut(NAME* self) { return self->kama_v; }                         \
 /* `[x; N]` written WHERE THE ARRAY LIVES — the local being declared, the field or element being assigned. The \
    value form below has to be built in a temporary and copied over, so a 1024-element local held two copies in \
@@ -1579,7 +1580,7 @@ static inline NAME   NAME##__fill(T x) {                                        
 // writes one through the pointer. Its only operations are the two pointers below, reached from an `unsafe fn`.
 #define KAMA_STORAGE_TYPE(T, N, NAME) typedef struct NAME { _Alignas(T) unsigned char kama_b[sizeof(T) * (N)]; } NAME;
 #define KAMA_STORAGE_FUNCS(T, N, NAME)                                         \
-static inline T const* NAME##__dataPtr(NAME* self)    { return (T const*)(void*)self->kama_b; } \
+static inline T*       NAME##__dataPtr(NAME* self)    { return (T*)(void*)self->kama_b; }       \
 static inline T*       NAME##__dataPtrMut(NAME* self) { return (T*)(void*)self->kama_b; }
 
 

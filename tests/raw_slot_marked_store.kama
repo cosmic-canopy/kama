@@ -1,0 +1,21 @@
+// A raw pointer's slot is storage and not a place: a store writes it and drops nothing, whatever names the slot. A slot a call, an
+// element or another pointer hands (`at(p: p)[0]`, `pp[0][0]`) took a marked store and a converting one as a place's from
+// 0.9.1470 to 0.9.1502, and dropped bytes that were never a value. Counted here by a type that counts its drops.
+static int32 drops = 0;
+type resource Counted implements Named { int32 id; public ctor make(int32 id) { this.id = id; } public const fn int32 name() { return this.id; } ~Counted() { drops = drops + 1; } }
+type contract Named for resource { const fn int32 name(); }
+fn Shared<Counted> one(int32 id) { Shared<Counted> c = new Counted.make(id: id); return c; }
+unsafe fn UnsafePtr<T> at<T>(UnsafePtr<T> p) { return p; }
+unsafe fn int32 run() {
+    Shared<Counted> old = one(id: 1);
+    InlineArray<Shared<Counted>>#(1) a = [copy old];
+    UnsafePtr<Shared<Counted>> p = addr(of: a[0]);
+    Shared<Counted> held = copy a[0];                               // keeps the count a raw store does not take down
+    Shared<Counted> next = one(id: 2);
+    at(p: p)[0] = give next;                                        // the slot's old handle is not dropped: a leak the program asked for
+    UnsafePtr<UnsafePtr<Shared<Counted>>> pp = addr(of: p);
+    Shared<Counted> last = one(id: 3);
+    pp[0][0] = copy last;                                           // nor is this one
+    return a[0].name() + drops;                                     // 3 + 0
+}
+fn uint8 main() { return cast<uint8>(run()); }
