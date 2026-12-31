@@ -3445,8 +3445,12 @@ bool CEmitter::narrowsTo(const std::string& dst, const std::string& src, ASTNode
     // is plain, and every place the copy holds is its read-only form. A list filled in a local and stored in a field.
     if (_copyView && src != dst && allConst(src) == dst) return true;
     // ...and a type's own form, which no destination can spell (R1), goes where noteConstHandOff found it is kept read-only
+    // (a handle's too where it lands in a `const` binding, whose payloads it reads so: a generic's `const Optional<T> o =
+    // Optional::Some(value: copy xs[0]);` cannot spell the one a `Shared<Leaf>` wants, and took a `Frame` alone)
     auto* h = dynamic_cast<HandoffNode*>(value);
-    return ownFormsOnly(src, dst) && _constHandOff.count(h ? h->value.get() : value) > 0;
+    const ASTNode* v = h ? h->value.get() : value;
+    return (ownFormsOnly(src, dst) && _constHandOff.count(v) > 0)
+        || (_constHandOffBinding.count(v) > 0 && src != dst && allConst(src) == allConst(dst));
 }
 
 void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedExpression value,
@@ -15200,7 +15204,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     { std::string ve = newVariantEnum(oc, !heapOwnerTarget(ty).empty() ? heapOwnerTarget(ty) : std::string());
                       if (!ve.empty()) octy = ve; }
                     if (oc->value && !oc->isTry) boxOwnForm(octy, ty, isConstDecl, n->line);   // emitTryNewBox judges its own
-                    octy = stripOwnForms(octy);   // what is built is the plain type, whatever its box may do with it (newBoxed)
+                    octy = builtType(octy);   // what is built is the plain type, whatever its box may do with it (newBoxed)
                     // `try new T(...)` (M-step5): the non-panic entry — build `Optional<Owned<T>>`, `None` on
                     // OOM instead of `kama_panic`. `nm` is assigned by both branches (declared/RAII-tracked
                     // above). Mirrors the `ctorIsFallible` shape just below (wrap-a-box-in-a-sum-type).
@@ -15294,7 +15298,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         // a LIBRARY heap owner (`Box<T> implements HeapOwner<T>`): `new T(args)`
                         // placement-constructs T on the heap and adopts the raw ptr — ZERO copies, same
                         // as the intrinsic. `new` stays valid ONLY into an RAII owner, so it can't leak.
-                        std::string T = newBoxed(ty);
+                        std::string T = newBoxed(ty, octy);
                         if (narrowsTo(T, octy, nullptr)) octy = T;   // `new copy this` in a `const fn` checked for its read-only caller
                         // `new Derived` into a `Shared`/`Owned<Base>` widens (upcast): build the DERIVED,
                         // then adopt its base subobject (offset-0 `__base` chain) — destruction stays
@@ -21637,7 +21641,49 @@ std::string CEmitter::mangleTypeArg(const std::string& tmpl, size_t i, SharedIde
     // ...and an unmarked parameter of a generic type or contract holds it by value (R5), as dropConstArgs registers it:
     // `Deref<T>` inside `Shared<const X>` names `Deref<X>`. A raw pointer, a builtin, keeps its `const<X>` (step 1).
     if (isConstTypeArg(b) && (_genericTypeParams.count(tmpl) || _genericContractParams.count(tmpl))) return mangleElem(b->genericArg);
-    return mangleElem(a);
+    return onlyReads(tmpl, i) ? eraseConstMark(mangleElem(a)) : mangleElem(a);
+}
+
+// A contract that only reads its `T` is one contract over `T` and over `T`'s read-only form: every member takes it by `const ref`,
+// through which the two read alike. So its instance is the plain type's, and a program's `Order<Frame>` orders a `const` list of
+// `Frame`s too. One that takes a `T` by value, lends it to be written or hands it out is two contracts.
+bool CEmitter::onlyReads(const std::string& tmpl, size_t i)
+{
+    // Read from the declaration: a signature that spells the contract asks before collectInterfaces has filled its members in.
+    auto c = _genericContractDecls.find(tmpl);
+    auto ps = _genericContractParams.find(tmpl);
+    if (c == _genericContractDecls.end() || ps == _genericContractParams.end() || i >= ps->second.size()) return false;
+    auto memo = _onlyReads.insert({ tmpl + "#" + std::to_string(i), false });   // false while asked: a refinement cycle is refused elsewhere
+    if (!memo.second) return memo.first->second;
+    const std::string& own = ps->second[i];
+    std::function<bool(const SharedIdentifier&)> names = [&](const SharedIdentifier& t) -> bool {
+        if (!t || !t->value) return false;
+        if (!t->genericArg && *t->value == own) return true;
+        if (names(t->genericArg)) return true;
+        if (t->genericArgs) for (auto& a : *t->genericArgs) if (names(a)) return true;
+        return false;
+    };
+    bool reads = true;
+    auto check = [&](const SharedIdentifier& ret, const SharedParameterList& params) {
+        if (names(ret)) reads = false;
+        if (params) for (auto& q : *params) if (q && names(q->type) && !(q->isConst && paramByRef(q.get()))) reads = false;
+    };
+    if (c->second->members)
+        for (auto& m : *c->second->members) {
+            if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m.get())) check(md->returnType, md->params);
+            else if (auto* od = dynamic_cast<ClassOperatorDeclarationNode*>(m.get()))
+                check(od->operatorDeclarator->returnType, operatorParamList(od->operatorDeclarator.get()));
+            else if (auto* kd = dynamic_cast<ClassConstDeclarationNode*>(m.get())) check(kd->type, nullptr);
+        }
+    BoundCtxScope home(this, tmpl);
+    if (c->second->baseTypes && c->second->baseTypes->interfaces)
+        for (auto& r : *c->second->baseTypes->interfaces) {
+            if (!r || !r->value || !r->genericArgs) continue;
+            const std::string parent = resolveUserName(*r->value, r->qualifier);
+            for (size_t k = 0; k < r->genericArgs->size(); ++k)
+                if (names((*r->genericArgs)[k]) && !onlyReads(parent, k)) reads = false;
+        }
+    return _onlyReads[tmpl + "#" + std::to_string(i)] = reads;
 }
 
 void CEmitter::positionalizeGenericArgs(const std::vector<std::string>& params,
@@ -23074,6 +23120,7 @@ void CEmitter::dropConstArgs(const std::string& tmpl, std::vector<SharedIdentifi
     const std::vector<std::string>* params = tp != _genericTypeParams.end() ? &tp->second : nullptr;
     if (!params) { auto cp = _genericContractParams.find(tmpl); if (cp != _genericContractParams.end()) params = &cp->second; }
     for (size_t i = 0; i < concrete.size(); ++i) {
+        if (onlyReads(tmpl, i)) concrete[i] = plainTypeOf(concrete[i]);
         if (!isConstTypeArg(concrete[i])) continue;
         if (!handleParam(tmpl, i)) { concrete[i] = concrete[i]->genericArg; continue; }
         std::vector<SharedIdentifier> plain = concrete;
@@ -23780,7 +23827,12 @@ bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mang
     const std::vector<SharedIdentifier> concrete(form);
     bool any = false;
     if (!_handleParams.count(tmpl)) {
-        for (auto& a : form) { SharedIdentifier f = constFormType(a); any = any || f != a; a = f; }
+        for (size_t i = 0; i < form.size(); ++i) {
+            if (onlyReads(tmpl, i)) continue;
+            SharedIdentifier f = constFormType(form[i]);
+            any = any || f != form[i];
+            form[i] = f;
+        }
     } else {
         auto c = _classes.find(mangled);
         if (c == _classes.end()) return false;
@@ -30422,7 +30474,7 @@ CEmitter::IntoHandle CEmitter::intoHandleKind(const std::string& dstC, SharedExp
     if (!srcT.empty()) {   // a library owner over a concrete: into the contract handle of the same KIND
         // ...or inherits it (KR-406). A read-only handle's contract is its deep form, `Peek<const Frame>`, and the object behind
         // the handle, by its plain name here, implements the plain one.
-        const bool implementsIt = classDeclaresContract(srcT, contract)
+        const bool implementsIt = classDeclaresContract(srcT, contract) || classDeclaresContract(heapOwnerTarget(sc), contract)
                                || (isReadOnlyHandle(dstC) && classDeclaresContract(srcT, stripOwnForms(contract)));
         const bool kindAgrees = isCopyable(sc) ? smartKind(dstC) == CollKind::Shared : smartKind(dstC) == CollKind::Owned;
         return implementsIt && kindAgrees ? IntoHandle::ContractUpcast : IntoHandle::None;
@@ -31206,7 +31258,8 @@ std::string CEmitter::pinnedInstanceName(const std::string& bare_, const std::st
     if (g == _genericContracts.end() || g->second.pinnedParam != 0) return bare;
     auto ps = _genericContractParams.find(bare);
     if (ps == _genericContractParams.end() || ps->second.size() != 1) return bare;
-    return instanceName(bare, { t });
+    // ...as mangleTypeArg names it: `Equatable<Rec>` is the contract a `const Rec` meets
+    return instanceName(bare, { const_cast<CEmitter*>(this)->onlyReads(bare, 0) ? eraseConstMark(t) : t });
 }
 
 // Record a compiler-synthesized conformance to a contract that may be PINNED. `@generate(Deserializable)`
@@ -37208,7 +37261,18 @@ void CEmitter::reportSigMismatch(const ConfSig& want, const ConfSig& have, const
             && !want.label[i].empty() && !have.label[i].empty() && want.label[i] != have.label[i])
             unsupported((lead + "names " + pos + " `" + have.label[i] + "` — " + authority + " calls it `"
                          + want.label[i] + "`, and a caller writes the label" + tail).c_str(), at);
-        if (want.cParam[i] != have.cParam[i])
+        // A type and its read-only form are one C type, and two places take either for the other: a `const ref`, which reads as the
+        // form whichever it is written with, and a value that takes the form of what it is handed, which asks for less. A member
+        // declared over `View<const T>` is handed read-only slots of writable handles, which no program can spell, and the
+        // `View<const Frame>` an implementation writes is read-only all through.
+        const bool sameC = eraseConstMark(want.cParam[i]) == eraseConstMark(have.cParam[i]);
+        auto asForm = [&]() {
+            std::string form;
+            constFormType(synthId(want.cParam[i]), &form);
+            return form == have.cParam[i] || constNarrows(have.cParam[i], want.cParam[i]);
+        };
+        const bool takes = sameC && (want.byRef[i] || have.byRef[i] ? want.isConst[i] && have.isConst[i] : asForm());
+        if (want.cParam[i] != have.cParam[i] && !takes)
             unsupported((lead + "takes `" + shownType(have.kamaParam[i], have.cParam[i]) + "` as "
                          + pos + " — " + authority + " declares `"
                          + shownType(want.kamaParam[i], want.cParam[i]) + "`" + tail).c_str(), at);
@@ -40155,9 +40219,26 @@ std::string CEmitter::heapOwnerTarget(const std::string& cls)
     return "";
 }
 
-// The type a `new` into the box `cls` builds: its element, and the plain type where that is a type's own read-only form
-// (S4-6). `Shared<const Raw> g = new Raw.of(…)` makes a `Raw` like any other, and the box is what holds it read-only.
-std::string CEmitter::newBoxed(const std::string& cls) { return stripOwnForms(heapOwnerTarget(cls)); }
+// The type a `new` into the box `cls` builds, where it names `built`: that one, if the box holds it, or holds it read-only
+// (`Shared<const Raw> g = new Raw.of(…)` makes a `Raw` like any other, and the box is what holds it so); else the box's
+// element, by its plain name (S4-6).
+std::string CEmitter::newBoxed(const std::string& cls, const std::string& built)
+{
+    const std::string elem = heapOwnerTarget(cls);
+    if (elem == built) return elem;
+    if (isReadOnlyHandle(cls)) {
+        std::string form;
+        constFormType(synthId(built), &form);
+        if (form == elem) return built;
+    }
+    return stripOwnForms(elem);
+}
+
+// An object built fresh is its plain type: its own read-only form's mark goes. One its arguments brought stays, for that is
+// another instance: a generic's `new E::<T>.make()`, its `T` bound to a `const Frame`, makes an `E<const Frame>`, which
+// implements `Sink<const Frame>`. Through 0.9.1508 it was made as an `E<Frame>` and refused in every box over that contract,
+// where the same generic over a `Shared<const Leaf>` was not.
+std::string CEmitter::builtType(const std::string& c) const { return _ownForms.count(c) ? c.substr(0, c.size() - 1) : c; }
 
 // KR-399: the header a box keeps in front of its object, in the same block (kama_head_offset in kama_runtime.h). A
 // runtime `Shared<I>` keeps the counts; a library box says what it keeps with `HeapHeader<H>`. Every `new` asks for
@@ -50034,12 +50115,13 @@ bool CEmitter::isVariantConstruction(InvocationNode* inv) { return variantCaseOf
 // `match` each arm's value, noted at the arm, where its bindings live.
 void CEmitter::noteConstHandOff(SharedExpression v, bool toConst, bool constFnReturn)
 {
-    if (!v || _ownForms.empty()) return;
+    if (!v || _constFormOf.empty()) return;
     ASTNode* n = v.get();
     if (auto* h = dynamic_cast<HandoffNode*>(n)) { noteConstHandOff(h->value, toConst, constFnReturn); return; }
     bool t = false, o = false;
     if (!toConst && constFnReturn) constSources(v, t, o);
     if (toConst || (t && !o)) _constHandOff.insert(n); else _constHandOff.erase(n);
+    if (toConst) _constHandOffBinding.insert(n); else _constHandOffBinding.erase(n);
     if (auto* te = dynamic_cast<TernaryExpressionNode*>(n)) {
         noteConstHandOff(te->LHS, toConst, constFnReturn);
         noteConstHandOff(te->RHS, toConst, constFnReturn);
@@ -55144,7 +55226,7 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
     std::string octy = newElemCType(oc);
     { std::string ve = newVariantEnum(oc, heapOwnerTarget(targetCType)); if (!ve.empty()) octy = ve; }
     if (oc->value && !oc->isTry) boxOwnForm(octy, targetCType, _constSink, srcLine);   // emitTryNewBox judges its own
-    octy = stripOwnForms(octy);
+    octy = builtType(octy);
     // one precise diagnostic + a declared degenerate temp (see header) — suppresses the caller's gate.
     auto reject = [&](const std::string& msg) -> std::string {
         unsupported(msg.c_str(), srcLine);
@@ -55178,7 +55260,7 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
     // (mirror emitLocalVariableDeclaration, incl. the derived→base upcast; a `Shared`'s counts come in the same
     // block, boxLayout, and `adopt` sets them.)
     if (!isSmartPtrClass(targetCType)) {
-        std::string T = newBoxed(targetCType);
+        std::string T = newBoxed(targetCType, octy);
         if (T.empty()) return "";                              // not an owning pointer — caller diagnoses
         if (narrowsTo(T, octy, nullptr)) octy = T;             // as emitLocalVariableDeclaration's arm does
         bool upcastNew = (octy != T) && isClass(octy) && isBaseOf(T, octy);
@@ -69825,9 +69907,9 @@ void CEmitter::boxOwnForm(std::string& octy, const std::string& owner, bool held
     const std::string plain = stripOwnForms(octy);
     // ...unless the handle holds that form itself: a generic's `Shared<T>`, its `T` bound to one
     if (plain == octy || heapOwnerTarget(owner) == octy) return;
-    if (!held && !rejectOwnFormAs(isSmartPtrClass(owner) ? _classes[owner].collElemClass : std::string(), octy, "a heap object", line)
-        && !isSmartPtrClass(owner)) rejectConstWiden(plain, octy, "a heap object", line);
-    octy = plain;
+    const std::string itf = isSmartPtrClass(owner) ? _classes[owner].collElemClass : std::string();
+    if (!held && !rejectOwnFormAs(itf, octy, "a heap object", line) && itf.empty()) rejectConstWiden(plain, octy, "a heap object", line);
+    octy = !itf.empty() && classDeclaresContract(builtType(octy), itf) ? builtType(octy) : plain;
 }
 
 // A value of a type's own read-only form where the contract `itf` is wanted: refused when a member of `itf` writes.
@@ -69835,6 +69917,13 @@ bool CEmitter::rejectOwnFormAs(const std::string& itf, const std::string& form, 
 {
     std::string writer;
     if (!isInterface(itf) || stripOwnForms(form) == form || contractAllConst(itf, &writer)) return false;
+    // ...unless the form is its arguments' alone, and it implements `itf` over them: what it holds is what its `T` names, which
+    // its body reaches as a `T` and no further. A generic's `E<T>` is a sink of read-only `Frame`s as of read-only handles.
+    const std::string obj = heapOwnerTarget(form).empty() ? form : heapOwnerTarget(form);
+    if (!_ownForms.count(obj)) {
+        const std::vector<std::string> up = isInterface(obj) ? refinedAncestors(obj) : std::vector<std::string>();   // ...or is `itf`
+        if (obj == itf || std::find(up.begin(), up.end(), itf) != up.end() || classDeclaresContract(obj, itf)) return false;
+    }
     unsupported((what + " expects " + aOrAn(demangleForDisplay(itf)) + ", and " + aOrAn(demangleForDisplay(form))
                  + " holds read-only handles, which `" + writer + "` could write through: it is a member of `"
                  + demangleForDisplay(itf) + "` that is not a `const fn`. Take the value where it is held mutably, or a "
@@ -70003,7 +70092,7 @@ bool CEmitter::ctorIsFallible(ObjectCreationNode* oc)
 std::string CEmitter::emitFallibleNewBox(const std::string& target, const std::string& lval,
                                          ObjectCreationNode* oc, int srcLine)
 {
-    const std::string cls = stripOwnForms(cType(oc->type));   // newBoxed
+    const std::string cls = builtType(cType(oc->type));
     const std::string cn  = (oc->ctorName && oc->ctorName->value) ? *oc->ctorName->value : "";
     std::string disp = (oc->type && oc->type->value) ? *oc->type->value : cls;
     ClassInfo* owner = nullptr;
@@ -70110,7 +70199,7 @@ std::string CEmitter::emitFallibleNewBox(const std::string& target, const std::s
         s += "}";
         return s;
     }
-    std::string T = newBoxed(S);                      // the boxed element (an owning `HeapOwner` element)
+    std::string T = newBoxed(S, cls);                 // the boxed element (an owning `HeapOwner` element)
     if (T.empty()) {
         unsupported(("fallible `new " + disp + "." + cn + "(...)` needs a `Result<Owned<"
                      + disp + ">, E>` (an owning handle over `" + disp + "`)").c_str(), srcLine);
@@ -70347,8 +70436,8 @@ std::string CEmitter::emitTryNewBox(const std::string& target, const std::string
         s += "}";
         return s;
     }
-    cls = stripOwnForms(cls);
-    std::string T = newBoxed(S);
+    cls = builtType(cls);
+    std::string T = newBoxed(S, cls);
     if (T.empty() || T != cls) {
         unsupported(("`try new " + disp + "(...)` needs an `Optional<Owned<" + disp
                      + ">>` (an owning handle over `" + disp + "`)").c_str(), srcLine);
@@ -73992,6 +74081,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                         claimType(n, *cd->name->value, cd->line);
                         if (cd->typeParams && !cd->typeParams->empty()) {
                             _genericContracts[n].name = n;
+                            _genericContractDecls[n] = cd;
                             // Record params/defaults/ctx NOW (not just in collectInterfaces), so
                             // genericTypeMangle can fill a defaulted type-arg during the earlier
                             // collectSignatures pass — see the generic-TYPE note below.

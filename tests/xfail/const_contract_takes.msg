@@ -1,0 +1,1 @@
+for type parameter `S` does not satisfy bound `Sink<T>`

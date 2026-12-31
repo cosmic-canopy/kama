@@ -1,0 +1,8 @@
+// A contract that only reads its `T` is one contract over a `const` list, and an implementation keeps nothing writable out of it:
+// what a `const ref` parameter hands it is read-only, whoever lends it.
+import { std::collections::DynamicArray, std::collections::View };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn void bump() { this.n = this.n + 1; } }
+type resource Rec implements Copyable<This>(bare: copy) { Shared<Leaf> l; public ctor make() { Shared<Leaf> h = new Leaf.make(); this.l = give h; } public ctor copy(ref This source) { this.l = copy source.l; } public fn void poke() { this.l.bump(); } }
+type contract Visit<T> for value, resource { fn void see(const ref T x); }
+type resource Keep implements Visit<Rec> { DynamicArray<Rec> kept; public ctor make() { this.kept = DynamicArray.empty(); } public fn void see(const ref Rec x) { this.kept.add(item: copy x); } }   // -> REJECT
+fn uint8 main() { return 0; }

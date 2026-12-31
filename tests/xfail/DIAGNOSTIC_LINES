@@ -440,8 +440,10 @@ const_contract_impl	const_contract_impl.kama:9:0
 const_contract_param_impl_adds	const_contract_param_impl_adds.kama:14:0
 const_contract_param_impl_drops	const_contract_param_impl_drops.kama:15:0
 const_contract_param_override_drops	const_contract_param_override_drops.kama:21:0
+const_contract_reads_keep	const_contract_reads_keep.kama:7:162
 const_contract_recv	const_contract_recv.kama:11:38
 const_contract_result	const_contract_result.kama:18:51 const_contract_result.kama:19:51 const_contract_result.kama:20:51 const_contract_result.kama:21:70 const_contract_result.kama:22:47 const_contract_result.kama:23:68
+const_contract_takes	const_contract_takes.kama:9:91
 const_copy_argument	const_copy_argument.kama:13:36
 const_copy_boxed_return	const_copy_boxed_return.kama:17:50
 const_copy_const_fn_result	const_copy_const_fn_result.kama:15:36
@@ -2153,7 +2155,7 @@ ref_handle_alias	ref_handle_alias.kama:10:60
 ref_handle_constref_copy_written	ref_handle_constref_copy_written.kama:10:42
 ref_handle_field_and_holder	ref_handle_field_and_holder.kama:14:27
 ref_handle_object_and_handle	ref_handle_object_and_handle.kama:13:4
-ref_handle_visitor_writes	ref_handle_visitor_writes.kama:14:53 ref_handle_visitor_writes.kama:22:75
+ref_handle_visitor_writes	ref_handle_visitor_writes.kama:14:53
 ref_iter_import_renamed	ref_iter_import_renamed.kama:3:34
 ref_iterator_renamed	ref_iterator_renamed.kama:3:25
 ref_literal_mutable	ref_literal_mutable.kama:16:4

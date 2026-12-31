@@ -66,7 +66,6 @@ plain.made.trybox.local.read refused right: a handle narrows to its read-only fo
 plain.part.into.valuelist.read refused right: never inside another type, as a list of writable handles is not one of read-only handles: a list of plain values is not one of their forms
 genbody.newlist.read refused right: point h as ruled (Javari's `romaybe`): the body borrows each element `const ref` and copies it on into the `T` list it hands back, which a caller holding the bag writable may not have back writable; taken by value (`genbody.newlist.byvalue.read`), it is accepted
 form.param.declared refused right: point b as amended (2026-12-16) and F: under a `const` path a form is one type with the plain type it is the form of, so a `const ref Bag<Shared<const Leaf>>` may hold a bag built over writable handles (`form.param.formref`), and what goes in takes the writable form; held `ref`, the bag built over read-only handles takes one
-genbody.visitor.borrowed refused right: decision 7's second part, through a type parameter the two forms are never one type: through a `const ref` bag `each` is its read-only form's, whose `Visitor<T>` is a `Visitor<Shared<const Leaf>>`, and a contract over writable handles is another contract; spelled over read-only handles the visitor is accepted (`ref_handle_visitor_const`)
 
 # ==== no control
 # R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the
@@ -190,3 +189,12 @@ own-loop-one.arr.give none a `give` out of a field or an element is refused with
 own-loop-one.sh.give none a `give` out of a field or an element is refused with or without `const`
 own-loop-one.ow.give none a `give` out of a field or an element is refused with or without `const`
 own-loop-one.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+# a contract value over `T` whose member takes `View<const T>`: an implementation written over `T` may keep what it reads (contractread.keeps)
+contractread.fr.view.value.read refused right: an implementation written over `T` may keep what the window hands it, so a contract value over `T` is not lent a `const` list's; a contract over the type is (contractread.overtype)
+contractread.fr.view.box.read refused right: an implementation written over `T` may keep what the window hands it, so a contract value over `T` is not lent a `const` list's; a contract over the type is (contractread.overtype)
+contractread.fr.optview.value.read refused right: an implementation written over `T` may keep what the window hands it, so a contract value over `T` is not lent a `const` list's; a contract over the type is (contractread.overtype)
+contractread.fr.optview.box.read refused right: an implementation written over `T` may keep what the window hands it, so a contract value over `T` is not lent a `const` list's; a contract over the type is (contractread.overtype)
+contractread.sh.view.value.read refused right: an implementation written over `T` may keep what the window hands it, so a contract value over `T` is not lent a `const` list's; a contract over the type is (contractread.overtype)
+contractread.sh.view.box.read refused right: an implementation written over `T` may keep what the window hands it, so a contract value over `T` is not lent a `const` list's; a contract over the type is (contractread.overtype)
+contractread.sh.optview.value.read refused right: an implementation written over `T` may keep what the window hands it, so a contract value over `T` is not lent a `const` list's; a contract over the type is (contractread.overtype)
+contractread.sh.optview.box.read refused right: an implementation written over `T` may keep what the window hands it, so a contract value over `T` is not lent a `const` list's; a contract over the type is (contractread.overtype)

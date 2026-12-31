@@ -1,0 +1,10 @@
+// A contract that takes its `T` by value is two contracts, `Sink<Rec>` and one over a read-only `Rec`: an implementation of the first may
+// write what it is handed, so a `const` list is not lent to it.
+import { std::collections::DynamicArray, std::collections::View };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn void bump() { this.n = this.n + 1; } }
+type resource Rec implements Copyable<This>(bare: copy) { Shared<Leaf> l; public ctor make() { Shared<Leaf> h = new Leaf.make(); this.l = give h; } public ctor copy(ref This source) { this.l = copy source.l; } public fn void poke() { this.l.bump(); } }
+type contract Sink<T> for value, resource { fn void eat(T x); }
+type value Poke implements Sink<Rec> { public ctor make() { } public fn void eat(Rec x) { x.poke(); } }
+fn void each<T: Copyable<T>, S: Sink<T>>(View<const T> xs, ref S s) { s.eat(x: copy xs[0]); }
+fn void go(const ref DynamicArray<Rec> xs) { Poke p = Poke.make(); borrow xs.view() as w { each(xs: w, s: ref p); } }   // -> REJECT
+fn uint8 main() { return 0; }

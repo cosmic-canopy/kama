@@ -1,0 +1,47 @@
+// What a generic makes for itself over a `T` that is read-only: its own `E<T>`, lent or boxed as the contract `E` implements, and a
+// value built into a `const` binding of its own. Through 0.9.1508 the first was refused where `T` was a type holding a handle and not where
+// it was a handle, and the second the other way about, so one generic ran over a `const` list of one and not of the other.
+import { std::collections::DynamicArray, std::collections::View };
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } }
+type resource Rec implements Copyable<This>(bare: copy) {
+    Shared<Leaf> l;
+    public ctor make(int32 k) { Shared<Leaf> h = new Leaf.make(n: k); this.l = give h; }
+    public ctor copy(ref This source) { this.l = copy source.l; }
+    public const fn int32 get() { return this.l.get(); }
+}
+type contract Queue<T> for value, resource { fn void put(T x); fn Optional<T> take(); }
+type resource Lifo<T: Copyable<T>> implements Queue<T> {
+    DynamicArray<T> kept;
+    public ctor make() { this.kept = DynamicArray.empty(); }
+    public ctor of(T item) { this.kept = DynamicArray.empty(); this.kept.add(item: give item); }
+    public fn void put(T x) { this.kept.add(item: give x); }
+    public fn Optional<T> take() { return this.kept.pop(); }
+}
+fn int32 taken<T>(Queue<T> q) { return match (q.take()) { case Some(value: v): 1; case None: 0; }; }
+fn int32 drained<T>(Owned<Queue<T>> q) { return match (q.take()) { case Some(value: v): 1; case None: 0; }; }
+fn int32 lent<T: Copyable<T>>(View<const T> xs) { Lifo<T> q = Lifo.make(); q.put(x: copy xs[0]); return taken::<T>(q: q); }
+fn int32 local<T: Copyable<T>>(View<const T> xs) { Lifo<T> q = Lifo.of(item: copy xs[0]); Queue<T> c = q; return taken::<T>(q: c); }
+fn int32 boxed<T: Copyable<T>>(View<const T> xs) { Owned<Queue<T>> q = new Lifo::<T>.of(item: copy xs[0]); return drained::<T>(q: give q); }
+fn int32 widened<T: Copyable<T>>(View<const T> xs) { Owned<Lifo<T>> q = new Lifo::<T>.of(item: copy xs[0]); Owned<Queue<T>> c = give q; return drained::<T>(q: give c); }
+fn int32 counted<T: Copyable<T>>(View<const T> xs) { Shared<Lifo<T>> q = new Lifo::<T>.of(item: copy xs[0]); Shared<Queue<T>> c = q; c.put(x: copy xs[0]); return match (q.take()) { case Some(value: v): 1; case None: 0; }; }
+fn int32 held<T: Copyable<T>>(View<const T> xs) {
+    const Optional<T> a = Optional::Some(value: copy xs[0]);
+    const Optional<T> b = xs.length() > 9 ? Optional::None : Optional::Some(value: copy xs[0]);
+    const Optional<Optional<T>> c = Optional::Some(value: Optional::Some(value: copy xs[0]));
+    return match (a) { case Some(value: v): 1; case None: 0; } + match (b) { case Some(value: v): 1; case None: 0; }
+         + match (c) { case Some(value: v): 1; case None: 0; };
+}
+fn int32 all<T: Copyable<T>>(View<const T> xs) { return lent(xs: xs) + local(xs: xs) + boxed(xs: xs) + widened(xs: xs) + counted(xs: xs) + held(xs: xs); }
+fn int32 recs(const ref DynamicArray<Rec> xs) { int32 r = 0; borrow xs.view() as w { r = all(xs: w); } return r; }
+fn int32 leaves(const ref DynamicArray<Shared<Leaf>> xs) { int32 r = 0; borrow xs.view() as w { r = all(xs: w); } return r; }
+fn int32 read(const Optional<Shared<Leaf>> o) { return match (o) { case Some(value: v): v.get(); case None: 0; }; }
+fn int32 first(const ref DynamicArray<Shared<Leaf>> xs) {
+    const Optional<Shared<Leaf>> o = Optional::Some(value: xs[0]);
+    return read(o: copy o) + read(o: Optional::Some(value: xs[0]));
+}
+fn uint8 main() {
+    DynamicArray<Rec> xs = DynamicArray.empty(); xs.add(item: Rec.make(k: 2));
+    Shared<Leaf> l = new Leaf.make(n: 5);
+    DynamicArray<Shared<Leaf>> hs = DynamicArray.empty(); hs.add(item: give l);
+    return cast<uint8>(recs(xs: xs) + leaves(xs: hs) + first(xs: hs));   // 8 + 8 + 10
+}

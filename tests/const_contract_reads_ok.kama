@@ -1,0 +1,57 @@
+// A contract that only reads its `T` is one contract over `T` and over what `T` is read as through `const`. A program orders, visits or
+// matches its own type (`implements Order<Rec>`), and a `const` list of that type is ordered by it. Through 0.9.1508 a type that holds a
+// handle made two of the contract, `Order<Rec>` and `Order<const Rec>`, and no program could implement the second: `isSortedWith`,
+// `lowerBoundWith` and every generic of the program's own were refused over a `const` list, where the same list of `int32` was not.
+// An implementation may also take the read-only form of what the contract hands it, the only one it can spell.
+import { std::collections::DynamicArray, std::collections::View, std::collections::Order, std::collections::sortWith, std::collections::isSortedWith, std::collections::lowerBoundWith };
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } public fn void bump() { this.n = this.n + 1; } }
+fn Shared<Leaf> leaf(int32 n) { Shared<Leaf> l = new Leaf.make(n: n); return l; }
+type resource Rec implements Copyable<This>(bare: copy) {
+    Shared<Leaf> l;
+    public ctor make(int32 k) { this.l = leaf(n: k); }
+    public ctor copy(ref This source) { this.l = copy source.l; }
+    public const fn int32 key() { return this.l.get(); }
+}
+fn Ordering order(int32 a, int32 b) { if (a < b) { return Ordering::Less; } if (b < a) { return Ordering::Greater; } return Ordering::Equal; }
+type value ByKey implements Order<Rec> { public ctor make() { } public fn Ordering compare(const ref Rec a, const ref Rec b) { return order(a: a.key(), b: b.key()); } }
+// ...written over the handle as the list holds it, or as it is read: one contract
+type value ByLeaf implements Order<Shared<Leaf>> { public ctor make() { } public fn Ordering compare(const ref Shared<Leaf> a, const ref Shared<Leaf> b) { return order(a: a.get(), b: b.get()); } }
+type value ByRead implements Order<Shared<const Leaf>> { public ctor make() { } public fn Ordering compare(const ref Shared<const Leaf> a, const ref Shared<const Leaf> b) { return order(a: a.get(), b: b.get()); } }
+// a contract of the program's own, met by a bound, as a value and in a box
+type contract Visit<T> for value, resource { fn void see(const ref T x); const fn int32 sum(); }
+type value Sum implements Visit<Rec> { int32 t; public ctor make() { this.t = 0; } public fn void see(const ref Rec x) { this.t = this.t + x.key(); } public const fn int32 sum() { return this.t; } }
+fn void byBound<T, V: Visit<T>>(View<const T> xs, ref V v) { isize i = 0; while (i < xs.length()) { v.see(x: xs[i]); i = i + 1; } }
+fn void byValue<T>(View<const T> xs, Visit<T> v) { isize i = 0; while (i < xs.length()) { v.see(x: xs[i]); i = i + 1; } }
+fn void byBox<T>(View<const T> xs, ref Owned<Visit<T>> v) { isize i = 0; while (i < xs.length()) { v.see(x: xs[i]); i = i + 1; } }
+// a member handed the window itself: written over the type, its `const` is read-only all through
+type contract Sink<T> for value { fn void put(View<const T> xs); fn void maybe(Optional<View<const T>> xs); }
+type value First implements Sink<Rec> {
+    public int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void put(View<const Rec> xs) { this.n = this.n + xs[0].key(); }
+    public fn void maybe(Optional<View<const Rec>> xs) { this.n = this.n + match (xs) { case Some(value: v): v[1].key(); case None: 0; }; }
+}
+fn void feed<T, S: Sink<T>>(const ref DynamicArray<T> xs, ref S s) { borrow xs.view() as w { s.put(xs: w); s.maybe(xs: Optional::Some(value: w)); } }
+
+fn int32 searched(const ref DynamicArray<Rec> xs, const ref Rec t) {
+    ByKey by = ByKey.make();
+    int32 n = 0;
+    borrow xs.view() as w { if (isSortedWith(items: w, by: ref by)) { n = 1; } n = n + cast<int32>(lowerBoundWith(items: w, target: t, by: ref by)); }
+    return n;
+}
+fn int32 visited(const ref DynamicArray<Rec> xs) {
+    Sum a = Sum.make(); Sum b = Sum.make(); Owned<Visit<Rec>> c = new Sum.make();
+    borrow xs.view() as w { byBound(xs: w, v: ref a); byValue(xs: w, v: b); byBox(xs: w, v: ref c); }
+    return a.sum() + b.sum() + c.sum();
+}
+fn int32 fed(const ref DynamicArray<Rec> xs) { First f = First.make(); feed(xs: xs, s: ref f); return f.n; }
+fn bool leaves(const ref DynamicArray<Shared<Leaf>> xs) { ByLeaf by = ByLeaf.make(); bool r = false; borrow xs.view() as w { r = isSortedWith(items: w, by: ref by); } return r; }
+fn uint8 main() {
+    DynamicArray<Rec> xs = DynamicArray.empty(); xs.add(item: Rec.make(k: 2)); xs.add(item: Rec.make(k: 1)); xs.add(item: Rec.make(k: 3));
+    ByKey by = ByKey.make(); borrow xs.viewMut() as w { sortWith(items: w, by: ref by); }
+    Rec two = Rec.make(k: 2);
+    DynamicArray<Shared<Leaf>> hs = DynamicArray.empty(); hs.add(item: leaf(n: 5)); hs.add(item: leaf(n: 4));
+    ByRead ro = ByRead.make(); borrow hs.viewMut() as w { sortWith(items: w, by: ref ro); }
+    int32 r = searched(xs: xs, t: two) + visited(xs: xs) + fed(xs: xs) + hs[0].get();   // 2 + 18 + 3 + 4
+    return cast<uint8>(leaves(xs: hs) ? r + 1 : 0);
+}

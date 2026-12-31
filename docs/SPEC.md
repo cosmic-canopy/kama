@@ -7100,7 +7100,8 @@ declaration — not at the call sites, and not by the C compiler:
   in both directions;
 - each **parameter type** matches, and so does the **arity**, each parameter's `ref`/`out`, and each
   parameter's **label** — kama call sites are label-based, so the label is part of the call surface the
-  conformance promises, not decoration;
+  conformance promises, not decoration. An implementation may take the read-only form of what the contract hands it,
+  which asks for less: under `fn void put(View<const T> xs)` one over a `Frame` writes `View<const Frame>`; <!-- test: const_contract_reads_ok -->
 - the **receiver** matches: a contract member may be declared `static fn` (`Hasher::finish` is
   zero-state, so `H::finish(raw)` monomorphizes to a direct call), and `static` must then agree on both
   sides. A required `ctor` is exempt — one is static by construction. A static member is called on a TYPE: <!-- test: contract_static_member -->
@@ -7686,7 +7687,7 @@ sorted as any list is, and what it holds stays read-only. A type that may take w
 copyable sink that shares its consumer, holds a handle its type arguments do not name, so it is marked itself (below) and <!-- xfail: const_copy_form_held_writable -->
 no copy of it is given a read-only handle. A `const` binding of the plain type reads it so, and takes
 it: a `const ref DynamicArray<Shared<Leaf>>` parameter takes a list of read-only handles, and a `foreach (const ref …)`
-binds either. `const` at a handle's argument is deep, so `Shared<const Box<Shared<Leaf>>>` is <!-- test: const_deep_form_ok -->
+binds either. So does one built in place: `const Optional<Shared<Leaf>> o = Optional::Some(value: xs[0]);` over a `const` list. <!-- test: const_generic_own_ok --> `const` at a handle's argument is deep, so `Shared<const Box<Shared<Leaf>>>` is <!-- test: const_deep_form_ok -->
 `Shared<const Box<Shared<const Leaf>>>`, one type written either way, and reaches a `Box<Shared<const Leaf>>`. Through a
 type parameter it keeps the binding, a type of its own: in a `Lst<Shared<Leaf>>`, a member's `Win<const T>`, over a
 program's own `@handleFor(T)` window, holds writable handles in read-only slots, which a writable `Win<Shared<Leaf>>` <!-- test: const_form_typeparam_ok -->
@@ -7700,7 +7701,10 @@ whose bounds that form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) is ma
 through a `const Owned<Box<Shared<Leaf>>>` hands back a `Shared<const Leaf>`. A generic contract over handles has one as <!-- test: const_owned_read -->
 well: borrowed `const ref`, held `const`, or reached through a read-only handle, a `Source<Shared<Leaf>>` is a
 `Source<Shared<const Leaf>>`, and its `const fn T get()` hands out a read-only handle. What is read through `const` is lent <!-- test: const_contract_forms_ok -->
-as the contract it implements all the same: a `const ref Box<Frame>` as a `const Source<Frame>`.
+as the contract it implements all the same: a `const ref Box<Frame>` as a `const Source<Frame>`. A contract that only reads its
+`T`, each member naming it in `const ref` parameters alone, is one contract over both: a program's `Order<Frame>` orders a
+`const` list of `Frame`s, named by a bound, held as a value or behind a handle. What it is lent it reads, and keeps nothing <!-- test: const_contract_reads_ok -->
+writable out of it. One that takes a `T`, lends it to be written or hands it out is two. <!-- xfail: const_contract_reads_keep, const_contract_takes -->
 
 **So has every type that holds a handle its type arguments do not name.** The type is then marked itself: a `Frame` with a
 `Shared<Leaf>` in a field, read through a `const` place, is a `const Frame`, and so are a generic with such a field, an

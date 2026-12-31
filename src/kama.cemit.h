@@ -4142,7 +4142,8 @@ private:
     // If `cls` implements the prelude `HeapOwner<T>` contract, the owned element `T` (so `new T(args)` can
     // placement-construct into `cls` via its `adopt(UnsafePtr<T>)`); "" otherwise. Inert when no HeapOwner in scope.
     std::string heapOwnerTarget(const std::string& cls);
-    std::string newBoxed(const std::string& cls);   // ...as a `new` builds it: never a read-only form
+    std::string newBoxed(const std::string& cls, const std::string& built);   // ...as a `new` builds it: never a read-only form
+    std::string builtType(const std::string& c) const;
     // KR-399, the one-block layout (kama_head_offset): the C type of the header a box keeps before its object — the
     // `H` of `HeapHeader<H>`, `kama_ctrl` for a runtime `Shared<I>` — or "" for a box whose block is the object alone.
     std::string boxHeaderC(const std::string& box);
@@ -4918,6 +4919,9 @@ private:
     // KR-532's step 2: `@handleFor(T)` marks the parameter a handle points at, read at pre-registration.
     std::map<std::string, std::set<size_t>> _handleParams;   // a template -> the parameter positions it marks
     bool handleParam(const std::string& tmpl, size_t i) const;
+    std::map<std::string, ClassDeclarationNode*> _genericContractDecls;   // each generic contract as written, from the first pass
+    std::map<std::string, bool> _onlyReads;                 // `<contract>#<i>`: does every member only read that parameter?
+    bool onlyReads(const std::string& tmpl, size_t i);
     std::string mangleTypeArg(const std::string& tmpl, size_t i, SharedIdentifier a);
     // A read-only form (KR-532's step 2): its plain instance, whose C it is; the forms asked for while that instance's
     // record was being built, registered once it is stored; and what makes the plain types and functions.
@@ -4950,6 +4954,7 @@ private:
     std::string rawPtrFormHint(const std::string& form);         // what to write where a form is owed to a raw pointer its type holds
     bool ownFormsOnly(const std::string& form, const std::string& cls) const { return form != cls && stripOwnForms(form) == cls; }
     std::set<const ASTNode*> _constHandOff;   // a hand-off that may take a type's own form as the type (noteConstHandOff)
+    std::set<const ASTNode*> _constHandOffBinding;   // ...and the ones that land in a `const` binding, which take a handle's too
     void registerReadOnlyForm(const std::string& tmpl, const std::string& mangled, const std::vector<SharedIdentifier>& concrete);
     bool readOnlyFormArgs(const std::string& tmpl, const std::string& mangled, std::vector<SharedIdentifier>& form, bool* unmet = nullptr);
     SharedIdentifier constFormType(SharedIdentifier t, std::string* named = nullptr);   // point b: a type argument's read-only form, or itself
