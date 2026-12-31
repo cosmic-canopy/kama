@@ -1,0 +1,26 @@
+// A generic contract met through `const`, by a type that holds handles. A list of handles is a `Viewable` of the read-only window
+// its `view()` hands out; a generic type over a value that holds a handle is, read through `const`, the contract over that value,
+// borrowed or in a handle; and a `const fn` hands a generic function its own field, whose `T` is then what the caller reads.
+// Each was refused through 0.9.1502 where the same program over `int32` was not.
+import { std::collections::DynamicArray, std::collections::View };
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+type resource Frame implements Copyable<This>(bare: copy) { Shared<Leaf> l; public ctor make(Shared<Leaf> l) { this.l = give l; } public ctor copy(ref This source) { this.l = copy source.l; } public fn void poke() { this.l.bump(); } public const fn int32 get() { return this.l.get(); } }
+type contract Peek<T> for resource { const fn const ref T peek(); }
+type resource Bx<T: Copyable<T>> implements Peek<T> { T v; public ctor make(T v) { this.v = give v; } public const fn const ref T peek() { return this.v; } public const fn T own() { return same(v: copy this.v); } }
+fn Shared<Leaf> leaf() { Shared<Leaf> l = new Leaf.make(); l.bump(); return l; }
+fn T same<T>(T v) { return give v; }
+fn isize many<C: Viewable<View<const Shared<Leaf>>>>(const ref C c) { isize k = 0; borrow c.view() as v { foreach (Shared<const Leaf> x in v) { k = k + cast<isize>(x.get()); } }; return k; }
+fn isize lent(const ref DynamicArray<Shared<Leaf>> xs) { return many(c: xs); }
+fn int32 peeked(const Peek<Frame> p) { return p.peek().get(); }
+fn int32 borrowed(const ref Bx<Frame> b) { const Peek<Frame> p = b; return p.peek().get() + peeked(p: b); }
+fn int32 held(Shared<const Bx<Frame>> b) { Shared<const Peek<Frame>> p = b; return p.peek().get(); }
+fn uint8 main() {
+    DynamicArray<Shared<Leaf>> xs = DynamicArray.empty(); xs.add(item: leaf()); xs.add(item: leaf());
+    int32 r = cast<int32>(many(c: xs) + lent(xs: xs));              // 2 + 2
+    Bx<Frame> b = Bx.make(v: Frame.make(l: leaf()));
+    r = r + borrowed(b: b);                                         // + 2
+    Shared<Bx<Frame>> s = new Bx::<Frame>.make(v: Frame.make(l: leaf()));
+    r = r + held(b: s) + b.own().get();                             // + 1 + 1
+    Bx<Shared<Leaf>> h = Bx.make(v: leaf());
+    return cast<uint8>(r + h.own().bump());                         // + 2: a writable caller's own handle
+}

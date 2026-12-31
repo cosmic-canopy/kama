@@ -14984,7 +14984,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         // `isClass(c)` branch, which cheerfully emitted `Plain__kama_as_Hashable` for clang to
                         // discover did not exist.
                         const long saidBind = _diagAttempts;
-                        rejectContractNonConformance(ty, d->initializer, "a local", n->line, /*armsJudged=*/false);
+                        {
+                            ScopedBool sink(_constSink, isConstDecl);
+                            rejectContractNonConformance(ty, d->initializer, "a local", n->line, /*armsJudged=*/false);
+                        }
                         if (_diagAttempts != saidBind) {   // refused, and lowered it would be refused again for its shape
                             indexOnly([&] { emitExpression(d->initializer); });
                             *_out << " = {0};\n";
@@ -25191,7 +25194,7 @@ bool CEmitter::scanPlaceIsConst(SharedExpression e, std::map<std::string, Shared
         bool own = false;
         if (ps != _genericTypeParams.end())
             for (auto& f : owner->fields) if (f.name == name) own = namesTypeParamIn(f.type, ps->second);
-        return _scanThisConst && !own;
+        return _scanThisConst && (!own || _readView);   // in the read-only caller's walk a `T` it holds is its form too
     }
     return through(ma->expression) || (owner && owner->fieldIsConst(name));
 }
@@ -30417,7 +30420,10 @@ CEmitter::IntoHandle CEmitter::intoHandleKind(const std::string& dstC, SharedExp
     const std::string& contract = _classes[dstC].collElemClass;
     if (!isInterface(contract)) return IntoHandle::None;
     if (!srcT.empty()) {   // a library owner over a concrete: into the contract handle of the same KIND
-        const bool implementsIt = classDeclaresContract(srcT, contract);   // or inherits it (KR-406)
+        // ...or inherits it (KR-406). A read-only handle's contract is its deep form, `Peek<const Frame>`, and the object behind
+        // the handle, by its plain name here, implements the plain one.
+        const bool implementsIt = classDeclaresContract(srcT, contract)
+                               || (isReadOnlyHandle(dstC) && classDeclaresContract(srcT, stripOwnForms(contract)));
         const bool kindAgrees = isCopyable(sc) ? smartKind(dstC) == CollKind::Shared : smartKind(dstC) == CollKind::Owned;
         return implementsIt && kindAgrees ? IntoHandle::ContractUpcast : IntoHandle::None;
     }
@@ -39463,6 +39469,30 @@ bool CEmitter::isImmutableType(const ClassInfo& ci) const
     return ci.deeplyImmutable || ci.isImmutableQualified;
 }
 
+// A container grants its window at its own `T`: `DynamicArray<Shared<Leaf>>` is a `Viewable` of `View<const T>`, whose slots are
+// read-only and whose handles are the list's. A bound can write only the deep one, `Viewable<View<const Shared<const Leaf>>>`,
+// and the first narrows to it as any handle does. Only for a mint's contract whose members read and take nothing, so what the
+// contract names comes out alone.
+bool CEmitter::grantsNarrower(ClassInfo* ci, const std::string& contract)
+{
+    auto want = _interfaces.find(contract);
+    if (!ci || !hasConstMark(contract) || want == _interfaces.end() || !want->second.isViewable) return false;
+    for (auto& m : want->second.methods) if (!m.isConst || (m.params && !m.params->empty())) return false;
+    std::string tw, th;
+    std::vector<SharedIdentifier> aw, ah;
+    if (!instanceArgs(contract, tw, aw)) return false;
+    for (auto& i : ci->interfaces) {
+        if (i == contract || eraseConstMark(i) != eraseConstMark(contract) || !instanceArgs(i, th, ah) || th != tw || ah.size() != aw.size())
+            continue;
+        bool all = true;
+        for (size_t k = 0; all && k < aw.size(); ++k) {
+            const std::string d = cType(aw[k]), s = cType(ah[k]);
+            all = d == s || constNarrows(d, s);
+        }
+        if (all) return true;
+    }
+    return false;
+}
 bool CEmitter::classSatisfiesBound(ClassInfo* ci, const std::string& contract)
 {
     if (!ci) return false;
@@ -40301,7 +40331,7 @@ bool CEmitter::checkBounds(const std::string& paramName, SharedIdentifier concre
         const bool pinnedLeafMiss = ci && ci->base && contract == tmplName && b->genericArgs && b->genericArgs->size() == 1
                                  && b->genericArgs->at(0)->value && *b->genericArgs->at(0)->value == paramName
                                  && pinnedInstanceName(tmplName, "_") != tmplName && !satisfiesBound(rkey, tmplName);
-        if ((!declared && !boxed && !structural && (!ci || !classSatisfiesBound(ci, contract))) || pinnedLeafMiss
+        if ((!declared && !boxed && !structural && (!ci || !(classSatisfiesBound(ci, contract) || grantsNarrower(ci, contract)))) || pinnedLeafMiss
             || (ownForm && !roWriter.empty())) {
             // A failed `Sendable` bound says WHY (the field, the mutable pointee, the undeclared type):
             // it is the channel crossing's gate, and "does not satisfy" alone sent the author hunting.
@@ -43556,9 +43586,11 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // from the KIND rule because a contract admits every kind — but nothing was put in its place, so
         // the one position that skipped the kind check checked nothing at all, and a non-conforming
         // argument reached clang as `<Concrete>__kama_as_<Contract>: undeclared identifier`.
-        else if (!pKindCType.empty())
+        else if (!pKindCType.empty()) {
+            ScopedBool sink(_constSink, p.isConst);
             rejectContractNonConformance(pKindCType, argExpr,
                                          argNoun(p.name).c_str(), srcLine);
+        }
         // Borrow uniqueness — see `refPairConflict` above. Read `byRef` and `isConst` off the RESOLVED callee
         // signature, never the call-site marker: the `ref` marker is optional (only `out` is mandatory), so the
         // marker would miss the commonest spelling.
@@ -61781,6 +61813,10 @@ bool CEmitter::valueReachesContract(SharedExpression e, const std::string& c, co
     // does today, this rule must not be what newly breaks it.
     if (isInterface(c))                       return true;
     if (classDeclaresContract(c, itf))        return true;
+    // A generic type's read-only form implements a generic contract at its argument's form (`Bx<const Frame>` a `Peek<const
+    // Frame>`). Where that is the argument's own no program can spell it, and a `const` binding of the contract as written is
+    // it, as a `const` binding of a type is (narrowsTo).
+    if (_constSink && ownFormsOnly(allConst(itf), itf) && classDeclaresContract(c, allConst(itf))) return true;
     // `encode(v: sharedRoot)` — a `Shared`/`Owned<T>` whose pointee implements the contract is deref'd
     // and the POINTEE wrapped, so the handle itself never needs the conformance.
     // ...or one further down its `Deref` chain (KR-664).

@@ -790,7 +790,8 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   Two contracts rather than two members of one, because a grant is read **by member name**: `borrow
   d.viewMut()` and `parallel_for` each look for exactly their own mint, and a type that can only ever be
   read grants `view()` alone. `View<T>` itself implements `Viewable<View<const T>>`: its `view()` is the one way to ask
-  a view for its read-only window, which a `View<T>` also narrows to by itself.
+  a view for its read-only window, which a `View<T>` also narrows to by itself. A list of handles grants the window its
+  `view()` hands out, `Viewable<View<const Shared<Leaf>>>`, whoever holds the list. <!-- test: const_contract_forms_ok -->
 
   The marked contracts in tree are `Viewable<V>`/`ViewableMut<V>`, `Iterable<T>`/`IterableMut<T>` (prelude) and
   `ValuesIterable`/`ValuesIterableMut`/`EntriesIterable` (`std::collections`). A **`@viewable` contract is a
@@ -7696,7 +7697,8 @@ whose bounds that form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) is ma
 `Owned` has none, since it never leaves a `const` place, so what a call through a `const` one reaches is read through that place: a generic's `const fn` called <!-- xfail: const_owned_reach -->
 through a `const Owned<Box<Shared<Leaf>>>` hands back a `Shared<const Leaf>`. A generic contract over handles has one as <!-- test: const_owned_read -->
 well: borrowed `const ref`, held `const`, or reached through a read-only handle, a `Source<Shared<Leaf>>` is a
-`Source<Shared<const Leaf>>`, and its `const fn T get()` hands out a read-only handle.
+`Source<Shared<const Leaf>>`, and its `const fn T get()` hands out a read-only handle. What is read through `const` is lent <!-- test: const_contract_forms_ok -->
+as the contract it implements all the same: a `const ref Box<Frame>` as a `const Source<Frame>`.
 
 **So has every type that holds a handle its type arguments do not name.** The type is then marked itself: a `Frame` with a
 `Shared<Leaf>` in a field, read through a `const` place, is a `const Frame`, and so are a generic with such a field, an
