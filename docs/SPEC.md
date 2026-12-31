@@ -7574,7 +7574,7 @@ not from a funnel). Constructor **overloading** is a standing non-goal — named
 
 `const` is **runtime immutability**, and it is **deep**: neither the binding nor anything reached through
 it may be mutated. (The other two axes are orthogonal — `static` is runtime associated storage, `comptime`
-is compile-time evaluation; see *Compile-time constants*.) It appears in exactly seven positions:
+is compile-time evaluation; see *Compile-time constants*.) It appears in these positions:
 
 | form | what it binds |
 |---|---|
@@ -7582,9 +7582,11 @@ is compile-time evaluation; see *Compile-time constants*.) It appears in exactly
 | `const T f;` in a type body | a **field** — built in a constructor, and read-only from then on (see *A `const` field*) |
 | `const T x` / `const ref T x` parameter | a **read-only** argument; `const ref` is a read-only borrow, and so is a `const` contract value (`const Counter c`) |
 | `const UnsafePtr<T> p` parameter | lowers to C `const T*`, for const-correct FFI — a const *binding* of a mutable pointer; the read-only pointer *type* is `UnsafePtr<const T>` (see *`unsafe fn`*) |
+| `foreach (const T x in v)`, `foreach (const ref T x in v)` | a **loop variable** — the pass's own copy, or the element in place, read and never written |
 | `const fn` on a method | the method does not mutate its receiver |
+| `const ref T` as a result | a **place** handed out to be read: `const fn const ref T first()` |
+| `Shared<const T>`, `View<const T>`, `UnsafePtr<const T>` | what a handle, a window or a raw pointer **leads to** is only read, whoever holds it (see *Read-only handles*) |
 | `const fnptr R Name(…);` | a signature to which only a `const fn` binds, so a bindable over it may be called through a `const` place (see *Function pointers*) |
-| `comptime(int32 N)` parameter list | a **comptime parameter** — a compile-time value, an unrelated feature |
 
 A free function has no receiver, so `const fn` does not apply to one; nor to a `ctor`, a destructor, or an
 `operator` member. The qualifier follows the modifiers: `public unsafe const fn` parses, `const public fn`
@@ -7970,7 +7972,7 @@ What it deliberately does **not** mark is as informative:
 - **`viewMut()`, `sliceMut()`, `iterMut()`, `dataPtrMut()`, `getRefMut()`, `peekRefMut()`, `derefMut()`,
   `innerRefMut()`** hand out a mutable window into the receiver. Const on any of them would launder exactly
   what the rule above closes. Each has a read-only twin that IS const — `view()`/`slice()` mint the
-  `View<const T>`, `dataPtr()`/`cstr()` hand out the `UnsafePtr<const T>`, and `getRef()`/`peekRef()`/
+  `View<const T>`, `dataPtr()`/`cstr()` hand out the `UnsafePtr<const T>` (an `InlineArray`'s is typed for its caller), and `getRef()`/`peekRef()`/
   `deref()`/`innerRef()`/`Entry.key()`/`value()`/`Output.stdout()` hand out a `const ref T` place — which
   is **the naming convention**: for a read/write pair the unmarked name is the read-only form and `Mut`
   marks the writable one (`view`/`viewMut`, `iterator`/`iterMut`, `dataPtr`/`dataPtrMut`,
@@ -7981,8 +7983,6 @@ What it deliberately does **not** mark is as informative:
   though the other implementations would satisfy it.
 - **`Copyable.copy`** keeps a mutable borrow of its source: a retaining copy (`Shared`, `Weak`, a library
   `Rc`) bumps a refcount reached through it.
-- **`Atomic<T>`** marks nothing. C++ would call `load()` const; kama does not, because this is the
-  sanctioned shared-mutable cell and saying otherwise would be the one place const lies.
 - **`fs`/`net`/`process` I/O** — `read`, `write`, `flush`, `accept`, `setNonBlocking` — change OS state
   even though no kama field moves. Only the true accessors (`rawFd`, `rawHandle`, `state`, `id`,
   `status`, `success`) are const.
