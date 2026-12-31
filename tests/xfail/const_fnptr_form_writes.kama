@@ -1,0 +1,12 @@
+// The read-only handle in an `fnptr`'s signature is a type of its own there too: a function that takes the writable one does
+// not bind to it, and would write what the pointer's caller lent to be read.
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } }
+type resource Rec implements Copyable<This>(bare: copy) {
+    Shared<Leaf> l;
+    public ctor make(int32 k) { Shared<Leaf> h = new Leaf.make(n: k); this.l = give h; }
+    public ctor copy(ref This source) { this.l = copy source.l; }
+    public fn void bump() { this.l.bump(); }
+}
+fnptr void Peek(Shared<const Rec> x);
+fn void write(Shared<Rec> x) { x.bump(); }
+fn uint8 main() { Peek p = write; return 0; }

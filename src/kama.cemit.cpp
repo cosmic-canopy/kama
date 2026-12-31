@@ -17748,25 +17748,37 @@ void CEmitter::refreshStaleParamTypes()
             ++i;
         }
     };
+    // ...and what one hands back, collected at the same time (`fn Win<const Shared<Pane>> ro(…)`)
+    auto refreshRet = [&](std::string& ret, const SharedIdentifier& type, const std::string& declFile) {
+        if (!spellsConstArg(type)) return;
+        for (auto& uk : _unitCtx)
+            if (uk.second.unitPath == declFile) {
+                NsCtx saved = _nsCtx;
+                _nsCtx = uk.second;
+                const std::string fresh = cType(type);
+                _nsCtx = saved;
+                if (!stale(fresh)) ret = fresh;
+                break;
+            }
+    };
     for (auto& kv : _funcs) {
         if (!kv.second.node) continue;
         refresh(kv.second.params, kv.second.node->parameters, kv.second.declFile, nullptr);
-        // ...and what it hands back, collected at the same time (`fn Win<const Shared<Pane>> ro(…)`)
-        if (spellsConstArg(kv.second.node->returnType))
-            for (auto& uk : _unitCtx)
-                if (uk.second.unitPath == kv.second.declFile) {
-                    NsCtx saved = _nsCtx;
-                    _nsCtx = uk.second;
-                    const std::string fresh = cType(kv.second.node->returnType);
-                    _nsCtx = saved;
-                    if (!stale(fresh)) kv.second.retCType = fresh;
-                    break;
-                }
+        refreshRet(kv.second.retCType, kv.second.node->returnType, kv.second.declFile);
+    }
+    // An `fnptr` is asked again with the functions it is matched against: left out through 0.9.1509, one that took a
+    // `View<const Rec>` or a `Shared<const Rec>`, `Rec` holding a handle, matched no function spelled the same.
+    for (auto& kv : _sigs) {
+        if (!kv.second.node) continue;
+        refresh(kv.second.params, kv.second.node->parameters, kv.second.declFile, nullptr);
+        refreshRet(kv.second.retCType, kv.second.node->returnType, kv.second.declFile);
     }
     for (auto& ck : _classes) {
         ClassInfo& ci = ck.second;
         for (auto& mk : ci.methods)
             if (mk.second.node) refresh(mk.second.params, mk.second.node->params, ci.declFile, &ci);
+            else if (mk.second.isOperator && mk.second.opDecl)   // an operator has no `node`
+                refresh(mk.second.params, operatorParamList(mk.second.opDecl->operatorDeclarator.get()), ci.declFile, &ci);
         for (auto& ctk : ci.ctors)
             if (ctk.second.node && ctk.second.node->declarator)
                 refresh(ctk.second.params, ctk.second.node->declarator->params, ci.declFile, &ci);
@@ -17970,6 +17982,7 @@ void CEmitter::collectSignatures(SharedCompilationUnit unit)
         if (!fn->block && !isExtern(fn)) {
             SigInfo si;
             si.cName    = qualify(*fn->name->value);
+            si.node     = fn;
             si.retCType = cType(fn->returnType);
             si.params   = paramSigsOf(fn->parameters);
             si.declFile = _collectingUnitPath;
@@ -23834,14 +23847,18 @@ bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mang
             form[i] = f;
         }
     } else {
-        auto c = _classes.find(mangled);
-        if (c == _classes.end()) return false;
+        // (the template answers for an instance no record is made for yet, as spelledArgs does)
+        auto c = _classes.find(mangled), t = _genericTypes.find(tmpl);
+        if (c == _classes.end() && t == _genericTypes.end()) return false;
+        const ClassInfo& ci = c != _classes.end() ? c->second : t->second;
+        const bool copies = ci.copyable && (c != _classes.end() || ci.copyableWhenParams.empty()
+            || whenConditionsHold(tmpl, ci.copyableWhenParams, ci.copyableWhenBounds, ci.copyableWhenBoundNodes, *params, concrete));
         // ...a copy, as every handoff asks it: a handle over a contract is the built-in one, copied by its kind, a view
         // (`type view`) is copied as the borrow it is, and a `type value` is copied by its kind too, whether or not it
         // declares `Copyable`. Through 0.9.1452 a marked value had no form, so a `const` one was copied plain and written
         // through: `Hv<int32> k = c; k.put(v: 9);` from a `const Hv<int32> c`, in safe code.
         if (!(isSmartPtrClass(mangled) ? smartKind(mangled) != CollKind::Owned
-              : c->second.copyable || c->second.isBorrow || c->second.kind == TypeKind::Value))
+              : copies || ci.isBorrow || ci.kind == TypeKind::Value))
             return false;
         for (size_t i = 0; i < form.size(); ++i) {
             if (!form[i]) continue;
@@ -24095,7 +24112,7 @@ SharedIdentifier CEmitter::constFormType(SharedIdentifier t, std::string* named)
         const std::string f = (leaf ? cType(t) : mangled) + kConstMark;
         if (_ownForms.count(f)) return synthId(f);
     }
-    if (!instanceArgs(mangled, tmpl, form)) return constFormArray(t, mangled, leaf);
+    if (!instanceArgs(mangled, tmpl, form) && (leaf || !spelledArgs(t, tmpl, form))) return constFormArray(t, mangled, leaf);
     // Each type is asked once in a query. Through 0.9.1502 one level of `Shared<DynamicArray<…>>` asked the next three times
     // over, and `kama check` took a minute at six levels.
     auto known = _formMemo.at.find(mangled);
@@ -39755,6 +39772,19 @@ bool CEmitter::instanceArgs(const std::string& cls, std::string& tmpl, std::vect
     if (ii == _interfaces.end() || !ii->second.isGenericInst) return false;
     tmpl = ii->second.templateKey;
     args = ii->second.typeArgs;
+    return true;
+}
+
+// The same of a type as it is spelled, for an instance no record is made for yet: a generic type's member names one in its
+// signature before the instance's own scan makes it. Through 0.9.1509 `View<const Bag<T>>` in a member of `Q<Rec>` kept its
+// writable elements where a signature named `Q<Rec>` first, and a caller's read-only window was refused there.
+bool CEmitter::spelledArgs(const SharedIdentifier& t, std::string& tmpl, std::vector<SharedIdentifier>& args)
+{
+    const std::string key = resolveUserName(*t->value, t->qualifier);
+    std::map<std::string, SharedIdentifier> bind;
+    if (!_genericTypes.count(key) || !genericInstBinding(key, t->genericArgs, bind)) return false;
+    tmpl = key;
+    for (auto& p : _genericTypeParams[key]) args.push_back(bind[p]);
     return true;
 }
 

@@ -139,6 +139,7 @@ inline std::string cSignedLiteral(int64_t v)
 // Lowers to `typedef ret (*cName)(paramtypes);`. FunctionPtr<Name> spells `cName`.
 struct SigInfo {
     std::string            cName;       // typedef name (namespace-mangled)
+    FunctionDeclarationNode* node = nullptr;   // the declaration, for refreshStaleParamTypes
     std::string            retCType;    // resolved C return type (for the typedef)
     std::vector<ParamSig>  params;      // names (named-arg invoke) + C types (className)
     std::string            declFile;    // the unit that declared it — the file rung's key (see `checkReach`)
@@ -4976,6 +4977,7 @@ private:
     std::map<std::string, GenericTypeInst> _contractHandleInsts;
     std::map<std::string, std::vector<std::string>> _contractFormAfter;   // an argument's instance -> contracts whose form waits on it
     bool instanceArgs(const std::string& cls, std::string& tmpl, std::vector<SharedIdentifier>& args) const;
+    bool spelledArgs(const SharedIdentifier& t, std::string& tmpl, std::vector<SharedIdentifier>& args);
     bool isReadOnlyHandle(const std::string& cls) const;
     bool contractAllConst(const std::string& contract, std::string* writer = nullptr);   // E: every member a `const fn`
     void rejectFormParams(const std::string& form, const MethodInfo* mi, InvocationNode* call, const std::string& method,

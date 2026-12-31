@@ -1,0 +1,33 @@
+// An `fnptr` whose signature spells a read-only handle over a type that holds one, `View<const Rec>` or `Shared<const Bag<Rec>>`,
+// binds the function spelled the same. Its types were named before any read-only form was made and never asked again, as a
+// function's are, so to 0.9.1509 it matched none, and neither did a `BindableFunctionPtr` over it.
+import { std::collections::DynamicArray, std::collections::View };
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } }
+type resource Rec implements Copyable<This>(bare: copy) {
+    Shared<Leaf> l;
+    public ctor make(int32 k) { Shared<Leaf> h = new Leaf.make(n: k); this.l = give h; }
+    public ctor copy(ref This source) { this.l = copy source.l; }
+    public const fn int32 get() { return this.l.get(); }
+}
+fnptr int32 Sum(View<const Rec> xs);
+fnptr int32 Peek(Shared<const Rec> x);
+fnptr Optional<Shared<const Rec>> Find(int32 k);
+fn int32 sum(View<const Rec> xs) { int32 z = 0; foreach (const ref Rec r in xs) { z = z + r.get(); } return z; }
+fn int32 peek(Shared<const Rec> x) { return x.get(); }
+fn Optional<Shared<const Rec>> find(int32 k) { Shared<Rec> r = new Rec.make(k: k); Shared<const Rec> c = r; return Optional::Some(value: c); }
+type resource Teller {
+    int32 seen;
+    public ctor make() { this.seen = 0; }
+    public fn int32 tell(View<const Rec> xs) { this.seen = this.seen + 1; return sum(xs: xs) + this.seen; }
+}
+fn int32 over(const ref DynamicArray<Rec> xs, Sum by) { int32 z = 0; borrow xs.view() as w { z = by(xs: w); } return z; }
+fn uint8 main() {
+    DynamicArray<Rec> xs = DynamicArray.empty(); xs.add(item: Rec.make(k: 1)); xs.add(item: Rec.make(k: 2));
+    int32 a = over(xs: xs, by: sum);                                                     // 3
+    Peek p = peek; Shared<Rec> r = new Rec.make(k: 4); int32 b = p(x: r);                // 4
+    Find f = find; int32 c = match (f(k: 5)) { case Some(value: v): v.get(); case None: 0; };   // 5
+    Shared<Teller> t = new Teller.make();
+    BindableFunctionPtr<Sum> bound = BindableFunctionPtr.bind(obj: t, method: Teller::tell);
+    int32 d = 0; borrow xs.view() as w { d = bound(xs: w); }                             // 4
+    return cast<uint8>(a + b + c + d);
+}

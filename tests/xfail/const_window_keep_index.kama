@@ -1,0 +1,11 @@
+// `copy xs[i]` reads the element through `const`, so what it copies is read-only and goes into no `T` that may write: a generic
+// that keeps what the window hands it loops by value (tests/const_window_keep_ok).
+import { std::collections::DynamicArray, std::collections::View };
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } }
+fn DynamicArray<T> kept<T: Copyable<T>>(View<const T> xs) { DynamicArray<T> r = DynamicArray.empty(); r.add(item: copy xs[0]); return r; }
+fn uint8 main() {
+    Shared<Leaf> h = new Leaf.make(n: 5);
+    DynamicArray<Shared<Leaf>> hs = DynamicArray.empty(); hs.add(item: give h);
+    borrow hs.view() as w { DynamicArray<Shared<Leaf>> k = kept(xs: w); k[0].bump(); }
+    return 0;
+}

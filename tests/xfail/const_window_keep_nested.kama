@@ -1,0 +1,15 @@
+// A window over a type made from `T` is read-only all the way down, whoever lends it: `View<const Optional<T>>` hands out
+// `Optional<const T>`s, so what is in one is kept through a `const` list's `T` alone. A writable list lends `viewMut()`.
+import { std::collections::DynamicArray, std::collections::View };
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } }
+fn DynamicArray<T> compact<T: Copyable<T>>(View<const Optional<T>> xs) {
+    DynamicArray<T> r = DynamicArray.empty();
+    foreach (const ref Optional<T> x in xs) { match (x) { case Some(value: v): { r.add(item: copy v); } case None: { } }; }
+    return r;
+}
+fn uint8 main() {
+    Shared<Leaf> h = new Leaf.make(n: 5);
+    DynamicArray<Optional<Shared<Leaf>>> hs = DynamicArray.empty(); hs.add(item: Optional::Some(value: give h));
+    borrow hs.view() as w { DynamicArray<Shared<Leaf>> k = compact(xs: w); k[0].bump(); }
+    return 0;
+}

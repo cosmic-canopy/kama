@@ -6504,6 +6504,9 @@ spelling per signature, as C++'s and Rust's function pointer types have. (A meth
 `const fn` bound by `Type::method` takes either: *Unbound method references*, below.) Until `0.9.1172` it was not compared at all:
 `fnptr void Looker(const ref Leaf d);` took `fn void write(ref Leaf d)`, and a call through it wrote a `const ref`
 place. An `out` parameter and a `ref` one are as distinct, since one is filled and the other holds a value already. <!-- xfail: fnptr_out_for_ref -->
+A read-only handle or window is a type of its own in a signature as anywhere, as a parameter and as a result: an <!-- test: const_fnptr_form_ok -->
+`fnptr void Peek(Shared<const Rec> x);` binds a function that takes a `Shared<const Rec>`, and none that takes a <!-- xfail: const_fnptr_form_writes -->
+`Shared<Rec>`.
 
 **A bind makes the calls to come, so it asks what a call asks.** A method a body may not call it may not bind: a private or <!-- xfail: fnptr_private_method -->
 a protected one is refused from outside its type, bound alone (`Type::method`) or with its object. A `give fn` consumes its <!-- xfail: fnptr_give_fn -->
@@ -7752,6 +7755,13 @@ through a `const` parameter. A by-value `foreach` over a `const` place of one co
 `const`, `foreach (const T x in …)`, or borrows it, `foreach (const ref T x in …)`. What holds nothing to write copies
 freely: a `Locked<T>` (each write is made under its lock), a `Shared<immutable T>` and a plain value. `sameObject` takes
 `const` handles, so it compares them too.
+
+**A generic keeps what a `View<const T>` hands it by value.** `foreach (T x in xs)` and `addAll(items: xs)` give the `T` <!-- test: const_window_keep_ok -->
+the caller's list holds: writable handles from a writable list, read-only ones from a `const` list, from one body. A
+`copy xs[i]` reads the element through `const` instead, so over a writable list it is refused where a `T` is kept. <!-- xfail: const_window_keep_index -->
+A window over a type *made from* `T` is read-only all the way down, whoever lends it: what is in a <!-- test: const_early_instance_ok -->
+`View<const Optional<T>>` or a `View<const DynamicArray<T>>` is read there, and kept only where the caller's list was <!-- xfail: const_window_keep_nested -->
+`const` too. A generic that keeps it for a writable caller takes the writable window, `View<Optional<T>>`.
 
 **What a `const fn` hands back is what its return type says.** A handle it reads through `this` is read-only, so a
 `const fn` that hands one back declares the read-only type, and one that declares a writable handle is refused where it <!-- xfail: const_fn_result_spelled -->

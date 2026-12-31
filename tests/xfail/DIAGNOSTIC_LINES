@@ -483,6 +483,7 @@ const_fn_handle_direct_call	const_fn_handle_direct_call.kama:17:29 const_fn_hand
 const_fn_result_spelled	const_fn_result_spelled.kama:19:44 const_fn_result_spelled.kama:20:42 const_fn_result_spelled.kama:21:35 const_fn_result_spelled.kama:22:48
 const_fn_result_write	const_fn_result_write.kama:28:4 const_fn_result_write.kama:29:4 const_fn_result_write.kama:30:4 const_fn_result_write.kama:31:15 const_fn_result_write.kama:33:56 const_fn_result_write.kama:34:53 const_fn_result_write.kama:35:46 const_fn_result_write.kama:39:34 const_fn_result_write.kama:40:34
 const_fnptr_bind_writing_method	const_fnptr_bind_writing_method.kama:13:4
+const_fnptr_form_writes	const_fnptr_form_writes.kama:12:18
 const_form_index_writes_this	const_form_index_writes_this.kama:11:46
 const_form_param_formref	const_form_param_formref.kama:23:78
 const_form_param_plain	const_form_param_plain.kama:21:72
@@ -590,6 +591,8 @@ const_view_to_mut	const_view_to_mut.kama:9:8
 const_view_write	const_view_write.kama:9:8
 const_void_to_mut	const_void_to_mut.kama:7:4
 const_weak_follow_launder	const_weak_follow_launder.kama:13:101 const_weak_follow_launder.kama:16:53 const_weak_follow_launder.kama:19:81 const_weak_follow_launder.kama:20:41 const_weak_follow_launder.kama:21:41
+const_window_keep_index	const_window_keep_index.kama:5:102
+const_window_keep_nested	const_window_keep_nested.kama:7:81
 constgen_arity	constgen_arity.kama:4:27 constgen_arity.kama:4:4 constgen_arity.kama:5:11
 constgen_count	constgen_count.kama:3:31
 constgen_oob	constgen_oob.kama:4:23

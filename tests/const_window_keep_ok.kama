@@ -1,0 +1,41 @@
+// A generic that keeps what a `View<const T>` hands it takes each element by value: a `T`, so a writable list gives back writable
+// handles and a `const` one read-only handles, from one body.
+import { std::collections::DynamicArray, std::collections::View };
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 get() { return this.n; } public fn void bump() { this.n = this.n + 1; } }
+type resource Rec implements Copyable<This>(bare: copy) {
+    Shared<Leaf> l;
+    public ctor make(int32 k) { Shared<Leaf> h = new Leaf.make(n: k); this.l = give h; }
+    public ctor copy(ref This source) { this.l = copy source.l; }
+    public const fn int32 get() { return this.l.get(); }
+    public fn void bump() { this.l.bump(); }
+}
+type contract Pred<T> for value, resource { const fn bool ok(const ref T x); }
+type value Over implements Pred<Rec> { int32 k; public ctor make(int32 k) { this.k = k; } public const fn bool ok(const ref Rec x) { return x.get() > this.k; } }
+type value Above implements Pred<Shared<Leaf>> { int32 k; public ctor make(int32 k) { this.k = k; } public const fn bool ok(const ref Shared<Leaf> x) { return x.get() > this.k; } }
+fn DynamicArray<T> kept<T: Copyable<T>, P: Pred<T>>(View<const T> xs, const ref P p) {
+    DynamicArray<T> r = DynamicArray.empty();
+    foreach (T x in xs) { if (p.ok(x: x)) { r.add(item: copy x); } }
+    return r;
+}
+fn DynamicArray<T> twice<T: Copyable<T>>(View<const T> xs) { DynamicArray<T> r = DynamicArray.empty(); r.addAll(items: xs); r.addAll(items: xs); return r; }
+fn int32 read(const ref DynamicArray<Rec> xs, const ref Over p) {
+    int32 z = 0;
+    borrow xs.view() as w { const DynamicArray<Rec> k = kept(xs: w, p: p); z = k[0].get() + cast<int32>(twice(xs: w).length()); }
+    return z;
+}
+fn int32 write(ref DynamicArray<Rec> xs, const ref Over p) {
+    int32 z = 0;
+    borrow xs.view() as w { DynamicArray<Rec> k = kept(xs: w, p: p); k[0].bump(); z = cast<int32>(twice(xs: w).length()); }
+    return z;
+}
+fn int32 handles(ref DynamicArray<Shared<Leaf>> xs, const ref Above p) {
+    borrow xs.view() as w { DynamicArray<Shared<Leaf>> k = kept(xs: w, p: p); k[0].bump(); }
+    return xs[0].get();
+}
+fn uint8 main() {
+    Over p = Over.make(k: 2); Above a = Above.make(k: 2);
+    DynamicArray<Rec> xs = DynamicArray.empty(); xs.add(item: Rec.make(k: 1)); xs.add(item: Rec.make(k: 3));
+    Shared<Leaf> h = new Leaf.make(n: 5);
+    DynamicArray<Shared<Leaf>> hs = DynamicArray.empty(); hs.add(item: give h);
+    return cast<uint8>(write(xs: ref xs, p: p) + read(xs: xs, p: p) + handles(xs: ref hs, p: a));   // 4 + (4 + 4) + 6
+}
