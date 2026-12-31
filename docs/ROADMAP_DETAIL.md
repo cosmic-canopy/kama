@@ -5028,8 +5028,10 @@ copy constructor's second walk, the sets keyed by a node's address, `_elemHoldsH
 - A contract member handed a window (`View<const T>`) is not met by an implementation over the plain type for a `const` list, through a contract's value or a box. Lend the list, or write the contract over the type.
 - `Iterator<Frame>` over a `const` list, spelled over the type; a generic's `Iterator<T>` works. An allocator with a typed, writable pointer field (ruled 2026-12-29).
 
-*Its checks.* On `0.9.1510`: the native suite 4,994 passed and none failed, and under the four rules (`0.9.1514`) 5,003 and none; the matrix; the generator at two moves on `0.9.1509`, 29,677 chains, each of its 374 minimal ones explained by a filed row. The bodies that run with recovery off are origin's over 850 of 854 programs. The four others recover here: origin's
+*Its checks.* On `0.9.1510`: the native suite, 4,986 passed and none failed; the matrix; the generator at two moves on `0.9.1509`, 29,677 chains, each of its 374 minimal ones explained by a filed row. The bodies that run with recovery off are origin's over 850 of 854 programs. The four others recover here: origin's
 `FixedArray.fillCopies` casts its value's `const` away, which the analysis has to count as a write, and the arc's does not (origin's own compiler gives this branch's answer once the cast is taken out of its library).
+The whole gate ran on the four rules' head (`0.9.1514`), in three trees at once: native and the recovery frames 4,995 programs each, none failed. Sanitizers 4,995 and one failed, `raw_slot_marked_store`, this session's own fixture, which leaked by overwriting two live handles on purpose; it empties the slots first now, passes under the sanitizers alone, and is a use after free on `0.9.1502`.
+Wasm 4,831 and one failed, `check-test-wasm` (KR-795, this machine's). All 146 guards, the compiler under the address sanitizer among them. The generator at three moves: 486,198 chains, 1,174 minimal, each explained by a filed row. The matrix under the rules is 4,757 cells. Nine of the twelve packages check clean; the other three trail origin's own renames and fail on origin's compiler with the same counts.
 
 *Origin's, met on the way, not `const`:* one is filed (KR-825). The rest were put to the maintainer with this record.
 
@@ -6493,7 +6495,7 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 
 <a id="s2-const-audit-rules"></a>
 **The audit's rules, for a ruling (2026-12-31).** The audit found nine ways out of `const` in safe code. Five were arms that did not ask the type and are fixed (`0.9.1503` to `0.9.1505`). Four need a rule, since each refuses programs or adds a word. All four are built, on
-the local branch `kr532-rulings` (`0.9.1511` to `0.9.1514`), and are not on `dev`. The native suite ran under all four: 5,003 passed, none failed, so no program of the corpus is refused by them. What each does, with what is against it:
+the local branch `kr532-rulings` (`0.9.1511` to `0.9.1514`), and are not on `dev`. The native suite ran under all four: 4,995 passed, none failed, so no program of the corpus is refused by them. What each does, with what is against it:
 
 1. **A synchronized cell guards what it was given (`@cellFor(T)`).** *The hole:* `Locked<Span>` read through `const` is a `Locked<const Span>` today, as a list would be. It is a second name for one cell, so a value lent `const` goes in by the one name and comes out writable by the other:
 
