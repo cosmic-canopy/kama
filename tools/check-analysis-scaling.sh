@@ -19,6 +19,10 @@
 # store's value. Each lowers flat, and each went quadratic again when a predicate asked at every link walked everything
 # under it: the literal fold's width since 0.9.893 (22 s at 8,000 terms), and operand order in 0.9.1056 (13 s at 4,000
 # names; 31 s at 8,000 as `x += …`). Measured fixed, each is ~1x its statements; broken, 28x to 65x.
+#
+# Nested handles (KR-532): what a type is through `const` is made from what each of its arguments is, and until 0.9.1504 each
+# level asked for the level below several times over, so `DynamicArray<Shared<DynamicArray<Shared<…>>>>` cost 3.5x more per
+# level: 66 s at six. Five levels are timed against three. Measured fixed, 1.8x to 2.5x; broken, 10x to 13x. The bound is 6x.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -98,5 +102,26 @@ long names    'int32 a = 1;'            'int32 s = a' a 'int32 s = a'
 long literals ''                        'int32 s = 1' 1 'int32 s = 1'
 long compound 'int32 a = 1; int32 s = 0;' 's += a'    a 's = s + a'
 
+# nest <levels>: a function over a list of handles to lists of handles to …, that many levels deep.
+nest() {
+    t=Leaf; i=0; while [ $i -lt "$1" ]; do e="Shared<$t>"; t="DynamicArray<$e>"; i=$((i+1)); done
+    { echo 'import { std::collections::DynamicArray };'
+      echo 'type resource Leaf { int32 n; public ctor make() { this.n = 0; } public const fn int32 get() { return this.n; } }'
+      echo "fn int32 go(const ref $t xs) { int32 n = 0; foreach (const ref $e x in xs) { n += 1; } return n; }"
+      echo "fn uint8 main() { $t xs = DynamicArray.empty(); return cast<uint8>(go(xs: xs)); }"; } > "$tmp/nest$1.kama"
+    best "$tmp/nest$1.kama"
+}
+n3=$(nest 3); n5=$(nest 5)
+if [ "$n3" = cap ] || [ "$n5" = cap ]; then
+    echo "check-analysis-scaling: FAIL — a type of nested handles did not check in ${CAP}s, or not cleanly (three levels: $n3, five: $n5)" >&2
+    exit 1
+fi
+nested=$(awk -v c="$n5" -v s="$n3" 'BEGIN { printf "%.1f", c / s }')
+if awk -v r="$nested" 'BEGIN { exit !(r >= 6) }'; then
+    echo "check-analysis-scaling: FAIL — five levels of nested handles took ${n5}s against ${n3}s for three (${nested}x, bound 6x)." >&2
+    echo "  A type's read-only form is being made again at every level that asks for it: see FormMemo in src/kama.cemit.h." >&2
+    exit 1
+fi
+
 echo "check-analysis-scaling: PASS (a $N-term chain checks in ${ratio}x the time of the same calls as statements;" \
-     "$LONG-term chains:$long_ratios)"
+     "$LONG-term chains:$long_ratios; five levels of nested handles ${nested}x three)"

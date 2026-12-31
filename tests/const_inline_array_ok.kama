@@ -1,0 +1,49 @@
+// What reads an `InlineArray` of handles through `const`, each of which a program needs: an element, a by-value, a `const` and a
+// `const ref` loop, a copy kept `const`, one level of nesting (through 0.9.1502 `foreach` over `xs[0]` of a `const` list of
+// arrays emitted C that clang refused), and a generic over the element. A writable array is written as before, and a copy
+// constructor walks its source's.
+import { std::collections::DynamicArray };
+type contract Ranked for resource { const fn int32 rank(); }
+type resource Leaf { int32 n; public ctor make(int32 n) { this.n = n; } public fn int32 bump() { this.n = this.n + 1; return this.n; } public const fn int32 get() { return this.n; } }
+type resource Frame implements Ranked, Copyable<This>(bare: copy) {
+    Shared<Leaf> l;
+    public ctor make(int32 n) { this.l = one(n: n); }
+    public ctor copy(ref This source) { this.l = source.l; }
+    public const fn int32 rank() { return this.l.get(); }
+}
+type resource Row implements Copyable<This>(bare: copy) {
+    InlineArray<Shared<Leaf>>#(2) a; DynamicArray<Shared<Leaf>> d;
+    public ctor make() { this.a = pair(n: 1); this.d = DynamicArray.empty(); }
+    public ctor copy(ref This source) { this.a = copy source.a; this.d = DynamicArray.empty(); foreach (Shared<Leaf> e in source.a) { this.d.add(item: e); } }
+    public const fn int32 n() { int32 r = 0; foreach (Shared<const Leaf> e in this.a) { r = r + e.get(); } return r + cast<int32>(this.d.length()); }
+}
+fn InlineArray<Shared<Leaf>>#(2) pair(int32 n) { InlineArray<Shared<Leaf>>#(2) a = [one(n: n), one(n: n)]; return give a; }
+fn Shared<Leaf> one(int32 n) { Shared<Leaf> l = new Leaf.make(n: n); return l; }
+fn int32 read(const ref InlineArray<Shared<Leaf>>#(2) c) {
+    int32 r = c[0].get();
+    Shared<const Leaf> e = c[1];
+    r = r + e.get();
+    foreach (Shared<const Leaf> x in c) { r = r + x.get(); }
+    foreach (const Shared<Leaf> x in c) { r = r + x.get(); }
+    foreach (const ref Shared<Leaf> x in c) { r = r + x.get(); }
+    const InlineArray<Shared<Leaf>>#(2) k = copy c;
+    return r + k[0].get();
+}
+fn int32 nested(const ref DynamicArray<InlineArray<int32>#(2)> xs) { int32 r = 0; foreach (int32 v in xs[0]) { r = r + v; } return r; }
+fn int32 deep(const ref InlineArray<InlineArray<Shared<Leaf>>#(2)>#(1) c) { int32 r = 0; foreach (Shared<const Leaf> e in c[0]) { r = r + e.get(); } return r; }
+fn int32 total<T: Ranked>(const ref InlineArray<T>#(2) c) { int32 r = 0; foreach (const ref T e in c) { r = r + e.rank(); } return r; }
+fn void raise(ref InlineArray<Shared<Leaf>>#(2) c) { foreach (Shared<Leaf> e in c) { e.bump(); } }
+fn uint8 main() {
+    InlineArray<Shared<Leaf>>#(2) a = pair(n: 0);
+    raise(c: ref a);
+    int32 r = read(c: a);                                           // 1+1 + 2 + 2 + 2 + 1 = 9
+    DynamicArray<InlineArray<int32>#(2)> xs = DynamicArray.empty(); xs.add(item: [3, 4]);
+    r = r + nested(xs: xs);                                         // 16
+    InlineArray<InlineArray<Shared<Leaf>>#(2)>#(1) b = [give a];
+    r = r + deep(c: b);                                             // 18
+    InlineArray<Frame>#(2) f = [Frame.make(n: 2), Frame.make(n: 3)];
+    r = r + total(c: f);                                            // 23
+    Row w = Row.make(); Row v = copy w;
+    r = r + v.n();                                                  // 27
+    return cast<uint8>(r);
+}

@@ -4595,12 +4595,12 @@ SharedIdentifier CEmitter::synthId(const std::string& name, int builtInVal)
 // `Shared<const Bag<Shared<const Pane>>>`: one name and one record, and what the handle points at is the read-only form,
 // so every path that reaches through it (a call, `deref()`, a field) meets the form's types and no site adapts them.
 // ...except through a type parameter: `const T` is `const` of `T`'s binding as bound (deepSubstType), its own type.
-SharedIdentifier CEmitter::deepConstArg(const SharedIdentifier& a)
+SharedIdentifier CEmitter::deepConstArg(const SharedIdentifier& a, std::string* name)
 {
     if (!isConstTypeArg(a) || a->constViaParam) return a;
     SharedIdentifier s = deepSubstType(a);
     if (!isConstTypeArg(s) || s->constViaParam) return s;
-    SharedIdentifier f = constFormType(s->genericArg);
+    SharedIdentifier f = constFormType(s->genericArg, name);
     return f == a->genericArg ? a : constArgOf(f);
 }
 
@@ -16145,9 +16145,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // just as happily. Both `elemCType` and `elemTy` come from cType(), so this compares like with
         // like; an empty elemCType means a shape that does not record one, and is left alone.
         auto collIt = _collections.find(coll);
-        if (collIt != _collections.end() && !collIt->second.elemCType.empty()
-            && elemTy != collIt->second.elemCType) {
-            const std::string& want = collIt->second.elemCType;
+        const std::string want = collIt == _collections.end() ? std::string() : collIt->second.elemCType;
+        // Read-only forms as the iterator loop takes them (emitForeachIterator): a `const` binding reads either form, and in a
+        // copy constructor's second walk a by-value one handed its type's form is read as that form (KR-727).
+        SharedIdentifier bindType = fe->type;
+        if (_copyView && !fe->isRef && want != elemTy && allConst(elemTy) == want) { elemTy = want; bindType = constFormType(fe->type); }
+        if (!want.empty() && elemTy != want && !((fe->isConstRef || fe->isConst) && allConst(want) == allConst(elemTy))) {
+            if (rejectConstWiden(elemTy, want, "a `foreach` binding", n->line)) { *_out << "\n"; return; }
             // The string case gets the spelling that works, because it is the one people reach for and
             // the two right answers are not guessable from the error alone.
             std::string hint = (_classes[itCls].collKind == CollKind::String && want == "uint8_t")
@@ -16206,6 +16210,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // `const`. (A std collection such as `DynamicArray` iterates through its own iterator and never came here.)
         if (auto* inv = nodeCast<InvocationNode*>(fe->expression.get()))
             constRecv = constRecv || invocationIsConstPlace(inv);
+        // ...and an element a read-only operator hands back, `xs[0]` of a `const ref DynamicArray<InlineArray<T>#(2)>`.
+        constRecv = constRecv || (nodeCast<ElementAccessNode*>(fe->expression.get()) && chainThroughConstPlace(fe->expression));
         // `foreach (ref T e in K)` would hand out a mutable `T*` into a constant. Reject it here rather
         // than emitting code the C compiler has to catch: the `ref` binding exists to write back, and
         // there is nothing writable to bind to.
@@ -16291,7 +16297,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // element binding's class (for x.method() resolution), or its `fnptr` type, which is no class but is how the
         // call arm finds a callable local: `foreach (Op g in xs) { g(x: 1); }` was "call to unknown function `g`"
         _localTypes[nm] = !elemClass.empty() ? elemClass : isSigType(elemTy) ? elemTy : std::string();
-        if (fe->type) _localTypeNodes[nm] = fe->type;   // element kama type node (char vs uint32 for interpolation)
+        if (bindType) _localTypeNodes[nm] = bindType;   // element kama type node (char vs uint32 for interpolation)
 
         // `foreach (ref T e …)` binds each element by PLACE (a bounds-checked `T*` via `__at`), so
         // mutation persists; `e` joins `_refParams` so reads/writes in the body deref it (`(*e)`),
@@ -21603,7 +21609,12 @@ std::string CEmitter::mangleTypeArg(const std::string& tmpl, size_t i, SharedIde
         auto t = _typeSubst.find(*b->value);
         if (t != _typeSubst.end() && t->second) b = t->second;
     }
-    if (isConstTypeArg(b) && handleParam(tmpl, i)) return std::string(1, kConstMark) + mangleElem(deepConstArg(b)->genericArg);
+    if (isConstTypeArg(b) && handleParam(tmpl, i)) {
+        const FormQuery q(_formMemo);
+        std::string name;   // the deep form's own, where it is an instance: naming it again walks every level under it twice
+        const SharedIdentifier deep = deepConstArg(b, &name);
+        return std::string(1, kConstMark) + (name.empty() ? mangleElem(deep->genericArg) : name);
+    }
     // ...and an unmarked parameter of a generic type or contract holds it by value (R5), as dropConstArgs registers it:
     // `Deref<T>` inside `Shared<const X>` names `Deref<X>`. A raw pointer, a builtin, keeps its `const<X>` (step 1).
     if (isConstTypeArg(b) && (_genericTypeParams.count(tmpl) || _genericContractParams.count(tmpl))) return mangleElem(b->genericArg);
@@ -22349,6 +22360,17 @@ void CEmitter::registerFixed(SharedIdentifier fixedType)
     // (`Frame<int32>`) walked `View.swap` with a `T` no inference could bind. KR-11. Substituted, or an instance's own
     // `InlineArray<T>#(4)` would ask that pass, which binds nothing, for a `View<T>`.
     _collections[cName].elem = absolutizeType(deepSubstType(elem));
+    // Its read-only form stands beside it, as every generic instance's does (registerReadOnlyForm).
+    auto whole = std::make_shared<IdentifierNode>(*fixedType);
+    whole->synthesized = true;
+    whole->genericArgs = std::make_shared<IdentifierList>(IdentifierList{ _collections[cName].elem, nArg });
+    whole->genericArg = _collections[cName].elem;
+    const SharedIdentifier form = constFormType(whole);
+    if (form != whole) {
+        const std::string formName = cType(form);
+        registerCollection(form);
+        ++_formEdits; _constFormOf[cName] = formName;
+    }
 }
 
 // `copy` of an `InlineStorage` whose element owns something: its bytes are places, and only its holder knows which hold
@@ -23983,9 +24005,11 @@ bool CEmitter::ownFormTyped(SharedExpression e)
 }
 
 // A type argument's read-only form (point b): the instance it names, with readOnlyFormArgs' arguments, or itself.
-SharedIdentifier CEmitter::constFormType(SharedIdentifier t)
+// `named`, where asked for: that instance's C name.
+SharedIdentifier CEmitter::constFormType(SharedIdentifier t, std::string* named)
 {
     if (!t || isConstTypeArg(t)) return t;
+    const FormQuery q(_formMemo);
     // A compiler-written leaf names an instance by its C name alone (a `shared fn`'s handle names its type so), and its
     // form is named the same way. It is the instance's own arguments that decide it, never whether the form's record is
     // made yet: a handle is often named from inside the registration of what it points at, before that one's form.
@@ -24000,9 +24024,20 @@ SharedIdentifier CEmitter::constFormType(SharedIdentifier t)
         const std::string f = (leaf ? cType(t) : mangled) + kConstMark;
         if (_ownForms.count(f)) return synthId(f);
     }
-    if (!instanceArgs(mangled, tmpl, form)) return t;
-    bool own = false;
-    const std::string name = readOnlyFormName(tmpl, mangled, form, own);
+    if (!instanceArgs(mangled, tmpl, form)) return constFormArray(t, mangled, leaf);
+    // Each type is asked once in a query. Through 0.9.1502 one level of `Shared<DynamicArray<…>>` asked the next three times
+    // over, and `kama check` took a minute at six levels.
+    auto known = _formMemo.at.find(mangled);
+    if (known == _formMemo.at.end()) {
+        FormMemo::Entry e;
+        e.args = form;
+        e.name = readOnlyFormName(tmpl, mangled, e.args, e.own);
+        known = _formMemo.at.emplace(mangled, std::move(e)).first;
+    }
+    const bool own = known->second.own;
+    const std::string name = known->second.name;
+    form = known->second.args;
+    if (named && _genericTypeInsts.count(mangled)) *named = name.empty() ? mangled : name;
     if (name.empty()) return t;
     if (leaf || own) return synthId(name);
     // Spelled as the type was: a defaulted argument the type did not write (`DynamicArray<T>`'s allocator) is never one
@@ -24020,6 +24055,27 @@ SharedIdentifier CEmitter::constFormType(SharedIdentifier t)
     c->synthesized = true;
     c->genericArgs = std::make_shared<IdentifierList>(form.begin(), form.begin() + (std::ptrdiff_t)n);
     c->genericArg = n == 0 ? SharedIdentifier() : form[0];
+    return c;
+}
+
+// An `InlineArray` holds its elements by value, so it is read as the array of their read-only forms, as a `DynamicArray` is.
+// It is the compiler's own type and no generic instance: through 0.9.1502 it had no form, and a by-value `foreach` over a
+// `const ref InlineArray<Shared<Leaf>>#(2)`, and a `copy` of one, handed out writable handles.
+SharedIdentifier CEmitter::constFormArray(SharedIdentifier t, const std::string& mangled, bool leaf)
+{
+    auto co = _collections.find(mangled);
+    const bool written = !leaf && t->value && *t->value == "InlineArray" && t->genericArgs && t->genericArgs->size() == 2;
+    if (!written && (co == _collections.end() || co->second.kind != CollKind::Fixed)) return t;
+    const SharedIdentifier elem = written ? (*t->genericArgs)[0] : co->second.elem;
+    const SharedIdentifier f = constFormType(elem);
+    if (!f || f == elem) return t;
+    int64_t n = 0;
+    if (written ? !constArgN((*t->genericArgs)[1], n) : (n = co->second.constValue, false)) return t;
+    if (!written) return synthId(instanceName("InlineArray", { mangleElem(f), std::to_string(n) }));
+    auto c = std::make_shared<IdentifierNode>(*t);
+    c->synthesized = true;
+    c->genericArgs = std::make_shared<IdentifierList>(IdentifierList{ f, (*t->genericArgs)[1] });
+    c->genericArg = f;
     return c;
 }
 

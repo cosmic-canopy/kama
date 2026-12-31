@@ -512,6 +512,7 @@ const_holder_enum	const_holder_enum.kama:10:35 const_holder_enum.kama:11:37 cons
 const_holder_generic	const_holder_generic.kama:15:42 const_holder_generic.kama:16:44 const_holder_generic.kama:18:73
 const_holder_module	main.kama:8:36 main.kama:9:37
 const_holder_plain	const_holder_plain.kama:16:112 const_holder_plain.kama:20:36 const_holder_plain.kama:22:73 const_holder_plain.kama:24:38 const_holder_plain.kama:25:36 const_holder_plain.kama:26:37 const_holder_plain.kama:27:84 const_holder_plain.kama:28:36 const_holder_plain.kama:29:37 const_holder_plain.kama:30:34 const_holder_plain.kama:31:38
+const_inline_array	const_inline_array.kama:10:59 const_inline_array.kama:11:58 const_inline_array.kama:12:109 const_inline_array.kama:7:33 const_inline_array.kama:9:58
 const_intrinsic_set	const_intrinsic_set.kama:4:46
 const_marked_bound_no_form_copy	const_marked_bound_no_form_copy.kama:21:56 const_marked_bound_no_form_copy.kama:22:54 const_marked_bound_no_form_copy.kama:23:61 const_marked_bound_no_form_copy.kama:24:60
 const_marked_const_fn_gated	const_marked_const_fn_gated.kama:11:67 const_marked_const_fn_gated.kama:16:48

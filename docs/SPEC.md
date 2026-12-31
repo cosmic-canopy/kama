@@ -7678,7 +7678,7 @@ handle so, and takes it: `const Shared<Leaf> mine = this.leaf;`.
 `Optional<Shared<const Leaf>>`. So what comes out of it is read-only: an element, a by-value `foreach` binding, an
 iterator's `next()`, a window and what it lends, `Map.get()`, a generic holder's `const fn T get()`. It is kept as that
 type, and a destination that wants the plain one is refused: `DynamicArray<Shared<Leaf>> mine = copy xs;` from a `const <!-- xfail: const_generic_form_launder, const_copy_foreach -->
-ref` list. The copy is a value of its own: a list of read-only handles copied out of a `const` place is added to and <!-- test: const_copy_form_own -->
+ref` list. An `InlineArray` of handles is read so as well, as a field, an element or an array of arrays. <!-- xfail: const_inline_array --> <!-- test: const_inline_array_ok --> The copy is a value of its own: a list of read-only handles copied out of a `const` place is added to and <!-- test: const_copy_form_own -->
 sorted as any list is, and what it holds stays read-only. A type that may take what it holds somewhere that writes, as a
 copyable sink that shares its consumer, holds a handle its type arguments do not name, so it is marked itself (below) and <!-- xfail: const_copy_form_held_writable -->
 no copy of it is given a read-only handle. A `const` binding of the plain type reads it so, and takes

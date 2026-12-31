@@ -4951,7 +4951,20 @@ private:
     std::set<const ASTNode*> _constHandOff;   // a hand-off that may take a type's own form as the type (noteConstHandOff)
     void registerReadOnlyForm(const std::string& tmpl, const std::string& mangled, const std::vector<SharedIdentifier>& concrete);
     bool readOnlyFormArgs(const std::string& tmpl, const std::string& mangled, std::vector<SharedIdentifier>& form, bool* unmet = nullptr);
-    SharedIdentifier constFormType(SharedIdentifier t);   // point b: a type argument's read-only form, or itself
+    SharedIdentifier constFormType(SharedIdentifier t, std::string* named = nullptr);   // point b: a type argument's read-only form, or itself
+    SharedIdentifier constFormArray(SharedIdentifier t, const std::string& mangled, bool leaf);   // ...an `InlineArray`'s
+    // What constFormType found for each instance, for the length of the outermost question: nothing it reads changes in one.
+    struct FormMemo {
+        struct Entry { std::string name; std::vector<SharedIdentifier> args; bool own = false; };
+        int depth = 0;
+        std::unordered_map<std::string, Entry> at;
+    };
+    FormMemo _formMemo;
+    struct FormQuery {
+        FormMemo& m;
+        explicit FormQuery(FormMemo& memo) : m(memo) { if (m.depth++ == 0) m.at.clear(); }
+        ~FormQuery() { if (--m.depth == 0) m.at.clear(); }
+    };
     // A handle over a contract is no generic type's instance (registerSmartPtr makes its type-erased C), yet it has a
     // template and arguments a read-only form is made from, as a generic contract's instance has.
     std::map<std::string, GenericTypeInst> _contractHandleInsts;
@@ -5014,7 +5027,7 @@ private:
     // point c), so its declared `H<X>` takes an `H<const X>`: set while such a binding's value is checked.
     bool _constSink = false;
     SharedIdentifier constArgOf(SharedIdentifier x);
-    SharedIdentifier deepConstArg(const SharedIdentifier& a);   // decision 7: `const X` at a handle's argument as `const` of X's form
+    SharedIdentifier deepConstArg(const SharedIdentifier& a, std::string* name = nullptr);   // decision 7: `const X` at a handle's argument as `const` of X's form
     SharedIdentifier plainTypeOf(SharedIdentifier t);
     void ensurePlainFnTwins();
     int _discarding = 0;   // how many `DiscardC`s are on: what is written now is checked and dropped

@@ -1,0 +1,14 @@
+// An `InlineArray` holds its elements by value, so read through `const` it is the array of their read-only forms, as a
+// `DynamicArray` is. From 0.9.1482 to 0.9.1502 it had no such form, and every line below built, in safe code.
+type resource Leaf { int32 n; public ctor make() { this.n = 0; } public fn void bump() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+type resource Row {
+    InlineArray<Shared<Leaf>>#(2) a;
+    public ctor make(InlineArray<Shared<Leaf>>#(2) a) { this.a = give a; }
+    public const fn void own() { foreach (Shared<Leaf> e in this.a) { e.bump(); } }                       // -> REJECT  a field's
+}
+fn void each(const ref InlineArray<Shared<Leaf>>#(2) c) { foreach (Shared<Leaf> e in c) { e.bump(); } }   // -> REJECT  a by-value `foreach`
+fn void whole(const ref InlineArray<Shared<Leaf>>#(2) c) { InlineArray<Shared<Leaf>>#(2) k = copy c; k[0].bump(); }   // -> REJECT  a copy of the array
+fn void lent(const ref InlineArray<Shared<Leaf>>#(2) c) { take(a: copy c); }                              // -> REJECT  ...lent on
+fn void into(const ref InlineArray<Shared<Leaf>>#(2) c, ref Optional<InlineArray<Shared<Leaf>>#(2)> o) { o = Optional::Some(value: copy c); }   // -> REJECT  ...in a payload
+fn void take(InlineArray<Shared<Leaf>>#(2) a) { a[0].bump(); }
+fn uint8 main() { return 0; }
