@@ -10,12 +10,14 @@ unsafe fn int32 run() {
     Shared<Counted> old = one(id: 1);
     InlineArray<Shared<Counted>>#(1) a = [copy old];
     UnsafePtr<Shared<Counted>> p = addr(of: a[0]);
-    Shared<Counted> held = copy a[0];                               // keeps the count a raw store does not take down
     Shared<Counted> next = one(id: 2);
-    at(p: p)[0] = give next;                                        // the slot's old handle is not dropped: a leak the program asked for
+    Shared<Counted> held = copy next;
+    drop(ptr: p);                                                   // `old` is the one owner left, and the slot is storage
+    at(p: p)[0] = give next;                                        // a drop here would free what `old` holds
+    drop(ptr: p);
     UnsafePtr<UnsafePtr<Shared<Counted>>> pp = addr(of: p);
     Shared<Counted> last = one(id: 3);
-    pp[0][0] = copy last;                                           // nor is this one
+    pp[0][0] = copy last;                                           // ...and here what `held` does
     return a[0].name() + drops;                                     // 3 + 0
 }
 fn uint8 main() { return cast<uint8>(run()); }
