@@ -1731,7 +1731,8 @@ if [ "$timed" -gt 0 ] && [ "$suite_ms" -gt 0 ]; then
     echo "----"
     printf 'timing: suite %d.%03ds wall, %d fixtures timed (build+run). slowest:\n' \
         $((suite_ms/1000)) $((suite_ms%1000)) "$timed"
-    for f in "$TMP"/*.ms; do printf '%s %s\n' "$(cat "$f")" "$(basename "$f" .ms)"; done \
+    # Builtins alone: a `cat` and a `basename` for each fixture took minutes on Windows, after the last test.
+    for f in "$TMP"/*.ms; do read -r ms <"$f"; nm="${f##*/}"; printf '%s %s\n' "$ms" "${nm%.ms}"; done \
         | sort -rn | head -15 | while read -r ms nm; do printf '  %6d ms  %s\n' "$ms" "$nm"; done
 fi
 
