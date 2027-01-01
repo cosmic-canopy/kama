@@ -19233,6 +19233,23 @@ since it answers from what the compiler resolved and a renderer outside the comp
 `kama doc` renderer, whose shape, and whether the registry hosts its output, wants its own brief. Beside KR-40.
 Whether a symbol is exported shipped in `0.9.897` (`exported` on every query result); the doc comment stays here.
 
+<a id="s10-place-chain-cost"></a>
+
+### Checking a chain of elements reached through handles grows with each link (KR-845)
+
+**Found 2026-12-31** when two long-chain fixtures ran out of a scan's minute. `tests/trap/shared_hold_deep`, 25 lines with eight links, takes
+21.5 s to check on `0.10.18` and on `0.9.1514`, and 26 s on `0.9.1437`. On the M4, `kama check`, `kids` a `DynamicArray<Shared<N>>`:
+
+| links of `.kids[0]` | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|
+| `root….at(i: 0) += leaf.grow()` | 0.14 s | 0.24 s | 0.58 s | 1.52 s | 3.64 s | 8.28 s |
+| `int32 z = root….at(i: 0)` | 0.12 s | 0.16 s | 0.30 s | 0.71 s | 1.66 s | 3.81 s |
+
+**Where it goes.** A sample of the seven-link check is in `exprClass`, `receiverClass`, `isConstReceiver`, `readThroughConst` and `elemPlaces`:
+each link asks the one before it more than once, and that one does the same. `exprClass` is memoized within one question
+(`ClassifierMemo`), and what sits beside it is not, which is the first thing to try. A guard in the shape of `check-probe-volume.sh`,
+on the count of questions and not on time. **Size:** S–M?.
+
 <a id="s10-flag-prefix"></a>
 
 ### The built-in flags' names (KR-783)
