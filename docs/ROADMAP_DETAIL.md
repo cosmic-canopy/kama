@@ -6493,12 +6493,13 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature. Today
    that is none.
 
-**What is next: the push, and then a release.** The maintainer ruled the audit's four rules yes on 2026-12-31, the first without its mark, and all four are on local `dev` (`0.9.1511` to `0.9.1514`), with the audit's other findings filed (KR-826 to KR-835). Nothing of the arc is pushed. What is left, in order:
-1. **Name the Windows failure.** Both Windows legs were red on origin's `f7915223b` before the arc, and a release needs them green (*The push*, below, step 1). It is the Windows box's.
-2. **Push,** on the maintainer's word: the steps are under *The push*.
-3. **Read the push's own CI.** It is the first run of the arc on macOS and on Windows.
-4. **Release.** `release.yml` needs the build on every platform and the editor extension. The notes name the two spellings that go away, `ConstView<T>` for `View<const T>` and `UnsafeConstPtr<T>` for `UnsafePtr<const T>`, and say that a handle read through `const` is read-only now, which refuses programs that wrote through one.
-5. **The packages,** each in its own repo (*The push*, step 3).
+**What is next: a release.** The maintainer ruled the audit's four rules yes on 2026-12-31, the first without its mark, and the whole arc was pushed the same day, `0.9.1421` to `0.9.1514`, tip `e8ed6278e`, with the audit's other findings filed (KR-826 to KR-835). Its CI passed on Linux, macOS, both Windows legs, iOS, wasm, MSan, TSan, the frames and the compiler under ASan: the arc's first run on macOS, Windows and iOS.
+One leg failed, the editor grammars: `check-syntax.sh` compares a fixture that `0.9.1465` respelled with a snapshot nobody had blessed again. It skips where the extension's packages are not installed, so no gate of the arc had run it. What is left, in order:
+1. **Release.** The tag is `v` and `VERSION`, annotated, its message the notes (`docs/PUBLISHING.md`, section 6). The notes name the two spellings that go away, `ConstView<T>` for `View<const T>` and `UnsafeConstPtr<T>` for `UnsafePtr<const T>`, and say that a handle read through `const` is read-only now, which refuses programs that wrote through one.
+   `release.yml` builds Windows as best effort: a failure there leaves Windows out of the release and does not stop it.
+2. **The packages,** each in its own repo (*After the push*, below).
+
+*The Windows failure of `f7915223b` was never named, and did not come back.* The MSVC leg was red on `9e68466b8` and green on `5b24af38a`, the x64 one red on `f7915223b` alone (`4876 passed, 1 failed`), and both passed on the arc. So it comes and goes, or something in the arc removed it, and nothing here shows which. If a leg is red again, its `FAIL` line is the first thing to keep.
 
 <a id="s2-const-audit-rules"></a>
 **The audit's rules, ruled yes on 2026-12-31 and built.** The audit found nine ways out of `const` in safe code. Five were arms that did not ask the type and are fixed (`0.9.1503` to `0.9.1505`). Four needed a rule, since each refuses programs: `0.9.1514` is the first below, `0.9.1511` the second, `0.9.1512` the third and `0.9.1513` the fourth.
@@ -6528,19 +6529,9 @@ What each does, with what was against it:
    destructor needs the pool behind a `Locked`, as its copy constructor already does. The prototype missed a handle in an enum's payload and hung on a type that holds a list of itself; both were found by attacking it and are fixed, with cells. *Elsewhere:* C++ accepts it and writes the leaf, Rust refuses it (E0596). **Ruled: yes.**
 5. **A merge writes a `const` field:** not a rule of the arc, and filed (KR-826).
 
-*The push.* The held range is on origin's `f7915223b`, and the whole gate ran on its head (*Its checks*, in the record above).
-1. Fetch. While origin's tip is still `f7915223b`, and its CI has finished, the push is a fast-forward. If origin moved, replay as the opening's first step says (its versions are counted again; `mkrenum.py <first held> <last held> <shift>` writes the renumbering on this box), run what moved, and gate again
-   if the emitter is in it. A replay and a gate take about four hours. Two things to ask of a clean merge, since no test asks them:
-   - *What did origin add to a section or a row this range deletes?* The one on a store through a raw pointer went as shipped, with a new line of origin's still wrong in it.
-   - *Which arm of the emitter does the arc add beside the ones origin's commit went through?* The untracked store through a local raw pointer missed origin's order for a plain `=`.
-   And run the recovery comparison: a clean merge once kept 43 bodies from recovering, and nothing else showed it.
-   *Origin's CI on `f7915223b`:* Linux, macOS, wasm, MSan, TSan, the frames and the compiler under ASan are green. iOS found no runner. **Both Windows legs are red, and why is not known here:** the logs ask for a sign-in this box does not have. The MSVC one was red on `9e68466b8` too and green on `5b24af38a`; the other was green on `9e68466b8`,
-   so the fix's own fixture, `contract_handle_from_pointer`, is not cleared. What the arc breaks on Windows cannot be told from what was broken there already, so the failure is named before the push. **Ruled 2026-12-30: the Windows box does it,** by running the suite by hand. An excerpt of the x64 leg's log says
-   `4876 passed, 1 failed` and does not name the one: it ends inside the guards' list, and the 90 it shows, `check-agents` to `check-path-unicode`, passed or skipped, so what is left is a fixture or one of the other 61.
-2. macOS and Windows: `dev`'s CI runs on a push to `dev` or `main` alone, so the first run of either is the push's own, or each box's by hand.
-3. The packages, each in its own repo, once a release carries the spelling. Three substitutions, and nothing in twelve packages needed a fourth: `UnsafeConstPtr<T>` is `UnsafePtr<const T>`, bare it is `UnsafePtr<const void>`, and `ConstView<T>` is `View<const T>`, with one import of `View`.
-   What is left is R4's: a `const fn` that hands out a writable handle to what it holds loses its `const`, or hands out `Shared<const T>`. One package has those, 32 of them; the compiler names each. A getter that lost its `const` so may write, so origin's order for a plain `=` refuses it in the value of a store whose
-   place is a call on the same object (`t.generateMipmapsMut() = !t.source().isData() …`); its read-only twin is the answer, one line.
+*After the push.* The packages, each in its own repo, once a release carries the spelling. Three substitutions, and nothing in twelve packages needed a fourth: `UnsafeConstPtr<T>` is `UnsafePtr<const T>`, bare it is `UnsafePtr<const void>`, and `ConstView<T>` is `View<const T>`, with one import of `View`.
+What is left is R4's: a `const fn` that hands out a writable handle to what it holds loses its `const`, or hands out `Shared<const T>`. One package has those, 32 of them; the compiler names each. A getter that lost its `const` so may write, so origin's order for a plain `=` refuses it in the value of a store whose
+place is a call on the same object (`t.generateMipmapsMut() = !t.source().isData() …`); its read-only twin is the answer, one line.
 
 After the push: decision 3 of KR-543, and KR-791, which the move-only member raised in weight (*Done in a thirtieth session*). The prototype stays on
 `proto/kr532-copies` (tip `e86a20a7c`) as the reference for what was ruled. S4-3, S4-4 and S4-9 were ruled on 2026-12-28. S4-6, ruled on 2026-12-26, is built (*S4-6, prepared*, the four
