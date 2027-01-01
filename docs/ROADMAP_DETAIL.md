@@ -18256,60 +18256,6 @@ the per-byte checks of a strided index (`3 * i + k` under `i < b.length() / 3`) 
 are. A slow safe path is a feature, not a defect. **A brief is owed:** the two directions, the comparison read and
 cited, 24-bit (which has no primitive) and the wasm numbers, measured on the brief's own day.
 
-<a id="s9-field-element-reloads"></a>
-
-### A renderer trails its Rust port on an AMD VM (KR-796)
-
-**What was fixed, in `0.9.1524`.** `this.fb[i] = b` stores through a `uint8_t*`, which C lets alias `*self`, so a loop of them
-loaded `fb`'s pointer and size again after every byte. A loop that only computes numbers cannot replace an array, so the
-emitter now copies the header of each array such a loop indexes to a local ahead of it (`LoopScan`, `src/kama.cemit.cpp`).
-`tests/loop_header_copies.kama` holds what the loops write, `tools/check-release-loop.sh` that the pointer is loaded once.
-
-A software renderer whose framebuffer is a `FixedArray<uint8>` field, unchanged, against its Rust port on an i9-13900K (clang
-18, `--release`, medians of 11 and of 7 interleaved rounds). "Window" is the same program with its four pixel loops respelled
-through `borrow this.fb.viewMut() as v`:
-
-| frame | `0.9.1392` | `0.9.1524` | window |
-|---|---|---|---|
-| 640x360 | 107% | 110% | 113% |
-| 1280x720 | 106% | 109% | 112% |
-
-clang 23.1.8 gives 110% and 109%. The window keeps 2 to 3 points because it is taken at the inner loop. The copy is made ahead of
-the outermost one, and clang spills two values there. Copying at the innermost was tried: the renderer gained 1 point, and a
-loop over three channels a pixel kept a third of its gain (5% faster, not 14%).
-
-**What is open: AMD has not been measured.** On a Linux VM on an AMD EPYC, model unknown, with clang 23.1.8, the renderer on
-`0.9.1392` ran at 90% (640x360) and 95% (1280x720) of its Rust port. These are **predictions, not runs**: `llvm-mca` cycles for
-each inner loop times the pixels a frame draws (230,400 background, 41,812 rectangle, 151,364 wall at 640x360; sprites left
-out), clang 23.1.8. The same method gives about 100% on Intel server models where 106% was measured, so several points of
-error are normal.
-
-| CPU | `0.9.1392` | `0.9.1524` | window |
-|---|---|---|---|
-| Zen 1, Zen 2 | 81% | 105% | 107% |
-| Zen 3 | 90% | 109% | 109% |
-| Zen 4, Zen 5 | 92% | 114% | 112% |
-
-**The reloads do not explain the whole gap.** They cost the same for each pixel, so they predict one ratio at both sizes, as
-the i9 gives. The VM gave 90% and 95%. If both runs are good, about 8 of the 11 points at 640x360 do not grow with the
-picture, and 3 do. Or the runs are noise: the Rust port's own frame there went from 1.86 to 1.57 ms between two sessions.
-
-**A GitHub-hosted runner can settle it.** A runner's label does not choose its CPU, but in a third party's sample of the
-`ubuntu-24.04` pool (runs-on.com, 91 jobs, 2026-09-30 to 12-19) 70 were AMD: 39 EPYC 7763 (Zen 3), 20 EPYC 9V74 (Zen 4) and 11
-EPYC 9V45 (Zen 5). So a workflow started by hand runs the same job about ten times. Each prints its CPU's model, builds the
-Rust port, kama at `0.9.1392` and kama now with one clang, and races the three interleaved at both sizes; the jobs that land on
-Intel are the control. A runner is a shared VM, so only the ratios inside one job count. Two that differ by size, as the VM's
-did, say to look for what costs the same each frame.
-
-**What the copy leaves out**, each emitted as written: an array reached through a handle (`h.px[i]`) or an element
-(`rows[y][x]`), a loop that calls a method other than `length()`, and one whose stores are all wider than a byte, where C's own
-aliasing rule already keeps the pointer in a register. The window is the fast form for the first three.
-
-**`restrict` on every `self` is wrong**, for whoever thinks of it next. A write through one `Shared` handle is an instant access
-(SPEC, *Two handles to one value*), so a method may see its own field changed by a second handle, and with `restrict` clang 18
-and 23 return the old value from `-O2` up. `tests/shared_second_handle_write.kama` bites in the one leg that builds at the
-release level, ThreadSanitizer's.
-
 <a id="s9-checked-release"></a>
 
 ### An optimised build that keeps its checks (KR-748)
