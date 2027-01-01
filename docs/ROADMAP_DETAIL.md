@@ -11955,6 +11955,27 @@ The results go beside `docs/benchmarks/watch-windows.tsv` and `watch-linux.tsv`.
 - iOS has no FSEvents. Its watcher is kqueue's, a directory read again to name what changed in it (KR-281 decision 15, `0.9.1037`); macOS keeps FSEvents beside it.
 - FreeBSD's kqueue backend goes with KR-227's leg.
 
+<a id="s5-math-bytes"></a>
+
+### A vector or a matrix inside a record read as bytes (KR-837)
+
+Reported 2026-12-30, measured 2027-01-01 (`0.9.1523`, the Windows box). `@generate(of, BytesViewable) type value Placed { public F32Mat4
+world; public F32Vec3 at; public float32 scale; public F32Quat turn; }` is refused: "field `world` (`F32Mat4`): `std::math::F32Mat4` does not
+declare `@generate(BytesViewable)`". A field qualifies when its type "itself declares the view" (SPEC, *The bytes of a plain value*), and
+none of `std::math`'s 26 vector, quaternion and matrix types does. Each is numbers alone with no padding, which is all the proof asks. A
+renderer's record then holds `InlineArray<float32>#(16)` for a matrix and copies it both ways.
+
+**Tried on a copy of std:** `Blittable` (which gives `BytesViewable`) on all 26, in the three templates of `tools/math-templates/`. The
+96-byte record above builds and runs, and `kama check lib/kama.json` is clean.
+
+**What it costs:** the derive names `std::collections::View`, so `std::math` imports it, and a check of a small program that uses a vector goes
+from 106 ms to 167; its C grows from 373 KB to 409. `View` is most of that wherever it is imported: a program that only imports it takes 106 ms,
+one that imports nothing 52. `view.kama` imports `DynamicArray` and uses it in comments alone, which is 9 ms of the 55. The other 45 have not
+been found.
+
+**Recommended:** find what `View` costs and mend that first, since most programs import it; then declare `Blittable` on all 26 in the
+templates. **Size:** S, once `View`'s cost is known.
+
 <a id="s5-repro-math-cr"></a>
 
 ### `reproducible-float`'s math, correctly rounded (KR-335)
@@ -18589,6 +18610,38 @@ tens of milliseconds, so the risk is a request made in the first 1.5 s that paus
 - **Find the blur's cause.** It happens with or without a BiDi session, `focusmanager.testmode` does not stop it, and
   Bugzilla refused an automated search. Firefox's macOS headless widget is the place to read. If it is a Firefox defect,
   report it upstream; either way, kama needs one of the above until a fixed Firefox is the floor.
+
+<a id="s10-override-manifest"></a>
+
+### An overridden package is used without its own manifest (KR-836)
+
+Reported 2026-12-30, measured 2027-01-01 (`0.9.1523`) with a local registry holding `low` 0.1.1, `extra` 1.0.0 and `mid` 0.2.0, which asks for
+`low` `^0.1.1`. A program asks for `mid` `^0.2.0` and overrides it with a checkout, 0.2.0 too:
+
+| the checkout of `mid` | today |
+|---|---|
+| has a new dependency, `extra` | the install succeeds. The build cannot resolve `extra`, says it "is not installed — run `kama pkg install`", and doing so changes nothing |
+| asks for `low` `^0.2.0`, and `low` is overridden by a checkout at 0.2.0 | the install is refused: `low` "is version 0.2.0, which does not satisfy "^0.1.1" (required by mid)". The `mid` in use does not say that; the published one does |
+| no longer asks for `low` | builds and runs; `low` stays linked and nothing reads it |
+
+The graph is resolved from the registry and the overrides are linked over it at the end (`src/kama.driver.cpp`, *Dep path-overrides*). Only a
+name that no release satisfies is resolved from its override. packages.md states the first line of the table as the rule ("its own *new*
+dependencies aren't re-followed"), for the sake of a canonical lock. So two packages that change together cannot be tried together until one
+is published, unless the change is given a number the old range takes.
+
+**What the others do** (from memory, to be read before ruling): Cargo's `[patch]` and Go's `replace` both take the replacement's own manifest,
+its version and its dependencies. Both are written in files that are committed, and Cargo's lock records the result. kama's override is this
+machine's alone and never reaches the lock, which is the part to keep.
+
+**Recommended (not built):** resolve twice where an override is in force. First the published graph, as now: it writes the lock, and CI
+gets the same one. Then the graph this machine builds, in which an overridden package is its checkout, version and dependencies both, and every
+range is judged against that graph; `.kama/deps` is linked from it. With no override the second is the first.
+
+**To decide:** a package that only the second graph holds (`extra`) is in no lock. Recommended: fetched at the newest version its range takes,
+held to the registry's hash, and named in the install's output as local and not locked, as the override itself is. The other answer, refusing it
+until the checkout is published, leaves the first line of the table unsolved.
+
+**Guard:** the three lines of the table in `tools/check-packages.sh`, with the lock the same bytes with the overrides and without.
 
 <a id="s10-wgpu-fetch"></a>
 
