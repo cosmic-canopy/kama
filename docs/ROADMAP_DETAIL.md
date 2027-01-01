@@ -18450,38 +18450,6 @@ tens of milliseconds, so the risk is a request made in the first 1.5 s that paus
   Bugzilla refused an automated search. Firefox's macOS headless widget is the place to read. If it is a Firefox defect,
   report it upstream; either way, kama needs one of the above until a fixed Firefox is the floor.
 
-<a id="s10-override-manifest"></a>
-
-### An overridden package is used without its own manifest (KR-836)
-
-Reported 2026-12-30, measured 2027-01-01 (`0.9.1523`) with a local registry holding `low` 0.1.1, `extra` 1.0.0 and `mid` 0.2.0, which asks for
-`low` `^0.1.1`. A program asks for `mid` `^0.2.0` and overrides it with a checkout, 0.2.0 too:
-
-| the checkout of `mid` | today |
-|---|---|
-| has a new dependency, `extra` | the install succeeds. The build cannot resolve `extra`, says it "is not installed — run `kama pkg install`", and doing so changes nothing |
-| asks for `low` `^0.2.0`, and `low` is overridden by a checkout at 0.2.0 | the install is refused: `low` "is version 0.2.0, which does not satisfy "^0.1.1" (required by mid)". The `mid` in use does not say that; the published one does |
-| no longer asks for `low` | builds and runs; `low` stays linked and nothing reads it |
-
-The graph is resolved from the registry and the overrides are linked over it at the end (`src/kama.driver.cpp`, *Dep path-overrides*). Only a
-name that no release satisfies is resolved from its override. packages.md states the first line of the table as the rule ("its own *new*
-dependencies aren't re-followed"), for the sake of a canonical lock. So two packages that change together cannot be tried together until one
-is published, unless the change is given a number the old range takes.
-
-**What the others do** (from memory, to be read before ruling): Cargo's `[patch]` and Go's `replace` both take the replacement's own manifest,
-its version and its dependencies. Both are written in files that are committed, and Cargo's lock records the result. kama's override is this
-machine's alone and never reaches the lock, which is the part to keep.
-
-**Recommended (not built):** resolve twice where an override is in force. First the published graph, as now: it writes the lock, and CI
-gets the same one. Then the graph this machine builds, in which an overridden package is its checkout, version and dependencies both, and every
-range is judged against that graph; `.kama/deps` is linked from it. With no override the second is the first.
-
-**To decide:** a package that only the second graph holds (`extra`) is in no lock. Recommended: fetched at the newest version its range takes,
-held to the registry's hash, and named in the install's output as local and not locked, as the override itself is. The other answer, refusing it
-until the checkout is published, leaves the first line of the table unsolved.
-
-**Guard:** the three lines of the table in `tools/check-packages.sh`, with the lock the same bytes with the overrides and without.
-
 <a id="s10-wgpu-fetch"></a>
 
 ### A released kama fetches the wgpu-native SDK a package names (KR-519)

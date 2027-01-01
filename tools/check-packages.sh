@@ -1553,6 +1553,81 @@ printf '{ "registries": { "default": false } }\n' > "$kw/kama_workspace.local.js
 if "$KAMA" pkg install "$kw/kama_workspace.json" >"$tmp/kw6.out" 2>&1; then ko_fail "kama_workspace.local.json took \`registries\`"; fi
 grep -q 'kama_workspace.local.json, which holds only `overrides`' "$tmp/kw6.out" || ko_fail "the workspace file's key refusal is unclear:" "$tmp/kw6.out"
 
+# 27e. KR-836: an overridden package is its checkout, version and dependencies both, and kama.lock does not move for it.
+#     `mid` 0.2.0 is published asking for `low` ^0.1.1, which is 0.1.1 there; `extra` is published at 1.0.0. Each program asks
+#     for `mid` and overrides it with a checkout that has moved on. Through 0.10.26 the checkout's `kama.json` was read only
+#     where no release satisfied the range: `new` could not build (`extra` "is not installed — run `kama pkg install`", which
+#     changed nothing), and `both` was refused for the range the published `mid` states.
+kv="$ko/v"; vreg="$kv/reg"; mkdir -p "$vreg"
+kv_dep() { printf '"%s": { "version": "%s", "registry": "file://%s" }' "$1" "$2" "$vreg"; }
+kv_lib() {   # kv_lib <dir> <name> <version> <deps json> <imports> <result>: a library whose <name>_v() is <result>
+    mkdir -p "$1/src"
+    printf '{ "name": "%s", "version": "%s", "kind": "library", "modules": { ".": { "visibility": "public" } }, "dependencies": { %s } }\n' "$2" "$3" "$4" > "$1/kama.json"
+    printf '%s\nexport { %s_v };\nfn int32 %s_v() { return %s; }\n' "$5" "$2" "$2" "$6" > "$1/src/$2.kama"
+}
+kv_pub() {   # kv_pub <dir>
+    printf '.kama/\n' > "$1/.gitignore"
+    { "$KAMA" pkg install "$1/kama.json" && commit_all "$1" && kpub "$1" --registry "file://$vreg"; } >"$tmp/kv-pub.out" 2>&1 \
+        || ko_fail "publishing $1 failed:" "$tmp/kv-pub.out"
+}
+kv_app() {   # kv_app <name> <deps json> <overrides json>: a program returning mid_v(), installed with no override, then with them
+    mkdir -p "$kv/$1/src"
+    printf '{ "name": "app", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "modules": { ".": { "visibility": "internal" } }, "dependencies": { %s } }\n' "$2" > "$kv/$1/kama.json"
+    printf 'import { mid::mid_v };\nfn uint8 main() { return cast<uint8>(mid_v()); }\n' > "$kv/$1/src/main.kama"
+    if [ "${4:-}" != unpublished ]; then
+        kv_install "$1"; cp "$kv/$1/kama.lock" "$tmp/kv-$1.lock"
+    fi
+    printf '{ "overrides": { %s } }\n' "$3" > "$kv/$1/kama.local.json"
+}
+kv_install() { "$KAMA" pkg "${2:-install}" "$kv/$1/kama.json" ${3:+"$3"} >"$tmp/kv-$1.out" 2>&1 || ko_fail "\`pkg ${2:-install}\` of \`$1\` was refused:" "$tmp/kv-$1.out"; }
+kv_same()    { cmp -s "$tmp/kv-$1.lock" "$kv/$1/kama.lock" || ko_fail "the overrides of \`$1\` changed its kama.lock:" "$kv/$1/kama.lock"; }
+kv_says()    { grep -q "$2" "$tmp/kv-$1.out" || ko_fail "the install of \`$1\` does not say: $2" "$tmp/kv-$1.out"; }
+kv_lib "$kv/low1"   low   0.1.1 "" "" 10;   kv_pub "$kv/low1"
+kv_lib "$kv/extra1" extra 1.0.0 "" "" 30;   kv_pub "$kv/extra1"
+kv_lib "$kv/mid1"   mid   0.2.0 "$(kv_dep low '^0.1.1')" 'import { low::low_v };' 'low_v() + 1'; kv_pub "$kv/mid1"
+kv_lib "$kv/low2"   low   0.2.0 "" "" 20
+kv_lib "$kv/midnew" mid   0.2.0 "$(kv_dep low '^0.1.1'), $(kv_dep extra '^1.0.0')" 'import { extra::extra_v };' 'extra_v() + 1'
+kv_lib "$kv/midtwo" mid   0.2.0 "$(kv_dep low '^0.2.0')" 'import { low::low_v };' 'low_v() + 1'
+kv_lib "$kv/midnot" mid   0.2.0 "" "" 7
+kv_lib "$kv/fresh"  fresh 0.1.0 "" "" 40
+kv_lib "$kv/midfre" mid   0.2.0 "$(kv_dep fresh '^0.1.0')" 'import { fresh::fresh_v };' 'fresh_v() + 1'
+kv_mid() { printf '"mid": { "path": "../%s" }' "$1"; }
+# A dependency the checkout added is fetched, and pinned for this machine alone.
+kv_app new "$(kv_dep mid '^0.2.0')" "$(kv_mid midnew)"
+kv_install new; kv_same new; kv_says new "'extra' 1.0.0 is here for an override alone (local, not locked)"
+ko_run "$kv/new/kama.json" new 31
+grep -q '"extra"' "$kv/new/.kama/local.lock" || ko_fail "the pin of \`extra\` is not in .kama/local.lock"
+# The pin holds when a newer release appears and when no registry answers, and \`pkg update\` is what moves it.
+kv_lib "$kv/extra2" extra 1.1.0 "" "" 35; kv_pub "$kv/extra2"
+kv_install new; kv_same new; kv_says new "'extra' 1.0.0 is here"
+mv "$vreg" "$vreg.gone"; kv_install new; mv "$vreg.gone" "$vreg"; kv_same new
+kv_install new update extra; kv_same new; kv_says new "'extra' 1.1.0 is here"; ko_run "$kv/new/kama.json" new2 36
+if "$KAMA" pkg update "$kv/new/kama.json" nope >"$tmp/kv-nope.out" 2>&1; then ko_fail "\`pkg update\` took a name in neither lock"; fi
+# With the override gone, so are its pins, and the published \`mid\` is back.
+rm "$kv/new/kama.local.json"; kv_install new; kv_same new; ko_run "$kv/new/kama.json" new3 11
+[ ! -e "$kv/new/.kama/local.lock" ] || ko_fail "a local pin outlived the override it was for"
+# Two checkouts that moved together are judged by what they ask, not by what their releases did.
+kv_app both "$(kv_dep mid '^0.2.0')" "$(kv_mid midtwo), \"low\": { \"path\": \"../low2\" }"
+kv_install both; kv_same both; ko_run "$kv/both/kama.json" both 21
+# A dependency the checkout dropped is not in the view; an override of it is no misspelling.
+kv_app less "$(kv_dep mid '^0.2.0')" "$(kv_mid midnot), \"low\": { \"path\": \"../low2\" }"
+kv_install less; kv_same less; kv_says less "override 'low' in kama.local.json is not used"; ko_run "$kv/less/kama.json" less 7
+[ ! -e "$kv/less/.kama/deps/low" ] || ko_fail "a dependency the checkout dropped is still linked"
+# A new package that is published nowhere, asked for by a checkout alone.
+kv_app first "$(kv_dep mid '^0.2.0')" "$(kv_mid midfre), \"fresh\": { \"path\": \"../fresh\" }"
+kv_install first; kv_same first; ko_run "$kv/first/kama.json" first 41
+# The published packages have no answer at all: the program asks for \`low\` ^0.2.0, which is unpublished, and the published
+# \`mid\` for ^0.1.1. Both checkouts stand in and neither is locked; with no override the install is refused, as in CI.
+kv_app ahead "$(kv_dep mid '^0.2.0'), $(kv_dep low '^0.2.0')" "$(kv_mid midtwo), \"low\": { \"path\": \"../low2\" }" unpublished
+kv_install ahead; ko_run "$kv/ahead/kama.json" ahead 21
+if grep -q '"mid": {\|"low": {' "$kv/ahead/kama.lock"; then ko_fail "a checkout that stands in reached kama.lock:" "$kv/ahead/kama.lock"; fi
+# ...and where a checkout is what cannot be satisfied, the refusal names who asks, and changes neither lock nor view.
+kv_lib "$kv/low2" low 0.3.0 "" "" 20; rm "$kv/both/kama.lock"
+if "$KAMA" pkg install "$kv/both/kama.json" >"$tmp/kv-both.out" 2>&1; then ko_fail "a 0.3.0 checkout satisfied \`mid\`'s ^0.2.0"; fi
+kv_says both 'is version 0.3.0, which does not satisfy "^0.2.0" (required by mid)'
+[ ! -e "$kv/both/kama.lock" ] || ko_fail "a refused install wrote a kama.lock"
+ko_link "$kv/both/.kama/deps/mid" "$kv/midtwo"
+
 # KR-158, in `kama.json` itself: an absolute `path` dependency is used as written.
 abp="$tmp/abp"; mkdir -p "$abp/src"
 cat > "$abp/kama.json" <<JSON

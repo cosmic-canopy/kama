@@ -10218,6 +10218,9 @@ static void restoreBuildConfig()
     resolveBuildConfig(g_buildConfigRequest, res, err);
 }
 
+// The pins of this machine alone, in a project's `.kama/` (KR-836): see `resolveProject`.
+static const char* const kLocalLockFile = ".kama/local.lock";
+
 // One resolved package in `kama.lock`. The lock is what the build's view is materialized from — the
 // reproducibility record: (source, pinned identity, integrity, transitive deps).
 struct LockEntry {
@@ -11789,6 +11792,14 @@ static bool fetchToStore(const std::string& name, const DepSpec& d,
     return true;
 }
 
+// Does `L` pin the exact source `spec` names? A registry dep is asked about once it is pinned to its tarball's URI (`spec.url`).
+static bool pinsSource(const LockEntry& L, const DepSpec& spec)
+{
+    return (!spec.git.empty() && L.source == "git" && L.git == spec.git && L.rev == spec.rev) ||
+           (!spec.url.empty() && (L.source == "url" || L.source == "registry") && L.url == spec.url &&
+                (spec.integrity.empty() || spec.integrity == L.integrity));
+}
+
 // Resolve ONE dependency node → `out` (lock entry) + `storePath` (view-link target). Honors `oldLock`
 // (cargo model): a git/url dep whose manifest spec is unchanged reuses the pinned identity — a warm store
 // links with ZERO fetch (offline), a cold store re-fetches by the recorded `commit`/`integrity` and asserts
@@ -11809,13 +11820,7 @@ static bool resolveOne(const std::string& name, const DepSpec& spec, const std::
     auto it = oldLock.find(name);
     if (it != oldLock.end()) {
         const LockEntry& L = it->second;
-        bool unchanged =
-            (!spec.git.empty() && L.source == "git" && L.git == spec.git && L.rev == spec.rev) ||
-            // a registry dep reaches here already pinned to its resolved tarball URI (`spec.url`), so it
-            // reuses the url identity — its "registry" source is preserved by `out = L` below.
-            (!spec.url.empty() && (L.source == "url" || L.source == "registry") && L.url == spec.url &&
-                (spec.integrity.empty() || spec.integrity == L.integrity));
-        if (unchanged) {
+        if (pinsSource(L, spec)) {   // a registry dep's "registry" source is preserved by `out = L` below
             std::string key = L.treeHash.empty() ? L.integrity : L.treeHash;   // the store dir hash
             std::string finalDir;
             if (key.size() > sizeof("sha256-") - 1)
@@ -12029,10 +12034,16 @@ static bool selectHighestIndex(const std::vector<IndexEntry>& entries, const Ver
 // prod deps only — dev is strictly non-transitive. Rebuilds `.kama/deps` (prod) + `.kama/dev-deps` (dev)
 // from scratch and writes a deterministic kama.lock. Shared by `pkg install` (oldLock = the current lock)
 // and `pkg update` (oldLock = the current lock minus the pins being refreshed). No arbitrary code ever runs.
+//
+// With an override in force the graph is resolved TWICE (KR-836). First as published, which is what kama.lock says and is the
+// same on every machine. Then as this machine builds it: an overridden package is its checkout, version and dependencies both,
+// as Cargo's `[patch]` and Go's `replace` have it, and every range is judged there. The views are linked from the second. What it
+// holds and kama.lock does not is pinned in `.kama/local.lock` (`pins` is the last one written), which no other machine sees: Go
+// keeps the same in `go.work.sum`. Through 0.10.26 a checkout's own `kama.json` was read only where no release would do.
 // `wsOverridesUsed`, when a workspace operand fans out, collects the names of its workspace's overrides that this
 // member's graph holds, so the workspace can refuse one that no member's does.
 static int resolveProject(const std::string& base, const std::map<std::string, LockEntry>& oldLock,
-                          std::set<std::string>* wsOverridesUsed = nullptr)
+                          const std::map<std::string, LockEntry>& pins, std::set<std::string>* wsOverridesUsed = nullptr)
 {
     std::string manifest = base + "/kama.json";
     std::map<std::string, DepSpec> deps, devDeps; std::string err;
@@ -12047,9 +12058,8 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
 
     // `kama.local.json` (M5.3): a gitignored, dev-local sibling that layers INSTALL-path overrides over
     // `kama.json` — a local `registries` config (merged now, so resolution routes through it) and dep
-    // `overrides` (applied AFTER the canonical lock is written, below). Local-only by construction: the
-    // registry merge is lock-safe because the lock pins integrity not URI, and the dep overrides never
-    // touch the lock at all — so CI (which has no `kama.local.json`) reproduces the identical build.
+    // `overrides`. Local-only by construction: the registry merge is lock-safe because the lock pins integrity
+    // not URI, and no overridden package is ever written to it — so CI (which has no `kama.local.json`) reproduces the identical build.
     //
     // An override reaches its package wherever it sits in the graph (KR-517), as Cargo's `[patch]` and Go's
     // `replace` do. The workspace that lists this project lends its `kama_workspace.local.json` overrides, and the
@@ -12081,6 +12091,11 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
         takeOverrides(own, base, "kama.local.json");
         regCfg.applyLocal(localReg);
     }
+    for (const auto& ov : overrides)
+        if (ov.second.path.empty()) {
+            fprintf(stderr, "kama: override '%s' in %s must specify a \"path\" (only local path-overrides are supported)\n",
+                    ov.first.c_str(), overrideFile[ov.first].c_str()); return 1;
+        }
 
     // A refused install leaves the views it found (KR-218): each attempt links into staging directories BESIDE
     // them — the same depth, so a relative link stays right when moved — and only an install that succeeds moves
@@ -12120,6 +12135,10 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
     std::map<std::string, VersionReq> seeded;                                  // constraints carried across restarts
     std::map<std::string, std::vector<std::pair<SemVer, std::string>>> tagCache;   // git url -> parseable version tags
     std::map<std::string, std::vector<IndexEntry>> regCache;                       // "base\nname" -> registry index versions
+    bool local = false;                                                        // the second graph, this machine's
+    std::map<std::string, LockEntry> published;                                // the first one's lock, and the names it holds
+    std::set<std::string> publishedNames;
+    std::set<std::string> standsIn;                                            // overridden packages whose checkout the FIRST graph takes
     const int RESTART = -1;
     const int MAX_ATTEMPTS = 256;   // defensive: names + versions are finite, so this is never reached
 
@@ -12147,9 +12166,8 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
         std::map<std::string, std::string> reqStr;    // range deps: name -> first requestor's range text
         std::map<std::string, std::string> regBaseOf; // registry deps: name -> resolved registry base URI
         std::map<std::string, LockEntry> lock;        // output
-        std::set<std::string> overriddenInstall;      // names an override stood in for (KR-160), at any depth (KR-517)
-        std::map<std::string, bool> devOf;            // name -> installed into the dev view (prod wins: drained first)
-        // name -> every (requestor, range) on it: an override's own version must satisfy each (KR-517).
+        std::map<std::string, LockEntry> honored = local ? published : oldLock;   // the pins this graph keeps
+        // name -> every (requestor, range) on it
         std::map<std::string, std::vector<std::pair<std::string, std::string>>> rangesOn;
         bool madeDevDir = false;
 
@@ -12235,6 +12253,37 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
             return true;
         };
 
+        // Why the checkout an override names cannot be the package asked for, or "". It must BE that package, at a version the
+        // range admits (KR-517; an exact pin, `req` null, states none): through 0.9.1133 a 2.0.0 copy replaced a `^1.0.0`
+        // dependency without a word. `whose` ends the sentence: which range.
+        auto misfit = [&](const std::string& name, const VersionReq* req, const std::string& whose) -> std::string {
+            const std::string& dir = overrides[name].pathAbs;
+            std::string on, ver, merr; SemVer have;
+            if (!dirExists(dir) || !loadManifestNameVersion(dir + "/kama.json", on, ver, merr))
+                return "names " + dir + ", which holds no readable kama.json";
+            if (!on.empty() && on != name) return "names " + dir + ", which is the package '" + on + "'";
+            if (!req) return "";
+            if (!parseSemVer(ver, have)) return "(" + dir + ") declares no version, so it cannot satisfy " + whose;
+            return satisfies(*req, have) ? "" : "is version " + ver + ", which does not satisfy " + whose;
+        };
+        // No release answers what `r` asks for. A checkout STANDS IN for its release then, and the graph is resolved again:
+        // the package's own, where its version satisfies `all` the ranges on it (the version being developed is not published
+        // yet: KR-160), else that of an overridden package which asks (`askers`), since this machine will not use the release
+        // that does (two packages that change together). What stands in is in no lock, so CI, which has no
+        // `kama.local.json`, still resolves only what is published, or names what is not.
+        auto standInstead = [&](const Req& r, const VersionReq* all, bool askers) -> bool {
+            std::vector<std::string> names;
+            if (all && overrides.count(r.name) && misfit(r.name, all, "").empty()) names.push_back(r.name);
+            if (askers) {
+                names.push_back(r.requestor);
+                for (const auto& rq : rangesOn[r.name]) names.push_back(rq.first);
+                names.push_back(chosenBy[r.name]);
+            }
+            for (const auto& n : names)
+                if (!local && overrides.count(n) && standsIn.insert(n).second) { seeded.clear(); return true; }
+            return false;
+        };
+
         auto drain = [&](std::deque<Req>& q) -> int {
             while (!q.empty()) {
                 Req r = q.front(); q.pop_front();
@@ -12243,11 +12292,38 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                 if (!r.spec.path.empty() && r.spec.pathAbs.empty())
                     r.spec.pathAbs = absolutePath(joinUnlessAbsolute(r.requestorDir, r.spec.path));
                 bool incomingRange = isRangeDep(r.spec) || isRegistryDep(r.spec);   // a versioned dep (git range or registry)
+                VersionReq req;
+                if (incomingRange) {
+                    if (!parseVersionReq(r.spec.version, req)) {
+                        fprintf(stderr, "kama pkg install: dependency '%s' (required by %s) has an invalid "
+                                "version range \"%s\" — a range is %s\n", r.name.c_str(), r.requestor.c_str(), r.spec.version.c_str(),
+                                kVersionRangeForms);
+                        return 1;
+                    }
+                    rangesOn[r.name].push_back({ r.requestor, r.spec.version });
+                    auto sd = seeded.find(r.name);   // what an earlier attempt learned of it
+                    if (sd != seeded.end()) req = intersect(req, sd->second);
+                }
+                // An overridden package is its checkout, taken as a path dependency is: its own dependencies followed, never locked.
+                const bool checkout = overrides.count(r.name) && (local || standsIn.count(r.name));
+                if (checkout) {
+                    const std::string why = misfit(r.name, incomingRange ? &req : nullptr,
+                                                   "\"" + r.spec.version + "\" (required by " + r.requestor + ")");
+                    if (!why.empty()) {
+                        if (standInstead(r, nullptr, true)) return RESTART;
+                        fprintf(stderr, "kama: override '%s' in %s %s\n", r.name.c_str(), overrideFile[r.name].c_str(), why.c_str());
+                        return 1;
+                    }
+                    if (chosen.count(r.name)) continue;
+                    DepSpec at; at.path = overrides[r.name].path; at.pathAbs = overrides[r.name].pathAbs;
+                    r.spec = at; incomingRange = false;
+                }
 
                 auto ci = chosen.find(r.name);
                 if (ci != chosen.end()) {
                     bool chosenRange = accReq.count(r.name) > 0;
                     if (chosenRange != incomingRange) {   // one is an exact/url/path pin, the other a range
+                        if (standInstead(r, nullptr, true)) return RESTART;
                         fprintf(stderr, "kama pkg install: dependency conflict on '%s': %s and %s mix an exact pin "
                                 "and a version range — use the same form\n",
                                 r.name.c_str(), chosenBy[r.name].c_str(), r.requestor.c_str());
@@ -12255,14 +12331,6 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                     }
                     if (chosenRange) {
                         // Intersect the two ranges and re-select the highest tag satisfying both.
-                        VersionReq req;
-                        if (!parseVersionReq(r.spec.version, req)) {
-                            fprintf(stderr, "kama pkg install: dependency '%s' (required by %s) has an invalid "
-                                    "version range \"%s\" — a range is %s\n", r.name.c_str(), r.requestor.c_str(), r.spec.version.c_str(),
-                                kVersionRangeForms);
-                            return 1;
-                        }
-                        rangesOn[r.name].push_back({ r.requestor, r.spec.version });
                         VersionReq merged = intersect(accReq[r.name], req);
                         // A restart is for a tighter range that EXCLUDES the version already chosen. It used to
                         // fire whenever the merged range's HIGHEST version differed from the chosen one — and a version
@@ -12278,12 +12346,7 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                         if (!selectVersion(r.name, r.spec, merged, matched, sv, pick, terr)) {
                             fprintf(stderr, "kama pkg install: %s\n", terr.c_str()); return 1;
                         }
-                        if (!matched && overriddenInstall.count(r.name)) {   // the stand-in misses this range (KR-517)
-                            fprintf(stderr, "kama pkg install: override '%s' in %s is version %s, which does not satisfy "
-                                    "\"%s\" (required by %s)\n", r.name.c_str(), overrideFile[r.name].c_str(),
-                                    chosenVer[r.name].c_str(), r.spec.version.c_str(), r.requestor.c_str());
-                            return 1;
-                        }
+                        if (!matched && standInstead(r, &merged, true)) return RESTART;
                         if (!matched) {
                             fprintf(stderr, "kama pkg install: dependency conflict on '%s': %s requires \"%s\" and %s "
                                     "requires \"%s\" — no published version satisfies both\n",
@@ -12296,6 +12359,7 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                         return RESTART;
                     }
                     if (!sameSpec(ci->second, r.spec)) {
+                        if (standInstead(r, nullptr, true)) return RESTART;
                         fprintf(stderr, "kama pkg install: dependency conflict on '%s': %s and %s require different "
                                 "sources (no version reconciliation yet — pin both to the same git/rev or url)\n",
                                 r.name.c_str(), chosenBy[r.name].c_str(), r.requestor.c_str());
@@ -12312,12 +12376,14 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                 // being built. A project that path-depends on a member of another repository's workspace
                 // gets that member's siblings with it, and judging them against the building project's
                 // own workspace refused exactly what the rule permits.
-                if (!r.spec.path.empty() && r.requestor != "<root manifest>") {
+                //
+                // In this machine's own graph nothing is to be reproduced, so a checkout's path is followed there as it stands.
+                if (!r.spec.path.empty() && !checkout && r.requestor != "<root manifest>") {
                     std::string why;
                     if (!r.localRequestor) {
                         why = "`" + r.requestor + "` was fetched, and a fetched package cannot reference a local "
                               "path reproducibly";
-                    } else {
+                    } else if (!local) {
                         std::string werr;
                         const std::set<std::string> owners = workspaceMembers(r.requestorDir, &werr);
                         if (!werr.empty()) why = werr;
@@ -12333,22 +12399,20 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                     }
                 }
 
-                // First encounter of a versioned dep (git range or registry): fold in any seeded (restart)
-                // constraint, then pin the highest satisfying version — from the lock if it still fits
+                // This machine's own pin, where kama.lock has none that fits what its graph asks for.
+                auto own = pins.find(r.name);
+                if (local && own != pins.end()) {
+                    auto kept = honored.find(r.name); SemVer v;
+                    if (kept == honored.end() || !(incomingRange ? parseSemVer(kept->second.version, v) && satisfies(req, v)
+                                                                 : pinsSource(kept->second, r.spec)))
+                        honored[r.name] = own->second;
+                }
+
+                // First encounter of a versioned dep (git range or registry): pin the highest satisfying
+                // version — from the lock if it still fits
                 // (offline, no ls-remote / no index fetch), else from the source (git tags / registry index).
                 if (incomingRange) {
                     bool isReg = isRegistryDep(r.spec);
-                    VersionReq req;
-                    if (!parseVersionReq(r.spec.version, req)) {
-                        fprintf(stderr, "kama pkg install: dependency '%s' (required by %s) has an invalid "
-                                "version range \"%s\" — a range is %s\n", r.name.c_str(), r.requestor.c_str(), r.spec.version.c_str(),
-                                kVersionRangeForms);
-                        return 1;
-                    }
-                    rangesOn[r.name].push_back({ r.requestor, r.spec.version });
-                    auto sd = seeded.find(r.name);
-                    if (sd != seeded.end()) req = intersect(req, sd->second);
-
                     SemVer sv; VerPick pick; bool reused = false;
                     std::vector<std::string> regBases = isReg ? registryBasesFor(r.name, r.spec) : std::vector<std::string>{};
                     if (isReg && regBases.empty()) {
@@ -12357,8 +12421,8 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                                 r.name.c_str(), r.requestor.c_str());
                         return 1;
                     }
-                    auto lk = oldLock.find(r.name);
-                    if (lk != oldLock.end() && !lk->second.version.empty()) {
+                    auto lk = honored.find(r.name);
+                    if (lk != honored.end() && !lk->second.version.empty()) {
                         SemVer lv;
                         // Registry offline reuse requires the locked base to still be an active candidate —
                         // a re-pointed scope drops out of the chain and forces a fresh resolve (+ the
@@ -12372,44 +12436,25 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                             else       { pick.tag = lk->second.rev; }
                         }
                     }
-                    // An override STANDS IN for a release none of the sources has — the version being developed is
-                    // not published yet — when its own `version` satisfies the requirement, whoever in the graph
-                    // made it (KR-517; through 0.9.1133 only the root's). It is resolved like a path dependency, its
-                    // own dependencies followed, and is kept OUT of the lock: the lock records no machine-local
-                    // path, so CI (no `kama.local.json`) still resolves only what is published. Install used to
-                    // resolve every requirement before looking at an override, and failed (KR-160).
-                    std::string standIn, standInWhy;   // the override's directory, or why it cannot stand in
-                    auto overrideStandsIn = [&]() {
-                        auto ov = overrides.find(r.name);
-                        if (ov == overrides.end() || ov->second.path.empty()) return false;
-                        const std::string dir = ov->second.pathAbs, in = "the override in " + overrideFile[r.name];
-                        std::string on, ovv, oerr; SemVer have;
-                        if (!dirExists(dir) || !loadManifestNameVersion(dir + "/kama.json", on, ovv, oerr))
-                            standInWhy = in + " names " + dir + ", which holds no readable kama.json";
-                        else if (!parseSemVer(ovv, have))
-                            standInWhy = in + " (" + dir + ") declares no version";
-                        else if (!satisfies(req, have))
-                            standInWhy = in + " is version " + ovv + ", which does not satisfy it either";
-                        else { standIn = dir; sv = have; return true; }
-                        return false;
-                    };
                     if (!reused) {
                         bool matched = false; std::string terr;
                         const bool looked = selectVersion(r.name, r.spec, req, matched, sv, pick, terr);
-                        if ((!looked || !matched) && !overrideStandsIn()) {
+                        if (!looked || !matched) {
+                            if (standInstead(r, &req, looked)) return RESTART;   // a source that cannot be read says nothing of who asks
                             if (!looked) { fprintf(stderr, "kama pkg install: %s\n", terr.c_str()); return 1; }
+                            std::string why;
+                            if (overrides.count(r.name))
+                                why = " — the override in " + overrideFile[r.name] + " " + misfit(r.name, &req, "it either");
                             fprintf(stderr, "kama pkg install: dependency '%s' (required by %s): no %s version "
-                                    "satisfies \"%s\"%s%s\n", r.name.c_str(), r.requestor.c_str(),
-                                    isReg ? "registry" : "git tag", r.spec.version.c_str(),
-                                    standInWhy.empty() ? "" : " — ", standInWhy.c_str());
+                                    "satisfies \"%s\"%s\n", r.name.c_str(), r.requestor.c_str(),
+                                    isReg ? "registry" : "git tag", r.spec.version.c_str(), why.c_str());
                             return 1;
                         }
-                    }
-                    if (!reused && standIn.empty()) {
+
                         // Dependency-confusion guard: a name@version is a fixed content identity. If the
                         // lock already pinned this exact version, a freshly-resolved DIFFERENT integrity
                         // (e.g. a mirror serving different bytes under the same version) is a hard error.
-                        if (isReg && lk != oldLock.end() && lk->second.source == "registry"
+                        if (isReg && lk != honored.end() && lk->second.source == "registry"
                                 && lk->second.version == semVerStr(sv) && !lk->second.integrity.empty()
                                 && lk->second.integrity != pick.integrity) {
                             fprintf(stderr, "kama pkg install: dependency confusion on '%s'@%s: the lock pinned "
@@ -12421,10 +12466,7 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                         }
                     }
                     accReq[r.name] = req; reqStr[r.name] = r.spec.version; chosenVer[r.name] = semVerStr(sv);
-                    if (!standIn.empty()) {           // the override, as a path dependency (never locked)
-                        DepSpec local; local.path = overrides[r.name].path; local.pathAbs = standIn;
-                        r.spec = local; overriddenInstall.insert(r.name);
-                    } else if (isReg) {               // pin: resolveOne now treats it as an exact url dep
+                    if (isReg) {                      // pin: resolveOne now treats it as an exact url dep
                         r.spec.url = pick.url; r.spec.integrity = pick.integrity; regBaseOf[r.name] = pick.regBase;
                         r.spec.signature = pick.signature; r.spec.sigKey = pick.sigKey;   // verified at fetch (M3.2a)
                     } else {
@@ -12432,10 +12474,10 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                     }
                 }
 
-                chosen[r.name] = r.spec; chosenBy[r.name] = r.requestor; devOf[r.name] = r.dev;
+                chosen[r.name] = r.spec; chosenBy[r.name] = r.requestor;
 
                 LockEntry e; std::string storePath, ferr;
-                if (!resolveOne(r.name, r.spec, r.requestorDir, oldLock, e, storePath, ferr)) {
+                if (!resolveOne(r.name, r.spec, r.requestorDir, honored, e, storePath, ferr)) {
                     fprintf(stderr, "kama pkg install: %s\n", ferr.c_str()); return 1;
                 }
                 // The lock lives at the ROOT, so a path it records must be root-relative to mean anything.
@@ -12510,7 +12552,7 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                     fprintf(stderr, "kama pkg install: cannot link dependency '%s'\n", r.name.c_str()); return 1;
                 }
                 e.dependencies = directNames;
-                if (!overriddenInstall.count(r.name)) lock[r.name] = e;   // a stand-in override is never locked
+                if (!checkout) lock[r.name] = e;
             }
             return 0;
         };
@@ -12523,73 +12565,49 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
         if (rc == RESTART) continue;                 // a tighter range surfaced — re-resolve with it seeded
         if (rc != 0) return rc;
 
-        if (!writeLockFile(base + "/kama.lock", lock)) {
-            fprintf(stderr, "kama pkg install: cannot write %s/kama.lock\n", base.c_str()); return 1;
+        if (!local) {
+            published = lock;
+            for (const auto& c : chosen) { publishedNames.insert(c.first); local = local || overrides.count(c.first); }
+            if (local) { seeded.clear(); attempt = 0; continue; }
         }
 
-        // Dep path-overrides (M5.3, patch-style): the canonical lock is now written and untouched. Redirect
-        // ONLY the materialized view for each overridden dep to a local path, so this dev's build compiles
-        // against local code. Because nothing here writes the lock, a committed `kama.lock` stays canonical
-        // and CI (no `kama.local.json`) reproduces the published resolution exactly. A dep a release satisfies
-        // resolved canonically above, and the override is a drop-in for it whose NEW transitive deps are not
-        // re-followed; a dep no release satisfies was resolved FROM its override in `drain` (KR-160), its deps
-        // followed there, and is relinked here to the same place.
-        //
-        // The override reaches the package anywhere in the graph (KR-517): the views are flat, so a transitive
-        // package is relinked as a declared one is, in the view it was installed into. It changes where the code
-        // comes from, never who may import it. And it must BE that package, at a version every range on the name
-        // admits, a drop-in as much as a stand-in: through 0.9.1133 a drop-in was never checked, so a 2.0.0 copy
-        // replaced a `^1.0.0` dependency without a word.
-        if (wsOverridesUsed)
-            for (const auto& n : wsOverrideNames) if (chosen.count(n)) wsOverridesUsed->insert(n);
-        for (auto& ov : overrides) {
-            const std::string& name = ov.first;
-            const DepSpec& spec = ov.second;
-            const char* file = overrideFile[name].c_str();
-            if (spec.path.empty()) {
-                fprintf(stderr, "kama: override '%s' in %s must specify a \"path\" "
-                        "(only local path-overrides are supported)\n", name.c_str(), file); return 1;
-            }
-            // An override is keyed by the package it stands in for — its identity, whatever local name a consumer
-            // gives it (KR-291). A workspace's override this member's graph does not hold is another member's.
-            if (!chosen.count(name)) {
-                if (overrideFile[name] == kWorkspaceLocalFile) continue;
-                fprintf(stderr, "kama: override '%s' in %s is in no package of this program's dependency graph\n",
-                        name.c_str(), file); return 1;
-            }
-            const std::string& target = spec.pathAbs;
-            if (!dirExists(target)) {
-                fprintf(stderr, "kama: override '%s' target not found at %s\n", name.c_str(), target.c_str());
+        // An override is keyed by the package it stands in for — its identity, whatever local name a consumer gives it (KR-291)
+        // — and reaches it anywhere in the graph (KR-517). It changes where the code comes from, never who may import it. One that
+        // neither graph holds is a misspelling, or, a workspace's, another member's.
+        for (const auto& ov : overrides) {
+            const char* name = ov.first.c_str(); const std::string& file = overrideFile[ov.first];
+            const bool here = chosen.count(ov.first) != 0;
+            if (here || publishedNames.count(ov.first)) {
+                if (wsOverridesUsed && wsOverrideNames.count(ov.first)) wsOverridesUsed->insert(ov.first);
+                if (here) fprintf(stderr, "kama: override '%s' -> %s (local, not locked)\n", name, ov.second.pathAbs.c_str());
+                else fprintf(stderr, "kama: override '%s' in %s is not used: with the overrides in, no package asks for it\n", name, file.c_str());
+            } else if (file != kWorkspaceLocalFile) {
+                fprintf(stderr, "kama: override '%s' in %s is in no package of this program's dependency graph\n", name, file.c_str());
                 return 1;
             }
-            std::string on, ovv, oerr; SemVer have;
-            if (!loadManifestNameVersion(target + "/kama.json", on, ovv, oerr)) {
-                fprintf(stderr, "kama: override '%s' in %s names %s, which holds no readable kama.json\n",
-                        name.c_str(), file, target.c_str()); return 1;
-            }
-            if (!on.empty() && on != name) {
-                fprintf(stderr, "kama: override '%s' in %s names %s, which is the package '%s'\n",
-                        name.c_str(), file, target.c_str(), on.c_str()); return 1;
-            }
-            const bool versioned = parseSemVer(ovv, have);
-            for (const auto& rq : rangesOn[name]) {
-                VersionReq req;
-                if (!parseVersionReq(rq.second, req) || (versioned && satisfies(req, have))) continue;
-                if (versioned)
-                    fprintf(stderr, "kama: override '%s' in %s is version %s, which does not satisfy \"%s\" (required by %s)\n",
-                            name.c_str(), file, ovv.c_str(), rq.second.c_str(), rq.first.c_str());
-                else
-                    fprintf(stderr, "kama: override '%s' in %s (%s) declares no version, so it cannot satisfy \"%s\" "
-                            "(required by %s)\n", name.c_str(), file, target.c_str(), rq.second.c_str(), rq.first.c_str());
-                return 1;
-            }
-            std::string link = viewDirOf(devOf[name] ? devViewDir : viewDir, name);
-            runCmd(rmRfCmd(link));
-            if (!makeDirs(dirName(link)) || !linkDir(target, link)) {
-                fprintf(stderr, "kama: cannot link override '%s'\n", name.c_str()); return 1;
-            }
-            fprintf(stderr, "kama: override '%s' -> %s (local, not locked)\n", name.c_str(), target.c_str());
         }
+        // What this machine's graph holds and the published one does not, or holds at another version: said, and pinned here.
+        std::map<std::string, LockEntry> ownPins;
+        if (local)
+            for (const auto& kv : lock) {
+                const LockEntry& e = kv.second;
+                auto p = published.find(kv.first);
+                if (p != published.end() && p->second.version == e.version && p->second.commit == e.commit
+                    && p->second.integrity == e.integrity && p->second.path == e.path) continue;
+                auto at = [](const LockEntry& l) { return !l.version.empty() ? l.version : !l.rev.empty() ? l.rev : !l.url.empty() ? l.url : l.path; };
+                if (p == published.end())
+                    fprintf(stderr, "kama: '%s' %s is here for an override alone (local, not locked)\n", kv.first.c_str(), at(e).c_str());
+                else
+                    fprintf(stderr, "kama: '%s' is %s here and %s in kama.lock (local, not locked)\n", kv.first.c_str(), at(e).c_str(), at(p->second).c_str());
+                if (e.source != "path") ownPins.insert(kv);
+            }
+
+        // Nothing is refused from here on, so a refused install has changed neither lock.
+        const std::string ownLock = base + "/" + kLocalLockFile;
+        if (!writeLockFile(base + "/kama.lock", published) || (!ownPins.empty() && !writeLockFile(ownLock, ownPins))) {
+            fprintf(stderr, "kama pkg install: cannot write %s/kama.lock or %s\n", base.c_str(), ownLock.c_str()); return 1;
+        }
+        if (ownPins.empty()) remove(osp(ownLock).c_str());
 
         // The whole resolution succeeded: the staged views replace the live ones. A dev view that this install
         // did not need is not staged, so the old one goes, as the per-attempt rebuild always did.
@@ -12599,9 +12617,18 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
             fprintf(stderr, "kama pkg install: cannot move the staged view into %s\n", liveView.c_str()); return 1;
         }
         staging.armed = false;
-        fprintf(stderr, "kama: installed %zu package(s) into %s\n", lock.size(), base.c_str());
+        fprintf(stderr, "kama: installed %zu package(s) into %s\n", chosen.size(), base.c_str());
         return 0;
     }
+}
+
+// The lock at `path`, if there is one, into `into`; false when it cannot be read, which is said.
+static bool readLock(const char* verb, const std::string& path, std::map<std::string, LockEntry>& into)
+{
+    std::string err;
+    if (!fileExists(path) || parseLockFile(path, into, err)) return true;
+    fprintf(stderr, "kama pkg %s: %s: %s\n", verb, path.c_str(), err.c_str());
+    return false;
 }
 
 // `kama pkg install [<dir>]`: materialize the per-project dependency view from `kama.json` into
@@ -12614,16 +12641,9 @@ int cmdInstall(const std::string& projectDir, std::set<std::string>* wsOverrides
         fprintf(stderr, "kama pkg install: no kama.json in %s\n", base.c_str());
         return 2;
     }
-    std::map<std::string, LockEntry> oldLock;
-    std::string lockPath = base + "/kama.lock";
-    if (fileExists(lockPath)) {
-        std::string lerr;
-        if (!parseLockFile(lockPath, oldLock, lerr)) {
-            fprintf(stderr, "kama pkg install: %s: %s\n", lockPath.c_str(), lerr.c_str());
-            return 2;
-        }
-    }
-    return resolveProject(base, oldLock, wsOverridesUsed);
+    std::map<std::string, LockEntry> oldLock, pins;
+    if (!readLock("install", base + "/kama.lock", oldLock) || !readLock("install", base + "/" + kLocalLockFile, pins)) return 2;
+    return resolveProject(base, oldLock, pins, wsOverridesUsed);
 }
 
 // `kama pkg update [<pkg>]`: re-resolve pins and rewrite the lock; never touches kama.json. No arg → every
@@ -12636,25 +12656,23 @@ int cmdPkgUpdate(const std::string& projectDir, const std::string& onlyPkg)
     std::string manifest = base + "/kama.json";
     if (!fileExists(manifest)) { fprintf(stderr, "kama pkg update: no kama.json in %s\n", base.c_str()); return 2; }
 
-    std::map<std::string, LockEntry> oldLock;
+    std::map<std::string, LockEntry> oldLock, pins;
     if (!onlyPkg.empty()) {
-        std::string lockPath = base + "/kama.lock", lerr;
-        if (fileExists(lockPath) && !parseLockFile(lockPath, oldLock, lerr)) {
-            fprintf(stderr, "kama pkg update: %s: %s\n", lockPath.c_str(), lerr.c_str()); return 2;
-        }
+        if (!readLock("update", base + "/kama.lock", oldLock) || !readLock("update", base + "/" + kLocalLockFile, pins)) return 2;
         std::map<std::string, DepSpec> d, dd; std::string err;   // <pkg> must be a declared (dev-)dependency
         if (!loadManifestDeps(manifest, d, err, &dd)) { fprintf(stderr, "kama: %s: %s\n", manifest.c_str(), err.c_str()); return 2; }
         const std::map<std::string, DepSpec>& in = d.count(onlyPkg) ? d : dd;   // named as the manifest keys it
         auto entry = in.find(onlyPkg);
-        if (entry == in.end()) {
+        // drop just this pin → it (and any now-orphaned subtree) re-resolves fresh. The lock holds it by identity
+        // (KR-291), which a key with `package` is not. One here for an override alone is in no manifest of the project's.
+        const std::string id = entry == in.end() ? onlyPkg : depIdentity(entry->first, entry->second);
+        if (!pins.erase(id) && entry == in.end()) {
             fprintf(stderr, "kama pkg update: '%s' is not a dependency in %s\n", onlyPkg.c_str(), manifest.c_str());
             return 2;
         }
-        // drop just this pin → it (and any now-orphaned subtree) re-resolves fresh. The lock holds it by identity
-        // (KR-291), which a key with `package` is not.
-        oldLock.erase(depIdentity(entry->first, entry->second));
+        oldLock.erase(id);
     }
-    return resolveProject(base, oldLock);   // onlyPkg empty → empty oldLock → everything fresh
+    return resolveProject(base, oldLock, pins);   // onlyPkg empty → no pin of either kind → everything fresh
 }
 
 // ---- kama.json manifest mutation (pkg add / remove) --------------------------------------------------

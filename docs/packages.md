@@ -1134,7 +1134,8 @@ depend on never drags *its* dev-dependencies into your build.
 - **`kama.lock`** records the exact resolved graph: each package's source, its pinned
   identity (git commit sha / tarball integrity hash), and its direct dependencies. It's
   deterministic — re-installing an unchanged project produces a byte-identical lock. Commit
-  it.
+  it. What a [local override](#local-overrides--kamalocaljson) brings in on one machine is not in it: that is pinned in
+  `.kama/local.lock`, which nobody commits.
 - Fetched packages live in a **content-addressed store** (`~/.kama/store`, overridable with
   `$KAMA_STORE`), keyed by the hash of their unpacked contents and shared across projects.
   `.kama/deps/<name>` links into the store.
@@ -1201,18 +1202,30 @@ a cross target at their own sysroot without editing the committed file.
   spelling in a file that never leaves your machine. A name that no package in the graph depends on is
   refused, since a misspelled override would otherwise build the registry's copy without a word.
 
-  The directory must hold **that package**, at a version **every range on its name admits**: yours and
-  each dependency's. One that misses is refused, naming the dependent whose range it misses, and so is one
-  whose `kama.json` states no version. When a release satisfies the requirements, the package resolves to
-  it as usual and the override is a drop-in for it (its own *new* dependencies aren't re-followed). When
-  **no** release does, because the version you are developing is not published yet, the override **stands
-  in** for it and its dependencies are installed like any path dependency's. (Until `0.9.1134` a drop-in
-  was never version-checked, so a 2.0.0 copy replaced a `^1.0.0` dependency without a word, and an
-  override reached only a package the program declared itself.)
+  An overridden package **is** its local copy: the version and the dependencies are the ones its own
+  `kama.json` states, whatever its release says. So packages that change together are tried together before
+  any of them is published:
 
-  Either way the override is **never written to `kama.lock`**: the lock stays canonical, so CI (which has
-  no `kama.local.json`) reproduces the published resolution exactly, or names the version that is not
-  published yet.
+  - a dependency the copy **added** is installed, and one it **dropped** is not in the view;
+  - the directory must hold **that package**, at a version **every range on its name admits**: yours and each
+    dependency's, an overridden dependent's as its copy states it. One that misses is refused, naming the
+    dependent whose range it misses, and so is one whose `kama.json` states no version;
+  - a copy's own `path` dependencies are followed.
+
+  (Through `0.10.26` a copy's `kama.json` was read only where no release satisfied the range on it: a
+  dependency it added could not be installed, and two copies that moved together were refused for what their
+  releases ask.)
+
+  None of it is **ever written to `kama.lock`**. The published packages are resolved first, as if there were no
+  override, and that is the lock: the same bytes on every machine, and what CI (which has no `kama.local.json`)
+  installs. What your machine has beyond it, a dependency a copy added or a newer version one asks for, is named by
+  the install as `local, not locked`. It is held to its registry's hash like any other, and pinned in the project's
+  `.kama/local.lock`, so the next install takes the same version and needs no network; `kama pkg update
+  <kama.json> <name>` moves it. (Go keeps what a `go.work` adds in `go.work.sum`, for the same reason.)
+
+  Where the **published** packages have no answer, because the version you are developing is not published yet or a
+  release still asks for the old version of a package you moved, the local copies **stand in** and are left out of the
+  lock, which then holds only what they depend on. The install succeeds here, and CI names what is not published yet.
 - **`registries`** — a local registry config that layers over `kama.json`'s (same shape: a `default`
   chain and per-`@scope` chains). Point a scope at a private mirror, or supply a `default` a checkout
   doesn't commit. Lock-safe for free: the lock pins content integrity, not the registry URI.
