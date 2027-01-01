@@ -9327,16 +9327,6 @@ registered with no result type, and its `tryUpgrade()` with one whose names the 
 **Fix, recommended.** A type with a `const` field, or an immutable one, is one value: where it is a field, the merge reads a new one, with what the data leaves out taken from the old, and replaces it whole; a direct `mergeFrom` over such a type, a `const` field with a field of its own to merge into, and `bytesMut()` are refused, each with
 the spelling that works (`v = …`). A fixture per row of the table. **Size:** S.
 
-<a id="s2-shared-of-handle"></a>
-### A `Shared` over a handle cannot be named (KR-827)
-
-**Found 2026-12-31** by the audit of `const` (KR-532), measured on `0.9.1510`, and not `const`. `fn void f(const ref Shared<Shared<Leaf>> s) { }` is enough: "cannot unify type parameter 'T' (Leaf vs std::memory::Shared<const Leaf>)", raised at `moveOut(from: this.p, into: out value)` in `Shared.intoInner`.
-
-**Why.** `moveOut<T>(UnsafePtr<const T> from, out T into)` infers its `T` from both arguments, and inside the instance whose `T` is a handle the second gives what the handle points at. A program's own `mv<T>` of the same shape, called outside such an instance, infers right.
-**Not the fix:** `moveOut::<T>(…)` was tried. The three types can then be named and made, but `Shared<const T>.intoInner()` hands on a read-only `T`, and `moveOut` refuses its own store ("cannot store through `UnsafePtr<const T>`").
-
-**Fix.** The argument of a call inside a generic instance is typed as the handle it is, never as what it points at. A fixture that makes each of the three, copies it, reads through it and unwraps it with `intoInner`, under the sanitizers. **Size:** S.
-
 <a id="s2-weak-upcast"></a>
 ### A `Weak` of a derived type passes the check where a `Weak` of its base is wanted (KR-828)
 
@@ -9633,19 +9623,21 @@ the object, not by the handle.
 | C++, libc++ | always, in a build with threads | the same count | `__memory/shared_count.h`: `__atomic_add_fetch` |
 | C++, libstdc++ | asked at run time, for the whole program: plain while it has no second thread | the same count | the libstdc++ manual, "Selecting Lock Policy" |
 
+**Measured 2026-12-31** on the M4 (C at `-O2`, one thread, the best of five runs, other work running): a copy and its drop cost 2.4 ns with a
+plain count, 5.5 ns with an atomic one, and 2.1 ns where a mark is read first and the count is plain. x86 is not measured.
+
 **Decisions wanted.**
 
-1. **A type that extends an `immutable` one.** Recommended: it must be `immutable` too, or the declaration is refused. The other way round is
-   refused already (an `immutable` type's base is one of its members, and must be immutable), so a hierarchy is then all one or all the other,
-   and a handle over a base can tell from its own type. Its widening only has to count as that type says.
-2. **A handle over a contract, which cannot tell.** Recommended: it counts atomically when some `immutable` type in the program implements the
-   contract, and as now when none does; the compiler sees the whole program, so this is known when it is built. Mixing the two on one
-   object is sound: a mutable object never leaves its isolate, and an immutable one is then counted atomically by every handle. *The
-   sacrifice:* a contract with one `immutable` implementor makes its handles over mutable objects pay for an atomic count too, and that
-   implementor may be in another file. To be measured before it ships.
-   - *Instead, a mark in the control block,* set when the object is made and tested at each copy and drop of such a handle: a mutable object
-     keeps its plain count, for a load and a branch each time and a rule no other language here needs.
-   - *Or refuse to widen a `Shared` of an immutable type:* free at run time, and it takes away a list of `Shared<Drawable>` holding assets.
+1. **Where the kind of count is kept.** Recommended: in the object's control block, as a mark set when `new` makes an object of an
+   `immutable` type. A handle whose own type settles it (`Shared<Paint>`, `Shared<Coat>`) asks nothing, as now; one over a contract or a base
+   reads the mark. The mark is a bit of the weak count, so the block does not grow. *The sacrifice:* a load and a branch at each copy and
+   drop of such a handle, which the numbers above do not show, and a rule no other language here needs.
+   - *Instead, atomic in every handle over a contract that some `immutable` type implements,* known when the program is built. It was the
+     recommendation until the numbers: it costs 3 ns for each copy and drop of a mutable object too, and a type added in another file turns it on.
+   - *Or refuse to widen a `Shared` of an immutable type:* free, and it takes away a list of `Shared<Drawable>` holding assets.
+2. **A type that extends an `immutable` one.** Recommended: it must be `immutable` too, or the declaration is refused. A `Shared` of the base
+   crosses to another isolate by the base's promise, and a derived type that is not `immutable` may still change its own fields there. The
+   other way round is refused already: an `immutable` type's base is one of its members.
 
 **Size:** M?.
 
@@ -9675,6 +9667,25 @@ builds where they own nothing. The two are apart, as two fields of one object ar
 
 **Why.** A binding that aliases its subject is judged as the subject whole. The write rule tells the payloads of one case apart since `0.10.8`
 (the case and field in `payloadSubjects`' `#p` step). **Fix:** the argument rule asks the same places. **Size:** S.
+
+<a id="s2-loop-contract-view-argument"></a>
+
+### In a loop, a view taken through a contract local is judged by its first object alone (KR-844)
+
+**Found 2026-12-31** by replaying the reviews' programs on the merged compiler; it is older (the same on `0.9.1419`). Run on `0.10.18` under ASan, in safe code:
+
+```kama fragment
+Counter k = h;                                                    // h and g are two Leafs; see() views a Leaf's list, grow() replaces it
+for (int32 i = 0; i < 2; i += 1) { r = both(v: k.see(), k: g.grow()); k = g; }     // second pass: heap-use-after-free
+```
+
+| the program | answer |
+|---|---|
+| `Counter k = g; both(v: k.see(), k: g.grow())`, and after `k = h; k = g;`, or `if (c) { k = g; }` | refused: "the argument `k` writes `g`, which `k.see()` views" |
+| the same call in a loop whose body binds `k = g` after it | builds, and the second pass reads freed memory |
+
+**Fix.** What a contract local borrows is asked as the text has bound it so far. In a loop's body it is also what the body binds it to further
+down, which `boundLaterInLoop` answers for a move since `0.10.17`; the view-argument rule is to ask it too. **Size:** S.
 
 <a id="s2-literal-type-name"></a>
 ### A message prints nothing for a type taken from a bare literal (KR-804)
@@ -9730,11 +9741,23 @@ Over a `type value`, the constructor is refused ("'f' has no `default` — assig
 C struct alone. A C struct's callback is often optional, and null is how C says "none", so refusing both would leave such a
 struct with no way to be built.
 
-**What it needs to decide.** Either (1) a `fnptr` field a constructor or `zero` leaves out is an error, and a C "no callback" is
-written by the type that allows it (SPEC has no nullable `fnptr` type today); or (2) the field may stay null, and a call
-through a `fnptr` read from a `type extern value` checks it and traps; or (3) such a field is called only
-in an `unsafe fn`. **Recommendation:** not made here; it wants the comparison read first (Rust's `Option<extern "C" fn>` is
-answer 1, with the null spelled in the type). **Size:** S once ruled.
+**What others do** (run 2026-12-31: rustc 1.97.1, swiftc 6.4.2):
+
+| | a callback in a C struct | left out | called when null |
+|---|---|---|---|
+| Rust | `extern "C" fn(i32) -> i32` is never null; `Option<…>` of it is the one that may be, and is one pointer wide | the first: "missing field"; the second is `None` | no such call: the `Option` is matched first. `mem::zeroed` of the first panics |
+| Swift, `_Nonnull` in the header | never null | refused: "missing arguments" | no such call |
+| Swift, a header that says nothing | an optional that unwraps itself | `nil` | a trap, and the same where it is read into a plain function value |
+
+**Recommended: Rust's, which SPEC already has the words for** ("`Optional<Comparator>` models one that may be absent").
+1. A field `F f` of a `type extern value` is never null: a constructor that leaves it out and `@generate(zero)` over it are refused, as a
+   `type value`'s are. What C writes there is the binding's to promise, as in Rust.
+2. `Optional<F> f` is C's nullable callback, laid out as the one pointer C has, `None` being null. It is 16 bytes today (measured), so this
+   layout is the work, and every `Optional` of a `fnptr` halves with it.
+
+*The sacrifice:* a binding whose callback may be null is respelled, `info.callback = Optional::Some(value: onAdapter)`; 8 structs here have
+such a field, and 4 of them are zeroed. *Instead,* a check where the field is read, Swift's second row: nothing is respelled, and a null
+function stays a value a program meets as a trap. **Size:** M once ruled.
 
 <a id="s2-quoted-format"></a>
 
@@ -16251,6 +16274,10 @@ read by the pre-`main` start only, which keeps it out of every program that size
 build time and greppable; or a pool that may be resized while it runs, as Go's is, which would also let `setJobThreads` answer
 after the start.
 
+**Recommended 2026-12-31:** the environment, `KAMA_JOB_THREADS`, read by the start before `main` alone. It is the one thing all four share, and
+the right number belongs to the machine, which a manifest key fixed at build time cannot know. *The sacrifice:* one program's pool is
+sized from outside it, where no search of its source finds it. A pool resized while it runs answers more, and is its own design.
+
 <a id="s6-windows-io"></a>
 
 ### Step 8: fibers over Windows completion I/O (KR-3, with zero-copy `sendFile` on Windows)
@@ -19227,6 +19254,27 @@ kama), and about 660 `compileFor` entries sit in manifests. The change is mechan
   exception);
 - how a project moves: an error that names the new spelling, and a rewrite command or none.
 `KAMA_TEST` (`0.9.1378`) was born with the prefix, so until this ships it is the only one that has it.
+
+**What others do** (run 2026-12-31: rustc 1.97.1, go 1.27.4, swiftc 6.4.2, zig 0.16.0, .NET's SDK, clang):
+
+| | a built-in | a project's own | can they meet |
+|---|---|---|---|
+| C | `__APPLE__`, `_WIN32` | any other name | no: the leading underscore is reserved |
+| Swift | `os(macOS)` | `AUDIO_WAV` | no: a built-in is written as a call |
+| Zig | `@import("builtin").os.tag` | the build's own options module | no: another module |
+| Rust | `unix`, `debug_assertions`, `target_os = "macos"` | `audio_wav`, by `--cfg` | yes; setting `unix` is an error |
+| Go | `darwin` | `audiowav`, by `-tags` | yes |
+| C# | `DEBUG`, `TRACE` | the same list | yes |
+
+**Recommended, to be ruled:**
+1. Every name kama derives and a gate may ask takes the prefix, `OS_`, `ARCH_`, `ABI_`, `CC_`, `DEBUG` and `RELEASE` with the rest: C's way,
+   one rule and no exception. A project's build type extends `KAMA_RELEASE`.
+2. The names typed at the command line that are not flags (`--target WASM`) stay: a project that declares a built-in target's name
+   is refused where it declares it, and no gate reads one.
+3. The old spelling is an error that names the new one, and `kama fmt` rewrites nothing: the change is a rename a script does in one pass.
+4. In the same release as KR-532's renames (`ConstView<T>`, `UnsafeConstPtr<T>`), so a project moves once.
+
+*The sacrifice:* every gate is five characters longer, and every project changes on the day it takes that release. **Size:** M.
 
 <a id="s10-test-command"></a>
 
