@@ -6495,7 +6495,7 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 
 **What is next: a release.** The maintainer ruled the audit's four rules yes on 2026-12-31, the first without its mark, and the whole arc was pushed the same day, `0.9.1421` to `0.9.1514`, tip `e8ed6278e`, with the audit's other findings filed (KR-826 to KR-835). Its CI passed on Linux, macOS, both Windows legs, iOS, wasm, MSan, TSan, the frames and the compiler under ASan: the arc's first run on macOS, Windows and iOS.
 One leg failed, the editor grammars: `check-syntax.sh` compares a fixture that `0.9.1465` respelled with a snapshot nobody had blessed again. It skips where the extension's packages are not installed, so no gate of the arc had run it. What is left, in order:
-1. **Release.** The tag is `v` and `VERSION`, annotated, its message the notes (`docs/PUBLISHING.md`, section 6). The notes name the two spellings that go away, `ConstView<T>` for `View<const T>` and `UnsafeConstPtr<T>` for `UnsafePtr<const T>`, and say that a handle read through `const` is read-only now, which refuses programs that wrote through one.
+1. **Release.** The tag is `v` and `VERSION`, annotated, its message the notes (`docs/PUBLISHING.md`, section 6). The notes name the spellings that go away (`ConstView<T>`, `UnsafeConstPtr<T>`, `IteratorMut<T>` and `IteratorConst<T>`, and the collections' iterators named for them; `tools/respell-const.sh` rewrites them all), and say that a handle read through `const` is read-only now, which refuses programs that wrote through one.
    `release.yml` builds Windows as best effort: a failure there leaves Windows out of the release and does not stop it.
 2. **The packages,** each in its own repo (*After the push*, below).
 
