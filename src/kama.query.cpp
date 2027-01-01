@@ -3368,7 +3368,7 @@ void CEmitter::addScopeMembers(const std::string& key, const QueryCtx& qc, std::
     if (e != _enums.end())
         for (auto& m : e->second.members)
             out.push_back(CompletionItem{ m.name, CompletionKind::EnumMember, "", e->second.name });
-    for (const std::map<std::string, ClassInfo>* tbl : { &_classes, &_genericTypes }) {
+    for (auto* tbl : { &_classes, &_genericTypes }) {
         auto c = tbl->find(key);
         if (c == tbl->end() || !c->second.isVariant) continue;
         for (auto& v : c->second.variants) {
@@ -3628,7 +3628,7 @@ CEmitter::CalleeSig CEmitter::resolveCallee(const QueryCtx& qc, const std::vecto
     std::set<std::string> seen;
     for (std::string cls = recv; !cls.empty() && seen.insert(cls).second; cls = derefTargetForQuery(cls)) {
         // A variant CASE is callable with its payload as labelled arguments (`Optional::Some(value: …)`).
-        if (isType) for (const std::map<std::string, ClassInfo>* tbl : { &_classes, &_genericTypes }) {
+        if (isType) for (auto* tbl : { &_classes, &_genericTypes }) {
             auto c = tbl->find(cls);
             if (c == tbl->end() || !c->second.isVariant) continue;
             for (auto& v : c->second.variants) if (v.name == name) {

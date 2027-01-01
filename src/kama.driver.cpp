@@ -1384,6 +1384,11 @@ private:
         std::vector<uint64_t>& at = nameAt[n];
         if (at.size() <= (size_t)folder) at.resize(folderList.size(), 1);
         if (at[folder] != 1) return at[folder];
+        if (isAbsolutePath(names[n])) {   // one file from every folder: every listed header has such a name, so it is asked once
+            const char k = kindOf(names[n]);
+            std::fill(at.begin(), at.end(), k == '-' ? 0 : hash64(names[n] + " " + k) | 2);
+            return at[folder];
+        }
         const Folder& f = folderList[folder];
         std::string found;
         if (!f.framework) found = findIn(f.path, names[n]);
@@ -2728,8 +2733,10 @@ bool loadProgramUnits(const std::vector<std::string>& cliInputs, const char* arg
             left.clear();
             if (!providedWhole.count(loadedMk)) {
                 const ModuleIndex& ix = moduleIndexFor(files, moduleIndex);
+                std::vector<bool> here(ix.files.size());   // once a file, not once a name: a path is resolved by opening it
+                for (size_t k = 0; k < here.size(); ++k) here[k] = seen.count(absolutePath(ix.files[k])) > 0;
                 for (auto& kv : ix.byName)
-                    if (std::none_of(kv.second.begin(), kv.second.end(), [&](size_t k) { return seen.count(absolutePath(ix.files[k])) > 0; }))
+                    if (std::none_of(kv.second.begin(), kv.second.end(), [&](size_t k) { return here[k]; }))
                         left[kv.first] = { ix.files[ix.meant(kv.first)[0]], ix.offered.count(kv.first) > 0 };
             }
         }

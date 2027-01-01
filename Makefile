@@ -103,8 +103,6 @@ CXXFLAGS += -fsanitize=address -fno-omit-frame-pointer
 # aborts and names the misuse. It changes the containers' layout, which is one more reason this build has its own
 # directory and every object depends on the flags stamp below. libc++ ignores both defines.
 CXXFLAGS += -D_GLIBCXX_DEBUG -D_GLIBCXX_DEBUG_PEDANTIC
-# And the emitter compares in full what its probe sandbox takes from sizes alone (CEmitter::checkSnapshot).
-CXXFLAGS += -DKAMA_CHECK_SNAPSHOT
 endif
 # ⚠️ Same refusal as KAMA_INHERIT above, for the same reason: EXTRA_CXXFLAGS is appended earlier and does
 # NOT switch BUILD, so `-fsanitize=address` passed that way mixes sanitized and unsanitized objects into

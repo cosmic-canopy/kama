@@ -358,6 +358,32 @@ enum class ModuleReach { Ok, NotVisible, NotInImportsOnly };
 // = mangled X); a file without one is private (scope = "kF_<file>"). Bare names
 // resolve to the file's own scope, then its `using`s — never another file's
 // private symbols (private-by-default).
+// A table of a file's names. A type keeps its file's tables, and a walk that enters the type's scope saves the ones it was
+// in, so a copy shares the table and only a write (`edit`) makes one: a copied map had cost a quarter of a check's time.
+template <class T> class SharedTable {
+    std::shared_ptr<T> _t;   // null: empty
+public:
+    SharedTable() = default;
+    SharedTable(T t) : _t(t.empty() ? nullptr : std::make_shared<T>(std::move(t))) {}
+    const T& operator*() const { static const T none; return _t ? *_t : none; }
+    operator const T&() const  { return **this; }
+    T& edit()
+    {
+        if (!_t) _t = std::make_shared<T>();
+        else if (_t.use_count() > 1) _t = std::make_shared<T>(*_t);
+        return *_t;
+    }
+    void clear()                                 { _t.reset(); }
+    bool empty() const                           { return (**this).empty(); }
+    typename T::const_iterator begin() const     { return (**this).begin(); }
+    typename T::const_iterator end() const       { return (**this).end(); }
+    template <class K> size_t count(const K& k) const                    { return (**this).count(k); }
+    template <class K> typename T::const_iterator find(const K& k) const { return (**this).find(k); }
+};
+using NameSet  = SharedTable<std::set<std::string>>;
+using NameList = SharedTable<std::vector<std::string>>;
+using NameMap  = SharedTable<std::map<std::string, std::string>>;
+
 struct NsCtx {
     std::string scope;        // mangle prefix: "Graphics" or "kF_<file>"
     // The file this context belongs to. Visibility is per FILE, not per module, so "may this reference
@@ -379,15 +405,15 @@ struct NsCtx {
     // key is minted, which is what lets `qualify()` decide at the declaration. Both empty for a loose file
     // (its whole scope is already the private `kF_<file>`) and for the prelude.
     std::string privScope;
-    std::set<std::string> exportedHere;
-    std::vector<std::string> usings;                  // imported public namespaces (mangled)
+    NameSet exportedHere;
+    NameList usings;                  // imported public namespaces (mangled)
     // The import roots this file's PACKAGE declares (KR-291): local name -> package identity (`nnet` ->
     // `@north/net`), its own name included. A root not here names itself. Read through `throughRoots`.
-    std::map<std::string, std::string> importRoots;
-    std::map<std::string, std::string> symbolAliases; // per-symbol import: local name -> mangled global symbol
+    NameMap importRoots;
+    NameMap symbolAliases; // per-symbol import: local name -> mangled global symbol
     // The local names this file's imports REFUSED (KR-389), each under its `as` if it has one. The import said why,
     // so a use of the name says nothing more: one error per cause, as rustc's E0432 is.
-    std::set<std::string> refusedImports;
+    NameSet refusedImports;
 };
 
 // A resolved `friend` grant on the OWNING class. `accessor` is a resolved key:
@@ -659,8 +685,8 @@ struct ClassInfo {
     // imported generic — `import std::memory::{Shared}` then a `Shared<T>` field — needs the
     // per-symbol alias, not just scope+usings).
     std::string                       scope;                 // mangle prefix ("" for collections)
-    std::vector<std::string>          usings;
-    std::map<std::string, std::string> symbolAliases;        // per-symbol import alias -> mangled global
+    NameList          usings;
+    NameMap symbolAliases;        // per-symbol import alias -> mangled global
     // The declaring file, for a diagnostic raised about this type OUTSIDE per-module emission — where
     // `_sourcePath` is whatever module is being written and, in a multi-file build, is still "" (the
     // driver constructs that emitter with no path; the real ones arrive per module inside emitProgram).
@@ -781,13 +807,13 @@ struct InterfaceInfo {
     std::vector<InterfaceConst>  consts;   // its required constants, a refined parent's merged in by linkContracts()
     std::string                  scope;
     std::string                  privScope;      // the declaring file's private scope + export set — the file
-    std::set<std::string>        exportedHere;   // rung's key material, restored with `scope` (ScopedContractNs)
-    std::vector<std::string>     usings;
+    NameSet        exportedHere;   // rung's key material, restored with `scope` (ScopedContractNs)
+    NameList     usings;
     // Per-symbol imports (`import a::b::{X,Y as Z}`) of the declaring unit — needed so a contract method
     // signature that names an imported/library-generic type (`List<uint8>`, `Result<usize, IoError>`)
     // resolves to its fully-qualified, monomorphized C name in the vtbl slot + the `C__kama_as_I` cast.
     // (Generic contracts stash the whole NsCtx via _genericContractCtx; non-generic ones carry it here.)
-    std::map<std::string, std::string> symbolAliases;
+    NameMap symbolAliases;
     // Kind gate (`for value, resource, view, enum, intrinsic`): which kinds may `implements` this
     // contract, as ImplKind bits. 0 means the clause was missing or malformed — ALREADY DIAGNOSED at
     // the declaration, so every enforcement site reads 0 as "say nothing". That one convention is what
@@ -843,8 +869,8 @@ struct EnumInfo   {
     std::string name;
     std::vector<EnumMember> members;
     std::string scope;
-    std::vector<std::string> usings;
-    std::map<std::string, std::string> symbolAliases;   // per-symbol imports, so a member initializer resolves one
+    NameList usings;
+    NameMap symbolAliases;   // per-symbol imports, so a member initializer resolves one
     std::string underlyingCType;                // `enum E : IntType` -> fixed-width int C type; "" = plain `enum`
     std::string declFile;                       // the unit that declared it — the file rung's key (see `checkReach`)
     // KR-55. `type extern enum` binds a C enum: `name` is its literal C type, each member IS a C constant's name,
@@ -963,6 +989,92 @@ bool kamaGateLitActive(const std::string& name, bool neg,
                        const std::set<std::string>& knownTriple,
                        bool strict,
                        const std::function<void(const std::string&)>& report);
+
+// A table a walk may add to and leaves nothing in (CEmitter::probeSandboxBegin). Between `open` and `close` it keeps the
+// entries it was given, so `close` takes out exactly those: the cost is what the walk added, not the size of the program,
+// which a copy of the keys was, for each constant of it. `operator[]` is the only way in, so no entry can be missed, and
+// there is no way out but `close`. Windows nest.
+template <class K, class V> class SandboxTable {
+    using Map = std::map<K, V>;
+    Map                                 _map;
+    std::vector<typename Map::iterator> _added;   // since the outermost `open`; a map's iterators outlive every insert
+    std::vector<size_t>                 _open;    // where each open window starts in it
+public:
+    using iterator = typename Map::iterator;
+    using const_iterator = typename Map::const_iterator;
+    SandboxTable() = default;
+    SandboxTable(const SandboxTable&) = delete;
+    operator const Map&() const               { return _map; }
+    iterator       begin()                    { return _map.begin(); }
+    iterator       end()                      { return _map.end(); }
+    iterator       find(const K& key)         { return _map.find(key); }
+    V&             at(const K& key)           { return _map.at(key); }
+    const_iterator begin() const              { return _map.begin(); }
+    const_iterator end() const                { return _map.end(); }
+    const_iterator find(const K& key) const   { return _map.find(key); }
+    const V&       at(const K& key) const     { return _map.at(key); }
+    size_t         count(const K& key) const  { return _map.count(key); }
+    size_t         size() const               { return _map.size(); }
+    bool           empty() const              { return _map.empty(); }
+    V& operator[](const K& key)
+    {
+        auto it = _map.lower_bound(key);
+        if (it == _map.end() || _map.key_comp()(key, it->first)) {
+            it = _map.emplace_hint(it, std::piecewise_construct, std::forward_as_tuple(key), std::tuple<>());
+            if (!_open.empty()) _added.push_back(it);
+        }
+        return it->second;
+    }
+    void open() { _open.push_back(_added.size()); }
+    bool close()   // whether the walk had added anything
+    {
+        const size_t from = _open.back(); _open.pop_back();
+        const bool any = _added.size() > from;
+        for (; _added.size() > from; _added.pop_back()) _map.erase(_added.back());
+        return any;
+    }
+};
+
+// The same for a table whose entries a walk also changes and takes out, and whose values are small: what a key held is kept
+// each time it is about to be written, and `close` puts it back. `operator[]` is for writing; `find` reads.
+template <class K, class V> class UndoTable {
+    struct Was { K key; bool there; V value; };
+    std::map<K, V>      _map;
+    std::vector<Was>    _was;
+    std::vector<size_t> _open;
+    void keep(const K& key)
+    {
+        if (_open.empty()) return;
+        auto it = _map.find(key);
+        if (it == _map.end()) _was.push_back({ key, false, V() }); else _was.push_back({ key, true, it->second });
+    }
+public:
+    using const_iterator = typename std::map<K, V>::const_iterator;
+    UndoTable() = default;
+    UndoTable(const UndoTable&) = delete;
+    const_iterator end() const                { return _map.end(); }
+    const_iterator find(const K& key) const   { return _map.find(key); }
+    size_t         count(const K& key) const  { return _map.count(key); }
+    bool           empty() const              { return _map.empty(); }
+    V& operator[](const K& key) { keep(key); return _map[key]; }
+    V take(const K& key)   // the entry of a key that has one, which has none after
+    {
+        keep(key);
+        auto it = _map.find(key);
+        V v = std::move(it->second);
+        _map.erase(it);
+        return v;
+    }
+    void open() { _open.push_back(_was.size()); }
+    void close()
+    {
+        const size_t from = _open.back(); _open.pop_back();
+        for (; _was.size() > from; _was.pop_back()) {
+            Was& w = _was.back();
+            if (w.there) _map[w.key] = std::move(w.value); else _map.erase(w.key);
+        }
+    }
+};
 
 class CEmitter {
     // Called as each field's value lands (KR-502): the owner class, the field and its C place. A caller whose frame holds
@@ -1752,7 +1864,7 @@ private:
         return it != _classes.end() && it->second.isBorrow;
     }
 
-    std::map<std::string, ClassInfo>   _classes;     // class name -> info
+    SandboxTable<std::string, ClassInfo>   _classes;     // class name -> info
     std::map<std::string, std::string> _localTypes;  // local/param -> class name ("" if primitive)
     std::map<std::string, std::string> _localCTypes; // local -> full C type (incl. primitives) — the
                                                      // target type for a value-producing RHS at an assignment
@@ -1901,7 +2013,7 @@ private:
     // and `char` and `uint32` both emit `uint32_t`. The ClassInfo's `name` is still the C type, because it
     // is what `This` resolves to and how the `self` parameter is spelled; the key and the name differ, and
     // the two char/uint32 entries deliberately share a name while holding different method cNames.
-    std::map<std::string, ClassInfo>     _primConformances;
+    SandboxTable<std::string, ClassInfo>     _primConformances;
     // The ONE way in. Every read/write of `_primConformances` goes through these three, so the key's
     // identity lives in exactly one place.
     ClassInfo*       primConformance(const std::string& key)
@@ -1909,7 +2021,7 @@ private:
     const ClassInfo* primConformance(const std::string& key) const
                      { auto it = _primConformances.find(key); return it == _primConformances.end() ? nullptr : &it->second; }
     ClassInfo&       primConformanceFor(const std::string& key) { return _primConformances[key]; }   // creates
-    std::map<std::string, InterfaceInfo> _interfaces;        // contract name -> info
+    SandboxTable<std::string, InterfaceInfo> _interfaces;        // contract name -> info
     std::string _probeFnTemplate;       // the generic FUNCTION whose uninstantiated body is being probed, or ""
     std::string _collectingUnitPath;    // the unit whose declarations are being collected right now
     // The view type the CURRENT method body is allowed to mint (its C name), or empty. Set on entry to
@@ -1973,7 +2085,7 @@ private:
     // conformance at its declaration and needs no rebuild.)
     std::map<std::string, EnumDeclarationNode*> _enumDeclNodes;
     std::set<std::string>                       _preludeEnums;   // enums declared in the prelude (one with members has a header-static vtbl/serde, no home module)
-    std::map<std::string, CollectionInfo> _collections;      // cName -> info
+    SandboxTable<std::string, CollectionInfo> _collections;      // cName -> info
     std::vector<std::string>              _collectionOrder;  // registration order (inner-first; a
                                                              // collection's dtor calls its element's,
                                                              // so the element must emit first)
@@ -1986,7 +2098,7 @@ private:
     std::map<std::string, FunctionDeclarationNode*> _generics;      // template cName -> node
     std::map<std::string, std::string> _genericDeclFile;            // template cName -> declaring file (diagFile)
     std::map<std::string, NsCtx>                    _genericCtx;    // template cName -> home namespace ctx
-    std::map<std::string, GenericInst>              _genericInsts;  // mangled name -> instantiation (dedup)
+    SandboxTable<std::string, GenericInst>              _genericInsts;  // mangled name -> instantiation (dedup)
     // The type params of the template `checkTemplatesAsWritten` is currently probing. A generic
     // FUNCTION's params live nowhere else: `_genericTypeParams` holds generic classes'/enums' only, and
     // `_typeSubst` is deliberately empty during a probe (that is what keeps `T` symbolic). Without this
@@ -2050,37 +2162,16 @@ private:
                                                SharedIdentifierList constTypes);
     // Everything a probe registers is an artifact of a body that was never instantiated, and must not
     // outlive the walk: `analyze()` builds the query index AFTER the probe, so a `View___opq_f_T` left in
-    // `_classes` becomes a type the LSP offers. Begin snapshots the key sets; End erases every key that
-    // appeared in between. Erasing from a `std::map` keeps references to the surviving elements valid,
-    // which is what lets resolved `ClassInfo::base` pointers stay good across the cleanup.
+    // `_classes` becomes a type the LSP offers. Begin opens a window on every table registration writes; End takes
+    // out what each was given in it (SandboxTable). Erasing from a `std::map` keeps references to the surviving
+    // elements valid, which is what lets resolved `ClassInfo::base` pointers stay good across the cleanup. They nest.
     void probeSandboxBegin();
     void probeSandboxEnd();
+    std::vector<std::pair<size_t, size_t>> _sandboxOrders;   // per open window: how long the two registration logs were
     // opaque class name -> the parameter's SOURCE name (`__opq_..._T` -> `T`). A user must never read
     // `__opq` in a diagnostic: the mistake is in their generic, and the type they wrote there is `T`.
     // Consulted by `demangleForDisplay`, which is the one place every message passes through.
     std::map<std::string, std::string> _opaqueDisplay;
-    struct ProbeSnapshot {
-        std::set<std::string> classes, interfaces, typeInsts, typeInstOf, typeInstCtx,
-                              collections, contractInsts, contractInstCtx, primConf, fnInsts,
-                              typeConsts;   // an opaque parameter's, projected from its bounds' required constants
-        // Keyed by AST node, not by name: a turbofish resolved during the walk records its callee per
-        // call site, and those entries name an instance the walk is about to erase.
-        std::set<const InvocationNode*> callInsts;
-        size_t typeInstOrder = 0, collectionOrder = 0;
-        // The read-only forms (KR-532's R3) the walk registered beside its instances, whole: an entry may be patched
-        // (a `Weak`'s form named by its `Shared`'s), not only added.
-        std::map<std::string, std::string> constFormOf, constInstOf;
-        std::set<std::string> ownForms;
-        std::set<std::string> readOnlyAfterPlain, contractHandleInsts, contractFormAfter;
-        size_t formEdits = 0;
-    };
-    // Shared, since most walks register nothing: what the last sandbox saw is what the next one would copy again.
-    std::shared_ptr<const ProbeSnapshot> _probeSnap, _probeLast;
-    size_t _formEdits = 0;                            // writes to `_constFormOf`, `_constInstOf` and `_ownForms`, whose entries are patched too
-    bool snapshotHolds(const ProbeSnapshot& s) const;
-#ifdef KAMA_CHECK_SNAPSHOT
-    void checkSnapshot(bool undone) const;
-#endif
     long _probeDeferBy[DK_Count] = {0};
     // Counted only at a BODY site, the column's meaning: a decision made while registering an instance (a derive over an
     // opaque field) is a fact about the instance, made once per registration, so counted it measured the probe's
@@ -2118,7 +2209,7 @@ private:
     // inside a generic TYPE's member is ONE AST node serving every instantiation of that type, so the node
     // alone cannot identify the callee: `Pair<int32>.first()` and `Pair<int64>.first()` route to different
     // specializations of the same generic function. The signature is empty everywhere else.
-    std::map<const InvocationNode*, std::map<std::string, std::string>> _callInst;
+    SandboxTable<const InvocationNode*, std::map<std::string, std::string>> _callInst;
     // Call sites discovery LOOKED AT and could not resolve — it diagnosed them itself (inferGenericInst /
     // explicitGenericInst report before returning false). The emit-side fail-closed rule below reads this
     // to tell "discovery said no" from "discovery never came here", and stays silent about the first, so
@@ -2154,7 +2245,7 @@ private:
     // A generic type instance's overlay: its type's bounds and each member's `when` bounds, over its arguments (KR-370).
     // Emission lays it for the instance's bodies, and the interpreter for a member it runs (CtOwnerScope).
     void overlayTypeInst(const GenericTypeInst& gi, const ClassInfo& ci);
-    std::map<std::string, ClassInfo>          _genericTypes;        // template name -> ClassInfo shape (NOT in _classes)
+    SandboxTable<std::string, ClassInfo>          _genericTypes;        // template name -> ClassInfo shape (NOT in _classes); no walk adds one, and a loop over both takes one type
     std::map<std::string, std::vector<std::string>> _genericTypeParams;  // template name -> type-param names [A, B]
     std::map<std::string, SharedBoundsList>   _genericTypeBounds;   // template name -> per-param contract bounds
     std::map<std::string, std::vector<SharedIdentifier>> _genericTypeDefaults; // template name -> per-param default type (null entry = required, no default)
@@ -2164,11 +2255,11 @@ private:
     // was parse-only plumbing while the same spelling on a function worked.
     std::map<std::string, std::vector<SharedIdentifier>> _genericTypeConstTypes;
     std::map<std::string, NsCtx>              _genericTypeCtx;      // template name -> home namespace ctx
-    std::map<std::string, NsCtx>              _genericTypeInstCtx;  // instance -> registration (use-site) ctx, so a
+    SandboxTable<std::string, NsCtx>              _genericTypeInstCtx;  // instance -> registration (use-site) ctx, so a
                                                                     // prelude template's user-type args resolve at emit time
-    std::map<std::string, GenericTypeInst>    _genericTypeInsts;    // mangled name -> instantiation (dedup)
+    SandboxTable<std::string, GenericTypeInst>    _genericTypeInsts;    // mangled name -> instantiation (dedup)
     std::map<std::string, std::vector<std::string>> _enumsHolding;  // an enum -> the instances with it for a payload, not yet views
-    std::map<std::string, std::string>        _genericTypeInstOf;   // mangled name -> template name (construction)
+    SandboxTable<std::string, std::string>        _genericTypeInstOf;   // mangled name -> template name (construction)
     std::vector<std::string>                  _genericTypeInstOrder;// registration order (inner-first; struct-typedef emit)
     // Instances (a generic type's, or a generic function's) whose type argument was REFUSED by a bound.
     // Their shape still registers — an unregistered instance turns one rejection into a second, unrelated
@@ -2889,12 +2980,12 @@ private:
     // each reachable `Iterator<Arg>` becomes a specialized InterfaceInfo (`Iterator<int32>`,
     // isGenericInst=true) registered in _interfaces and emitted under _typeSubst. Bound-checking is by
     // method NAME (T-independent), so it reads the template's methods directly (no instance needed).
-    std::map<std::string, InterfaceInfo>            _genericContracts;      // template name -> InterfaceInfo shape (NOT in _interfaces)
+    SandboxTable<std::string, InterfaceInfo>            _genericContracts;      // template name -> InterfaceInfo shape (NOT in _interfaces)
     std::map<std::string, std::vector<std::string>> _genericContractParams; // template name -> type-param names [T]
     std::map<std::string, std::vector<SharedIdentifier>> _genericContractDefaults; // template name -> per-param default type (null entry = required)
     std::map<std::string, NsCtx>                    _genericContractCtx;    // template name -> home namespace ctx
-    std::map<std::string, NsCtx>                    _genericContractInstCtx;// instance -> use-site ctx (its type args, e.g. a user `Point`, resolve here — like _genericTypeInstCtx)
-    std::set<std::string>                           _genericContractInsts;  // mangled instance names already registered (dedup)
+    SandboxTable<std::string, NsCtx>                    _genericContractInstCtx;// instance -> use-site ctx (its type args, e.g. a user `Point`, resolve here — like _genericTypeInstCtx)
+    SandboxTable<std::string, bool>                 _genericContractInsts;  // mangled instance names already registered (dedup)
     // A type-intrinsic target (a primitive, `string`) bound to a contract needs a `<key>__kama_as_<C>` vtbl no class
     // sweep emits. Demanded at the use site (intrinsicContractVtbl), and only for pairs a program actually
     // binds — the alternative is ~100 vtables in every binary. The header's are written ahead of its buffered
@@ -4952,12 +5043,12 @@ private:
     std::string mangleTypeArg(const std::string& tmpl, size_t i, SharedIdentifier a);
     // A read-only form (KR-532's step 2): its plain instance, whose C it is; the forms asked for while that instance's
     // record was being built, registered once it is stored; and what makes the plain types and functions.
-    std::map<std::string, std::string> _constInstOf;
-    std::map<std::string, std::vector<std::pair<std::string, std::vector<SharedIdentifier>>>> _readOnlyAfterPlain;
+    UndoTable<std::string, std::string> _constInstOf;
+    UndoTable<std::string, std::vector<std::pair<std::string, std::vector<SharedIdentifier>>>> _readOnlyAfterPlain;
     void dropConstArgs(const std::string& tmpl, std::vector<SharedIdentifier>& concrete);
     // R3 (KR-532's step 2): a copyable handle instance's read-only form, registered beside it, so that a handle read
     // through a `const` place is typed with it (constFormIfReadOnly) and every copy of it is checked as types are.
-    std::map<std::string, std::string> _constFormOf;   // a plain handle instance -> its read-only form
+    UndoTable<std::string, std::string> _constFormOf;   // a plain handle instance -> its read-only form
     std::set<const ASTNode*> _r3Busy;
     // S4-6 (KR-532): a type that can be copied and holds a writable handle none of its type arguments names (`Frame {
     // Shared<Leaf> s; }`, `Gf<T> { Shared<Leaf> s; T v; }`) has a read-only form too, and nothing in its name's arguments can
@@ -4965,7 +5056,7 @@ private:
     // their fields are written with; `_ownForms` the forms, a set of its own since a last argument's form ends so as well
     // (`Optional<const Frame>`).
     std::set<std::string> _holders;
-    std::set<std::string> _ownForms;
+    SandboxTable<std::string, bool> _ownForms;
     std::set<std::string> _splitForms;                       // ...those a type has for its `T` alone (_cellBeside), with no handle of its own
     void registerPlainForms();
     void fileOwnForm(const std::string& cls);
@@ -5001,8 +5092,8 @@ private:
     };
     // A handle over a contract is no generic type's instance (registerSmartPtr makes its type-erased C), yet it has a
     // template and arguments a read-only form is made from, as a generic contract's instance has.
-    std::map<std::string, GenericTypeInst> _contractHandleInsts;
-    std::map<std::string, std::vector<std::string>> _contractFormAfter;   // an argument's instance -> contracts whose form waits on it
+    SandboxTable<std::string, GenericTypeInst> _contractHandleInsts;
+    UndoTable<std::string, std::vector<std::string>> _contractFormAfter;   // an argument's instance -> contracts whose form waits on it
     bool instanceArgs(const std::string& cls, std::string& tmpl, std::vector<SharedIdentifier>& args) const;
     bool spelledArgs(const SharedIdentifier& t, std::string& tmpl, std::vector<SharedIdentifier>& args);
     bool isReadOnlyHandle(const std::string& cls) const;
@@ -6098,7 +6189,7 @@ private:
     // `decl`/`nameId` are the declaration and its NAME node, for the def site (KR-97).
     struct TypeConstInfo { bool hasValue; int64_t value; Visibility visibility; std::string owner; std::string cName; SharedIdentifier type; SharedExpression initializer; int line;
                            ASTNode* decl = nullptr; SharedIdentifier nameId; };
-    std::map<std::string, TypeConstInfo> _typeConsts;
+    SandboxTable<std::string, TypeConstInfo> _typeConsts;
     std::string typeConstCType(const TypeConstInfo& tc);   // its declared type, resolved in the OWNER's scope
     // `owner::name`, by the type a name resolved to. A generic type's constants are registered once, under its
     // template, so an instance (`This` inside `Box<int32>`) reads its template's.

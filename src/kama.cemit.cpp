@@ -920,7 +920,7 @@ NsCtx CEmitter::ctxOf(SharedCompilationUnit unit)
         // and the export list that decides which names do not. Read here, before any key is minted.
         ctx.privScope = ctx.scope + "__" + privateScopeFor(ctx.unitPath);
         if (unit->exportList)
-            for (auto& name : *unit->exportList) if (name) ctx.exportedHere.insert(*name);
+            for (auto& name : *unit->exportList) if (name) ctx.exportedHere.edit().insert(*name);
     } else {
         ctx.scope = privateScopeFor(ctx.unitPath);
         ctx.isPublic = false;
@@ -1000,14 +1000,14 @@ NsCtx CEmitter::ctxOf(SharedCompilationUnit unit)
                                     sym->alias ? sym->alias.get() : sym->identifier.get(), local);
                         continue;   // the name stays the declaration's, so its uses add no refusal of their own
                     }
-                    ctx.symbolAliases[local] = target;
+                    ctx.symbolAliases.edit()[local] = target;
                 }
         }
     // The smart-pointer triad is a built-in module (std::memory), always in scope — add an implicit
     // `using` so bare `Owned`/`Shared`/`Weak` resolve everywhere with no `import std::memory`. Consulted
     // AFTER an explicit import's symbolAliases and the unit's own scope (see resolveUserName/resolveFunc),
     // so it never shadows a user's own name and a redundant explicit import stays a harmless no-op.
-    ctx.usings.push_back("std__memory");
+    ctx.usings.edit().push_back("std__memory");
     return ctx;
 }
 
@@ -5203,7 +5203,7 @@ void CEmitter::checkModulePaths(const std::vector<SharedCompilationUnit>& units)
             // is read through this file's package (KR-291), as the file's imports are.
             auto uc = _unitCtx.find(u.get());
             static const std::map<std::string, std::string> kNoRoots;
-            const std::map<std::string, std::string>& roots = uc != _unitCtx.end() ? uc->second.importRoots : kNoRoots;
+            const std::map<std::string, std::string>& roots = uc != _unitCtx.end() ? *uc->second.importRoots : kNoRoots;
             size_t modLen = 0;
             std::string path;
             for (size_t i = 0; i < q.size(); ++i) {
@@ -6521,7 +6521,7 @@ SharedParameterList CEmitter::operatorParamList(ClassOperatorDeclaratorNode* d)
 
 // is `cls` a user type that may carry operator overloads (a `value`/`resource`/class, not a
 // collection/smart-pointer, whose arithmetic is a real C `struct` with no built-in `+`)?
-static inline bool userOperandType(const std::string& cls, std::map<std::string, ClassInfo>& classes)
+static inline bool userOperandType(const std::string& cls, const std::map<std::string, ClassInfo>& classes)
 {
     if (cls.empty()) return false;
     auto it = classes.find(cls);
@@ -22488,7 +22488,7 @@ void CEmitter::registerFixed(SharedIdentifier fixedType)
     if (form != whole) {
         const std::string formName = cType(form);
         registerCollection(form);
-        ++_formEdits; _constFormOf[cName] = formName;
+        _constFormOf[cName] = formName;
     }
 }
 
@@ -23445,7 +23445,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     // registration, where a question asked of the form (is it `Sendable`?) would find the plain record unfinished.
     if (hasConstMark(mangled)) {
         const std::string plainName = eraseConstMark(mangled);
-        ++_formEdits; _constInstOf[mangled] = plainName;
+        _constInstOf[mangled] = plainName;
         if (!_genericTypeInsts.count(plainName)) {
             auto plain = std::make_shared<IdentifierList>();
             for (auto& c : concrete) plain->push_back(plainTypeOf(c));
@@ -23510,7 +23510,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
                         auto plain = _constInstOf.find(mangled);
                         auto pc = plain == _constInstOf.end() ? _collections.end() : _collections.find(plain->second);
                         if (pc != _collections.end() && !pc->second.ifacePartner.empty())
-                            { ++_formEdits; _constFormOf[pc->second.ifacePartner] = weakMangled; }
+                            { _constFormOf[pc->second.ifacePartner] = weakMangled; }
                     }
                     _collections[weakMangled].allocType   = allocTy;       // the Weak frees the ctrl through its own A copy
                     _collections[mangled].ifacePartner    = weakMangled;   // Rc_Shape downgrades to RcWeak_Shape
@@ -23814,10 +23814,8 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     _comptimeSubst = savedComptime;
     _nsCtx = savedCtx;
     // ...and the read-only forms that waited for this record (KR-532), now that it is stored.
-    auto waiting = _readOnlyAfterPlain.find(mangled);
-    if (waiting != _readOnlyAfterPlain.end()) {
-        auto later = std::move(waiting->second);
-        _readOnlyAfterPlain.erase(waiting);
+    if (_readOnlyAfterPlain.count(mangled)) {
+        const auto later = _readOnlyAfterPlain.take(mangled);
         for (auto& r : later) registerGenericTypeInst(r.first, std::make_shared<IdentifierList>(r.second.begin(), r.second.end()));
     }
     registerReadOnlyForm(tmpl, mangled, concrete);
@@ -23839,7 +23837,7 @@ void CEmitter::registerReadOnlyForm(const std::string& tmpl, const std::string& 
     bool own = false;
     const std::string formName = readOnlyFormName(tmpl, mangled, form, own);
     if (formName.empty()) return;
-    ++_formEdits; _constFormOf[mangled] = formName;
+    _constFormOf[mangled] = formName;
     auto args = std::make_shared<IdentifierList>(form.begin(), form.end());
     if (_genericContractParams.count(tmpl)) {
         registerGenericContractInst(tmpl, args);
@@ -23857,10 +23855,8 @@ void CEmitter::registerReadOnlyForm(const std::string& tmpl, const std::string& 
         if (own && !_ownForms.count(formName)) fileOwnForm(base);
     }
     // ...and the contracts whose form waited for this one's (registerGenericContractInst).
-    auto waiting = _contractFormAfter.find(mangled);
-    if (waiting == _contractFormAfter.end()) return;
-    const std::vector<std::string> later = std::move(waiting->second);
-    _contractFormAfter.erase(waiting);
+    if (!_contractFormAfter.count(mangled)) return;
+    const std::vector<std::string> later = _contractFormAfter.take(mangled);
     for (auto& k : later) {
         auto ii = _interfaces.find(k);
         if (ii != _interfaces.end()) registerReadOnlyForm(ii->second.templateKey, k, std::vector<SharedIdentifier>(ii->second.typeArgs));
@@ -24252,9 +24248,9 @@ void CEmitter::fileOwnForm(const std::string& cls)
         auto cx = _genericTypeInstCtx.find(cls);
         if (cx != _genericTypeInstCtx.end()) { const NsCtx at = cx->second; _genericTypeInstCtx[f] = at; }
     }
-    ++_formEdits; _constInstOf[f] = eraseConstMark(f);
-    ++_formEdits; _constFormOf[cls] = f;
-    ++_formEdits; _ownForms.insert(f);
+    _constInstOf[f] = eraseConstMark(f);
+    _constFormOf[cls] = f;
+    _ownForms[f] = true;
 }
 
 // A type copied bit for bit has its own form where it holds a typed writable pointer (writtenHolds). The program that meets
@@ -24280,9 +24276,11 @@ std::string CEmitter::stripOwnForms(const std::string& name) const
 {
     if (_ownForms.empty() || !hasConstMark(name)) return name;
     std::string r = name;
-    for (auto& f : _ownForms)
+    for (auto& kv : _ownForms) {
+        const std::string& f = kv.first;
         for (size_t at = r.find(f); at != std::string::npos; at = r.find(f, at + 1))
             if (at == 0 || r[at - 1] == '_') r.erase(at + f.size() - 1, 1);
+    }
     return r;
 }
 
@@ -24852,7 +24850,9 @@ void CEmitter::registerGenericContractInst(const std::string& tmpl_, SharedIdent
     dropConstArgs(tmpl, concrete);   // KR-532: only a marked parameter keeps `const` (R5)
 
     const std::string mangled = instanceOf(tmpl, concrete);
-    if (!_genericContractInsts.insert(mangled).second) return;    // dedup (also stops self-recursion)
+    bool& registered = _genericContractInsts[mangled];
+    if (registered) return;    // dedup (also stops self-recursion)
+    registered = true;
     if (hasConstMark(mangled)) {   // KR-532: a read-only form's C is its plain instance's, which therefore exists
         auto plain = std::make_shared<IdentifierList>();
         for (auto& c : concrete) plain->push_back(plainTypeOf(c));
@@ -27076,35 +27076,18 @@ CEmitter::DeferKind CEmitter::classifyDeferredReceiver(SharedExpression recv)
 // ---- The probe sandbox --------------------------------------------------------------------------
 // A probe registers real instances (`View<__opq_f_T>` goes through registerGenericTypeInst like any
 // other) and those registrations are the point — they are what makes `items.length()` resolvable. But
-// they describe a body nobody instantiated, so nothing downstream may see them. Snapshot the keys, erase
-// what appeared. Keyed rather than instrumented at each insertion site because the registration paths are
-// deep and transitive: a missed site would leak silently, and "silently" is the failure mode this whole
-// campaign is about.
-template <class M, class S> static void snapKeys(const M& m, S& out)
-{ out.clear(); for (auto& kv : m) out.insert(kv.first); }
-template <class M, class S> static void eraseNew(M& m, const S& snap)
-{
-    auto k = snap.begin();
-    for (auto it = m.begin(); it != m.end(); ) {
-        while (k != snap.end() && *k < it->first) ++k;   // a key the walk took away
-        if (k != snap.end() && *k == it->first) { ++it; ++k; } else it = m.erase(it);
-    }
-}
-// For a registry that nothing but the undo takes from: an unchanged size is an unchanged set of keys (snapshotHolds holds it to that).
-template <class M, class S> static void eraseGrown(M& m, const S& snap) { if (m.size() != snap.size()) eraseNew(m, snap); }
-
-template <class M, class S> static bool sameKeys(const M& m, const S& snap)
-{ return m.size() == snap.size() && std::equal(m.begin(), m.end(), snap.begin(), [](const typename M::value_type& kv, const typename S::value_type& k) { return kv.first == k; }); }
+// they describe a body nobody instantiated, so nothing downstream may see them: the tables take out what
+// appeared. The table keeps that account itself (SandboxTable) rather than each insertion site, because the
+// registration paths are deep and transitive: a missed site would leak silently, and "silently" is the
+// failure mode this whole campaign is about.
 
 // KR-97/KR-102. The sandbox is the template probe's, and may already be open around this walk (a local
-// `comptime` in an uninstantiated generic), so the enclosing snapshot is kept and put back — nested, the inner
-// begin would overwrite it and the outer end would then keep what this walk registered.
+// `comptime` in an uninstantiated generic): the inner window closes on what this walk registered alone.
 void CEmitter::sandboxWalk(const std::function<void()>& walk, bool report)
 {
     if (!report && !_analysis) return;
     std::ostringstream sink;
     std::ostream* savedOut = _out;
-    const auto savedSnap = _probeSnap;
     const auto savedUnscanned = _probeUnscanned;   // what this walk scans, it registers in a sandbox that is erased
     const bool savedScan = _strictNumericScan, savedFailed = _ctFailed;
     ClassInfo* savedClass = _currentClass;
@@ -27115,7 +27098,6 @@ void CEmitter::sandboxWalk(const std::function<void()>& walk, bool report)
     walk();
     probeSandboxEnd();
     if (report) --_ctCheck; else --_indexWalk;
-    _probeSnap = savedSnap;
     _probeUnscanned = savedUnscanned;
     _strictNumericScan = savedScan;
     _ctFailed = savedFailed;
@@ -27332,102 +27314,59 @@ void CEmitter::indexComptimeCallArgs(InvocationNode* call, const SharedParameter
     });
 }
 
-bool CEmitter::snapshotHolds(const ProbeSnapshot& s) const
-{
-    return s.classes.size() == _classes.size() && s.interfaces.size() == _interfaces.size() && s.typeInsts.size() == _genericTypeInsts.size()
-        && s.typeInstOf.size() == _genericTypeInstOf.size() && s.typeInstCtx.size() == _genericTypeInstCtx.size()
-        && s.collections.size() == _collections.size() && s.contractInstCtx.size() == _genericContractInstCtx.size()
-        && s.primConf.size() == _primConformances.size() && s.fnInsts.size() == _genericInsts.size() && s.callInsts.size() == _callInst.size()
-        && s.typeConsts.size() == _typeConsts.size() && s.contractInsts.size() == _genericContractInsts.size()
-        && s.typeInstOrder == _genericTypeInstOrder.size() && s.collectionOrder == _collectionOrder.size() && s.formEdits == _formEdits
-        && s.contractHandleInsts.size() == _contractHandleInsts.size()
-        && sameKeys(_readOnlyAfterPlain, s.readOnlyAfterPlain) && sameKeys(_contractFormAfter, s.contractFormAfter);   // these two shrink
-}
-
-#ifdef KAMA_CHECK_SNAPSHOT
-// What the sandbox takes from sizes and a counter alone, compared in full: the sanitized compiler's build (the Makefile's
-// KAMA_ASAN arm), so tools/check-compiler-asan.sh stops at a registry that something else took a name from.
-void CEmitter::checkSnapshot(bool undone) const
-{
-    const ProbeSnapshot& s = *_probeSnap;
-    bool ok = sameKeys(_classes, s.classes) && sameKeys(_interfaces, s.interfaces) && sameKeys(_genericTypeInsts, s.typeInsts)
-        && sameKeys(_genericTypeInstOf, s.typeInstOf) && sameKeys(_genericTypeInstCtx, s.typeInstCtx) && sameKeys(_collections, s.collections)
-        && sameKeys(_genericContractInstCtx, s.contractInstCtx) && sameKeys(_primConformances, s.primConf) && sameKeys(_genericInsts, s.fnInsts)
-        && sameKeys(_callInst, s.callInsts) && sameKeys(_typeConsts, s.typeConsts) && sameKeys(_contractHandleInsts, s.contractHandleInsts)
-        && _genericContractInsts == s.contractInsts && _constFormOf == s.constFormOf && _constInstOf == s.constInstOf && _ownForms == s.ownForms;
-    if (undone) for (auto& kv : _callInst) for (auto& c : kv.second) ok = ok && _genericInsts.count(c.second);
-    if (ok) return;
-    fprintf(stderr, "kama: internal: a registry is not what its sandbox's snapshot says (%s)\n", undone ? "after the undo" : "reused");
-    abort();
-}
-#endif
-
 void CEmitter::probeSandboxBegin()
 {
-    if (!_probeLast || !snapshotHolds(*_probeLast)) {
-        auto s = std::make_shared<ProbeSnapshot>();
-        snapKeys(_classes,               s->classes);
-        snapKeys(_interfaces,            s->interfaces);
-        snapKeys(_genericTypeInsts,      s->typeInsts);
-        snapKeys(_genericTypeInstOf,     s->typeInstOf);
-        snapKeys(_genericTypeInstCtx,    s->typeInstCtx);
-        snapKeys(_collections,           s->collections);
-        snapKeys(_genericContractInstCtx,s->contractInstCtx);
-        snapKeys(_primConformances,      s->primConf);
-        snapKeys(_genericInsts,          s->fnInsts);      // a turbofish resolved mid-walk registers one
-        snapKeys(_callInst,              s->callInsts);
-        snapKeys(_typeConsts,            s->typeConsts);
-        s->contractInsts = _genericContractInsts;             // already a set of names
-        s->typeInstOrder   = _genericTypeInstOrder.size();
-        s->collectionOrder = _collectionOrder.size();
-        s->constFormOf = _constFormOf;
-        s->constInstOf = _constInstOf;
-        s->ownForms = _ownForms;
-        s->formEdits = _formEdits;
-        snapKeys(_readOnlyAfterPlain,    s->readOnlyAfterPlain);
-        snapKeys(_contractHandleInsts,   s->contractHandleInsts);
-        snapKeys(_contractFormAfter,     s->contractFormAfter);
-        _probeLast = s;
-    }
-    _probeSnap = _probeLast;
-#ifdef KAMA_CHECK_SNAPSHOT
-    checkSnapshot(/*undone=*/false);
-#endif
+    _classes.open();
+    _interfaces.open();
+    _genericTypeInsts.open();
+    _genericTypeInstOf.open();
+    _genericTypeInstCtx.open();
+    _collections.open();
+    _genericContractInsts.open();
+    _genericContractInstCtx.open();
+    _primConformances.open();
+    _genericInsts.open();     // a turbofish resolved mid-walk registers one
+    _callInst.open();         // ...and records its callee per call site
+    _typeConsts.open();       // an opaque parameter's, projected from its bounds' required constants
+    _constInstOf.open();      // ...and the read-only forms registered beside the instances (KR-532's R3)
+    _constFormOf.open();
+    _ownForms.open();
+    _readOnlyAfterPlain.open();
+    _contractHandleInsts.open();
+    _contractFormAfter.open();
+    _sandboxOrders.emplace_back(_genericTypeInstOrder.size(), _collectionOrder.size());
 }
 
 void CEmitter::probeSandboxEnd()
 {
-    const ProbeSnapshot& s = *_probeSnap;
-    const bool fnInstsGrew = _genericInsts.size() != s.fnInsts.size();
-    eraseGrown(_classes,                s.classes);
-    eraseGrown(_interfaces,             s.interfaces);
-    eraseGrown(_genericTypeInsts,       s.typeInsts);
-    eraseGrown(_genericTypeInstOf,      s.typeInstOf);
-    eraseGrown(_genericTypeInstCtx,     s.typeInstCtx);
-    eraseGrown(_collections,            s.collections);
-    eraseGrown(_genericContractInstCtx, s.contractInstCtx);
-    eraseGrown(_primConformances,       s.primConf);
-    eraseGrown(_genericInsts,           s.fnInsts);
-    eraseGrown(_callInst,               s.callInsts);
+    _classes.close();
+    _interfaces.close();
+    _genericTypeInsts.close();
+    _genericTypeInstOf.close();
+    _genericTypeInstCtx.close();
+    _collections.close();
+    _genericContractInsts.close();
+    _genericContractInstCtx.close();
+    _primConformances.close();
+    const bool fnInstsGone = _genericInsts.close();
+    _callInst.close();
     // A call an instance resolved too keeps that answer and loses the walk's own, which names an instance just erased.
-    if (fnInstsGrew)
+    if (fnInstsGone) {
         for (auto& kv : _callInst)
-            for (auto it = kv.second.begin(); it != kv.second.end(); ) { if (_genericInsts.count(it->second)) ++it; else it = kv.second.erase(it); }
-    eraseGrown(_typeConsts,             s.typeConsts);
-    if (_genericContractInsts.size() != s.contractInsts.size()) _genericContractInsts = s.contractInsts;
-    if (_formEdits != s.formEdits) { _constFormOf = s.constFormOf; _constInstOf = s.constInstOf; _ownForms = s.ownForms; _formEdits = s.formEdits; }
-    eraseNew(_readOnlyAfterPlain,     s.readOnlyAfterPlain);   // these two shrink too
-    eraseGrown(_contractHandleInsts,    s.contractHandleInsts);
-    eraseNew(_contractFormAfter,      s.contractFormAfter);
+            for (auto it = kv.second.begin(); it != kv.second.end(); )
+                if (_genericInsts.count(it->second)) ++it; else it = kv.second.erase(it);
+    }
+    _typeConsts.close();
+    _constInstOf.close();
+    _constFormOf.close();
+    _ownForms.close();
+    _readOnlyAfterPlain.close();
+    _contractHandleInsts.close();
+    _contractFormAfter.close();
     // The two ORDER vectors are append-only registration logs; a probe can only have pushed onto the end.
-    if (_genericTypeInstOrder.size() > s.typeInstOrder)
-        _genericTypeInstOrder.resize(s.typeInstOrder);
-    if (_collectionOrder.size() > s.collectionOrder)
-        _collectionOrder.resize(s.collectionOrder);
-    _probeLast = _probeSnap;
-#ifdef KAMA_CHECK_SNAPSHOT
-    checkSnapshot(/*undone=*/true);
-#endif
+    _genericTypeInstOrder.resize(_sandboxOrders.back().first);
+    _collectionOrder.resize(_sandboxOrders.back().second);
+    _sandboxOrders.pop_back();
 }
 
 // Bounded quantification, said out loud. SPEC has always claimed it — "a bound lets the body call the
@@ -29408,8 +29347,7 @@ CEmitter::ScopedClassHome::ScopedClassHome(CEmitter& em, const std::string& cls)
     } else {
         e._thisType = cls;
     }
-    savedCtx = e._nsCtx; savedSubst = e._typeSubst; savedUnit = e._collectingUnitPath; entered = true;
-    e._typeSubst.clear();
+    savedCtx = std::move(e._nsCtx); savedSubst.swap(e._typeSubst); savedUnit = e._collectingUnitPath; entered = true;
     if (home) {
         e._nsCtx = *home;
         e._collectingUnitPath = home->unitPath;
@@ -29425,7 +29363,7 @@ CEmitter::ScopedClassHome::~ScopedClassHome()
 {
     e._thisType = savedThis;
     if (!entered) return;
-    e._nsCtx = savedCtx; e._typeSubst = savedSubst; e._collectingUnitPath = savedUnit;
+    e._nsCtx = std::move(savedCtx); e._typeSubst.swap(savedSubst); e._collectingUnitPath = savedUnit;
 }
 
 CEmitter::ScopedFileHome::ScopedFileHome(CEmitter& em, const std::string& declFile) : e(em)
@@ -42564,6 +42502,14 @@ void CEmitter::resolveReads()
     }
 }
 
+// Where `mark` next is in `text`, asked at positions that only grow. A pass that takes the nearest of several marks asks
+// each at every step, and a plain `find` for one that is rare or absent read the rest of the program's C each time.
+struct NextMark {
+    const std::string& text; const std::string& mark; size_t at;
+    NextMark(const std::string& t, const std::string& m) : text(t), mark(m), at(t.find(m)) {}
+    size_t from(size_t i) { if (at != std::string::npos && at < i) at = text.find(mark, i); return at; }
+};
+
 std::string CEmitter::expandReads(const std::string& text)
 {
     static const std::string kO = "/*kama:hk<*/", kC = "/*kama:hk>", kW = "/*kama:hw<", kWC = "/*kama:hw>";
@@ -42571,8 +42517,9 @@ std::string CEmitter::expandReads(const std::string& text)
     const std::vector<CBody> bodies = parseCBodies(text, /*entryBodies=*/false);
     std::string out;
     size_t at = 0, b = 0;
+    NextMark opens(text, kO), closes(text, kC), writes(text, kW);
     for (;;) {
-        const size_t p = std::min(std::min(text.find(kO, at), text.find(kC, at)), text.find(kW, at));
+        const size_t p = std::min({ opens.from(at), closes.from(at), writes.from(at) });
         if (p == std::string::npos) break;
         while (b < bodies.size() && bodies[b].close < p) ++b;
         const bool in = b < bodies.size() && bodies[b].open < p, live = in && (_readAll || _readLive.count(bodies[b].name));
@@ -42698,9 +42645,10 @@ std::string CEmitter::expandHands(const std::string& marked)
     static const std::string kB = "/*kama:hb:";
     std::string res;
     size_t at = 0;
+    NextMark uses(out, kB);
     auto take = [&](size_t from, size_t to, std::set<int>* ids) {
         std::string t;
-        for (size_t p; (p = out.find(kB, from)) != std::string::npos && p < to; ) {
+        for (size_t p; (p = uses.from(from)) != std::string::npos && p < to; ) {
             t.append(out, from, p - from);
             if (ids) ids->insert(atoi(out.c_str() + p + kB.size()));
             from = out.find("*/", p) + 2;
@@ -58528,8 +58476,9 @@ std::string CEmitter::elideCallAccesses(const std::string& marked)
         static const std::string kB = "/*kama:lgb:", kE = "/*kama:lge:";
         size_t at = 0;
         size_t groupAt = std::string::npos;   // where the open group's text begins (its guards are written after it)
+        NextMark begins(input, kB), ends(input, kE);
         for (;;) {
-            const size_t pb = input.find(kB, at), pe = input.find(kE, at);
+            const size_t pb = begins.from(at), pe = ends.from(at);
             const size_t p = std::min(pb, pe);
             if (p == std::string::npos) break;
             const bool begin = p == pb;
@@ -58578,8 +58527,9 @@ std::string CEmitter::elideCallAccesses(const std::string& marked)
     static const std::string kAccess = "KAMA_CALL_ACCESS/*kca:", kHold = "KAMA_CALL_HOLD/*kca:", kLink = "KAMA_CALL_LINK/*kca:";
     std::string out;
     size_t at = 0;
+    NextMark accesses(text, kAccess), holds(text, kHold), links(text, kLink);
     for (;;) {
-        const size_t pa = text.find(kAccess, at), ph = text.find(kHold, at), pl = text.find(kLink, at);
+        const size_t pa = accesses.from(at), ph = holds.from(at), pl = links.from(at);
         const size_t p = std::min({ pa, ph, pl });
         if (p == std::string::npos) break;
         const bool hold = p == ph, link = p == pl;
@@ -74817,7 +74767,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
     // its ClassInfo; the blocks over scalars alone were applied before the constants. Coherence lives in
     // applyAdapter: one claim per (type, contract), and no method clobbering one the type already has.
     applyAdapters(units, false);
-    for (auto& f : _ownForms) fileOwnForm(f.substr(0, f.size() - 1));   // the adapters' members have joined their types
+    for (auto& f : _ownForms) fileOwnForm(f.first.substr(0, f.first.size() - 1));   // the adapters' members have joined their types
     // Every unit is collected by here, so whether the program HAS a `std::collections::View` is settled —
     // and generic-instantiation discovery is still AHEAD, which is the other half of the constraint:
     // `View<T>.swap` calls the generic `relocate`, and a View instance minted after registerInstGenerics
@@ -75221,8 +75171,8 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                     }
                 }
                 if (_diagAttempts != said)
-                    _unitCtx[u.get()].refusedImports.insert(sym->alias && sym->alias->value ? *sym->alias->value
-                                                                                           : *sym->identifier->value);
+                    _unitCtx[u.get()].refusedImports.edit().insert(sym->alias && sym->alias->value ? *sym->alias->value
+                                                                                                  : *sym->identifier->value);
                 // The module-qualified name the export check just built IS the resolved key the symbol's
                 // def-site is registered under; an alias (`X as Y`) still refers to X, which is what
                 // `identifier` holds.
@@ -75284,8 +75234,8 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
     // diagnostics: no module is current in this pass, so a type's own refusal (a method returning a contract) named
     // no file in a build (`:12:0: error: …`). Per iteration, never for the rest of the pass: the path outranks
     // `_emitDeclFile`, which a generic instance emitted in the same loop names its template's file by.
-    auto scopeOf = [&](const std::string& declFile, const std::string& scope, const std::vector<std::string>& usings,
-                       const std::map<std::string, std::string>& aliases = std::map<std::string, std::string>()) {
+    auto scopeOf = [&](const std::string& declFile, const std::string& scope, const NameList& usings,
+                       const NameMap& aliases = NameMap()) {
         _nsCtx = NsCtx{}; _nsCtx.scope = scope; _nsCtx.usings = usings; _nsCtx.symbolAliases = aliases;
         restoreFileRung(_nsCtx, declFile);   // the file rung too — or a private type's prototype resolves `This` to a sibling's
     };
