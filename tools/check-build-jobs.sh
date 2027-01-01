@@ -258,8 +258,10 @@ fi
 
 # 5b. When a job FAILS, the wave stops LAUNCHING but drains what is in flight, so *how many* blocks
 #     appear is width-dependent — exactly as `make -j` behaves, and not a defect. What must still hold:
-#     every block that appears is whole, and the blocks are in SOURCE order at every width (so the
-#     narrower run's block list is a prefix of the wider run's).
+#     every block that appears is whole, and the blocks are in SOURCE order at every width: each run's list
+#     is the start of the whole program's, which 5a has, and reaches the unit that failed.
+#     Neither run's list need be the longer. Until 2027-01-01 this wanted -j 2's to be a prefix of -j 10's, and
+#     on a busy 4-core runner -j 10 saw the failure while its other slots were full and stopped a unit sooner.
 for j in 2 10; do
     "$KAMA" build $MULTI -o "$tmp/n_$j" --cc "$CCNOISE" -j "$j" >"$tmp/n_$j.out" 2>"$tmp/n_$j.err" || true
 done
@@ -271,15 +273,19 @@ done
 [ "$torn" = 0 ] && ok "on failure: every captured block replayed whole (5/5 lines)" \
                 || bad "on failure: $torn diagnostic block(s) were torn"
 
-awk '/ line 1$/{print $2}' "$tmp/n_2.err"  >"$tmp/order2"
-awk '/ line 1$/{print $2}' "$tmp/n_10.err" >"$tmp/order10"
-n2=$(wc -l <"$tmp/order2" | tr -d ' ')
-if head -n "$n2" "$tmp/order10" | cmp -s - "$tmp/order2"; then
-    ok "on failure: block order is source order at both widths (-j 2's list prefixes -j 10's)"
-else
-    bad "on failure: block order is width-dependent"
-    diff "$tmp/order2" "$tmp/order10" | head -10 >&2
-fi
+awk '/ line 1$/{print $2}' "$tmp/s_2.blocks" >"$tmp/order"
+for j in 2 10; do
+    awk '/ line 1$/{print $2}' "$tmp/n_$j.err" >"$tmp/order$j"
+    n=$(wc -l <"$tmp/order$j" | tr -d ' ')
+    if ! grep -q '^w7_' "$tmp/order$j"; then
+        bad "on failure: -j $j does not show the block of the unit that failed"
+    elif head -n "$n" "$tmp/order" | cmp -s - "$tmp/order$j"; then
+        ok "on failure: -j $j's blocks are in source order ($n of $(wc -l <"$tmp/order" | tr -d ' '), then it stopped)"
+    else
+        bad "on failure: -j $j's blocks are not in source order"
+        head -n "$n" "$tmp/order" | diff - "$tmp/order$j" | head -10 >&2
+    fi
+done
 
 # --- 6. a bad -j is rejected by name ------------------------------------------------------------------
 for badj in 0 -1 x 99999; do
