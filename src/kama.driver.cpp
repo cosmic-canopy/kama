@@ -945,6 +945,25 @@ std::string ccWarnFlags(const std::string& cc)
     return w;
 }
 
+// When the file or folder last changed in any way, on its own file system's clock; 0 when that cannot be asked. The kernel sets
+// it, so a tool that gives a file an older time (`cp -p`, `tar`, `rsync -t`) does not hide that it was replaced.
+static uint64_t changedAt(const std::string& path)
+{
+#ifdef _WIN32
+    return kama_win_changed(path);
+#else
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return 0;
+  #ifdef __APPLE__
+    const struct timespec m = st.st_mtimespec, c = st.st_ctimespec;
+  #else
+    const struct timespec m = st.st_mtim, c = st.st_ctim;
+  #endif
+    const uint64_t mt = (uint64_t)m.tv_sec * 1000000000ULL + (uint64_t)m.tv_nsec, ct = (uint64_t)c.tv_sec * 1000000000ULL + (uint64_t)c.tv_nsec;
+    return mt > ct ? mt : ct;
+#endif
+}
+
 // ---- The per-TU object cache (KR-2) ------------------------------------------------------------------
 //
 // A kama build re-emits every translation unit's C on every build and then compiles all of them, so an
@@ -1412,24 +1431,6 @@ private:
                     found += findIn(f.path, names[n].substr(0, cut) + in + names[n].substr(cut));
         }
         return at[folder] = found.empty() ? 0 : hash64(names[n] + " " + found) | 2;
-    }
-
-    // When the file or folder last changed in any way, on its own file system's clock; 0 when that cannot be asked.
-    static uint64_t changedAt(const std::string& path)
-    {
-#ifdef _WIN32
-        return kama_win_changed(path);
-#else
-        struct stat st;
-        if (stat(path.c_str(), &st) != 0) return 0;
-  #ifdef __APPLE__
-        const struct timespec m = st.st_mtimespec, c = st.st_ctimespec;
-  #else
-        const struct timespec m = st.st_mtim, c = st.st_ctim;
-  #endif
-        const uint64_t mt = (uint64_t)m.tv_sec * 1000000000ULL + (uint64_t)m.tv_nsec, ct = (uint64_t)c.tv_sec * 1000000000ULL + (uint64_t)c.tv_nsec;
-        return mt > ct ? mt : ct;
-#endif
     }
 
     bool hasMoved(const std::string& path)
@@ -4907,13 +4908,31 @@ static bool assetRecord(const std::vector<AssetDir>& dirs, std::vector<std::stri
 
 static bool makeDirs(const std::string& path);   // defined below, with the other file-system helpers
 
-// Copy `src` to `dst`, making its directory, unless `dst` already has its size and is no older, so a build copies only
-// what changed. False with `err` naming the `what` (an asset, a library) that would not copy.
+// Do two files hold the same bytes?
+static bool sameBytes(const std::string& a, const std::string& b)
+{
+    FILE* x = fopen(osp(a).c_str(), "rb");
+    FILE* y = x ? fopen(osp(b).c_str(), "rb") : nullptr;
+    bool same = x && y;
+    char p[65536], q[65536];
+    for (size_t n = 1; same && n; ) { n = fread(p, 1, sizeof p, x); same = fread(q, 1, sizeof q, y) == n && memcmp(p, q, n) == 0 && !ferror(x) && !ferror(y); }
+    if (x) fclose(x);
+    if (y) fclose(y);
+    return same;
+}
+
+// Copy `src` to `dst`, making its directory, unless `dst` has its size and was written after `src` last changed, so a build
+// copies only what changed. Two file systems have two clocks, so across them the bytes are compared. False with `err` naming
+// the `what` (an asset, a library) that would not copy. (Through 0.10.27 the files' own times were compared: an asset
+// replaced by an older file of its size, as `cp -p` or an unpacked archive does, kept its old copy.)
 static bool copyIfChanged(const std::string& src, const std::string& dst, const char* what, std::string& err)
 {
     struct stat s, d;
     if (stat(osp(src).c_str(), &s) != 0) { err = std::string("cannot read the ") + what + " " + src; return false; }
-    if (stat(osp(dst).c_str(), &d) == 0 && d.st_size == s.st_size && d.st_mtime >= s.st_mtime) return true;
+    if (stat(osp(dst).c_str(), &d) == 0 && d.st_size == s.st_size) {
+        const uint64_t was = changedAt(src);
+        if (s.st_dev == d.st_dev && was ? changedAt(dst) > was : sameBytes(src, dst)) return true;
+    }
     if (!dirExists(dirName(dst)) && !makeDirs(dirName(dst))) { err = "cannot create " + dirName(dst); return false; }
     FILE* in = fopen(osp(src).c_str(), "rb");
     FILE* out = in ? fopen(osp(dst).c_str(), "wb") : nullptr;
@@ -4928,7 +4947,7 @@ static bool copyIfChanged(const std::string& src, const std::string& dst, const 
 }
 
 // Make `into` hold exactly the files `names` names, each from its directory in `from` (index for index), as a build lays
-// assets beside an executable or stages an APK's: a copy that already has its source's size and is no older is left
+// assets beside an executable or stages an APK's: a copy that is still its source's (`copyIfChanged`) is left
 // alone, so a build over a large directory copies what changed, and a file no longer named is removed. False with `err`
 // naming the file that would not copy.
 static bool syncAssets(const std::vector<std::string>& names, const std::vector<std::string>& from,
