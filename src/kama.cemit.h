@@ -4875,6 +4875,7 @@ private:
     // two elements handed to one call overlap exactly when their address ranges do (contiguousElemColl, the call-argument
     // alias check), and their writable `operator[]` hands out a slot and moves nothing (KR-579).
     std::set<std::string> _contiguousTmpls;
+    std::set<std::string> _headerTmpls;   // those whose elements are behind a pointer, so a copy of the header indexes them (KR-796)
     bool contiguousElemColl(const std::string& cls) const;
     // std::concurrent's `Atomic<T>` generic-template key (M6). Captured at collection like the family above;
     // used to validate the element (integer/`UnsafePtr` scalar only) and to exempt an `Atomic` from the
@@ -5660,6 +5661,13 @@ private:
     // Statements
     void emitStatement(SharedStatement stmt, int depth);
     void emitStatementBody(SharedStatement stmt, int depth);
+    // KR-796: a loop of numbers alone, over local copies of the headers of the arrays it indexes.
+    struct LoopScan;
+    struct LoopHeaders { std::map<std::vector<std::string>, std::string> at; std::vector<std::string> decls; };   // place -> its copy
+    LoopHeaders* _loopHeaders = nullptr;          // those of the loop being emitted
+    std::map<std::string, bool> _numberFns;       // a function called in one -> whether it computes with numbers alone
+    bool emitLoopOverHeaders(SharedStatement loop, int depth);
+    std::string loopHeader(SharedExpression recv, const std::string& cls, const std::string& addr);
     bool emitLadderFlat(IfNode* head, int depth);   // an `else if` ladder past 64 arms, one C `if` an arm (KR-307)
     // The move state after an `if`: each name it started with, merged from its two arms into `_moveState`.
     void joinIfArms(const std::map<std::string, MoveState>& before, const std::map<std::string, MoveState>& thenState,

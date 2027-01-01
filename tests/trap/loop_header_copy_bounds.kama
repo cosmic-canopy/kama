@@ -1,0 +1,14 @@
+// KR-796: a loop that reads an array's header once still checks each index against it, and names the line.
+import { std::collections::FixedArray };
+type resource Buf {
+    FixedArray<uint8> b;
+    public ctor make() { this.b = FixedArray.filled(size: 4, value: 0); }
+    public fn void fill(isize n) {
+        isize i = 0;
+        while (i < n) {
+            this.b[i] = 1;
+            i = i + 1;
+        }
+    }
+}
+fn uint8 main() { Buf b = Buf.make(); b.fill(n: 4); b.fill(n: 5); return 0; }

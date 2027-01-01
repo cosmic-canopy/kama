@@ -1,0 +1,127 @@
+// KR-796: a loop that only computes numbers reads the header of each array it indexes once, ahead of it. What the loop
+// writes is what it always wrote, through every kind of place an array is reached by, and a loop that may replace, grow or
+// shrink an array is none of those: each of the second half changes one and must read what it changed.
+import { std::collections::FixedArray, std::collections::DynamicArray, std::collections::Deque, std::collections::View,
+         std::collections::InlineDynamicArray, std::memory::Shared, std::math::floor };
+
+fn int32 least(int32 a, int32 b) { if (a < b) { return a; } return b; }
+fn isize bump(ref isize n) { n = n + 1; return n; }
+
+type resource Raster {
+    FixedArray<uint8> px;
+    DynamicArray<uint8> row;
+    FixedArray<float64> depth;
+    InlineArray<uint8>#(4) tint;
+    int32 w; int32 h;
+    public ctor make(int32 w, int32 h) {
+        this.w = w; this.h = h;
+        this.px = FixedArray.filled(size: cast<isize>(w * h), value: 0);
+        this.row = DynamicArray.empty();
+        this.depth = FixedArray.filled(size: cast<isize>(w), value: 1.5);
+        this.tint = [1, 2, 3, 4];
+    }
+    // Nested, with a function of numbers, a math function, another array read beside it and a field array inline.
+    public fn void paint() {
+        int32 y = 0;
+        while (y < this.h) {
+            for (int32 x = 0; x < this.w; x++) {
+                float64 d = floor(x: this.depth[cast<isize>(x)]);
+                if (x == 7) { continue; }
+                this.px[cast<isize>(y * this.w + x)] = cast<uint8>(least(a: x, b: 5) + cast<int32>(d)) + this.tint[x % 4];
+            }
+            y = y + 1;
+        }
+    }
+    public const fn int32 sum() {
+        int32 s = 0;
+        for (isize i = 0; i < this.px.length(); i++) { s = s + cast<int32>(this.px[i]); }
+        return s;
+    }
+    public fn isize firstZero() {
+        isize i = 0;
+        do { if (this.px[i] == 0) { this.px[i] = 9; return i; } i = i + 1; } while (i < this.px.length());
+        return -1;
+    }
+    // --- loops that change an array they index: each is emitted as written ---
+    public fn int32 grows() {
+        isize i = 0;
+        while (i < 40) { this.row.add(item: cast<uint8>(i)); this.row[i] = this.row[i] + 1; i = i + 1; }
+        return cast<int32>(this.row[39]) + cast<int32>(this.row.length());   // 40 + 40
+    }
+    public fn int32 replaces() {
+        int32 s = 0;
+        for (int32 i = 1; i < 5; i++) {
+            this.px = FixedArray.filled(size: cast<isize>(i), value: cast<uint8>(i));
+            this.px[cast<isize>(i - 1)] = 10;
+            s = s + cast<int32>(this.px.length()) + cast<int32>(this.px[0]);
+        }
+        return s;   // (1 + 10) + (2 + 2) + (3 + 3) + (4 + 4)
+    }
+    fn void reset() { this.px = FixedArray.filled(size: 2, value: 7); }
+    public fn int32 throughThis() {
+        int32 s = 0;
+        for (int32 i = 0; i < 2; i++) { this.px[0] = 1; this.reset(); s = s + cast<int32>(this.px[0]); }
+        return s;   // 7 + 7
+    }
+}
+
+type resource Held {
+    FixedArray<uint8> b;
+    public ctor make() { this.b = FixedArray.filled(size: 4, value: 1); }
+    public fn void swap(uint8 v) { this.b = FixedArray.filled(size: 8, value: v); }
+    public const fn isize size() { return this.b.length(); }
+    // `other` may be a second handle to this object: its call replaces the array this loop indexes.
+    public fn int32 run(Shared<Held> other) {
+        int32 s = 0;
+        for (int32 i = 0; i < 3; i++) { this.b[0] = 5; other.swap(v: cast<uint8>(20 + i)); s = s + cast<int32>(this.b[7]); }
+        return s;   // 20 + 21 + 22
+    }
+}
+
+fn void invert(ref FixedArray<uint8> a) { for (isize i = 0; i < a.length(); i++) { a[i] = 255 - a[i]; } }
+fn void fade(View<uint8> v) { for (isize i = 0; i < v.length(); i++) { v[i] = v[i] / 2; } }
+fn int32 ring(ref Deque<uint8> q) { int32 s = 0; for (isize i = 0; i < q.length(); i++) { q[i] += 1; s = s * 10 + cast<int32>(q[i]); } return s; }
+// Its elements are inside it, so a copy of it would take the writes.
+fn int32 inlined(ref InlineDynamicArray<uint8>#(8) a) { for (isize i = 0; i < a.length(); i++) { a[i] = 3; } return cast<int32>(a[0]) + cast<int32>(a[1]); }
+
+static int32 failed = 0;
+fn void same(int32 got, int32 want, int32 at) { if (got != want && failed == 0) { failed = at; } }
+
+fn uint8 main() {
+    Raster r = Raster.make(w: 8, h: 3);
+    r.paint();
+    // a row: min(x, 5) + 1 + tint[x % 4], x = 7 skipped
+    same(got: r.sum(), want: 3 * (2 + 4 + 6 + 8 + 6 + 8 + 9), at: 1);
+    same(got: cast<int32>(r.firstZero()), want: 7, at: 2);
+    same(got: r.sum(), want: 3 * 43 + 9, at: 3);
+    same(got: r.grows(), want: 80, at: 4);
+    same(got: r.replaces(), want: 29, at: 5);
+    same(got: r.throughThis(), want: 14, at: 6);
+
+    Shared<Held> h = new Held.make();
+    Shared<Held> h2 = h;
+    same(got: h.run(other: give h2), want: 63, at: 7);
+    same(got: cast<int32>(h.size()), want: 8, at: 8);
+
+    FixedArray<uint8> a = FixedArray.filled(size: 5, value: 55);
+    invert(a: ref a);
+    int32 s = 0;
+    for (isize i = 0; i < a.length(); i++) { a[i] = a[i] - 100; s = s + cast<int32>(a[i]); }   // a local, lent before
+    same(got: s, want: 500, at: 9);
+    borrow a.viewMut() as v { fade(v: v); }
+    same(got: cast<int32>(a[4]), want: 50, at: 10);
+
+    Deque<uint8> q = Deque.empty();
+    q.pushBack(item: 1); q.pushBack(item: 2); q.pushFront(item: 8);
+    same(got: ring(q: ref q), want: 923, at: 11);
+
+    InlineDynamicArray<uint8>#(8) n = InlineDynamicArray.empty();
+    _ = n.add(item: 1); _ = n.add(item: 2);
+    same(got: inlined(a: ref n), want: 6, at: 12);
+
+    // A call that takes its argument by `ref` is not one of numbers alone.
+    isize at = 0;
+    while (at < 4) { a[at] = 0; bump(n: ref at); }
+    same(got: cast<int32>(a[3]) + cast<int32>(at), want: 4, at: 13);
+    return failed == 0 ? 42 : cast<uint8>(failed);
+}

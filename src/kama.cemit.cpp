@@ -14675,6 +14675,217 @@ bool CEmitter::emitLadderFlat(IfNode* head, int depth)
     return true;
 }
 
+// KR-796. `this.fb[i] = b` stores through a `uint8_t*`, which C lets change anything, `*self` included, so a loop of them
+// loads `fb`'s pointer and size again for every byte. A loop that only computes numbers cannot replace an array: each
+// thing it stores is a number, and each function it calls is one of numbers, run by the same rule. So in such a loop the
+// header of each array it indexes (the `data` and `size` of a `FixedArray`, `DynamicArray`, `Deque` or `View`) is copied
+// to a local ahead of it and read there. Each index is checked as before, against the same size.
+//
+// It asks what the loop does, never who else holds the array, so a second `Shared` handle needs no rule of its own: what
+// could write through one is a call, and a call that is not of numbers alone ends the scan. Whatever the scan does not
+// know ends it too, and the loop is emitted as written.
+struct CEmitter::LoopScan {
+    CEmitter& c;
+    const bool callee;                                // a called function's body: its parameters and locals are all it may name
+    std::set<std::string> own;                        // the numbers it declares
+    std::set<std::vector<std::string>> arrays;        // the arrays it indexes, by place
+    bool bytes = false;                               // it stores one through a pointer: nothing else makes C load again
+
+    LoopScan(CEmitter& c, bool callee) : c(c), callee(callee) { }
+
+    bool number(const std::string& ct) { return !ct.empty() && c.isScalarPrimKey(c.primKeyOfCType(ct)); }
+    bool numberType(const SharedIdentifier& t) { return t && number(c.cType(t)); }
+
+    // A receiver reached by naming fields and elements, with no code of the program's run on the way.
+    bool place(SharedExpression e)
+    {
+        ASTNode* n = e.get();
+        if (!n || callee) return false;
+        if (nodeCast<ThisAccessNode*>(n)) return true;
+        if (auto* id = nodeCast<IdentifierNode*>(n)) return id->value && !own.count(*id->value) && c._classes.count(c.exprClass(e));
+        if (auto* ma = nodeCast<MemberAccessNode*>(n)) return place(ma->expression) && field(ma);
+        if (auto* ea = nodeCast<ElementAccessNode*>(n)) return index(ea);
+        return false;
+    }
+    bool field(MemberAccessNode* ma)
+    {
+        auto it = c._classes.find(c.exprClass(ma->expression));
+        return it != c._classes.end() && ma->identifier && ma->identifier->value
+            && !isInterface(it->first) && c.findFieldOwner(&it->second, *ma->identifier->value);
+    }
+    bool isInterface(const std::string& cls) { return c.isInterface(cls); }
+    bool hasHeader(const std::string& cls)
+    {
+        auto g = c._genericTypeInstOf.find(cls);
+        return g != c._genericTypeInstOf.end() && c._headerTmpls.count(g->second);
+    }
+    void array(SharedExpression recv)
+    {
+        if (!hasHeader(c.receiverClass(recv))) return;
+        std::vector<std::string> p = c.placePath(recv);
+        if (!p.empty() && !(p.size() == 1 && p[0] == "this")) arrays.insert(p);
+    }
+    bool index(ElementAccessNode* ea)
+    {
+        SharedExpression recv = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+        if (callee || !place(recv) || !ea->expressionlist) return false;
+        for (auto& x : *ea->expressionlist) if (!value(x)) return false;
+        const std::string rc = c.receiverClass(recv);
+        if (rc != "kama_string" && !c.contiguousElemColl(rc)) return false;
+        array(recv);
+        return true;
+    }
+
+    // A number, computed from numbers.
+    bool value(SharedExpression e)
+    {
+        if (!e) return true;
+        ASTNode* n = e.get();
+        if (nodeCast<Int8Node*>(n) || nodeCast<Int16Node*>(n) || nodeCast<Int32Node*>(n) || nodeCast<Int64Node*>(n)
+            || nodeCast<UInt8Node*>(n) || nodeCast<UInt16Node*>(n) || nodeCast<UInt32Node*>(n) || nodeCast<UInt64Node*>(n)
+            || nodeCast<Float32Node*>(n) || nodeCast<Float64Node*>(n) || nodeCast<BooleanNode*>(n) || nodeCast<CharNode*>(n))
+            return true;
+        if (auto* id = nodeCast<IdentifierNode*>(n)) {
+            if (id->value && (!id->qualifier || id->qualifier->empty()) && own.count(*id->value)) return true;
+            return !callee && number(c.typeOfExpr(e));
+        }
+        if (auto* ma = nodeCast<MemberAccessNode*>(n)) return ma->expression && place(ma->expression) && field(ma) && number(c.typeOfExpr(e));
+        if (auto* ea = nodeCast<ElementAccessNode*>(n)) return index(ea) && number(c.typeOfExpr(e));
+        if (auto* b = nodeCast<BinaryExpressionNode*>(n)) return value(b->LHS) && value(b->RHS);
+        if (auto* l = nodeCast<LogicalAndOrNode*>(n)) return value(l->LHS) && value(l->RHS);
+        if (auto* t = nodeCast<TernaryExpressionNode*>(n)) return value(t->condition) && value(t->LHS) && value(t->RHS);
+        if (auto* u = nodeCast<SimpleUnaryExpressionNode*>(n)) return value(u->expression);
+        if (auto* k = nodeCast<CastNode*>(n)) return !k->isTry && numberType(k->type) && value(k->unaryExpression);
+        if (auto* k = nodeCast<BitcastNode*>(n)) return numberType(k->type) && value(k->unaryExpression);
+        if (auto* as = nodeCast<AssignmentNode*>(n)) return store(as->unaryExpression) && value(as->expression);
+        if (auto* p = nodeCast<PreIncrDecrNode*>(n)) return store(p->expression);
+        if (auto* p = nodeCast<PostIncrDecrNode*>(n)) return store(p->expression);
+        if (auto* inv = nodeCast<InvocationNode*>(n)) return call(inv);
+        return false;
+    }
+
+    bool store(SharedExpression e)
+    {
+        if (!value(e)) return false;
+        auto* id = nodeCast<IdentifierNode*>(e.get());
+        if (id && own.count(*id->value)) return true;
+        auto* ma = nodeCast<MemberAccessNode*>(e.get());
+        if (!id && !ma && !nodeCast<ElementAccessNode*>(e.get())) return false;
+        // `this.len = n`, in an array's own method, is a header changing.
+        if (hasHeader(ma ? c.receiverClass(ma->expression) : c.isImplicitField(id) ? c._currentClass->name : "")) return false;
+        const std::string ct = c.typeOfExpr(e);
+        if ((ct == "uint8_t" || ct == "int8_t") && (!id || c._refParams.count(*id->value))) bytes = true;
+        return true;
+    }
+
+    // A call that stores nothing but numbers of its own: an array's `length()`, one of std's math functions, or a function
+    // of numbers whose body the scan can read. Nothing else is followed, a call that one makes included.
+    bool call(InvocationNode* inv)
+    {
+        if (callee || inv->consumesReceiver) return false;
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
+            if (!ma->expression || !ma->identifier || !ma->identifier->value || *ma->identifier->value != "length"
+                || (inv->args && !inv->args->empty()) || !place(ma->expression)
+                || !c.contiguousElemColl(c.receiverClass(ma->expression))) return false;
+            array(ma->expression);
+            return true;
+        }
+        if (inv->expression || !inv->identifier || !inv->identifier->value || c._localTypes.count(*inv->identifier->value)) return false;
+        if (inv->args) for (auto& a : *inv->args) if (!a || a->modifier || !value(a->expression)) return false;
+        const std::string f = c.resolveFunc(*inv->identifier->value, inv->identifier->qualifier);
+        if (f.compare(0, 11, "std__math__") == 0) return true;
+        auto memo = c._numberFns.find(f);
+        if (memo != c._numberFns.end()) return memo->second;
+        return c._numberFns[f] = ofNumbers(f);
+    }
+    bool ofNumbers(const std::string& f)
+    {
+        auto it = c._funcs.find(f);
+        if (it == c._funcs.end()) return false;
+        const FuncSig& sig = it->second;
+        if (!sig.node || !sig.node->block || sig.node->modifier || sig.node->attributes || sig.isPlaceReturn || !number(sig.retCType)) return false;
+        LoopScan body(c, /*callee=*/true);
+        for (const ParamSig& p : sig.params) {
+            if (p.byRef || p.isOut || !number(p.className)) return false;
+            body.own.insert(p.name);
+        }
+        return body.stmt(sig.node->block);
+    }
+
+    bool all(const SharedStatementList& l)
+    {
+        if (l) for (auto& s : *l) if (!stmt(s)) return false;
+        return true;
+    }
+    bool stmt(SharedStatement s)
+    {
+        if (!s) return true;
+        ASTNode* n = s.get();
+        if (auto* b = nodeCast<BlockNode*>(n)) return all(b->statements);
+        if (nodeCast<BreakNode*>(n) || nodeCast<ContinueNode*>(n)) return true;
+        if (auto* d = nodeCast<LocalVariableDeclaration*>(n)) {
+            if (!numberType(d->type)) return false;
+            if (d->variables) for (auto& v : *d->variables) if (!v || !declare(v->name, v->initializer)) return false;
+            return true;
+        }
+        if (auto* d = nodeCast<ConstLocalVariableDeclaration*>(n)) {
+            if (!numberType(d->type)) return false;
+            if (d->variables) for (auto& v : *d->variables) if (!v || !declare(v->name, v->initializer)) return false;
+            return true;
+        }
+        if (auto* f = nodeCast<IfNode*>(n)) return value(f->booleanExpression) && stmt(f->ifStatement) && stmt(f->elseStatement);
+        if (auto* w = nodeCast<WhileNode*>(n)) return value(w->booleanExpression) && stmt(w->whileStatement);
+        if (auto* w = nodeCast<DoWhileNode*>(n)) return stmt(w->doWhileStatement) && value(w->booleanExpression);
+        if (auto* f = nodeCast<ForNode*>(n))
+            return all(f->initializerStatements) && value(f->booleanExpression) && all(f->iteratorStatements) && stmt(f->body);
+        if (auto* r = nodeCast<ReturnNode*>(n)) return value(r->expression);
+        if (dynamic_cast<ExpressionStatementNode*>(n)) return value(std::dynamic_pointer_cast<ExpressionNode>(s));
+        return false;
+    }
+    bool declare(const SharedIdentifier& name, SharedExpression init)
+    {
+        if (!name || !name->value || !value(init)) return false;
+        own.insert(*name->value);
+        return true;
+    }
+};
+
+// The loop, over local copies of the headers it indexes through; false leaves it to be emitted as written. Each copy is
+// made where the loop's first use of it is met, from the C that use would have had, so the loop is written first.
+bool CEmitter::emitLoopOverHeaders(SharedStatement loop, int depth)
+{
+    if (_probingTemplate || _ctFnBody || _inDtorBody) return false;
+    LoopScan scan(*this, /*callee=*/false);
+    if (!scan.stmt(loop) || !scan.bytes || scan.arrays.empty()) return false;
+    LoopHeaders hs;
+    for (auto& p : scan.arrays) hs.at[p];
+    std::ostream* const out = _out;
+    std::ostringstream body;
+    _out = &body;
+    _loopHeaders = &hs;
+    emitStatementBody(loop, depth + 1);
+    _loopHeaders = nullptr;
+    _out = out;
+    indent(depth); *_out << "{\n";
+    for (auto& d : hs.decls) { indent(depth + 1); *_out << d << "\n"; }
+    *_out << body.str();
+    indent(depth); *_out << "}\n";
+    return true;
+}
+
+// `addr`, the address of the array `recv` names, or its copy's in the loop being emitted over one.
+std::string CEmitter::loopHeader(SharedExpression recv, const std::string& cls, const std::string& addr)
+{
+    if (!_loopHeaders || _chainTemps.count(recv.get())) return addr;
+    auto it = _loopHeaders->at.find(placePath(recv));
+    if (it == _loopHeaders->at.end()) return addr;
+    if (it->second.empty()) {
+        it->second = "kama_hdr" + std::to_string(_tempCounter++);
+        _loopHeaders->decls.push_back(cls + " " + it->second + " = *" + addr + ";");
+    }
+    return "&" + it->second;
+}
+
 void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
 {
     if (!stmt) return;
@@ -15953,6 +16164,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         }
         return;
     }
+
+    if (!_loopHeaders && (nodeCast<WhileNode*>(n) || nodeCast<DoWhileNode*>(n) || nodeCast<ForNode*>(n))
+        && emitLoopOverHeaders(stmt, depth)) return;
 
     if (auto* w = nodeCast<WhileNode*>(n)) {
         line(n->line);
@@ -20381,7 +20595,7 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                 else if (sn == "Weak")   _weakTmpl   = ci.name;
                 else if (ci.scope == "std__collections" && (sn == "DynamicArray" || sn == "FixedArray"
                          || sn == "InlineDynamicArray" || sn == "View" || sn == "Deque"))
-                    _contiguousTmpls.insert(ci.name);
+                    { _contiguousTmpls.insert(ci.name); if (sn != "InlineDynamicArray") _headerTmpls.insert(ci.name); }
                 else if (sn == "Channel"  && ci.scope == "std__concurrent") _channelTmpl  = ci.name;
                 else if (sn == "Sender"   && ci.scope == "std__concurrent") _senderTmpl   = ci.name;
                 else if (sn == "Receiver" && ci.scope == "std__concurrent") _receiverTmpl = ci.name;
@@ -28872,6 +29086,7 @@ std::string CEmitter::emitPlace(SharedExpression e)
             std::string recvAddr = dynamic_cast<ThisAccessNode*>(recv.get())
                                        ? emitExpression(recv)
                                        : receiverAddr(recv, ownerCls, indexReceiverPlace(recv, ownerCls, ea->line));
+            recvAddr = loopHeader(recv, ownerCls, recvAddr);
             // The index is the operator's argument, lowered as a call's is: a contract borrows its object (and a writable
             // one is judged against a `const` or `?:` place), a value is handed off. Through 0.9.1283 it was emitted bare,
             // so `t[leaf]` over `operator[](Counter d)` reached clang (KR-655).
@@ -73237,6 +73452,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                         what = "the function `" + unparseExpr(receiver) + "." + method + "`";
             heldRecv.reset(new HeldScope(*this, receiver, what, !consumeKey.empty()));
         }
+        if (method == "length") recvPtr = loopHeader(receiver, cls, recvPtr);
         callStr = emitDispatch(cls, recvPtr, method, call->args, call->line, recv->identifier.get(), receiver);
     }
     _inFlightLead = _consumeLead = false;

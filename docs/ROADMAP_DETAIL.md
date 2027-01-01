@@ -18258,97 +18258,57 @@ cited, 24-bit (which has no primitive) and the wasm numbers, measured on the bri
 
 <a id="s9-field-element-reloads"></a>
 
-### A byte array held in a field is read afresh at every element (KR-796)
+### A renderer trails its Rust port on an AMD VM (KR-796)
 
-**Found 2026-12-29** in a software renderer whose framebuffer is a `FixedArray<uint8>` field, written as
-`this.fb[i] = cast<uint8>(r)`, three stores a pixel. `operator[]` reads `size` and `data` through `self`, and what it
-returns is stored through a `uint8_t*`, which C lets alias anything, `*self` included. So clang loads both again after
-every store, and again for the texture read beside it. A `float32` or `int32` element should not pay this, since C's
-type-based aliasing keeps its store apart from a pointer and an `isize` (reasoned, not measured).
+**What was fixed, in `0.9.1524`.** `this.fb[i] = b` stores through a `uint8_t*`, which C lets alias `*self`, so a loop of them
+loaded `fb`'s pointer and size again after every byte. A loop that only computes numbers cannot replace an array, so the
+emitter now copies the header of each array such a loop indexes to a local ahead of it (`LoopScan`, `src/kama.cemit.cpp`).
+`tests/loop_header_copies.kama` holds what the loops write, `tools/check-release-loop.sh` that the pointer is loaded once.
 
-```kama
-while (x < n) { this.fb[i] = r; … }                                    // 6 loads of `fb`'s own fields a pixel
-borrow this.fb.viewMut() as v { while (x < n) { v[i] = r; … } }        // none: the view is a local
-```
+A software renderer whose framebuffer is a `FixedArray<uint8>` field, unchanged, against its Rust port on an i9-13900K (clang
+18, `--release`, medians of 11 and of 7 interleaved rounds). "Window" is the same program with its four pixel loops respelled
+through `borrow this.fb.viewMut() as v`:
 
-Measured on `0.9.1392` (x86-64, clang 18, `--release`, medians of 11 and of 5 interleaved rounds), the renderer's whole
-frame, with the four pixel loops respelled and nothing else changed:
-
-| frame | through the field | through the window |
-|---|---|---|
-| 640x360 | 0.607 ms | 0.577 ms |
-| 1280x720 | 2.413 ms | 2.303 ms |
-
-The window is safe kama, so the fast form exists today. What is missing is that nobody is told.
-
-**It is predicted to cost far more on AMD (2026-12-30).** On a Linux VM on an AMD EPYC, model unknown, with clang 23.1.8, the
-same renderer on `0.9.1392` ran at 90% (640x360) and 95% (1280x720) of the frame rate of its Rust port. On an i9-13900K it
-runs at 106%, with clang 18 and with clang 23.1.8 alike, and both programs take about two page faults a frame there. So
-the compiler is out, and on the i9 the allocator too. Loads a pixel, clang 23.1.8:
-
-| loop | through the field | through the window | `restrict` on `self` | the Rust port |
-|---|---|---|---|---|
-| a wall pixel | 17 | 3 | 9 | 7 |
-| a background pixel | 6 | 0 | 0 | 1 |
-
-Speed against the Rust port. The Intel row is measured. The rest are **predictions, not runs**: `llvm-mca` cycles for each
-inner loop times the pixels a frame draws (230,400 background, 41,812 rectangle, 151,364 wall at 640x360; sprites left out).
-The same method gives about 100% on Intel server models where 106% was measured, so several points of error are normal.
-
-| CPU | through the field | through the window | `restrict` on `self` |
+| frame | `0.9.1392` | `0.9.1524` | window |
 |---|---|---|---|
-| i9-13900K, measured | 106% | 112% | 112% |
-| Zen 1, Zen 2 | 81% | 107% | 103% |
-| Zen 3 | 90% | 109% | 102% |
-| Zen 4, Zen 5 | 92% | 112% | 108% |
+| 640x360 | 107% | 110% | 113% |
+| 1280x720 | 106% | 109% | 112% |
 
-gcc 13 gains 3% either way, and runs this renderer at 65% of the Rust port with or without it: a separate matter.
+clang 23.1.8 gives 110% and 109%. The window keeps 2 to 3 points because it is taken at the inner loop. The copy is made ahead of
+the outermost one, and clang spills two values there. Copying at the innermost was tried: the renderer gained 1 point, and a
+loop over three channels a pixel kept a third of its gain (5% faster, not 14%).
+
+**What is open: AMD has not been measured.** On a Linux VM on an AMD EPYC, model unknown, with clang 23.1.8, the renderer on
+`0.9.1392` ran at 90% (640x360) and 95% (1280x720) of its Rust port. These are **predictions, not runs**: `llvm-mca` cycles for
+each inner loop times the pixels a frame draws (230,400 background, 41,812 rectangle, 151,364 wall at 640x360; sprites left
+out), clang 23.1.8. The same method gives about 100% on Intel server models where 106% was measured, so several points of
+error are normal.
+
+| CPU | `0.9.1392` | `0.9.1524` | window |
+|---|---|---|---|
+| Zen 1, Zen 2 | 81% | 105% | 107% |
+| Zen 3 | 90% | 109% | 109% |
+| Zen 4, Zen 5 | 92% | 114% | 112% |
 
 **The reloads do not explain the whole gap.** They cost the same for each pixel, so they predict one ratio at both sizes, as
-the i9 gives (107% and 106%). The VM gave 90% and 95%. If both runs are good, about 8 of the 11 points at 640x360 do not grow with
-the picture, and 3 do. Or the runs are noise: the Rust port's own frame there went from 1.86 to 1.57 ms between two sessions.
-So before the fix is judged by that machine: both programs in one session, interleaved, at both sizes, with the CPU's model, and
-a second kama build through the window.
+the i9 gives. The VM gave 90% and 95%. If both runs are good, about 8 of the 11 points at 640x360 do not grow with the
+picture, and 3 do. Or the runs are noise: the Rust port's own frame there went from 1.86 to 1.57 ms between two sessions.
 
-**Run again on `0.9.1425`** (i9-13900K, clang 18, Rust 1.101, medians of 11 and of 5 interleaved rounds), against the Rust port:
-through the field 107% at 640x360 and 106% at 1280x720, through the window 113% and 112%, gcc 13 through the window 67%. Loads a
-pixel, 16 and 6 through the field, 3 and none through the window. LLVM 18's `llvm-mca` puts the field 2 to 4 points lower
-than the table (79%, 86%, 89%) and the window within 1. It has no Zen 5 model.
+**A GitHub-hosted runner can settle it.** A runner's label does not choose its CPU, but in a third party's sample of the
+`ubuntu-24.04` pool (runs-on.com, 91 jobs, 2026-09-30 to 12-19) 70 were AMD: 39 EPYC 7763 (Zen 3), 20 EPYC 9V74 (Zen 4) and 11
+EPYC 9V45 (Zen 5). So a workflow started by hand runs the same job about ten times. Each prints its CPU's model, builds the
+Rust port, kama at `0.9.1392` and kama now with one clang, and races the three interleaved at both sizes; the jobs that land on
+Intel are the control. A runner is a shared VM, so only the ratios inside one job count. Two that differ by size, as the VM's
+did, say to look for what costs the same each frame.
 
-**`restrict` on every `self` is wrong.** It was tried by hand in the emitted C, and the renderer's image came out identical.
-But a write through one `Shared` handle is an instant access (SPEC, *Two handles to one value*), so a method may see its own
-field changed by a second handle. This prints 2, in debug and in release; with `restrict` on `P`'s methods clang 18 and
-clang 23 print 1 from `-O2` up (gcc 13 still prints 2). A debug build prints 2 either way, so the fixture,
-`tests/shared_second_handle_write.kama`, bites in the one leg that builds at the release level, ThreadSanitizer's:
+**What the copy leaves out**, each emitted as written: an array reached through a handle (`h.px[i]`) or an element
+(`rows[y][x]`), a loop that calls a method other than `length()`, and one whose stores are all wider than a byte, where C's own
+aliasing rule already keeps the pointer in a register. The window is the fast form for the first three.
 
-```kama
-type resource P {
-    int32 a;
-    public ctor make(int32 a) { this.a = a; }
-    ~P() { }
-    public fn void put(int32 v) { this.a = v; }
-    public fn int32 run(Shared<P> other) { this.a = 1; other.put(v: 2); return this.a; }
-}
-// Shared<P> p = new P.make(a: 0); Shared<P> q = copy p; println(s: "${p.run(other: give q)}");
-```
-
-So `restrict` could only go on a type no `Shared` can hold. The emitter already writes the `kama_access_clean` check into
-`P`'s methods here and into none of the renderer's, so it may already have that answer; whether that test is exact enough
-to rest an alias promise on is not checked. Nor is a receiver reached through a closure, a contract or another fiber. A
-receiver or its field as a second mutable argument is already refused.
-
-**Asked:** either the emitter reads a field container's pointer and size once ahead of a loop in which nothing can replace
-or resize it (a `FixedArray` never resizes, so only an assignment to the field, or a call handed `this`, can), or it marks
-`self` `restrict` where no `Shared` can hold the type, or [SPEC.md](SPEC.md)'s *The window* and `agents/AGENTS.md` teach the
-window for a hot loop over bytes. **A brief is owed:** the three directions, what Rust's `noalias` and Swift's exclusivity
-give there, the wasm numbers, and one run on a real AMD machine, which is what would confirm the table above.
-
-**A GitHub-hosted runner can give that run, and it comes first.** A runner's label does not choose its CPU, but in a third party's sample
-of the `ubuntu-24.04` pool (runs-on.com, 91 jobs, 2026-09-30 to 12-19) 70 were AMD: 39 EPYC 7763 (Zen 3), 20 EPYC 9V74 (Zen 4)
-and 11 EPYC 9V45 (Zen 5). So a workflow started by hand runs the same job about ten times. Each prints its CPU's model, builds the Rust port and kama
-both ways with one clang, and races the three interleaved at both sizes; the jobs that land on Intel are the control. A runner is a shared
-VM, so only the ratios inside one job count. Two sizes that trail alike on Zen 3 and Zen 4, and a window that closes the gap, confirm the
-reloads; two that differ, as the VM's did, say to look for what costs the same each frame.
+**`restrict` on every `self` is wrong**, for whoever thinks of it next. A write through one `Shared` handle is an instant access
+(SPEC, *Two handles to one value*), so a method may see its own field changed by a second handle, and with `restrict` clang 18
+and 23 return the old value from `-O2` up. `tests/shared_second_handle_write.kama` bites in the one leg that builds at the
+release level, ThreadSanitizer's.
 
 <a id="s9-checked-release"></a>
 
