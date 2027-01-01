@@ -47,6 +47,9 @@ cat > "$P/first/show.c" <<'C'
 #include "conf.h"
 #include <sysconf.h>
 #include NAMED
+#ifndef __has_include              /* as Apple's sys/cdefs.h has it: the name defined here is no question */
+#define __has_include(x) 0
+#endif
 #if defined(__has_include)
 # if __has_include("extra.h") /* asked, and
      answered no */ || __has_include("later.h")
@@ -99,8 +102,13 @@ printf -- '-DSYS=5\n' > "$P/flags.txt";                 sees "...which is edited
 # 2. A compile that did not end well leaves no stamp. The compiler here is a wrapper that does one more thing after it:
 #     fails, as an interrupted build ends, with the new object already written; or edits a header the compile has read, as
 #     a person at the keyboard does. Then the edit is undone, and the build must not take the object of the edit for it.
+#     It also answers as `zig cc` does, which cannot be asked about `NUL` and names a new temp file each time.
 cat > "$WORK/cc.sh" <<'SH'
 cc=$KAMA_GUARD_CC
+case "$*" in
+    *-E*NUL*|*-E*/dev/null*) echo "error: CacheCheckFailed" >&2; exit 1 ;;   # as `zig cc` on Windows
+    *-v*-E*) echo " cc1 -dependency-file \"/tmp/$$-x.o.d\" -x c" >&2 ;;          # as `zig cc`: a name by chance
+esac
 "$cc" "$@"; rc=$?
 case "$*" in *show.c*-o*) [ -z "${KAMA_GUARD_AFTER:-}" ] || sh -c "$KAMA_GUARD_AFTER" || rc=1 ;; esac
 exit $rc
@@ -108,6 +116,8 @@ SH
 KAMA_GUARD_CC=${CC:-cc}; command -v clang >/dev/null 2>&1 && KAMA_GUARD_CC=clang; export KAMA_GUARD_CC
 CCW="sh $(kama_native_path "$WORK/cc.sh")"
 sees "a compiler behind a script" "conf 2 sys 5 named 1 extra 0" --cc "$CCW"
+mark; sees "...and nothing" "conf 2 sys 5 named 1 extra 0" --cc "$CCW"
+got=$(rewritten "$P/.kama-cache"); [ -z "$got" ] || bad "a rebuild of nothing recompiled, by a compiler that answers as zig does: $got"
 printf '#define CONF 4\n' > "$P/second/conf.h"
 ( cd "$WORK" && KAMA_GUARD_AFTER=false "$KAMA" build "w x/p/kama.json" -o "w x/p/looks" --cc "$CCW" ) >/dev/null 2>&1 && bad "a failing compiler did not fail the build"
 printf '#define CONF 2\n' > "$P/second/conf.h";         sees "an edit whose build failed is undone" "conf 2 sys 5 named 1 extra 0" --cc "$CCW"

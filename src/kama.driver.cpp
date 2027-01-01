@@ -1123,9 +1123,9 @@ struct ObjectStamps {
     {
         moved.clear();
         if (began) return;                                       // a second round of one build: what is known dates from the first
-        if (FILE* f = fopen(osp(marker).c_str(), "wb")) { fputs("x", f); fclose(f); }
+        if (FILE* f = fopen(osp(marker).c_str(), "wb")) { fputs("\n", f); fclose(f); }
         began = changedAt(marker);
-        remove(osp(marker).c_str());
+        blank = marker;
         own = ours;
         for (std::string& o : own) o = bare(o);
     }
@@ -1157,18 +1157,28 @@ private:
     std::vector<std::string> names;       std::unordered_map<std::string, int> nameIds;
     std::vector<std::vector<uint64_t>> nameAt;                   // by name, by folder: 1 not asked yet, 0 not there
     uint64_t began = 0;
+    std::string blank;                                           // `begin`'s marker, which holds no C
     std::vector<std::string> own;
     std::unordered_map<std::string, bool> moved;
 
-    static std::string probe(const std::string& ask)
+    // zig needs two things of this. On Windows it cannot read `NUL`, so the question is about a file, `blank`. And it names a
+    // dependency file by chance in its own temp folder: an output of the question, which is taken out of the answer. Without
+    // them no object compiled by zig was reused (0.9.1516 to 0.9.1524).
+    std::string probe(const std::string& ask) const
     {
         int rc = 0;
-        // The answer is on stderr; what `-E` makes of nothing is on stdout. In the C locale, as `ccIdentity` asks.
+        // The answer is on stderr; what `-E` makes of an empty file is on stdout. In the C locale, as `ccIdentity` asks.
+        const std::string about = ask + "-v -E \"" + toolPath(blank) + "\" 2>&1 >" KAMA_DEVNULL;
 #ifdef _WIN32
-        const std::string out = runCmdCapture("set \"LC_ALL=C\" && " + ask + "-v -E NUL 2>&1 >NUL", &rc);
+        std::string out = runCmdCapture("set \"LC_ALL=C\" && " + about, &rc);
 #else
-        const std::string out = runCmdCapture("LC_ALL=C " + ask + "-v -E /dev/null 2>&1 >/dev/null", &rc);
+        std::string out = runCmdCapture("LC_ALL=C " + about, &rc);
 #endif
+        const size_t at = out.find("-dependency-file"), from = at == std::string::npos ? at : out.find(' ', at);
+        if (from != std::string::npos && from + 1 < out.size()) {
+            const size_t end = out[from + 1] == '"' ? out.find('"', from + 2) : out.find_first_of(" \n", from + 1);
+            out.erase(from, end == std::string::npos ? end : end - from);
+        }
         return rc == 0 ? out : std::string();
     }
 
@@ -1286,6 +1296,9 @@ private:
                 if (line.compare(e, 5, "_next") == 0) e += 5;
                 nameAt0(line, e, h);
             } else if (word == "if" || word == "elif" || word == "define") {
+                // The name a `#define` gives is no question. Apple's `sys/cdefs.h` has `#define __has_include(x) 0` for a compiler
+                // without one; read as a question, it kept every object made on a Mac from being reused (0.9.1516 to 0.9.1524).
+                if (word == "define") e = line.find_first_of(" \t(", line.find_first_not_of(" \t", e));
                 for (size_t a = e; (a = line.find("__has_", a)) != std::string::npos; ) {
                     size_t z = a + 6;
                     while (z < line.size() && (isalnum((unsigned char)line[z]) || line[z] == '_')) ++z;
@@ -22674,7 +22687,10 @@ static int kamaMain(int argc, char** argv)
                                std::vector<std::string>& objs) {
             std::vector<std::string> cmds, mine, stamps, deps, heads, owners;
             std::vector<std::vector<int>> searched;
-            if (useCache) made.begin(cacheDir + "/.began", { genDir, headerDir.empty() ? genDir : headerDir });
+            if (useCache) {
+                genFiles.push_back(cacheDir + "/.began");
+                made.begin(genFiles.back(), { genDir, headerDir.empty() ? genDir : headerDir });
+            }
             // A compile-only job needs `-c`, which the flags already carry for OBJECT/STATIC.
             const std::string dashC = stopsAtObject ? "" : "-c ";
             for (const CcInput* in : inputs) {
