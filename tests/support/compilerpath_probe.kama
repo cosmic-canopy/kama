@@ -38,7 +38,7 @@
 //     kama: C:/msys64/tmp/tmp.xxx/w\???-??????\kama.json does not exist
 // (the manifest operand is checked before the output directory, so this is the FIRST ceiling here; the
 // roadmap's `cannot create output directory` was measured with a lone .kama file as the operand).
-import { core::env::args, core::print, std::fs::exists, std::fs::createDirAll, std::fs::writeFile, std::fs::writeText,
+import { core::env::args, core::print, std::fs::exists, std::fs::createDirAll, std::fs::writeFile, std::fs::writeText, std::fs::readFile,
          std::io::IoError, std::collections::DynamicArray, std::path::join,
          std::process::Command, std::process::Process, std::process::ExitStatus };
 
@@ -194,6 +194,33 @@ fn int32 runFileCase(const ref string kama, const ref string dir, const ref stri
     return 0;
 }
 
+// A SHARED LIBRARY built twice into `dir`. A DLL holds its own name, which a program linked against it asks for, and GNU ld
+// takes it from `-o`: through 0.10.33 the second build gave ld the first one's 8.3 alias, so the library called itself
+// `LONGLI~1.DLL` (7). Only a Windows volume that keeps such aliases can fail this. 0 or `caseId` + runCase's step codes.
+fn int32 runSharedCase(const ref string kama, const ref string dir, const ref string suffix, int32 caseId) {
+    match (createDirAll(path: dir)) { case Err(error: e): { return caseId + 1; } case Ok(value: u): { } };
+    string src = join(path: dir, with: "longlibraryname.kama");
+    if (!put(path: src, text: "fn uint8 main() { return 42; }\n")) { return caseId + 2; }
+    string lib = join(path: dir, with: suffix.isEmpty() ? "longlibraryname.so" : "longlibraryname.dll");
+    int32 round = 0;
+    while (round < 2) {
+        Command build = Command.make(program: copy kama);
+        build.arg(a: "build"); build.arg(a: copy src); build.arg(a: "--shared");
+        build.arg(a: "-o"); build.arg(a: copy lib);
+        int32 brc = runWait(c: build);
+        if (brc < 0)  { return caseId + 3; }
+        if (brc != 0) { return caseId + 4; }
+        round = round + 1;
+    }
+    DynamicArray<uint8> made = match (readFile(path: lib)) { case Ok(value: b): give b; case Err(error: e): { return caseId + 5; } };
+    isize at = 0;
+    while (at + 3 < made.length()) {   // "~1.D"
+        if (made[at] == 126 && made[at + 1] == 49 && made[at + 2] == 46 && made[at + 3] == 68) { return caseId + 7; }
+        at = at + 1;
+    }
+    return 0;
+}
+
 // `kama pkg install <app>/kama.json`. 8 = it could not be spawned, or it exited nonzero.
 // ⚠️ The MANIFEST PATH, never a cwd. `pkg install` accepts one, which is the only reason this case can
 // exist: Windows refuses to start a native process with a >260 working directory at all, prefixed or not
@@ -295,6 +322,9 @@ fn uint8 main() {
     int32 r1f = runFileCase(kama: kama, dir: join(path: work, with: "out110"), name: "lone.kama", outName: cjk(),
                             suffix: suffix, release: false, caseId: 110);
     if (r1f != 0) { return cast<uint8>(r1f); }
+    // (i-f) a DLL built twice keeps its own name.
+    int32 r1g = runSharedCase(kama: kama, dir: join(path: uni, with: "lib"), suffix: suffix, caseId: 120);
+    if (r1g != 0) { return cast<uint8>(r1g); }
     int32 r2 = runCase(kama: kama, dir: deep, outName: outName, caseId: 20, runFrom: join(path: work, with: "run2"), release: false);
     if (r2 != 0) { return cast<uint8>(r2); }
     int32 r3 = runCase(kama: kama, dir: both, outName: outName, caseId: 30, runFrom: join(path: work, with: "run3"), release: false);

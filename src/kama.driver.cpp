@@ -434,6 +434,16 @@ std::string baseName(const std::string& path)
     return (slash == std::string::npos) ? path : path.substr(slash + 1);
 }
 
+// The output, on the command line of the tool that writes it: its folder as toolPath spells it, and its own name as it is.
+// The tool writes that name into what it makes, and once an output exists it has a short name too: through 0.10.33 a
+// second build, in a folder whose name is not ASCII, made a DLL that calls itself `MYLONG~1.DLL`, and left an
+// `APPLIC~1.wasm` beside a web page.
+static std::string toolOut(const std::string& p)
+{
+    const std::string t = toolPath(p);
+    return t == p ? t : toolPath(dirName(p)) + "/" + baseName(p);
+}
+
 // Split a path into its non-empty components, on either separator so one code path serves Windows.
 // The leading "/" of a POSIX absolute path drops out; that is harmless because relativePath only ever
 // compares two paths that were canonicalized the same way.
@@ -23137,12 +23147,14 @@ static int kamaMain(int argc, char** argv)
         // Not on the MSVC ABI: `link.exe` and `lib.exe` read a Unicode command line, which cmd passes on intact under
         // kama's UTF-8 code page (kama.manifest), and a stand-in's name stayed where no rename reaches it: in the PDB name
         // the binary records, in a DLL's own name and in its import library (KR-462 decision 8, measured).
+        // Nor for a web page: emcc reads such a name too, and writes the page's `.js` and `.wasm` beside it, which a stand-in
+        // left named `kama-out-<pid>`, a new pair each build.
         // `linkDest` is where the link's product lands: the output, or what a project's run launches, linked into the
         // run's own directory while everything else it built stays in `out/` (KR-433).
         const std::string linkDest = runShares ? runOut : outPath;
         std::string linkOut = linkDest;
 #if defined(_WIN32)
-        for (unsigned char c : baseName(linkDest)) if (c >= 0x80 && !g_target.isMsvc()) {
+        for (unsigned char c : baseName(linkDest)) if (c >= 0x80 && !g_target.isMsvc() && !wasm) {
             linkOut = dirName(linkDest) + "/kama-out-" + std::to_string((long)getpid())
                     + linkDest.substr(stripExtension(linkDest).size());       // keep the extension
             break;
@@ -23150,7 +23162,7 @@ static int kamaMain(int argc, char** argv)
 #endif
         // A DLL's import library (decision 8) is `<name>.dll.lib`, rustc's name, so it cannot be mistaken for the static
         // library `<name>.lib`, as GNU ld's `lib<name>.dll.a` is kept from `lib<name>.a`. `link.exe` writes its `.exp` beside.
-        if (outShared && g_target.isMsvc()) link << "-Wl,/IMPLIB:\"" << toolPath(stripExtension(linkOut)) << ".dll.lib\" ";
+        if (outShared && g_target.isMsvc()) link << "-Wl,/IMPLIB:\"" << toolOut(stripExtension(linkOut) + ".dll.lib") << "\" ";
         int rc;
         const std::string base = cmd.str();
         // The same command at an input's own level (CcInput::level): a release build's `-O3 `/`-Oz ` swapped (KR-332), or
@@ -23403,9 +23415,9 @@ static int kamaMain(int argc, char** argv)
                     prog = baseName(prog.substr(0, prog.find('"')));
                     for (char& c : prog) c = (char)tolower((unsigned char)c);
                     if (prog == "lib.exe" || prog == "lib" || prog == "llvm-lib.exe" || prog == "llvm-lib")
-                        ar << failedTool << " /NOLOGO /OUT:\"" << toolPath(linkOut) << "\"";
+                        ar << failedTool << " /NOLOGO /OUT:\"" << toolOut(linkOut) << "\"";
                     else
-                        ar << failedTool << " rcs \"" << toolPath(linkOut) << "\"";
+                        ar << failedTool << " rcs \"" << toolOut(linkOut) << "\"";
                     SpillList arObjs; arObjs.rsp = genDir + "/" + baseName(stripExtension(outPath)) + ".objects.rsp";
                     for (auto& o : objs) arObjs.add(" \"" + toolPath(o) + "\"");
                     ar << arObjs.text;
@@ -23426,7 +23438,7 @@ static int kamaMain(int argc, char** argv)
                     // toolPath: the objects and the output are what GNU ld opens by name (see toolPath).
                     SpillList ldObjs; ldObjs.rsp = genDir + "/" + baseName(stripExtension(outPath)) + ".objects.rsp";
                     for (auto& o : objs) ldObjs.add("\"" + toolPath(o) + "\" ");
-                    ld << ldObjs.text << link.str() << "-o \"" << toolPath(linkOut) << "\"";
+                    ld << ldObjs.text << link.str() << "-o \"" << toolOut(linkOut) << "\"";
                     rc = linkWith(ld.str(), { &incList, &ldObjs });
                 }
             }
@@ -23455,7 +23467,7 @@ static int kamaMain(int argc, char** argv)
                     else oneIns.add(in.tok);
                 }
                 for (auto& o : objs) oneObjs.add("\"" + toolPath(o) + "\" ");
-                cmd << oneIns.text << oneObjs.text << linkGc << link.str() << "-o \"" << toolPath(linkOut) << "\"";
+                cmd << oneIns.text << oneObjs.text << linkGc << link.str() << "-o \"" << toolOut(linkOut) << "\"";
                 // This invocation compiles kama's C with the LINK driver, so its flags are that driver's: under
                 // `--cc clang --cxx g++`, g++ was handed clang's `-Wno-error=incompatible-function-pointer-types`,
                 // which gcc refuses by name, and no `-j 1` build holding C++ could compile.

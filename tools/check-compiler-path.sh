@@ -115,9 +115,11 @@ if [ "$rc" -ne 0 ]; then
         9[0-9]) echo "  case: the same non-ASCII SOURCE name, --release" >&2 ;;
         10[0-9]) echo "  case: a two-unit --release into a non-ASCII OUTPUT name: its one .c is named after the output (KR-475)" >&2 ;;
         11[0-9]) echo "  case: a non-ASCII OUTPUT name with NO suffix (-o .../<CJK>): kama names a Windows executable .exe (KR-474)" >&2 ;;
+        12[0-9]) echo "  case: a shared library built twice into a non-ASCII directory: it takes the name of its directory" >&2
+                 echo "        entry's 8.3 alias for its own (LONGLI~1.DLL), the second time (step 7)" >&2 ;;
         *)  echo "  unrecognized probe exit code" >&2 ;;
     esac
-    # The step is the code's last digit, read only past 9: a case id is 10 to 110, and 1 is the probe's own.
+    # The step is the code's last digit, read only past 9: a case id is 10 to 120, and 1 is the probe's own.
     [ "$rc" -lt 10 ] || case "$rc" in
         *1) echo "  step: createDirAll (the project's src/, or the short run directory) failed — std::fs, not the compiler" >&2 ;;
         *2) echo "  step: writing kama.json / the two modules failed (std::fs — not the compiler)" >&2 ;;

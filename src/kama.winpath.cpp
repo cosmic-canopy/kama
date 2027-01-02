@@ -216,7 +216,7 @@ std::string kama_win_shortpath(const std::string& p)
                     // the helper returns its input unchanged and the fix would silently not apply" — and
                     // the header called that case rare and accepted it. It is the default half the time.
                     // So: judge the RESULT, and fall through to a junction when it is still unopenable.
-                    if (toolSafe(cand)) return cand;
+                    if (toolSafe(cand)) return cand[0] == '-' ? "./" + cand : cand;   // a relative `-OLD~1/…` reads as an option
                     break;                  // a shorter prefix cannot alias what this one would not
                 }
             }

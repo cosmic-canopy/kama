@@ -150,6 +150,21 @@ open() {   # open NAME [ARGS…]: runs that page, as `run` runs a project
 }
 page lines; open lines "x y" "a&b=c"
 expect_lines "a page already built"
+# Its name, and its folder's, may be any: each file of the page is named after it, built again too. On Windows through
+# 0.10.33 a page with such a name loaded a `kama-out-<pid>.js`, a new one each build, and the second build in such a
+# folder wrote an `APPLIC~1.wasm`, the short name of the file the first had made.
+odd="$tmp/日本"; mkdir "$odd"
+for name in application "日本 語"; do
+    for i in 1 2; do
+        "$KAMA" build "$tmp/lines/kama.json" --target WASM -o "$odd/$name.html" >"$tmp/lines.err" 2>&1 \
+            || { sed 's/^/  /' "$tmp/lines.err" >&2; fail "a page named $name did not build into $odd"; }
+    done
+    had=$(cd "$odd" && ls | tr '\n' '|')
+    [ "$had" = "$name.html|$name.js|$name.wasm|" ] || fail "a page named $name, built twice, is these files: $had"
+    st=0; $TO "$krun" run "$odd/$name.html" --headless -- "x y" "a&b=c" >"$tmp/lines.out" 2>"$tmp/lines.err" || st=$?
+    expect_lines "a built page named $name"
+    rm "$odd"/*
+done
 
 # `--scale` and `--window`, each said to the browser its own way (a Chromium flag; Firefox's pref and size options): the
 # page sees the device scale exactly, and a window 200x100 larger gives the page exactly 200x100 more, whatever frame
