@@ -12600,10 +12600,11 @@ static bool selectHighestIndex(const std::vector<IndexEntry>& entries, const Ver
 // as Cargo's `[patch]` and Go's `replace` have it, and every range is judged there. The views are linked from the second. What it
 // holds and kama.lock does not is pinned in `.kama/local.lock` (`pins` is the last one written), which no other machine sees: Go
 // keeps the same in `go.work.sum`. Through 0.10.26 a checkout's own `kama.json` was read only where no release would do.
-// `wsOverridesUsed`, when a workspace operand fans out, collects the names of its workspace's overrides that this
+// `wsOverridesUsed`, when the workspace at `fromWs` fans out, collects the names of its overrides that this
 // member's graph holds, so the workspace can refuse one that no member's does.
 static int resolveProject(const std::string& base, const std::map<std::string, LockEntry>& oldLock,
-                          const std::map<std::string, LockEntry>& pins, std::set<std::string>* wsOverridesUsed = nullptr)
+                          const std::map<std::string, LockEntry>& pins, std::set<std::string>* wsOverridesUsed = nullptr,
+                          const std::string& fromWs = std::string())
 {
     std::string manifest = base + "/kama.json";
     std::map<std::string, DepSpec> deps, devDeps; std::string err;
@@ -12634,9 +12635,16 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
             overrides[kv.first] = kv.second; overrideFile[kv.first] = file;
         }
     };
-    const std::string wsDir = owningWorkspaceDir(base);
-    const std::string wsLocal = wsDir.empty() ? std::string() : wsDir + "/" + kWorkspaceLocalFile;
-    if (!wsLocal.empty() && fileExists(wsLocal)) {
+    // A workspace may list a project outside its own folder (`../b`), which no search upward from that project finds, so the
+    // one being installed hands itself down. Through 0.10.39 such a project was given none of its overrides. One above the
+    // project that lists it too is nearer, and wins name by name.
+    std::vector<std::string> wsDirs;
+    if (!fromWs.empty()) wsDirs.push_back(absolutePath(fromWs));
+    const std::string owner = owningWorkspaceDir(base);
+    if (!owner.empty() && (wsDirs.empty() || wsDirs[0] != owner)) wsDirs.push_back(owner);
+    for (const std::string& wsDir : wsDirs) {
+        const std::string wsLocal = wsDir + "/" + kWorkspaceLocalFile;
+        if (!fileExists(wsLocal)) continue;
         std::map<std::string, DepSpec> wsOv; std::string lerr;
         if (!loadWorkspaceLocal(wsLocal, wsOv, lerr)) { fprintf(stderr, "kama: %s: %s\n", wsLocal.c_str(), lerr.c_str()); return 2; }
         for (const auto& kv : wsOv) wsOverrideNames.insert(kv.first);
@@ -13193,7 +13201,7 @@ static bool readLock(const char* verb, const std::string& path, std::map<std::st
 
 // `kama pkg install [<dir>]`: materialize the per-project dependency view from `kama.json` into
 // `<project>/.kama/{deps,dev-deps}/` and write a deterministic `kama.lock`, honoring an existing lock.
-int cmdInstall(const std::string& projectDir, std::set<std::string>* wsOverridesUsed = nullptr)
+int cmdInstall(const std::string& projectDir, std::set<std::string>* wsOverridesUsed = nullptr, const std::string& fromWs = std::string())
 {
     std::string base = projectDir.empty() ? "." : projectDir;
     std::string manifest = base + "/kama.json";
@@ -13203,7 +13211,7 @@ int cmdInstall(const std::string& projectDir, std::set<std::string>* wsOverrides
     }
     std::map<std::string, LockEntry> oldLock, pins;
     if (!readLock("install", base + "/kama.lock", oldLock) || !readLock("install", base + "/" + kLocalLockFile, pins)) return 2;
-    return resolveProject(base, oldLock, pins, wsOverridesUsed);
+    return resolveProject(base, oldLock, pins, wsOverridesUsed, fromWs);
 }
 
 // `kama pkg update [<pkg>]`: re-resolve pins and rewrite the lock; never touches kama.json. No arg → every
@@ -19603,7 +19611,7 @@ static int kamaMain(int argc, char** argv)
                 const std::string rel = memberAsSpelled(dir, m);
                 printf("kama pkg install: %s\n", rel.c_str());
                 fflush(stdout);
-                int rc = cmdInstall(rel, &wsUsed);
+                int rc = cmdInstall(rel, &wsUsed, insDir);
                 if (rc != 0) return rc;
             }
             // A member skips a workspace override its graph does not hold, since it may be another member's; one

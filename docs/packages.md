@@ -1241,7 +1241,9 @@ programs built on them would otherwise write the same `overrides` into every pro
 ```
 
 Every project the workspace **lists** takes them, whether it is installed through `kama pkg install
-kama_workspace.json` or on its own, and a project's own `kama.local.json` wins name by name. A project in the
+kama_workspace.json` or on its own, and a project's own `kama.local.json` wins name by name. A project listed
+from outside the workspace's folder (`"../b"`) takes them from the workspace's install alone: on its own, nothing
+above it names the workspace. A project in the
 folder that the workspace does not list takes none, as with everything else a workspace decides. A member
 whose graph does not hold a name skips it, since it may be another member's, and the workspace's install
 refuses a name that no member's graph holds. Like `kama.local.json`, it is gitignored by convention (`kama

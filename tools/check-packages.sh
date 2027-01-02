@@ -1544,6 +1544,15 @@ case "$(kama_native_path "$(readlink "$kw/loose/.kama/deps/rg" 2>/dev/null || ec
     "$KAMA_STORE"/rg-*) : ;;
     *) ko_fail "the workspace's override reached a project it does not list" ;;
 esac
+# A project listed from outside the workspace's folder takes them through the workspace's install. Through 0.10.39 a project
+# looked for its workspace in the folders above it alone, so this one was given the release, or was refused for want of one.
+ko_app "$ko/outside" '"mid": { "path": "../mid" }'
+printf '{ "projects": { "apps/*": { "optional": false }, "../outside": { "optional": false } } }\n' > "$kw/kama_workspace.json"
+"$KAMA" pkg install "$kw/kama_workspace.json" >"$tmp/kw7.out" 2>&1 || ko_fail "the workspace with a project outside it errored:" "$tmp/kw7.out"
+ko_link "$ko/outside/.kama/deps/rg" "$ko/rg-local"
+ko_link "$kw/apps/w1/.kama/deps/rg" "$ko/rg-local"
+ko_link "$kw/apps/w2/.kama/deps/rg" "$ko/rg-mine"
+printf '{ "projects": { "apps/*": { "optional": false } } }\n' > "$kw/kama_workspace.json"
 printf '{ "overrides": { "rg": { "path": "../rg-local" }, "nope": { "path": "../rg-local" } } }\n' > "$kw/kama_workspace.local.json"
 if "$KAMA" pkg install "$kw/kama_workspace.json" >"$tmp/kw4.out" 2>&1; then ko_fail "the workspace took an override of a name in no member"; fi
 grep -q "override 'nope' in kama_workspace.local.json is in no member's dependency graph" "$tmp/kw4.out" \
