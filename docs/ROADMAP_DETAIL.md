@@ -18147,25 +18147,6 @@ binaries hold an indirect branch keeps it so. The numbers in older results do no
 
 ## 10. Tooling / distribution (deferred)
 
-<a id="s10-podman-status"></a>
-
-### A failed container leg can be reported as passed on a Mac (KR-838)
-
-**Seen once, 2026-12-30, on the M6 Mac (podman 6.2.0).** `tools/cdev exec env KAMA_MSAN=1 KAMA_SKIP_CHECKS=1 ./run_tests.sh` ran for
-30 minutes and printed "4680 passed, 1 failed". `podman events` records that its container ended with 1. The `podman run --rm` that
-`tools/cdev` waits on answered 0. A second container ran beside it and ended a minute later, with 0.
-
-**Not reproduced.** The sanitizer leg failed twice the same day after as long a run, also beside another container, and both times
-answered 1. So did 15 containers that end at once, one that ends after 45 seconds, and the same leg over one fixture. The cause is not
-known. Podman's client on a Mac talks to a virtual machine, and `--rm` removes the container as it ends, so a status asked for late may
-have nothing left to answer it.
-
-**Why it matters.** `./dev test san|tsan|msan|wasm` and `./dev matrix` go by that status on a Mac. Until this is fixed, read the log's
-own "N passed, M failed". CI is not affected, since its legs run without podman.
-
-**Fix (recommended):** `run_ni` in `tools/cdev` leaves out `--rm`, asks the engine for the ended container's exit code, removes the
-container, and ends with that code. An answer it cannot get is a failure. It must still remove the container after a Ctrl+C. **Size:** S.
-
 <a id="s10-generate-step"></a>
 
 ### A manifest step that generates code before analysis (KR-338)

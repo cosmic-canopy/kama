@@ -24,8 +24,28 @@ if [ -z "$ENGINE" ]; then
   else echo "cdev: need podman or docker on PATH" >&2; exit 1; fi
 fi
 
-# Non-interactive container run (for scripted commands).
-run_ni() { "$ENGINE" run --rm -v "$ROOT:/work" -w /work "$IMAGE" "$@"; }
+# Non-interactive container run (for scripted commands). It ends with 0 only when the CONTAINER did, asked of the engine
+# after the client has answered: on a Mac podman's client once answered 0 for a leg that had ended with 1, and
+# `./dev matrix` goes by that status. So no `--rm`, which leaves nothing to ask: the container is removed here.
+CID_DIR=""
+drop_container() {
+  trap '' INT TERM   # a second Ctrl+C must not cut this short
+  if [ -s "$CID_DIR/id" ]; then "$ENGINE" rm -f "$(cat "$CID_DIR/id")" >/dev/null 2>&1 || true; fi
+  rm -rf "$CID_DIR"
+}
+run_ni() {
+  local code
+  CID_DIR="$(mktemp -d)"
+  trap drop_container EXIT
+  trap : INT TERM   # the client hears it too, and its answer ends this; an `exit` here could skip the removal
+  "$ENGINE" run --cidfile "$CID_DIR/id" -v "$ROOT:/work" -w /work "$IMAGE" "$@" || exit $?
+  code="$("$ENGINE" wait "$(cat "$CID_DIR/id")")" || code=""
+  case "$code" in
+    0) ;;
+    "" | *[!0-9]*) echo "cdev: $ENGINE does not say how the container ended, so it counts as failed" >&2; exit 1 ;;
+    *) echo "cdev: the container ended with $code, though $ENGINE's client answered 0" >&2; exit "$code" ;;
+  esac
+}
 # Interactive container run (for a shell).
 run_it() { "$ENGINE" run --rm -it -v "$ROOT:/work" -w /work "$IMAGE" "$@"; }
 
