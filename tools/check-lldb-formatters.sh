@@ -77,11 +77,16 @@ type value Point { public int32 x; public int32 y;
 type resource Leaf { int32 v; public ctor make(int32 v) { this.v = v; } ~Leaf(){}
                      public fn int32 get() { return this.v; } }
 
+fnptr int32 Op(int32 x);
+fn int32 bump(int32 x) { return x + 1; }
+
 fn int32 probe(int32 near)
 {
     string s = "hello";
     Optional<string> some = Optional::Some(value: "inside");
     Optional<string> none = Optional::None;
+    Optional<Op> op = Optional::Some(value: bump);
+    Optional<Op> noOp = Optional::None;
     Point pt = Point.make(x: 3, y: 4);
     DynamicArray<string> xs = DynamicArray.empty();
     xs.add(item: "ab"); xs.add(item: "cde");
@@ -94,7 +99,7 @@ fn int32 probe(int32 near)
 }
 fn uint8 main() { return cast<uint8>(probe(near: 1)); }
 KAMA
-BPLINE=22   # the `return` — every local above it is live by then
+BPLINE=27   # the `return` — every local above it is live by then
 
 "$KAMA" build "$tmp/probe.kama" -o "$tmp/probe" > "$tmp/b" 2>&1 || fail "the probe did not build" "$tmp/b"
 
@@ -120,6 +125,9 @@ want() {
 want 'a string reads as its text'            'k_s = "hello"'
 want 'a present Optional reads as Some(...)' 'k_some = Some("inside")'
 want 'an absent Optional reads as None'      'k_none = None'
+want 'an Optional callback names its function' 'k_op = Some('
+grep -q 'k_op = Some(.*bump)' "$tmp/out" || fail 'an Optional callback does not name its function' "$tmp/out"
+want 'an absent callback reads as None'      'k_noOp = None'
 want "a user type's fields lose the k_"      'k_pt = (x = 3, y = 4)'
 want 'a container reads as its length'       'k_xs = len=2'
 want '...and expands to its elements'        '[0] = "ab"'

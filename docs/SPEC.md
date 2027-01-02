@@ -4380,6 +4380,9 @@ every kama type**: bind a struct-returning C fn (`div(...)` above), call one of 
 nameless `div_t(quot: 3, rem: 2)` is refused. <!-- xfail: extern_value_nameless --> **A field a ctor does not
 assign is zero**, not an error: the header owns the layout and kama may declare only the fields it uses — so
 partial init of a large descriptor is `WGPUBufferDescriptor bd = WGPUBufferDescriptor.zero(); bd.size = 64;`.
+**A `fnptr` has no zero**, so a field that is one, or holds one by value (a struct, an `InlineArray`), is assigned by every
+constructor, and `@generate(zero)` over it is refused. A callback C may find absent is an `Optional<F>` field, which both <!-- xfail: extern_ctor_leaves_fnptr, extern_zero_fnptr -->
+leave `None`. What C itself writes into a bare `F` field is the binding's to promise, as Rust leaves it.
 The fields may be repeated in another file that declares the same struct; the members have one body each, so
 they are declared once and the type is exported from there. (`tests/extern_value_init.kama`.) <!-- test: extern_value_init -->
 **An `InlineArray<T>#(N)` field binds a C array member** (`float v[4]`), and is used as any kama array: read and write
@@ -5609,8 +5612,8 @@ value is dropped twice. Every container's move-out goes through it, which is wha
 
 The module's other member is the honest reading of a C pointer that may be null: **`std::ptr::nonNull(p:)`** <!-- test: ptr_nonnull -->
 returns `Optional<UnsafePtr>` — `Some(p)` or `None`, decided once at the FFI seam, so the fact reaches a
-`match` instead of a `== null` test someone can forget. An `extern fn` cannot return an `Optional` (its
-prototype comes from the C header), so this is how the stdlib reads every extern that genuinely returns null
+`match` instead of a `== null` test someone can forget. An `extern fn` cannot return an `Optional` other than a `fnptr`'s
+(its prototype comes from the C header), so this is how the stdlib reads every extern that genuinely returns null
 (`kama_diropen`, `kama_poller_create`, the process argv/envp builders); `readDir` on <!-- test: fs_readdir_missing -->
 a missing directory is the `Err` that path produces. It is the inverse of the prelude's `unwrapPtr`/`ptrOrNull`.
 
@@ -6450,7 +6453,12 @@ kama has no naked function pointers. **`fnptr`** declares an explicit, named fun
 (must be bound; no `null`, no null-check at the call, and `cb == null` is refused), and binding a free function is <!-- xfail: fnptr_null_check -->
 **signature-checked**.
 So `null` is refused wherever a `fnptr` is given: a binding, an argument, a `return`, a field, an element, a payload, a <!-- xfail: fnptr_null -->
-`static`, and an arm of a `?:` or a `match` in any of them. `Optional<Comparator>` models one that may be absent.
+`static`, and an arm of a `?:` or a `match` in any of them. Nor is one read before a constructor assigns it. <!-- xfail: ctor_fnptr_read_early -->
+**`Optional<Comparator>` models one that may be absent, and it is C's nullable callback**: one function pointer, `None` <!-- test: fnptr_optional -->
+its null, so `sizeof` of it is a pointer's and no other `Optional` is laid out so. A C struct's field, an array member, an
+`extern fn`'s parameter and its result are declared as that type and need no conversion (`on.cb = Optional::Some(value: f);`), <!-- test: fnptr_nullable_c -->
+what C writes there is matched in kama, and a generated host header shows the callback's own C type. What C calls
+through it crosses as a bare `fnptr` does, and its type says on which thread. <!-- xfail: foreign_callback_optional -->
 **One place takes it, an `extern fn`'s own callback parameter**, written there or in an arm there: C reads a null callback <!-- test: fnptr_null_extern -->
 as "none" (`signal`, a `set_handler`), and C is what calls it. A `fnptr` binding on the way there is never null. <!-- xfail: fnptr_null_extern_local -->
 (A bodiless `fn` is *not* a function pointer — a forgotten body is a clear error, never a silent type.)
@@ -7424,7 +7432,7 @@ Two escape hatches, both **explicit and at the declaration** rather than hidden 
   nothing and an `fnptr` among them: zero bytes were the first member, or no member at all, and a null function. A
   generic bag's `default` holds for an instance whose every field has a default, and a call on another names the field. <!-- xfail: generate_default_generic_unmet -->
   A `type extern value`'s **`@generate(zero)`** is C's zero, `T.zero()`, and elects nothing, since the header owns its
-  fields; each spelling is refused on the other kind, naming the other, as Rust's `#[derive(Default)]` stands apart from <!-- xfail: generate_zero_kama_value, generate_default_extern -->
+  fields (one that holds a `fnptr` has no zero); each spelling is refused on the other kind, naming the other, as Rust's `#[derive(Default)]` stands apart from <!-- xfail: generate_zero_kama_value, generate_default_extern -->
   Zig's `std.mem.zeroes` for C interop. Until `0.9.1009` a kama bag elected with `@generate(zero)`, though nothing it
   builds need be zero.
 
@@ -9729,7 +9737,8 @@ enum's could never be. C#'s `[Flags]` enum is the shape this rejects: there, `Re
 no member names, and `switch` cannot be exhaustive over it. Members never change
 what an enum IS in C: a payload-less enum stays its integer (`typedef int32_t Color`), and its methods take it
 by value (`bool Color__isWarm(Color self)`), the way a `type adapter` method takes a primitive; a contract
-reaches them through the ordinary vtable. An enum with payloads is a tag plus a union either way.
+reaches them through the ordinary vtable. An enum with payloads is a tag plus a union either way,
+except an `Optional` of a `fnptr`, which is one pointer.
 
 A **generic** enum declares members and contracts the same way, and — like a generic `value` — each
 instance takes them **per instance**: a `when [...]` gate on a method or on an `implements` entry is judged

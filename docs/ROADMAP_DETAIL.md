@@ -9745,47 +9745,6 @@ copied: it holds a `R` in its `Some` variant". Nothing unsound is built. The cal
 a library ships a generic whose bound is missing. **Fix:** a `copy` of a type that holds a parameter asks each parameter it holds the
 question it asks a bare `T`. std's own generics are the ones to check first. **Size:** S.
 
-<a id="s2-extern-value-null-fnptr"></a>
-
-### Safe code gets a null function out of a `type extern value` (wants a ruling) (KR-817)
-
-**Found 2026-12-29** by the review of the rule that a `cast` makes a `fnptr` only in an `unsafe fn`: with that closed, this is the
-way left for safe code to hold a function that is not one.
-
-```kama fragment
-fnptr int32 F(int32 a);
-@generate(zero) type extern value S1 { public F f; public int32 n; }   // S1.zero().f(a: 3): SIGSEGV
-type extern value S2 { public F f; public int32 n; public ctor make() { this.n = 3; } }   // S2.make().f(a: 3): SIGSEGV
-```
-
-Over a `type value`, the constructor is refused ("'f' has no `default` — assign it in the constructor") and `@generate(zero)` is for a
-C struct alone. A C struct's callback is often optional, and null is how C says "none", so refusing both would leave such a
-struct with no way to be built.
-
-**What others do** (run 2026-12-31: rustc 1.97.1, swiftc 6.4.2):
-
-| | a callback in a C struct | left out | called when null |
-|---|---|---|---|
-| Rust | `extern "C" fn(i32) -> i32` is never null; `Option<…>` of it is the one that may be, and is one pointer wide | the first: "missing field"; the second is `None` | no such call: the `Option` is matched first. `mem::zeroed` of the first panics |
-| Swift, `_Nonnull` in the header | never null | refused: "missing arguments" | no such call |
-| Swift, a header that says nothing | an optional that unwraps itself | `nil` | a trap, and the same where it is read into a plain function value |
-
-**Ruled 2027-01-01, as recommended: Rust's, which SPEC already has the words for** ("`Optional<Comparator>` models one that may be absent").
-1. A field `F f` of a `type extern value` is never null: a constructor that leaves it out and `@generate(zero)` over it are refused, as a
-   `type value`'s are. What C writes there is the binding's to promise, as in Rust.
-2. `Optional<F> f` is C's nullable callback, laid out as the one pointer C has, `None` being null. It is 16 bytes today (measured), so this
-   layout is the work, and every `Optional` of a `fnptr` halves with it.
-
-*The sacrifice:* a binding whose callback may be null is respelled, `info.callback = Optional::Some(value: onAdapter)`; 8 structs here have
-such a field, and 4 of them are zeroed. *Instead,* a check where the field is read, Swift's second row: nothing is respelled, and a null
-function stays a value a program meets as a trap.
-
-**To build.** (1) The layout first: an `Optional<F>`, `F` a `fnptr`, is one pointer with `None` as null, in a C struct and anywhere else, and
-`sizeof` and the layout model's `_Static_assert` say so (rustc 1.97.1, run 2027-01-01: `Option<extern "C" fn(i32) -> i32>` is 8 bytes, and a
-zeroed one is `None`). (2) The two refusals, as a `type value` has them: a constructor that leaves a bare `F` field out, and `@generate(zero)`
-over one. (3) The 8 structs here are respelled. (4) SPEC. It breaks source, so it goes in the release that carries the `const` renames.
-**Size:** M.
-
 <a id="s2-quoted-format"></a>
 
 ### A quoted, structural rendering — `${x:?}` (KR-222)

@@ -1,0 +1,26 @@
+// A callback C may find absent is a callback all the same: an `Optional<F>` that reaches C, as a C struct's field, an
+// argument, a field of a struct C is pointed at, or a result handed to a host, needs `F` to say which thread calls it
+// (KR-817), exactly as a bare `F` does (foreign_callback_field_assign, foreign_callback_expose_return).
+fnptr int32 Field(int32 x);
+fnptr int32 Arg(int32 x);
+fnptr int32 Deep(int32 x);
+fnptr int32 Back(int32 x);
+
+type extern value Info { public Optional<Field> on; public int32 mode; public ctor of(int32 mode) { this.mode = mode; } }
+type value Box { public Optional<Deep> f; public ctor of(Optional<Deep> f) { this.f = f; } }
+
+extern fn int32 c_direct(Optional<Arg> f, int32 x);
+extern fn int32 c_any(UnsafePtr<const Box> b);
+
+fn int32 inc(int32 x) { return x + 1; }
+
+unsafe fn void run() {
+    Info i = Info.of(mode: 1);
+    i.on = Optional::Some(value: inc);                          // ERROR: a C struct's field
+    _ = c_direct(f: Optional::Some(value: inc), x: 1);          // ERROR: an argument
+    Box b = Box.of(f: Optional::Some(value: inc));
+    _ = c_any(b: addr(of: b));                                  // ERROR: a field C reads through a pointer
+}
+expose fn Optional<Back> pick() { return Optional::None; }      // ERROR: handed back to the host
+
+fn uint8 main() { run(); return 0; }

@@ -786,6 +786,7 @@ ctor_declares_own_type	ctor_declares_own_type.kama:9:32
 ctor_fallible_bare_return	ctor_fallible_bare_return.kama:8:21
 ctor_fallible_missing_owning_ptr	ctor_fallible_missing_owning_ptr.kama:14:0
 ctor_fallible_not_result	ctor_fallible_not_result.kama:6:4
+ctor_fnptr_read_early	ctor_fnptr_read_early.kama:5:0 ctor_fnptr_read_early.kama:6:0
 ctor_give_this_arg	ctor_give_this_arg.kama:8:18
 ctor_give_this_fallible	ctor_give_this_fallible.kama:9:15
 ctor_give_this_local	ctor_give_this_local.kama:9:8
@@ -943,6 +944,7 @@ extern_const_missing	main.kama:7:21
 extern_const_not_primitive	extern_const_not_primitive.kama:4:0
 extern_const_rebound	extern_const_rebound.kama:5:0
 extern_const_width	-
+extern_ctor_leaves_fnptr	extern_ctor_leaves_fnptr.kama:5:0 extern_ctor_leaves_fnptr.kama:6:0 extern_ctor_leaves_fnptr.kama:7:0 extern_ctor_leaves_fnptr.kama:8:0
 extern_disagree	main.kama:4:9 main.kama:6:20
 extern_enum_comptime	extern_enum_comptime.kama:5:38
 extern_enum_disagree	main.kama:6:0
@@ -957,6 +959,7 @@ extern_undeclared	main.kama:3:9 main.kama:4:39 main.kama:4:67
 extern_value_layout	-
 extern_value_nameless	extern_value_nameless.kama:6:18
 extern_value_plain_enum_field	extern_value_plain_enum_field.kama:6:0
+extern_zero_fnptr	extern_zero_fnptr.kama:6:0 extern_zero_fnptr.kama:8:0 extern_zero_fnptr.kama:9:0
 fiber_join_twice	fiber_join_twice.kama:8:19
 fiber_lend_box	fiber_lend_box.kama:11:16
 fiber_lend_comptime_fnptr	fiber_lend_comptime_fnptr.kama:9:0
@@ -1077,9 +1080,10 @@ foreach_ref_temp_element	foreach_ref_temp_element.kama:5:4
 foreach_ref_temporary	foreach_ref_temporary.kama:8:4
 foreach_view_rvalue	foreach_view_rvalue.kama:11:4
 foreign_callback_expose_return	foreign_callback_expose_return.kama:9:0
-foreign_callback_field_assign	foreign_callback_field_assign.kama:18:4
+foreign_callback_field_assign	foreign_callback_field_assign.kama:18:18
 foreign_callback_in_extern_struct	foreign_callback_in_extern_struct.kama:19:13
 foreign_callback_in_plain_struct	foreign_callback_in_plain_struct.kama:17:11
+foreign_callback_optional	foreign_callback_optional.kama:19:11 foreign_callback_optional.kama:20:8 foreign_callback_optional.kama:22:8 foreign_callback_optional.kama:24:0
 foreign_crossing_bare_name	foreign_crossing_bare_name.kama:5:4
 foreign_crossing_both	foreign_crossing_both.kama:2:28
 foreign_crossing_undeclared	foreign_crossing_undeclared.kama:10:4

@@ -150,8 +150,23 @@ def _brief(val):
     return val.GetSummary() or val.GetValue() or '{...}'
 
 
+def _nullable_fn(v):
+    """`Optional<F>`, `F` a `fnptr`, is one function pointer with no tag (KR-817) -> its value, or None for any other type."""
+    t = v.GetType().GetCanonicalType()
+    if t.IsPointerType() and t.GetPointeeType().GetCanonicalType().IsPointerType():
+        v = v.Dereference()               # the pointer a `match` reads its subject through
+        t = v.GetType().GetCanonicalType()
+    return v if t.IsPointerType() and t.GetPointeeType().IsFunctionType() else None
+
+
 def variant_summary(valobj, internal_dict):
     v = _real(valobj)
+    fn = _nullable_fn(v)
+    if fn is not None:
+        at = fn.GetValueAsUnsigned(0)
+        if not at:
+            return 'None'
+        return 'Some(%s)' % (fn.GetTarget().ResolveLoadAddress(at).GetSymbol().GetName() or hex(at))
     name, arm = _variant(v)
     if name is None:
         return None                       # not the shape we thought: say nothing rather than lie
@@ -171,6 +186,8 @@ class VariantSynth:
 
     def update(self):
         self.kids = []
+        if _nullable_fn(self.v) is not None:
+            return False                  # its summary says it all
         _, arm = _variant(self.v)
         if arm is None:
             return False

@@ -5141,7 +5141,7 @@ void CEmitter::rejectPlainCrossing(const SharedIdentifier& t, const char* where,
 void CEmitter::rejectPlainCrossingC(const std::string& cty, const char* where, const std::string& fname,
                                    bool isExternFn, int line)
 {
-    if (cty.empty() || cty.back() == '*' || isSigType(cty)) return;
+    if (cty.empty() || cty.back() == '*' || isSigType(cty) || !fnOfOptional(cty).empty()) return;
     auto en = _enums.find(cty);
     if (en != _enums.end()) {
         // KR-55 — an enum's values cross exactly as a struct's layout does: someone must own them.
@@ -30281,8 +30281,8 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
                                 << (fe->isConstRef ? "(" + elemTy + "*)" : std::string()) << nextCall << ";\n";
     } else {
         indent(depth + 2); *_out << optC << " " << ot << " = " << nextCall << ";\n";
-        indent(depth + 2); *_out << "if (" << ot << ".kama_tag == " << enumConst(optC, "None") << ") break;\n";
-        indent(depth + 2); *_out << elemTy << " " << kName(nm) << " = " << ot << ".kama_u.k_Some.k_value;\n";
+        indent(depth + 2); *_out << "if (" << tagOf(optC, ot + ".") << " == " << enumConst(optC, "None") << ") break;\n";
+        indent(depth + 2); *_out << elemTy << " " << kName(nm) << " = " << (fnOfOptional(optC).empty() ? ot + ".kama_u.k_Some.k_value" : ot) << ";\n";
         // A destructible by-value element that the binding OWNS must RAII-drop each iteration, else it
         // leaks — but only if `next()` yields a FRESH owned value. The compiler-provided `Split` iterator
         // does. `Iterator<T>` yields BY VALUE (a copy — SPEC), so the binding OWNS a destructible element
@@ -36760,7 +36760,9 @@ std::string CEmitter::classLayout(const ClassInfo& ci, const LayoutModel& m, Lay
         return true;
     };
     std::string prev;
-    if (ci.isVariant) {
+    if (!fnOfOptional(ci.name).empty()) {
+        off = maxA = m.ptr;
+    } else if (ci.isVariant) {
         int64_t tag = 4;   // a C `enum` (see typeLayout), unless `: IntType` pinned it
         if (!ci.tagCType.empty()) {
             const std::string pk = primKeyOfCType(ci.tagCType);
@@ -41490,6 +41492,8 @@ std::string CEmitter::hostBaseType(HostHeader& h, const std::string& base)
 {
     if (isHostPrimitiveCType(base)) return base;
     if (base == "kama_cchar") return "char";
+    const std::string fn = fnOfOptional(base);
+    if (!fn.empty()) return hostBaseType(h, fn);   // C's nullable callback is the callback's own type (KR-817)
 
     auto addIncludes = [&](const std::string& declFile) {
         for (auto& kv : _unitCtx) {
@@ -43412,7 +43416,7 @@ bool CEmitter::armBindingTargets(MatchNode* m, const MatchArmNode& a, SharedExpr
         ScopedBool _addr(_placeAddressOnly, true);
         subjC = emitPlace(m->subject);
     }
-    const std::string guard = "(" + subjC + ").kama_tag == " + enumConst(subjCls, *a.variantName);
+    const std::string guard = tagOf(subjCls, "(" + subjC + ").") + " == " + enumConst(subjCls, *a.variantName);
     std::map<std::string, std::pair<bool, std::string>> saved;   // a binding's type as the scope had it, restored after
     for (size_t i = 0; i < a.bindings->size() && i < a.labels->size(); ++i) {
         if (!(*a.bindings)[i] || !(*a.labels)[i] || !names.count(*(*a.bindings)[i])) continue;
@@ -43423,7 +43427,7 @@ bool CEmitter::armBindingTargets(MatchNode* m, const MatchArmNode& a, SharedExpr
         auto lt = _localTypes.find(bn);
         saved[bn] = lt == _localTypes.end() ? std::make_pair(false, std::string()) : std::make_pair(true, lt->second);
         _localTypes[bn] = fieldCType(subjCls, *pf);
-        const std::string slot = "(" + subjC + ").kama_u." + kName(*a.variantName) + "." + kMember(ci->second, pf->name);
+        const std::string slot = payloadOf(ci->second, "(" + subjC + ").", *a.variantName, *pf);
         for (IdentifierNode* u : uses) if (*u->value == bn) _chainTemps[u] = slot;
     }
     std::vector<AccessTarget> sub;
@@ -51824,7 +51828,13 @@ void CEmitter::checkNamedCtorComplete(ClassInfo& owner, SharedBlock body)
         else if (!isDefaultFillable(fc))   noDefault.insert(f.name);          // e.g. a stateful `A alloc`
         // declared default / a C struct, which a ctor on it zero-fills (KR-53): the header owns
         // the layout and kama may declare only the fields it uses, so "every field" is not kama's to demand.
-        if (f.initializer || owner.isExternStruct) continue;
+        // ...but not a function: C's zero of one is null, which no `fnptr` is (KR-817). `Optional<F>` is the one that may be.
+        if (f.initializer) continue;
+        if (owner.isExternStruct) {
+            std::string at;
+            if (zeroNullsFn(fc, at)) mustAssign.insert(f.name);
+            continue;
+        }
         // A bag that elects its `default` fills what a field's default gives (KR-416); one with no default is still assigned.
         if (owner.genDefault) { if (!isDefaultFillable(fc)) mustAssign.insert(f.name); continue; }
         if (isOwning || bare || !isDefaultFillable(fc)) mustAssign.insert(f.name);
@@ -51868,6 +51878,12 @@ void CEmitter::checkNamedCtorComplete(ClassInfo& owner, SharedBlock body)
         return "";
     };
     auto reportMissing = [&](const std::string& bad, int line) {
+        for (auto& f : owner.fields) {
+            std::string at;
+            if (f.name != bad || !zeroNullsFn(cType(f.type), at)) continue;
+            unsupported((neverNullFn(f, at) + " — assign it in the constructor" + nullableAdvice(f, at, ", or declare ")).c_str(), line);
+            return;
+        }
         if (owning.count(bad))
             unsupported(("'" + bad + "' must be set before the constructor returns "
                          "(`Owned`/`Shared` are never-null)").c_str(), line);
@@ -52450,12 +52466,19 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
     // before it is assigned is the same never-null violation as reading through an unassigned local.
     // Tracked under the key "this.f", exactly as a declared local's fields are under "r.f" — which is
     // what that shape was before the value stopped needing a declaration.
+    // A function is as never-null as a handle (KR-817): through 0.10.19 `this.n = this.f(a: 3); this.f = g;` called zero.
+    std::set<std::string> fnFields;
     if (_inNamedCtorBody && _currentClass) {
-        for (auto& f : _currentClass->fields)
-            if (!heapOwnerTarget(cType(f.type)).empty()) {
-                resFields["this"].insert(f.name);
-                unassigned.insert("this." + f.name);
-            }
+        for (auto& f : _currentClass->fields) {
+            std::string at;
+            const std::string ct = cType(f.type);
+            // A type with a default is filled ahead of the body; a C struct's field starts as C's zero whatever its type.
+            const bool fn = !f.initializer && (_currentClass->isExternStruct || !isDefaultFillable(ct)) && zeroNullsFn(ct, at);
+            if (heapOwnerTarget(ct).empty() && !fn) continue;
+            resFields["this"].insert(f.name);
+            unassigned.insert("this." + f.name);
+            if (fn) fnFields.insert("this." + f.name);
+        }
     }
 
     // `x.f` where x is a tracked resource local and f one of its owning fields -> key "x.f"; else "".
@@ -52498,8 +52521,8 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             unsupported(("'" + key + "' is used before it is assigned — a `slot` declares storage with no "
                          "value in it yet").c_str(), line);
         else
-            unsupported(("'" + key + "' is used before it is assigned "
-                         "(`Owned`/`Shared` are never-null)").c_str(), line);
+            unsupported(("'" + key + "' is used before it is assigned (" + (fnFields.count(key) ? "a `fnptr` is" : "`Owned`/`Shared` are")
+                         + " never-null)").c_str(), line);
     };
     // Every `out` parameter must be filled on the path reaching this point (a return, or falling off the
     // end). Reported per-parameter so a two-`out` function names the one actually missing.
@@ -54114,6 +54137,8 @@ void CEmitter::mapCVisibleSigs()
         if (!ci.isExternStruct) continue;
         for (auto& f : ci.fields) {
             std::string ft = fieldCType(ci.name, f);
+            const std::string fn = fnOfOptional(ft);   // C's nullable callback (KR-817)
+            if (!fn.empty()) ft = fn;
             if (!isSigType(ft) || _cVisibleSigs.count(ft)) continue;   // first field to name it wins
             _cVisibleSigs[ft] = demangleForDisplay(ci.name) + "." + f.name;
         }
@@ -54134,6 +54159,10 @@ void CEmitter::checkExposeValues()
             // with kama's own numbering (KR-55), which is the drift the extern/expose pair exists to prevent.
             ScopedStr _cu(_collectingUnitPath, ci.declFile);
             for (const FieldInfo& f : ci.fields) {
+                std::string at;
+                if (ci.genZero && zeroNullsFn(fieldCType(ci.name, f), at))   // KR-817
+                    unsupported(("`@generate(zero)` is C's zero, and " + neverNullFn(f, at) + nullableAdvice(f, at, ": declare ")).c_str(),
+                                f.nameId ? f.nameId->line : ci.declLine());
                 auto e = _enums.find(fieldCType(ci.name, f));
                 if (e == _enums.end() || e->second.isExtern) continue;
                 unsupported(("`" + ci.name + "." + f.name + "` is the enum `" + demangleForDisplay(e->first) + "`, but `"
@@ -54158,7 +54187,7 @@ void CEmitter::checkExposeValues()
                 if (co == _collections.end() || !(co->second.kind == CollKind::Fixed || isValueVectorKind(co->second.kind))) break;
                 ct = co->second.elemCType;
             }
-            if (ct.empty() || ct.back() == '*' || isSigType(ct) || ct == "kama_cchar") continue;
+            if (ct.empty() || ct.back() == '*' || isSigType(ct) || !fnOfOptional(ct).empty() || ct == "kama_cchar") continue;
             if (_enums.count(ct)) {
                 if (_enums[ct].isExtern || _enums[ct].isExpose) continue;
                 unsupported(("`" + shown + "." + f.name + "` is the plain enum `" + demangleForDisplay(ct) + "`, whose "
@@ -54176,7 +54205,7 @@ void CEmitter::checkExposeValues()
             }
             unsupported(("`" + shown + "." + f.name + "` is `" + (f.type && f.type->value ? *f.type->value : ct)
                          + "`, which has no C layout a host can hold — a `type expose value` field is a primitive, "
-                           "a pointer, a `fnptr`, a payload-less enum, a `type extern value` or `type expose value`, "
+                           "a pointer, a `fnptr` or an `Optional` of one, a payload-less enum, a `type extern value` or `type expose value`, "
                            "or an `InlineArray` of those").c_str(), ln);
         }
     }
@@ -54243,6 +54272,8 @@ bool CEmitter::reachesUnannotatedSig(const std::string& cty, std::string& chainO
         if (t.size() > cq.size() && t.compare(t.size() - cq.size(), cq.size(), cq) == 0)
             t.erase(t.size() - cq.size());
     }
+    const std::string fn = fnOfOptional(t);
+    if (!fn.empty()) t = fn;
     auto sit = _sigs.find(t);
     if (sit != _sigs.end()) return !sit->second.foreignEntry && !sit->second.callerThread;
     auto cit = _classes.find(t);
@@ -54317,8 +54348,9 @@ void CEmitter::checkForeignCrossing(const std::string& calleeCName, const ParamS
     // the kama type is visible only on the ARGUMENT, underneath the cast that bridges to it.
     SharedExpression e = argExpr;
     while (auto* c = dynamic_cast<CastNode*>(e.get())) e = c->unaryExpression;
-    std::string sig = isSigType(p.className) ? p.className : std::string();
-    if (sig.empty()) { const std::string ec = exprClass(e); if (isSigType(ec)) sig = ec; }
+    auto sigOf = [&](const std::string& c) { return isSigType(c) ? c : fnOfOptional(c); };
+    std::string sig = sigOf(p.className);
+    if (sig.empty()) sig = sigOf(exprClass(e));
 
     if (!sig.empty()) {
         auto sit = _sigs.find(sig);
@@ -55209,7 +55241,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
         bool constPlace = false;
         if (auto* sinv = dynamic_cast<InvocationNode*>(m->subject.get())) placeCallParams(sinv, &constPlace);
         const bool writable = !constPlace && !isConstReceiver(m->subject);
-        const std::string u = "(" + sp + ")->kama_u";
+        const std::string u = fnOfOptional(subjCls).empty() ? "(" + sp + ")->kama_u" : "(*" + sp + ")";
         _scopes.push_back(Scope());
         if (!handleCls.empty()) {
             AccessTarget t;
@@ -55230,7 +55262,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
         if (!sharedExtent) _scopes.pop_back();
     }
     const std::vector<HandEntry> matchHands = _handBegun;
-    indent(depth); *_out << "switch (" << sp << "->kama_tag) {\n";
+    indent(depth); *_out << "switch (" << tagOf(subjCls, std::string(sp) + "->") << ") {\n";
     ++_switchDepth;                                          // an arm's `break` must jump past it (emitLoopJump)
     auto beforeMove = _moveState;                            // each arm branches from the same pre-match state
     std::vector<std::map<std::string, MoveState>> armEnds;
@@ -55333,8 +55365,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                 noteScopedBinding(bn);
                 hideShadowedLocal(bn, /*refBinder=*/false);
                 std::string bcty = fieldCType(subjCls, pf);
-                std::string slot = std::string(sp) + "->kama_u." + kName(*a->variantName)
-                                 + "." + kMember(_classes[subjCls], pf.name);
+                std::string slot = payloadOf(_classes[subjCls], std::string(sp) + "->", *a->variantName, pf);
                 // An OWNING payload (a collection, a `string`, a resource, a handle) of a BORROWING `match` is bound
                 // as an ALIAS of the slot, the way `foreach (ref …)` binds an element: it cannot be copied
                 // implicitly, and a shallow copy was what this was until 0.9.562 — a change through it changed the
@@ -56500,9 +56531,11 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                      + " payload field(s), got " + std::to_string(argc)).c_str(), srcLine);
 
     std::vector<std::string> unhoisted;   // the payload's temporaries, where nothing may be hoisted
-    std::string s = "(" + ci.name + "){ .kama_tag = " + enumConst(ci.name, variant);
+    const bool nullable = !fnOfOptional(ci.name).empty();
+    if (nullable && vc->payload.empty()) return "((" + ci.name + ")0)";
+    std::string s = nullable ? "((" + ci.name + ")(" : "(" + ci.name + "){ .kama_tag = " + enumConst(ci.name, variant);
     if (!vc->payload.empty()) {
-        s += ", .kama_u." + kName(variant) + " = {";
+        if (!nullable) s += ", .kama_u." + kName(variant) + " = {";
         // The payload is evaluated in the order it is WRITTEN, as a call's arguments are (KR-151 — see
         // argIsConstant): a C initializer list leaves its order unspecified, as an argument list does.
         std::vector<size_t> order;
@@ -57071,13 +57104,13 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
         bool first = true;
         for (size_t fi = 0; fi < vc->payload.size(); ++fi) {
             if (!filled[fi]) continue;
-            s += (first ? " ." : ", .");
-            s += kMember(ci, vc->payload[fi].name) + " = " + fieldC[fi];
+            if (!nullable) s += (first ? " ." : ", .") + kMember(ci, vc->payload[fi].name) + " = ";
+            s += fieldC[fi];
             first = false;
         }
-        s += " }";
+        if (!nullable) s += " }";
     }
-    s += " }";
+    s += nullable ? "))" : " }";
     if (unhoisted.empty()) return s;
     std::string seq = "({ ";   // no statement slot (a loop condition) — see emitReorderedCall
     for (auto& d : unhoisted) seq += d + " ";
@@ -62452,6 +62485,7 @@ void CEmitter::emitVariantStruct(ClassInfo& ci)
     for (auto& v : ci.variants) { indent(1); *_out << enumConst(ci.name, v.name) << ",\n"; }
     if (ci.tagCType.empty()) *_out << "} " << kamaMember(ci.name, "tag") << ";\n";
     else                     *_out << "};\n";
+    if (!fnOfOptional(ci.name).empty()) { *_out << "\n"; return; }   // the pointer is the value (KR-817)
 
     *_out << "struct " << ci.name << " {\n";
     indent(1); *_out << tagTy << " kama_tag;\n";
@@ -66294,19 +66328,19 @@ void CEmitter::emitEnumEqualsDefinition(ClassInfo& ci)
     *_out << (_emitStaticClass ? "static inline " : "") << "bool " << ci.name
           << "__equals(" << ci.name << (ci.isScalarEnum() ? " self, " : "* self, ") << ci.name << "* other)\n{\n";
     if (ci.isScalarEnum()) { indent(1); *_out << "return self == *other;\n}\n\n"; return; }
-    indent(1); *_out << "if (self->kama_tag != other->kama_tag) { return false; }\n";
+    indent(1); *_out << "if (" << tagOf(ci.name, "self->") << " != " << tagOf(ci.name, "other->") << ") { return false; }\n";
     bool anyPayload = false;
     for (auto& v : ci.variants) if (!v.payload.empty()) { anyPayload = true; break; }
     if (anyPayload) {
-        indent(1); *_out << "switch (self->kama_tag) {\n";
+        indent(1); *_out << "switch (" << tagOf(ci.name, "self->") << ") {\n";
         for (auto& v : ci.variants) {
             if (v.payload.empty()) continue;   // the tag test above already settled it
             indent(1); *_out << "case " << enumConst(ci.name, v.name) << ": {\n";
             std::string cond;
             for (auto& f : v.payload) {
                 if (!cond.empty()) cond += " && ";
-                cond += eqFieldTest(f.type, "self->kama_u." + kName(v.name) + "." + kMember(ci, f.name),
-                                            "other->kama_u." + kName(v.name) + "." + kMember(ci, f.name), line);
+                cond += eqFieldTest(f.type, payloadOf(ci, "self->", v.name, f),
+                                            payloadOf(ci, "other->", v.name, f), line);
             }
             indent(2); *_out << "return " << cond << ";\n";
             indent(1); *_out << "}\n";
@@ -66327,17 +66361,17 @@ void CEmitter::emitEnumHashDefinition(ClassInfo& ci)
     *_out << (_emitStaticClass ? "static inline " : "") << "uint64_t " << ci.name
           << "__hash(" << ci.name << (ci.isScalarEnum() ? " self" : "* self") << ")\n{\n";
     indent(1); *_out << "uint64_t h = 2166136261ULL;\n";
-    indent(1); *_out << "h = (h ^ (uint64_t)(" << (ci.isScalarEnum() ? "self" : "self->kama_tag") << ")) * 16777619ULL;\n";
+    indent(1); *_out << "h = (h ^ (uint64_t)(" << (ci.isScalarEnum() ? "self" : tagOf(ci.name, "self->")) << ")) * 16777619ULL;\n";
     bool anyPayload = false;
     for (auto& v : ci.variants) if (!v.payload.empty()) { anyPayload = true; break; }
     if (anyPayload) {
-        indent(1); *_out << "switch (self->kama_tag) {\n";
+        indent(1); *_out << "switch (" << tagOf(ci.name, "self->") << ") {\n";
         for (auto& v : ci.variants) {
             if (v.payload.empty()) continue;
             indent(1); *_out << "case " << enumConst(ci.name, v.name) << ": {\n";
             for (auto& f : v.payload) {
                 indent(2); *_out << "h = (h ^ "
-                                 << hashFieldExpr(f.type, "self->kama_u." + kName(v.name) + "." + kMember(ci, f.name), line)
+                                 << hashFieldExpr(f.type, payloadOf(ci, "self->", v.name, f), line)
                                  << ") * 16777619ULL;\n";
             }
             indent(2); *_out << "break;\n";
@@ -71736,6 +71770,76 @@ MethodInfo* CEmitter::conversionMember(ClassInfo* ci, const char* name)
     return conformanceMember(ci, pinnedInstanceName(contract, ci->name), name);
 }
 
+// `Optional<F>`, `F` a `fnptr`, is C's nullable callback (KR-817): one function pointer, null for `None`, which no `F` is.
+// Its C name is a typedef of `F`'s, so a C struct's field and a C function's parameter of that type take it as it is.
+// Answers `F`'s C name, or "" for every other type: those have a tag and a union.
+std::string CEmitter::fnOfOptional(const std::string& cls)
+{
+    auto gi = _genericTypeInsts.find(cls);
+    if (gi == _genericTypeInsts.end() || gi->second.typeArgs.size() != 1 || preludeLeaf(gi->second.templateKey) != "Optional")
+        return "";
+    auto c = _classes.find(cls);
+    if (c == _classes.end()) return "";
+    for (auto& v : c->second.variants)
+        for (auto& f : v.payload) {
+            const std::string ct = fieldCType(cls, f);
+            return isSigType(ct) ? ct : std::string();
+        }
+    return "";
+}
+
+// Would C's zero of this type hold a null function? `at` gets the steps to it: "" for a `fnptr` itself, `.f`, `[0].f`.
+// An enum's zero is its first case, and a pointer's reaches nothing. `within`: the types this one is inside, since a type that
+// holds itself by value is refused elsewhere, and after this may ask.
+bool CEmitter::zeroNullsFn(const std::string& ct, std::string& at, std::vector<std::string> within)
+{
+    if (isSigType(ct)) return true;
+    auto it = _classes.find(ct);
+    if (it == _classes.end() || !fnOfOptional(ct).empty() || std::find(within.begin(), within.end(), ct) != within.end()) return false;
+    within.push_back(ct);
+    const ClassInfo& ci = it->second;
+    std::string in;
+    if (ci.isIntrinsicColl) {
+        auto co = _collections.find(ct);
+        if (ci.collKind != CollKind::Fixed || co == _collections.end() || !zeroNullsFn(co->second.elemCType, in, within)) return false;
+        at = "[0]" + in;
+        return true;
+    }
+    for (auto& f : ci.isVariant ? (ci.variants.empty() ? std::vector<FieldInfo>() : ci.variants[0].payload) : ci.fields)
+        if (zeroNullsFn(fieldCType(ct, f), in, within)) { at = "." + f.name + in; return true; }
+    return false;
+}
+
+// "'f' is of the `fnptr` type `F`, which is never null", or the same of a function inside a field's value.
+std::string CEmitter::neverNullFn(const FieldInfo& f, const std::string& at)
+{
+    return at.empty() ? "'" + f.name + "' is of the `fnptr` type `" + typeArgDisplay(f.type) + "`, which is never null"
+                      : "'" + f.name + "' holds the function `" + f.name + at + "`, and a `fnptr` is never null";
+}
+
+std::string CEmitter::nullableAdvice(const FieldInfo& f, const std::string& at, const char* how)
+{
+    return at.empty() ? std::string(how) + "it `Optional<" + typeArgDisplay(f.type) + ">`, whose `None` is C's null" : std::string();
+}
+
+// An enum value's case, and a payload of one: `place` is the value with the `.` or `->` that reaches into it.
+std::string CEmitter::tagOf(const std::string& cls, const std::string& place)
+{
+    if (fnOfOptional(cls).empty()) return place + "kama_tag";
+    return "(" + nullableAt(place) + " ? " + enumConst(cls, "Some") + " : " + enumConst(cls, "None") + ")";
+}
+
+std::string CEmitter::payloadOf(const ClassInfo& ci, const std::string& place, const std::string& variant, const FieldInfo& f)
+{
+    if (!fnOfOptional(ci.name).empty()) return nullableAt(place);
+    return place + "kama_u." + kName(variant) + "." + kMember(ci, f.name);
+}
+
+std::string CEmitter::nullableAt(const std::string& place)
+{
+    return place.back() == '>' ? "(*" + place.substr(0, place.size() - 2) + ")" : place.substr(0, place.size() - 1);
+}
+
 // The `Some` payload of an `Optional` C type: its C type and the member path that reads it.
 bool CEmitter::optionalSome(const std::string& optC, std::string& payloadC, std::string& field)
 {
@@ -75980,6 +76084,7 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
                 *_out << "typedef struct " << ci->name << " " << ci->name << ";\n";
             continue;
         }
+        if (!fnOfOptional(ci->name).empty()) continue;   // F's own typedef, after F's (KR-817)
         *_out << "typedef struct " << ci->name << " " << ci->name << ";\n";
 #if KAMA_INHERITANCE
         if (ci->hasVtable && ci->vtableRoot == ci->name)
@@ -76025,6 +76130,13 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
     {
         std::map<std::string, SigInfo*> byCName;
         for (auto& kv : _sigs) byCName[kv.second.cName] = &kv.second;
+        // `Optional<F>` is `F`'s C type under its own name, written with it: an `Optional<F>` in a signature is that
+        // typedef, and waits for it as an `F` does.
+        std::map<std::string, std::vector<std::string>> nullable;
+        for (ClassInfo* ci : ordered) {
+            const std::string f = fnOfOptional(ci->name);
+            if (!f.empty() && byCName.count(f)) { nullable[f].push_back(ci->name); byCName[ci->name] = byCName[f]; }
+        }
         std::set<std::string> written;
         std::function<void(SigInfo&)> emitSig = [&](SigInfo& si) {
             if (!written.insert(si.cName).second) return;
@@ -76042,6 +76154,7 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
                 *_out << (i ? ", " : "") << (constPtr ? "const " : "") << (hwPtr ? "volatile " : "") << p.className << (p.byRef ? "*" : "");
             }
             *_out << ");\n";
+            for (const std::string& o : nullable[si.cName]) *_out << "typedef " << si.cName << " " << o << ";\n";
         };
         for (auto& kv : _sigs) emitSig(kv.second);
         if (!_sigs.empty()) *_out << "\n";

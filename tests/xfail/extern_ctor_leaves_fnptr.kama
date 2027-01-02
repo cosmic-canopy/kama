@@ -1,0 +1,14 @@
+// A constructor on a C struct may leave a field out, and it is C's zero; a `fnptr` has none, so that field is assigned on
+// every way out (KR-817), as a `type value`'s is. Through 0.10.19 each of the first three built, and called null.
+fnptr int32 F(int32 a);
+
+type extern value A { public F f; public int32 n; public ctor make() { this.n = 3; } }                        // ERROR
+type extern value B { public F f; public int32 n; public ctor make(bool b, F f) { if (b) { this.f = f; } } }  // ERROR
+type extern value C { public int32 n; public A inner; public ctor make() { this.n = 3; } }                    // ERROR
+type value        D { public F f; public int32 n; public ctor make() { this.n = 3; } }                        // ERROR
+type extern value Fine { public F f; public int32 n; public ctor make(F f) { this.f = f; } }
+
+fn uint8 main() {
+    A a = A.make();
+    return cast<uint8>(a.f(a: 3));
+}

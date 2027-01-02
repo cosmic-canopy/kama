@@ -349,6 +349,8 @@ std::string CEmitter::ctRender(const CTValue& v) const
     // An enum with payloads → the tagged union's designated initializer, spelled as emitVariantConstruction spells
     // its compound literal: `{ .kama_tag = E__V, .kama_u.k_V = { .k_field = … } }`.
     if (v.isVariant) {
+        if (!const_cast<CEmitter*>(this)->fnOfOptional(v.structClass).empty())   // C's nullable callback (KR-817)
+            return v.elems.empty() ? "0" : ctRender(v.elems[0]);
         std::string s = "{ .kama_tag = " + enumConst(v.structClass, v.variant);
         if (!v.elems.empty()) {
             auto it = _classes.find(v.structClass);

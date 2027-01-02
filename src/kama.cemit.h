@@ -5644,6 +5644,13 @@ private:
     std::string boundTryConversion(CastNode* v, const std::string& dst, const std::string& src,
                                    const std::string& target, const std::string& lval);         // `try cast`
     MethodInfo* conversionMember(ClassInfo* ci, const char* name);
+    std::string fnOfOptional(const std::string& cls);
+    bool zeroNullsFn(const std::string& ct, std::string& at, std::vector<std::string> within = {});
+    std::string neverNullFn(const FieldInfo& f, const std::string& at);
+    std::string nullableAdvice(const FieldInfo& f, const std::string& at, const char* how);
+    std::string tagOf(const std::string& cls, const std::string& place);
+    std::string payloadOf(const ClassInfo& ci, const std::string& place, const std::string& variant, const FieldInfo& f);
+    static std::string nullableAt(const std::string& place);
     bool optionalSome(const std::string& optC, std::string& payloadC, std::string& field);
     std::string castUnwrap(const std::string& optC, const std::string& call, const std::string& conv, int line);
     // The enum cType a variant literal names (`IoError::NotFound` / `IoError::Other(...)`), or "" if `e`

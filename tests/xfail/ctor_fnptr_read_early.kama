@@ -1,0 +1,12 @@
+// A function field read in the constructor before it is assigned is no function yet (KR-817): a `fnptr` is never null, as
+// a handle is not. Through 0.10.19 both built, and the first statement called null.
+@callerThread fnptr int32 F(int32 a);
+
+type value V        { public F f; public int32 n; public ctor make(F f) { this.n = this.f(a: 3); this.f = f; } }   // ERROR
+type extern value X { public F f; public int32 n; public ctor make(F f) { F early = this.f; this.f = f; this.n = early(a: 1); } }   // ERROR
+
+fn int32 two(int32 a) { return a * 2; }
+fn uint8 main() {
+    V v = V.make(f: two);
+    return cast<uint8>(v.n);
+}

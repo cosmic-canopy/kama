@@ -130,9 +130,9 @@ type extern value WGPUBindGroupDescriptor { UnsafePtr nextInChain; WGPUStringVie
 @foreignEntry fnptr void DeviceCb(WGPURequestDeviceStatus status, UnsafePtr device, WGPUStringView message, UnsafePtr userdata1, UnsafePtr userdata2);
 
 @generate(zero)
-type extern value WGPURequestAdapterCallbackInfo { UnsafePtr nextInChain; WGPUCallbackMode mode; AdapterCb callback; UnsafePtr userdata1; UnsafePtr userdata2; }
+type extern value WGPURequestAdapterCallbackInfo { UnsafePtr nextInChain; WGPUCallbackMode mode; Optional<AdapterCb> callback; UnsafePtr userdata1; UnsafePtr userdata2; }
 @generate(zero)
-type extern value WGPURequestDeviceCallbackInfo  { UnsafePtr nextInChain; WGPUCallbackMode mode; DeviceCb  callback; UnsafePtr userdata1; UnsafePtr userdata2; }
+type extern value WGPURequestDeviceCallbackInfo  { UnsafePtr nextInChain; WGPUCallbackMode mode; Optional<DeviceCb>  callback; UnsafePtr userdata1; UnsafePtr userdata2; }
 
 // ----- WebGPU functions -----
 extern fn UnsafePtr  wgpuCreateInstance(UnsafePtr descriptor);
@@ -287,7 +287,7 @@ unsafe fn void onAdapter(WGPURequestAdapterStatus status, UnsafePtr adapter, WGP
 
     WGPURequestDeviceCallbackInfo ci = WGPURequestDeviceCallbackInfo.zero();
     ci.mode = WGPUCallbackMode::WGPUCallbackMode_AllowSpontaneous;
-    ci.callback = onDevice;
+    ci.callback = Optional::Some(value: onDevice);
     ci.userdata1 = u1;
     wgpuAdapterRequestDevice(adapter: adapter, descriptor: null, callbackInfo: ci);
 }
@@ -457,7 +457,7 @@ unsafe fn int32 appMain() {
     // Kick off the async adapter request; onAdapter -> onDevice -> ready.
     WGPURequestAdapterCallbackInfo ci = WGPURequestAdapterCallbackInfo.zero();
     ci.mode = WGPUCallbackMode::WGPUCallbackMode_AllowSpontaneous;
-    ci.callback = onAdapter;
+    ci.callback = Optional::Some(value: onAdapter);
     ci.userdata1 = cast<UnsafePtr>(st);
     wgpuInstanceRequestAdapter(instance: inst, options: null, callbackInfo: ci);
 

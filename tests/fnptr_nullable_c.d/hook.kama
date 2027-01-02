@@ -1,0 +1,48 @@
+// `Optional<F>`, `F` a `fnptr`, is C's nullable callback (KR-817): one pointer, `None` its null. So a C struct's field, an
+// array member, a parameter and a result of that type are declared as it, C reads each as it reads its own, and what C
+// writes there is matched in kama. `@generate(zero)` and a constructor that leaves the field out both mean `None`.
+extern "cb.h";
+
+@callerThread fnptr int32 Hook(int32 x);
+
+@generate(zero)
+type extern value Info { public Optional<Hook> on; public int32 mode; public ctor of(int32 mode) { this.mode = mode; } }
+@generate(zero)
+type extern value Pair { public int32 k; public InlineArray<Optional<Hook>>#(2) both; }
+
+extern fn int32 c_call(Info i);
+extern fn int32 c_call_at(UnsafePtr<const Info> i);
+extern fn int32 c_pair(UnsafePtr<const Pair> p);
+extern fn int32 c_direct(Optional<Hook> f, int32 x);
+extern fn Optional<Hook> c_pick(int32 k, Optional<Hook> f);
+extern fn void c_clear(UnsafePtr<Info> i);
+
+fn int32 inc(int32 x) { return x + 1; }
+fn int32 twice(int32 x) { return x * 2; }
+fn int32 ask(const ref Info i) { return match (i.on) { case Some(value: f): f(x: 10); case None: 100; }; }
+
+unsafe fn int32 run() {
+    Info i = Info.zero();
+    if (c_call(i: i) != -1 || ask(i: i) != 100) { return 1; }
+    i.on = Optional::Some(value: inc);
+    i.mode = 4;
+    if (c_call(i: i) != 5 || c_call_at(i: addr(of: i)) != 5 || ask(i: i) != 11) { return 2; }
+    c_clear(i: addr(of: i));                                  // C writes its null, and kama reads `None`
+    if (i.on.isSome() || i.mode != 9) { return 3; }
+    Info left = Info.of(mode: 3);                             // a field the constructor leaves out is C's zero
+    if (left.on.isSome() || c_call(i: left) != -1) { return 4; }
+
+    Pair p = Pair.zero();
+    p.k = 5;
+    if (c_pair(p: addr(of: p)) != 300) { return 5; }
+    p.both[1] = Optional::Some(value: twice);
+    if (c_pair(p: addr(of: p)) != 110 || p.both[0].isSome() || p.both[1].isNone()) { return 6; }
+
+    if (c_direct(f: Optional::None, x: 1) != -7 || c_direct(f: Optional::Some(value: inc), x: 1) != 2) { return 7; }
+    Optional<Hook> got = c_pick(k: 1, f: Optional::Some(value: twice));
+    if (match (got) { case Some(value: f): f(x: 8); case None: 0; } != 16) { return 8; }
+    got = c_pick(k: 0, f: got);
+    return got.isNone() ? 42 : 9;
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

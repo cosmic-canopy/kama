@@ -1,0 +1,84 @@
+// `Optional<F>`, `F` a `fnptr`, is one function pointer with `None` as null (KR-817). It is still the prelude's enum: it is
+// matched, compared, hashed, held in a field, an array, a container, a static, a constant, another enum's payload and
+// another `Optional`, and passed through a generic, a `ref` and a second `fnptr`. `sizeof` says it is one pointer.
+import { std::collections::DynamicArray, std::collections::Map, std::memory::Shared };
+
+fnptr int32 F(int32 a);
+fnptr int32 Apply(Optional<F> f, int32 x);          // a signature that names one: written after it in the C
+fn int32 two(int32 a) { return a * 2; }
+fn int32 one(int32 a) { return a + 1; }
+fn int32 ap(Optional<F> f, int32 x) { return match (f) { case Some(value: g): g(a: x); case None: -1; }; }
+
+comptime assert(cond: sizeof(Optional<F>) == sizeof(F) && alignof(Optional<F>) == alignof(F), msg: "one pointer");
+type value Held { public Optional<F> f; public ctor of(Optional<F> f) { this.f = f; } }
+comptime assert(cond: sizeof(Held) == sizeof(F), msg: "one pointer in a struct");
+
+comptime Optional<F> K = Optional::Some(value: two);
+comptime Optional<F> N = Optional::None;
+comptime Held H = Held.of(f: Optional::Some(value: one));
+static Optional<F> hook = Optional::None;
+
+@generate(Equatable, Hashable)
+type value Key { public Optional<F> f; public int32 n; public ctor of(Optional<F> f) { this.f = f; this.n = 1; } }
+type enum E { One(Optional<F> f, int32 n), Two(F g), Three }
+type resource R {
+    Optional<F> f;
+    public ctor make() { }                          // its default is `None`
+    public fn void on(F f) { this.f = Optional::Some(value: f); }
+    public const fn int32 fire(int32 x) { return ap(f: this.f, x: x); }
+}
+
+fn int32 go(E e) {
+    return match (e) { case One(f: f, n: n): ap(f: f, x: n); case Two(g: g): g(a: 1); case Three: 50; };
+}
+fn bool has<T>(const ref Optional<T> o) { return o.isSome(); }
+fn void set(ref Optional<F> f) { f = Optional::Some(value: one); }
+fn F or(Optional<F> f) { return match (f) { case Some(value: g): g; case None: two; }; }
+
+fn uint8 main() {
+    if (ap(f: K, x: 4) != 8 || ap(f: N, x: 4) != -1 || ap(f: H.f, x: 4) != 5) { return 1; }
+    Apply p = ap;
+    if (p(f: Optional::Some(value: one), x: 4) != 5 || p(f: Optional::None, x: 4) != -1) { return 2; }
+
+    if (hook.isSome()) { return 3; }
+    hook = K;
+    if (ap(f: hook, x: 5) != 10) { return 4; }
+    hook = Optional::None;
+    if (hook.isSome()) { return 5; }
+
+    Key a = Key.of(f: K); Key b = Key.of(f: N); Key c = Key.of(f: Optional::Some(value: two));
+    if (a != c || a == b || a.hash() != c.hash() || a.hash() == b.hash()) { return 6; }
+    if (go(e: E::One(f: K, n: 3)) + go(e: E::One(f: N, n: 3)) + go(e: E::Two(g: one)) + go(e: E::Three) != 57) { return 7; }
+
+    Shared<R> r = new R.make();
+    if (r.fire(x: 3) != -1) { return 8; }
+    r.on(f: two);
+    if (r.fire(x: 3) != 6) { return 9; }
+
+    DynamicArray<F> fs = DynamicArray.empty();
+    fs.add(item: two);
+    fs.add(item: one);
+    int32 sum = 0;
+    foreach (F f in fs) { sum += f(a: 5); }
+    bool more = true;
+    while (more) { match (fs.pop()) { case Some(value: f): { sum += f(a: 1); } case None: { more = false; } }; }
+    if (sum != 20) { return 10; }
+    InlineArray<Optional<F>>#(3) some = [Optional::None; 3];
+    some[1] = K;
+    sum = 0;
+    foreach (Optional<F> f in some) { sum += ap(f: f, x: 4); }
+    if (sum != 6) { return 11; }
+    Map<int32, F> m = Map.empty();
+    m.put(key: 1, value: two);
+    if (ap(f: m.get(key: 1), x: 4) != 8 || ap(f: m.get(key: 2), x: 4) != -1) { return 12; }
+
+    Optional<Optional<F>> nested = Optional::Some(value: Optional::None);
+    if (match (nested) { case Some(value: f): f.isSome(); case None: true; }) { return 13; }
+    Optional<F> own = Optional.none();
+    if (has(o: own)) { return 14; }
+    set(f: ref own);
+    F f = or(f: own);
+    F g = or(f: Optional::None);
+    if (f(a: 4) != 5 || g(a: 4) != 8 || !has(o: own)) { return 15; }
+    return 42;
+}

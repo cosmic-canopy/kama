@@ -1,0 +1,15 @@
+// C's zero of a function is null, and a `fnptr` is never null, so `@generate(zero)` is refused over a C struct that holds
+// one (KR-817): as a field, inside a struct by value, and in an array. Through 0.10.19 each built, and the call through
+// what `zero()` gave was a call through null. `Optional<F>` is the field that may be (tests/fnptr_nullable_c).
+fnptr int32 F(int32 a);
+
+@generate(zero) type extern value Bare  { public F f; public int32 n; }                       // ERROR
+type extern value Inner { public F f; public ctor of(F f) { this.f = f; } }
+@generate(zero) type extern value Outer { public int32 n; public Inner inner; }               // ERROR
+@generate(zero) type extern value Many  { public InlineArray<F>#(2) fs; }                     // ERROR
+@generate(zero) type extern value Fine  { public Optional<F> f; public int32 n; }
+
+fn uint8 main() {
+    Bare b = Bare.zero();
+    return cast<uint8>(b.f(a: 3));
+}

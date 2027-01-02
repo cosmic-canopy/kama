@@ -18,7 +18,7 @@ fnptr int32 Plain(int32 x);                   // never reaches C, so it declares
 type extern value Desc { public Op f; public int32 n; }
 
 @generate(zero)
-type extern value Info { public RenderCb cb; public int32 mode; }
+type extern value Info { public Optional<RenderCb> cb; public int32 mode; }
 
 type value Table {
     public Plain f;
@@ -40,9 +40,9 @@ unsafe fn int32 run() {
     Desc d = Desc.of(f: bump, n: 4);     // its constructor: C calls bump(4) -> 5
     Info i = Info.zero();
     i.mode = 3;
-    i.cb   = render;                     // ...and by field name, the WebGPU spelling
+    i.cb   = Optional::Some(value: render);   // ...and by field name, the WebGPU spelling
     Table t = Table.make(f: twice);      // a kama-only table: no annotation, no crossing
-    return c_submit(d: d) + i.cb(n: i.mode) + t.f(x: 10);   // 5 + 30 + 20 = 55
+    return c_submit(d: d) + match (i.cb) { case Some(value: cb): cb(n: i.mode); case None: 0; } + t.f(x: 10);   // 5 + 30 + 20 = 55
 }
 
 fn uint8 main() { return cast<uint8>(run()); }
