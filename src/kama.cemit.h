@@ -4901,6 +4901,7 @@ private:
     // disjoint-borrow rule (several isolates may `ref`-borrow the SAME atomic cell — the sanctioned case).
     std::string _atomicTmpl;
     std::vector<ParamSig> paramSigsOf(SharedParameterList params);
+    void checkSigCycles();
     void refreshStaleParamTypes();   // re-mangle a className computed before a comptime const was folded
     // The same list for a generic function INSTANTIATION — the template's parameters with its type
     // arguments bound, so a call site sees `View_const_int32`, not the symbolic `View_const_T` the template's
@@ -5605,7 +5606,8 @@ private:
     bool isDataName(const std::string& nm, SharedStringList qualifier);   // a binding or module variable, not a function
     // A function's NAME where a value is wanted (`a * pi`, `float32 x = pi`): refused, naming the call. A
     // function is a value only where a `fnptr` is — see the definition.
-    bool rejectFunctionAsValue(SharedExpression e, const char* what, int line);
+    bool rejectFunctionAsValue(SharedExpression e, const char* what, int line, const std::string& dstCType = std::string());
+    bool rejectFunctionAsBindable(const std::string& dstCType, SharedExpression value, const char* what, int line);
     // A condition takes a `bool` — there is no implicit truthiness (SPEC). Refuses a value of another kind.
     void requireBoolCondition(SharedExpression e, const char* what, int line);
     // `X.name` with no call, where `X` is a TYPE: an enum variant, a field, a `comptime` constant, a static
@@ -6364,6 +6366,7 @@ private:
     bool ctEvalQuiet(SharedExpression e, CTValue& out);   // a run-time site's constant operand, if it is one
     bool castsThroughMembers(ExpressionNode* e);   // a static initializer with a KR-504 cast goes to the interpreter
     bool castsToType(CastNode* c);   // its target is a type, which it converts through members (KR-504)
+    bool ctSame(const CTValue& a, const CTValue& b, int line, bool& eq);
     bool ctStructEquals(const CTValue& a, const CTValue& b, int line, bool& eq);
     bool ctCallArgs(InvocationNode* inv, CTEnv& env, std::vector<CTValue>& args, std::vector<std::string>& names,
                     const std::function<std::string(const std::string&)>& destOf = nullptr);

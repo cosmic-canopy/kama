@@ -1,0 +1,14 @@
+// C has no function pointer type that names itself: each typedef would need the other's first. `Optional<F>` is `F`'s own
+// pointer, so it does not help. Through 0.10.21 such a signature matched no function, or reached the C compiler.
+fnptr int32 Self(int32 a, Self next);                                                     // ERROR
+fnptr Optional<State> State(ref int32 n);                                                 // ERROR
+fnptr int32 Left(Optional<Right> r);                                                      // ERROR
+fnptr int32 Right(Left l);
+
+fn Optional<State> start(ref int32 n) { n += 1; return Optional::None; }
+fn uint8 main() {
+    State s = start;
+    int32 n = 1;
+    Optional<State> next = s(n: ref n);
+    return cast<uint8>(n);
+}

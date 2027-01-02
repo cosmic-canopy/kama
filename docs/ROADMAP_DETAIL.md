@@ -9681,6 +9681,54 @@ fourth prints the kama type, and the fifth picks its article.
 
 **Size:** S.
 
+<a id="s2-arm-writes-one-payload"></a>
+
+### An arm that writes one payload is refused for another it only reads (KR-855)
+
+```kama fragment
+type enum P { A(R r, Optional<int32> g), B }             // `R` a resource, `go` a method of it that is not `const`
+match (p) { case A(r: r, g: g): cast<uint8>(r.go()); case B: 1; }
+```
+
+"`r` (a payload of `p`) is written in this arm, but `g`, the `match` binding at line 6, reads its payload in place — the arm was judged not to
+write the subject … a defect to report." Older than `0.9.1392`, which refuses it too. With `g` an `int32` or a `fnptr` it builds. A scalar payload is copied
+out at the arm's head and a struct is read where it lies, so the write of `r` is weighed against `g`; the two payloads are apart, as two
+fields of one object are, which the write rule has told since `0.10.8` and this reader does not ask.
+
+**To build.** The in-place reader asks the same places. KR-843 is the argument rule's half of it; do them together.
+
+**Size:** S.
+
+<a id="s2-generate-of-c-array"></a>
+
+### `@generate(of)` over a C struct with an array member does not compile (KR-856)
+
+The generated `of` returns `(A){ .k = k_k, .v = k_v }`. A C struct's `v` is an array and kama's `InlineArray<int32>#(2)` a struct that holds one,
+so C takes the brace as the first element: "initializing 'int32_t' with an expression of incompatible type". A constructor written out stores it
+through the place every other use does (`*(InlineArray…*)&self->v`) and builds. Older than `0.9.1392`.
+
+**To build.** `of` over a C struct fills its fields by the store a constructor makes. **Size:** XS.
+
+<a id="s2-bindable-from-function"></a>
+
+### A function handed on as a `BindableFunctionPtr` where it is wanted (KR-854)
+
+`BindableFunctionPtr<Step> b = one;` promotes the function `one`: no object, no count, its address as the thing to call. Only a local's declaration
+does. Elsewhere the program declares that local and writes `give b`:
+
+| the place | `one` where a `Step` is wanted | `one` where a `BindableFunctionPtr<Step>` is |
+|---|---|---|
+| a local's declaration | builds | builds |
+| an argument, a `return`, a field, an element, an assignment, a payload | builds | refused, naming the local to declare |
+| `Step s = one;` and then `s` in any of them | builds | refused, a local's declaration included |
+
+Until `0.10.22` a payload built and called a null function. The refusal is sound, and the two columns differ for no reason a reader could give: a
+promotion transfers nothing, so it needs no marker in either.
+
+**To build.** The promotion as an expression, `(B){ .kama_fn = … }`, made where emitBindablePromote's text is and used by the funnel every hand-off passes
+(`rejectFunctionAsBindable` marks the place). A `fnptr` value takes the same path with its own text; the checks are the local's (signature,
+`@noheap`, `@noparks`). **Size:** S.
+
 <a id="s2-view-reseated-by-contract"></a>
 
 ### A view re-aimed through a contract is not held to what it outlives (KR-842)

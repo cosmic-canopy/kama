@@ -6453,7 +6453,8 @@ kama has no naked function pointers. **`fnptr`** declares an explicit, named fun
 (must be bound; no `null`, no null-check at the call, and `cb == null` is refused), and binding a free function is <!-- xfail: fnptr_null_check -->
 **signature-checked**.
 So `null` is refused wherever a `fnptr` is given: a binding, an argument, a `return`, a field, an element, a payload, a <!-- xfail: fnptr_null -->
-`static`, and an arm of a `?:` or a `match` in any of them. Nor is one read before a constructor assigns it. <!-- xfail: ctor_fnptr_read_early -->
+`static`, and an arm of a `?:` or a `match` in any of them. Nor is one read before a constructor assigns it, nor is an <!-- xfail: ctor_fnptr_read_early -->
+unfilled `slot` or `out` of one called. <!-- xfail: slot_fnptr_called -->
 **`Optional<Comparator>` models one that may be absent, and it is C's nullable callback**: one function pointer, `None` <!-- test: fnptr_optional -->
 its null, so `sizeof` of it is a pointer's and no other `Optional` is laid out so. A C struct's field, an array member, an
 `extern fn`'s parameter and its result are declared as that type and need no conversion (`on.cb = Optional::Some(value: f);`), <!-- test: fnptr_nullable_c -->
@@ -6461,6 +6462,9 @@ what C writes there is matched in kama, and a generated host header shows the ca
 through it crosses as a bare `fnptr` does, and its type says on which thread. <!-- xfail: foreign_callback_optional -->
 **One place takes it, an `extern fn`'s own callback parameter**, written there or in an arm there: C reads a null callback <!-- test: fnptr_null_extern -->
 as "none" (`signal`, a `set_handler`), and C is what calls it. A `fnptr` binding on the way there is never null. <!-- xfail: fnptr_null_extern_local -->
+**A signature may name any type, wherever either is declared**, another `fnptr` and an instance over one among them, but <!-- test: fnptr_late_name -->
+not itself: `fnptr Optional<State> State(ref int32 n);` is refused, as is a pair that name each other, because C has no <!-- xfail: fnptr_names_itself -->
+such type. A state machine puts the next step in a `type value` and returns that, as it does in C.
 (A bodiless `fn` is *not* a function pointer — a forgotten body is a clear error, never a silent type.)
 
 ```kama
@@ -6626,9 +6630,10 @@ came from**: the bindable rebuilds that `Owned`/`Shared` and runs its destructor
 allocator and its size are decided in one place. That rebuild uses the allocator's `default` value, so the
 box must draw from a stateless allocator (`GlobalAllocator`, or any `Allocator` with a `default ctor`) — a box <!-- test: alloc_size_truth -->
 in an arena (`BumpAllocator`) is refused, since a default one would point at no arena. The `obj:` is a box <!-- xfail: bindable_stateful_allocator -->
-over a **concrete** type, because the method is named `T::method`. A bare `fnptr` / free
-function **promotes** in with a null object — so a `BindableFunctionPtr<Sig>` parameter accepts both free and
-bound callables, while `fnptr` stays the zero-cost free-only form. It is **move-only** (it may uniquely own
+over a **concrete** type, because the method is named `T::method`. A free function, by its name,
+**promotes** in with a null object where a local is declared with the type — so a `BindableFunctionPtr<Sig>` parameter is
+given either kind, as `give c3` — while `fnptr` stays the zero-cost free-only form. Any other place, an argument or an <!-- xfail: bindable_from_function -->
+enum's payload, is handed that local (KR-854). It is **move-only** (it may uniquely own
 its object): returning one from a factory transfers ownership; the captured object's destructor runs
 **exactly once** when the bindable finally drops.
 

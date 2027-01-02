@@ -1,0 +1,22 @@
+// An unfilled `slot` or `out` is not read, and a call through one and an index into one read it. Through 0.10.21 every
+// other read was refused and these built, since the name of a call or of an element is kept apart from other receivers: a
+// `fnptr`'s call went to address 0, and a number was whatever the storage held.
+fnptr int32 F(int32 a);
+fn int32 one(int32 a) { return a + 1; }
+fn void fill(out F f) { f = one; }
+fn void both(out F f, int32 k) { f = one; }
+fn void early(out F f) { int32 k = f(a: 1); f = one; }                                    // ERROR
+fn void rows(out InlineArray<F>#(2) v) { v = [one; 2]; }
+fn void same(out InlineArray<int32>#(2) v) { v = [v[0]; 2]; }                             // ERROR
+
+fn int32 called() { slot F f; int32 k = f(a: 1); fill(f: out f); return f(a: k); }        // ERROR
+fn int32 argument() { slot F f; both(k: f(a: 1), f: out f); return f(a: 1); }             // ERROR
+fn int32 element() { slot InlineArray<F>#(2) v; F k = v[0]; rows(v: out v); return k(a: 1); }   // ERROR
+
+fn uint8 main() {
+    slot F f;
+    early(f: out f);
+    slot InlineArray<int32>#(2) n;
+    same(v: out n);
+    return cast<uint8>(f(a: 1) + called() + argument() + element() + n[0]);
+}

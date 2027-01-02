@@ -12,6 +12,8 @@ fn int32 ap(Optional<F> f, int32 x) { return match (f) { case Some(value: g): g(
 comptime assert(cond: sizeof(Optional<F>) == sizeof(F) && alignof(Optional<F>) == alignof(F), msg: "one pointer");
 type value Held { public Optional<F> f; public ctor of(Optional<F> f) { this.f = f; } }
 comptime assert(cond: sizeof(Held) == sizeof(F), msg: "one pointer in a struct");
+type value Mixed<T> { public int8 a; public T t; public int8 b; public ctor of(T t) { this.a = 1; this.t = t; this.b = 2; } }
+comptime usize WIDE = sizeof(Mixed<Optional<F>>);        // a constant is folded before the instance is known
 
 comptime Optional<F> K = Optional::Some(value: two);
 comptime Optional<F> N = Optional::None;
@@ -32,6 +34,7 @@ fn int32 go(E e) {
     return match (e) { case One(f: f, n: n): ap(f: f, x: n); case Two(g: g): g(a: 1); case Three: 50; };
 }
 fn bool has<T>(const ref Optional<T> o) { return o.isSome(); }
+fn int32 look(const ref Optional<F> f) { return match (f) { case Some(value: g): g(a: 4); case None: 9; }; }
 fn void set(ref Optional<F> f) { f = Optional::Some(value: one); }
 fn F or(Optional<F> f) { return match (f) { case Some(value: g): g; case None: two; }; }
 
@@ -40,6 +43,9 @@ fn uint8 main() {
     Apply p = ap;
     if (p(f: Optional::Some(value: one), x: 4) != 5 || p(f: Optional::None, x: 4) != -1) { return 2; }
 
+    if (look(f: Optional::None) + look(f: Optional::Some(value: one)) != 14 || has(o: K) == has(o: N)) { return 20; }   // borrowed where it is made
+    if (K.equals(other: Optional::None) || !N.equals(other: Optional::None)) { return 21; }
+    if (WIDE != 3 * sizeof(F)) { return 22; }
     if (hook.isSome()) { return 3; }
     hook = K;
     if (ap(f: hook, x: 5) != 10) { return 4; }

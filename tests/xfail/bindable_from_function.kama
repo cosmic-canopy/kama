@@ -1,0 +1,19 @@
+// A function becomes a `BindableFunctionPtr` where a local is declared with it. Through 0.10.21 an enum's payload took one
+// bare, stored its address as the bound object and left the function null, so the call went to address 0. The other places
+// refused it and asked for a `give` that could not be written.
+import { std::collections::DynamicArray };
+fnptr int32 Step(int32 a);
+fn int32 one(int32 a) { return a + 1; }
+type enum Act { Run(BindableFunctionPtr<Step> f), Stop }
+fn int32 run(BindableFunctionPtr<Step> f) { return f(a: 1); }
+fn BindableFunctionPtr<Step> made() { return one; }                                       // ERROR
+
+fn uint8 main() {
+    Act a = Act::Run(f: one);                                                             // ERROR
+    Optional<BindableFunctionPtr<Step>> o = Optional::Some(value: one);                   // ERROR
+    Step s = one;
+    Act b = Act::Run(f: s);                                                               // ERROR
+    DynamicArray<BindableFunctionPtr<Step>> d = DynamicArray.empty();
+    d.add(item: one);                                                                     // ERROR
+    return cast<uint8>(run(f: one));                                                      // ERROR
+}

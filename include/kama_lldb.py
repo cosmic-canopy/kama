@@ -620,9 +620,10 @@ def __lldb_init_module(debugger, internal_dict):
 
     # Tagged enums. `-e` on the summary so the payload still EXPANDS underneath it: a summary otherwise
     # replaces the children rather than heading them, and `Some(...)` alone would make the payload
-    # unreachable in a variables pane.
+    # unreachable in a variables pane. `-v`: an `Optional` of a function is a pointer, whose address lldb puts ahead of the
+    # summary (`0x0000aaaa… Some(bump)`), and a struct has no value to hide.
     variant = r'^kama__(Optional|Result)__kama_of__.*__kama_end$'
-    _add(debugger, 'summary',   variant, '-e -F %s.variant_summary' % m)
+    _add(debugger, 'summary',   variant, '-e -v -F %s.variant_summary' % m)
     _add(debugger, 'synthetic', variant, '-l %s.VariantSynth' % m)
 
     # Contiguous sequences — same `-e`, and here it is the whole point: `len=2` with no elements under

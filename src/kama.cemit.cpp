@@ -3901,6 +3901,7 @@ void CEmitter::rejectValueKindMismatch(const std::string& dstCType, SharedExpres
     if (rejectStrongToWeak(dstCType, value, what, line)) return;
     if (rejectRawPtrAsValue(dstCType, value, what, line)) return;   // a pointer for its pointee (KR-523)
     if (rejectValueAsRawPtr(dstCType, value, what, line)) return;   // ...and a value for a pointer (KR-660)
+    if (rejectFunctionAsBindable(dstCType, value, what, line)) return;
     noteNumericHandoff(dstCType, value, what, line);   // M5a: measure first, then judge
     noteTypeIdentity(dstCType, value, what, line);     // the identity measurement, same discipline
     // Independent of the kind rule below, and ahead of it so its early returns cannot shadow this one.
@@ -3922,7 +3923,7 @@ void CEmitter::rejectValueKindMismatch(const std::string& dstCType, SharedExpres
     // unchecked. This is the funnel they all share, and it already has the destination type.
     checkFnPtrValueBind(dstCType, value, line);
     if (!dstCType.empty() && !isSigType(dstCType) && !isBindableClass(dstCType)
-        && rejectFunctionAsValue(value, what, line)) return;
+        && rejectFunctionAsValue(value, what, line, dstCType)) return;
     rejectClassIdentityMismatch(dstCType, value, what, line);
     const TKind vk = exprKind(value);
     const TKind dk = vk == TKind::Unknown ? vk : kindOfCType(dstCType);
@@ -4022,7 +4023,7 @@ void CEmitter::rejectInitKindMismatch(SharedIdentifier declType, SharedExpressio
             FnPtrTarget ft;
             if (resolveFnPtrTarget(init, ft) && (ft.kind == FnPtrTarget::Function || ft.kind == FnPtrTarget::Method)) {
                 const std::string dt = classifierCType(declType);
-                if (!dt.empty() && !isSigType(dt) && !isBindableClass(dt) && rejectFunctionAsValue(init, what, line))
+                if (!dt.empty() && !isSigType(dt) && !isBindableClass(dt) && rejectFunctionAsValue(init, what, line, dt))
                     return;
             }
         }
@@ -18150,6 +18151,11 @@ void CEmitter::refreshStaleParamTypes()
         if (ty->genericArgs) for (auto& a : *ty->genericArgs) if (spellsConstArg(a)) return true;
         return false;
     };
+    // ...and an instance over any type registered later, `fnptr int32 A(Optional<B> b);` above `fnptr int32 B(int32 a);`: a
+    // function declared below both had the real name, so the two never matched (through 0.10.21). A free function's and an
+    // `fnptr`'s alone: neither can name a `Base`.
+    auto bareOf = [](std::string c) { while (!c.empty() && c.back() == '*') c.pop_back(); return c; };
+    auto lateInstance = [&](const SharedIdentifier& ty, const std::string& had) { return ty && ty->genericArg && stale(bareOf(had)); };
     auto refresh = [&](std::vector<ParamSig>& sigs, SharedParameterList decl, const std::string& declFile,
                        const ClassInfo* owner) {
         if (!decl) return;
@@ -18159,7 +18165,8 @@ void CEmitter::refreshStaleParamTypes()
             const bool lateSig = p && p->type && !isSigType(sigs[i].className) && namesASig(p->type);
             // (an instance's members were derived under its binding, once every instance it names was known)
             const bool constArg = p && p->type && !(owner && owner->isGenericInst) && spellsConstArg(p->type);
-            if (p && p->type && (((hasComptimeArgs(p->type) || lateSig) && stale(sigs[i].className)) || constArg)) {
+            const bool lateInst = p && !owner && lateInstance(p->type, sigs[i].className);
+            if (p && p->type && (((hasComptimeArgs(p->type) || lateSig) && stale(sigs[i].className)) || constArg || lateInst)) {
                 NsCtx saved = _nsCtx;
                 // The DECLARING file's whole context, not a rebuilt one: the type spells the constant the
                 // way that file imports it (bare, after `import { m::MAX_CREW }`), so the usings and
@@ -18175,21 +18182,22 @@ void CEmitter::refreshStaleParamTypes()
                 }
                 const std::string fresh = (found || owner) ? cType(p->type) : std::string();
                 _nsCtx = saved;
-                if (!fresh.empty() && (lateSig ? isSigType(fresh) : !stale(fresh))) sigs[i].className = fresh;
+                if (!fresh.empty() && (lateSig ? isSigType(fresh) : !stale(lateInst ? bareOf(fresh) : fresh))) sigs[i].className = fresh;
             }
             ++i;
         }
     };
     // ...and what one hands back, collected at the same time (`fn Win<const Shared<Pane>> ro(…)`)
     auto refreshRet = [&](std::string& ret, const SharedIdentifier& type, const std::string& declFile) {
-        if (!spellsConstArg(type)) return;
+        const bool lateInst = lateInstance(type, ret);
+        if (!spellsConstArg(type) && !lateInst) return;
         for (auto& uk : _unitCtx)
             if (uk.second.unitPath == declFile) {
                 NsCtx saved = _nsCtx;
                 _nsCtx = uk.second;
                 const std::string fresh = cType(type);
                 _nsCtx = saved;
-                if (!stale(fresh)) ret = fresh;
+                if (!stale(lateInst ? bareOf(fresh) : fresh)) ret = fresh;
                 break;
             }
     };
@@ -18246,6 +18254,38 @@ std::vector<ParamSig> CEmitter::paramSigsOf(SharedParameterList params)
         }
     }
     return out;
+}
+
+// A `fnptr` named in its own signature, itself or through another's: C has no spelling for one, since each typedef would
+// need the other's first. `Optional<F>` is F's own pointer, so it is no way round; a struct is, and is what C code writes.
+void CEmitter::checkSigCycles()
+{
+    std::set<std::string> done;
+    std::vector<const SigInfo*> path;
+    std::function<void(const SigInfo&)> visit = [&](const SigInfo& si) {
+        for (size_t i = 0; i < path.size(); ++i)
+            if (path[i]->cName == si.cName) {
+                ScopedStr _cu(_collectingUnitPath, path[i]->declFile);
+                const std::string me = demangleForDisplay(si.cName);
+                unsupported(("`fnptr " + me + "` is named in its own signature"
+                             + (i + 1 < path.size() ? ", through `" + demangleForDisplay(path.back()->cName) + "`" : std::string())
+                             + ", and C has no such function pointer type — put it in a field of a `type value`, and take or "
+                               "return that").c_str(), path[i]->node);
+                return;
+            }
+        if (!done.insert(si.cName).second) return;
+        path.push_back(&si);
+        auto named = [&](std::string c) {
+            while (!c.empty() && c.back() == '*') c.pop_back();
+            const std::string f = fnOfOptional(c);
+            auto it = _sigs.find(f.empty() ? c : f);
+            if (it != _sigs.end()) visit(it->second);
+        };
+        named(si.retCType);
+        for (auto& p : si.params) named(p.className);
+        path.pop_back();
+    };
+    for (auto& kv : _sigs) visit(kv.second);
 }
 
 // A generic call used to reorder its arguments off the TEMPLATE's signature, whose `className`s are the
@@ -36760,7 +36800,11 @@ std::string CEmitter::classLayout(const ClassInfo& ci, const LayoutModel& m, Lay
         return true;
     };
     std::string prev;
-    if (!fnOfOptional(ci.name).empty()) {
+    // `Optional<F>` (fnOfOptional), or its template walked as that instance: `bind` has the `F`.
+    bool nullable = !fnOfOptional(ci.name).empty();
+    if (bind && preludeLeaf(ci.name) == "Optional")
+        for (auto& v : ci.variants) for (auto& f : v.payload) nullable = nullable || isSigType(cType(f.type));
+    if (nullable) {
         off = maxA = m.ptr;
     } else if (ci.isVariant) {
         int64_t tag = 4;   // a C `enum` (see typeLayout), unless `: IntType` pinned it
@@ -51610,6 +51654,7 @@ std::string CEmitter::defaultValueExpr(const std::string& c)
     auto it = _classes.find(c);
     if (it == _classes.end()) return "";
     ClassInfo& fc = it->second;
+    if (!fnOfOptional(c).empty()) return "";                  // its default, `None`, is null (KR-817)
     if (fc.isIntrinsicColl) {
         if (fc.collKind != CollKind::Fixed) return "";
         auto co = _collections.find(c);
@@ -52700,6 +52745,9 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             return;
         }
         auto rec = [&](SharedExpression x){ scan(x); };
+        // A name that is called or indexed is kept apart from every other receiver (`f(a: 1)`, `xs[0]`), and is read as they
+        // are: through 0.10.21 an unfilled `slot F f;` was called, and an unfilled array's element was read.
+        auto recName = [&](const SharedIdentifier& id){ if (id) scan(std::static_pointer_cast<ExpressionNode>(id)); };
         if (nodeCast<ThisAccessNode*>(n)) { flagWhole("`this` is used", e->line); return; }
         if (auto* oc = nodeCast<ObjectCreationNode*>(n)) {
             if (oc->args) for (auto& a : *oc->args) if (a) rec(a->expression);
@@ -52765,6 +52813,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
                         return;
                     }
             rec(inv->expression);
+            recName(inv->identifier);
             if (inv->args) for (auto& a : *inv->args) if (a) {
                 std::string ot = outArgTarget(a.get());
                 if (!ot.empty()) { slotOutFill(ot, inv->line); markAssigned(ot); continue; }
@@ -52783,6 +52832,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             }
         } else if (auto* ea = nodeCast<ElementAccessNode*>(n)) {
             rec(ea->expression);
+            recName(ea->identifier);
             if (ea->expressionlist) for (auto& x : *ea->expressionlist) rec(x);
         } else if (auto* ma = nodeCast<MemberAccessNode*>(n)) {
             // A field of an unfilled slot, at any depth (`p.y`, `p.inner.z`, `ref p.y`, `p.y++`): its bytes
@@ -54317,7 +54367,7 @@ bool CEmitter::reachesUnannotatedSig(const std::string& cty, std::string& chainO
 // function name, so the kind rule took its silent path — and the C compiler then refused "invalid operands",
 // or, for an argument, converted an address to a float without a word. The repair is the call it was meant
 // to be, so the message names it.
-bool CEmitter::rejectFunctionAsValue(SharedExpression e, const char* what, int line)
+bool CEmitter::rejectFunctionAsValue(SharedExpression e, const char* what, int line, const std::string& dstCType)
 {
     // A name that is a VALUE here — a local, a parameter, a `foreach`/`match` binding, a `static` — is not a
     // function reference, whatever function shares its spelling elsewhere (a sibling file's private `label`).
@@ -54326,8 +54376,30 @@ bool CEmitter::rejectFunctionAsValue(SharedExpression e, const char* what, int l
     FnPtrTarget t;
     if (!e || !resolveFnPtrTarget(e, t)) return false;
     if (t.kind != FnPtrTarget::Function && t.kind != FnPtrTarget::Method) return false;
+    if (!fnOfOptional(dstCType).empty()) {
+        unsupported((std::string(what) + " expects " + aOrAn(demangleForDisplay(dstCType)) + ", and `" + t.name
+                     + "` is the function itself — wrap it: `Optional::Some(value: " + t.name + ")`").c_str(), line);
+        return true;
+    }
     unsupported(("`" + t.name + "` is a function, and " + what + " wants a value — call it (`" + t.name
                  + "(…)`) for its result; a function is a value only where a `fnptr` is wanted").c_str(), line);
+    return true;
+}
+
+// A function becomes a `BindableFunctionPtr` where a local is declared with it (emitBindablePromote) and nowhere else. An
+// enum's payload was not told so: through 0.10.21 `Optional::Some(value: step)` at an `Optional<BindableFunctionPtr<Step>>`
+// stored the address as the bound object, and the call went through the null function beside it.
+bool CEmitter::rejectFunctionAsBindable(const std::string& dstCType, SharedExpression value, const char* what, int line)
+{
+    if (!value || !isBindableClass(dstCType)) return false;
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(value.get()))
+        return rejectFunctionAsBindable(dstCType, t->LHS, what, line) || rejectFunctionAsBindable(dstCType, t->RHS, what, line);
+    FnPtrTarget t;
+    if (!resolveFnPtrTarget(value, t) || t.kind == FnPtrTarget::None) return false;
+    const std::string shown = demangleForDisplay(dstCType), text = unparseExpr(value);
+    unsupported((std::string(what) + " wants " + aOrAn(shown) + ", and `" + text + "` is a function — it becomes one where a "
+                 "local is declared, `" + shown + " b = " + (t.kind == FnPtrTarget::SigValue ? "<the function>" : text)
+                 + ";`, and that local is handed on with `give b`").c_str(), line);
     return true;
 }
 
@@ -56555,8 +56627,9 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
 
     std::vector<std::string> unhoisted;   // the payload's temporaries, where nothing may be hoisted
     const bool nullable = !fnOfOptional(ci.name).empty();
-    if (nullable && vc->payload.empty()) return "((" + ci.name + ")0)";
-    std::string s = nullable ? "((" + ci.name + ")(" : "(" + ci.name + "){ .kama_tag = " + enumConst(ci.name, variant);
+    // A compound literal as the struct of every other enum is, so that a `const ref` can borrow it where it stands.
+    if (nullable && vc->payload.empty()) return "(" + ci.name + "){ 0 }";
+    std::string s = nullable ? "(" + ci.name + "){ " : "(" + ci.name + "){ .kama_tag = " + enumConst(ci.name, variant);
     if (!vc->payload.empty()) {
         if (!nullable) s += ", .kama_u." + kName(variant) + " = {";
         // The payload is evaluated in the order it is WRITTEN, as a call's arguments are (KR-151 — see
@@ -57133,7 +57206,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
         }
         if (!nullable) s += " }";
     }
-    s += nullable ? "))" : " }";
+    s += " }";
     if (unhoisted.empty()) return s;
     std::string seq = "({ ";   // no statement slot (a loop condition) — see emitReorderedCall
     for (auto& d : unhoisted) seq += d + " ";
@@ -75697,6 +75770,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
         if (_genericTypeInsts.size() + _genericInsts.size() == walked) break;
     }
     refreshStaleParamTypes();  // a const-generic param mangled before its comptime constant was known
+    checkSigCycles();
     registerContractBoxSerde();   // ...and a box over a contract, its class by the frame's name (KR-408)
     registerOwnedDeserialize();   // the `Owned<X>` box read — BEFORE the fixpoint, which must see the
                                   // `Result<Owned<X>, Owned<Error>>` it mints to mark it move-only
@@ -76902,6 +76976,7 @@ void CEmitter::emitModuleStaticDecl(ModuleVariableDeclaration* mv, bool declOnly
                 CTValue sp, ep; int64_t an = 0; std::string ec;
                 auto zeroOf = [](const CTValue& v) -> std::string {
                     if (v.isPtr) return "null";
+                    if (v.isFnRef) return "";                   // no zero is a function: the sentence below says what is
                     if (v.kind == CTValue::Bool) return "false";
                     if (v.kind == CTValue::Float) return "0.0";
                     return "0";

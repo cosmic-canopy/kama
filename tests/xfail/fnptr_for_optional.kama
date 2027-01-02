@@ -1,0 +1,9 @@
+// A function given where an `Optional` of its `fnptr` is wanted is wrapped, as any other value is. Through 0.10.21 the
+// message said to call it.
+fnptr int32 Step(int32 a);
+fn int32 one(int32 a) { return a + 1; }
+fn int32 run(Optional<Step> f) { return match (f) { case Some(value: g): g(a: 1); case None: 0; }; }
+fn uint8 main() {
+    Optional<Step> s = one;                                                               // ERROR
+    return cast<uint8>(run(f: one) + run(f: s));                                          // ERROR
+}

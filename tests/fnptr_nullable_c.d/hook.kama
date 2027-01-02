@@ -9,6 +9,14 @@ extern "cb.h";
 type extern value Info { public Optional<Hook> on; public int32 mode; public ctor of(int32 mode) { this.mode = mode; } }
 @generate(zero)
 type extern value Pair { public int32 k; public InlineArray<Optional<Hook>>#(2) both; }
+// A constructor of one with an array of them: each place it leaves is `None`, and it assigns one, or the array whole.
+type extern value Row {
+    public int32 k; public InlineArray<Optional<Hook>>#(2) both;
+    public ctor bare(int32 k) { this.k = k; }
+    public ctor last(Hook f) { this.k = 2; this.both[1] = Optional::Some(value: f); }
+    public ctor full(Hook f) { this.k = 3; this.both = [Optional::Some(value: f); 2]; }
+}
+extern fn int32 c_row(Row r);
 
 extern fn int32 c_call(Info i);
 extern fn int32 c_call_at(UnsafePtr<const Info> i);
@@ -37,6 +45,8 @@ unsafe fn int32 run() {
     if (c_pair(p: addr(of: p)) != 300) { return 5; }
     p.both[1] = Optional::Some(value: twice);
     if (c_pair(p: addr(of: p)) != 110 || p.both[0].isSome() || p.both[1].isNone()) { return 6; }
+
+    if (c_row(r: Row.bare(k: 1)) != 300 || c_row(r: Row.last(f: inc)) != 103 || c_row(r: Row.full(f: inc)) != 8) { return 10; }
 
     if (c_direct(f: Optional::None, x: 1) != -7 || c_direct(f: Optional::Some(value: inc), x: 1) != 2) { return 7; }
     Optional<Hook> got = c_pick(k: 1, f: Optional::Some(value: twice));

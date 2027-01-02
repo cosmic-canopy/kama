@@ -154,6 +154,7 @@ bindable_copy_payload	bindable_copy_payload.kama:14:13
 bindable_copy_refused	bindable_copy_refused.kama:16:38
 bindable_copy_return	bindable_copy_return.kama:11:72
 bindable_field_handoff	bindable_field_handoff.kama:11:8 bindable_field_handoff.kama:12:8 bindable_field_handoff.kama:13:42
+bindable_from_function	bindable_from_function.kama:12:12 bindable_from_function.kama:13:44 bindable_from_function.kama:15:12 bindable_from_function.kama:17:4 bindable_from_function.kama:18:23 bindable_from_function.kama:9:38
 bindable_new	bindable_new.kama:8:4
 bindable_promote_const_param	bindable_promote_const_param.kama:13:36
 bindable_promote_takes_no_marker	bindable_promote_takes_no_marker.kama:7:38
@@ -1025,6 +1026,7 @@ fnptr_const_ref_bind_drops	fnptr_const_ref_bind_drops.kama:14:4
 fnptr_ctor	fnptr_ctor.kama:11:4
 fnptr_field_default_signature	fnptr_field_default_signature.kama:8:0
 fnptr_fixedarray_make	fnptr_fixedarray_make.kama:9:24
+fnptr_for_optional	fnptr_for_optional.kama:7:4 fnptr_for_optional.kama:8:23
 fnptr_generic_bare_name	fnptr_generic_bare_name.kama:8:4
 fnptr_generic_bare_name_arg	fnptr_generic_bare_name_arg.kama:8:32
 fnptr_generic_instance_shape	fnptr_generic_instance_shape.kama:7:4
@@ -1033,6 +1035,7 @@ fnptr_give_fn	fnptr_give_fn.kama:7:4 fnptr_give_fn.kama:9:4
 fnptr_hash_direct	fnptr_hash_direct.kama:9:23
 fnptr_infer_bare_name	fnptr_infer_bare_name.kama:10:11
 fnptr_name_to_ref	fnptr_name_to_ref.kama:9:4
+fnptr_names_itself	fnptr_names_itself.kama:3:0 fnptr_names_itself.kama:4:0 fnptr_names_itself.kama:5:0
 fnptr_null	fnptr_null.kama:10:35 fnptr_null.kama:12:0 fnptr_null.kama:14:25 fnptr_null.kama:17:15 fnptr_null.kama:18:24 fnptr_null.kama:19:28 fnptr_null.kama:20:25 fnptr_null.kama:22:4 fnptr_null.kama:23:4 fnptr_null.kama:24:11 fnptr_null.kama:25:4 fnptr_null.kama:26:10 fnptr_null.kama:27:4 fnptr_null.kama:28:4 fnptr_null.kama:29:4 fnptr_null.kama:30:4 fnptr_null.kama:31:11 fnptr_null.kama:32:4 fnptr_null.kama:33:8 fnptr_null.kama:34:4 fnptr_null.kama:35:28 fnptr_null.kama:36:4 fnptr_null.kama:37:21 fnptr_null.kama:9:0
 fnptr_null_check	fnptr_null_check.kama:4:8
 fnptr_null_extern_local	fnptr_null_extern_local.kama:5:25
@@ -2375,6 +2378,7 @@ slot_field_read	slot_field_read.kama:13:0 slot_field_read.kama:14:0 slot_field_r
 slot_fill_match_arm	slot_fill_match_arm.kama:9:0
 slot_fill_short_circuit	slot_fill_short_circuit.kama:8:0
 slot_fill_ternary_arm	slot_fill_ternary_arm.kama:7:0
+slot_fnptr_called	slot_fnptr_called.kama:10:0 slot_fnptr_called.kama:12:0 slot_fnptr_called.kama:13:0 slot_fnptr_called.kama:14:0 slot_fnptr_called.kama:8:0
 slot_given_on_some_paths	slot_given_on_some_paths.kama:18:0
 slot_match_diverging_only	slot_match_diverging_only.kama:6:0
 slot_match_partial	slot_match_partial.kama:6:0

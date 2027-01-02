@@ -1,0 +1,38 @@
+// A signature names a type declared further down: another `fnptr`, and an instance over one, in a parameter, behind a
+// `ref`, in a container and as the result. Through 0.10.21 the instance was named by the spelling alone there and by its
+// type in a function below both, so "does not match the FunctionPtr signature" was said of two that were the same. The last
+// one is a state machine: a step gives the next in a struct, as C writes it.
+import { std::collections::DynamicArray };
+fn int32 above(Optional<B> b) { return match (b) { case Some(value: g): g(a: 2); case None: 1; }; }
+
+fnptr int32 A(Optional<B> b);
+fnptr int32 InBox(Box<B> b);
+fnptr int32 InRef(ref DynamicArray<Optional<B>> b);
+fnptr DynamicArray<B> Made(int32 n);
+fnptr int32 B(int32 a);
+
+type value Box<T> { public T v; public ctor of(T v) { this.v = v; } }
+
+fn int32 inc(int32 a) { return a + 1; }
+fn int32 maybe(Optional<B> b) { return match (b) { case Some(value: g): g(a: 2); case None: 1; }; }
+fn int32 boxed(Box<B> b) { return b.v(a: 3); }
+fn int32 grow(ref DynamicArray<Optional<B>> b) { b.add(item: Optional::None); return cast<int32>(b.length()); }
+fn DynamicArray<B> made(int32 n) { DynamicArray<B> d = DynamicArray.empty(); d.add(item: inc); return give d; }
+
+type value Next { public Optional<State> s; public ctor to(Optional<State> s) { this.s = s; } }
+fnptr Next State(ref int32 n);
+fn Next start(ref int32 n) { n += 2; return Next.to(s: Optional::Some(value: stop)); }
+fn Next stop(ref int32 n) { n += 20; return Next.to(s: Optional::None); }
+
+fn uint8 main() {
+    A a = maybe; A a2 = above;
+    InBox b = boxed;
+    InRef r = grow;
+    Made m = made;
+    DynamicArray<Optional<B>> d = DynamicArray.empty();
+    DynamicArray<B> e = m(n: 1);
+    int32 n = a(b: Optional::Some(value: inc)) + a2(b: Optional::None) + b(b: Box.of(v: inc)) + r(b: ref d) + e[0](a: 4);   // 3+1+4+1+5
+    Optional<State> at = Optional::Some(value: start);
+    while (at.isSome()) { match (at) { case Some(value: f): { Next x = f(n: ref n); at = x.s; } case None: {} }; }
+    return cast<uint8>(n + 6);                           // 14 + 22 + 6
+}

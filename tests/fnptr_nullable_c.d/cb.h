@@ -5,6 +5,9 @@ typedef int32_t (*HookFn)(int32_t);
 typedef struct Info { void* next; HookFn on; int32_t mode; } Info;
 typedef struct Pair { int32_t k; HookFn both[2]; } Pair;
 
+typedef struct Row { int32_t k; HookFn both[2]; } Row;
+static inline int32_t c_row(Row r) { return (r.both[0] ? r.both[0](r.k) : 100) + (r.both[1] ? r.both[1](r.k) : 200); }
+
 static inline int32_t c_call(Info i) { return i.on ? i.on(i.mode) : -1; }
 static inline int32_t c_call_at(const Info* i) { return i->on ? i->on(i->mode) : -1; }
 static inline int32_t c_pair(const Pair* p) { return (p->both[0] ? p->both[0](p->k) : 100) + (p->both[1] ? p->both[1](p->k) : 200); }
