@@ -147,6 +147,14 @@ for want in 3 5; do
     rc=0; "$WORK/i/inc" || rc=$?
     if [ "$rc" = "$want" ]; then ok "a file an assembler reads is seen ($rc)"; else bad "a file an assembler reads: the program exits $rc, not $want"; fi
 done
+# ...and so is one whose header asks through a macro: no line says which name.
+printf '#define HAS(f) __has_include(f)\n#if HAS("more.h")\nint blob(void) { return 5; }\n#else\nint blob(void) { return 3; }\n#endif\n' > "$WORK/i/src/blob.c"
+for want in 3 5; do
+    [ "$want" = 3 ] || : > "$WORK/i/src/more.h"
+    ( cd "$WORK/i" && "$KAMA" build kama.json -o inc ) >"$WORK/build.log" 2>&1 || { sed 's/^/    /' "$WORK/build.log" >&2; bad "the build of a macro that asks failed"; }
+    rc=0; "$WORK/i/inc" || rc=$?
+    if [ "$rc" = "$want" ]; then ok "a header asked for through a macro is seen ($rc)"; else bad "a header asked for through a macro: the program exits $rc, not $want"; fi
+done
 
 [ "$fail" -eq 0 ] || exit 1
 echo "check-obj-cache-headers: PASS (an object is made again when a header it read, or the place one was looked for, changes)"
