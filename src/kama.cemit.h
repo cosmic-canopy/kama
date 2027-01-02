@@ -3742,7 +3742,7 @@ private:
     // KR-534. A contract value borrows its object, and is judged as the borrow it is: made from a place and not
     // `const`, it writes that place, under every rule a `ref` argument answers to (checkConstWrite). A contract local
     // stands for the places it was made from, so a write through it is judged against them where it happens.
-    void judgeContractBorrow(SharedExpression e, const std::string& via, int line, bool constantInPlace = false);
+    void judgeContractBorrow(SharedExpression e, const std::string& iface, const std::string& via, int line, bool constantInPlace = false);
     void holdContractLocal(const std::string& name, SharedExpression from, bool rebind, int line, bool replace = false,
                            bool mayNotRun = false);
     void noteContractMoved(const std::vector<std::string>& place, const std::string& what, int line);
@@ -5837,7 +5837,9 @@ private:
     // index goes, for the last pass over the C to repeat it for each one (handFrag).
     // `path`: the place it is on the path of; one place's objects are checked together, then held.
     struct AccessTarget { std::string obj, objLen, lo, len, shown, objCls, partCls, guard; bool whole = false;
-                          bool handle = false; int hand = 0; int path = 0; };
+                          bool handle = false; int hand = 0; int path = 0;
+                          bool reached = false; };   // the place goes on past a `Shared` in it: read, whatever is done there
+    bool writesTarget(const AccessTarget& t, bool modify) const { return modify && (_lending || !t.reached); }
     bool isSharedClass(const std::string& cls);
     bool isSharedContract(const std::string& iface);
     std::map<std::string, bool> _sharedContracts;
@@ -6105,7 +6107,10 @@ private:
     // What a held place holds: the object it is in and each object a handle further along its path leads to, or, for a
     // place a free function hands back, the objects its `ref` arguments hand it. `sayAt`: the line to refuse a link whose
     // reading runs code at (0: say nothing), past the first object, and at it too with `sayFirst`.
-    void heldTargets(SharedExpression place, std::vector<AccessTarget>& ts, bool view, int sayAt, bool sayFirst);
+    // `past`: the place is a handle, and what is used is the object it holds (callsPastHandle, lendsObject).
+    void heldTargets(SharedExpression place, std::vector<AccessTarget>& ts, bool view, int sayAt, bool sayFirst, bool past = false);
+    bool callsPastHandle(SharedExpression recv, const std::string& method);
+    bool lendsObject(const std::string& from, const std::string& to);
     bool forwardsHandedPlace(SharedExpression e);
     std::multiset<std::string> _armNames;   // payload bindings of the `match` arms heldTargets is walking, out of scope there
     bool armNameReached(SharedExpression e, int sayAt);   // a place rooted at one of them that nothing redirects: refused

@@ -1,0 +1,19 @@
+// A call on an object in a list reads the list for the call's length, so the object cannot be freed while it runs: here its
+// own method empties the list through a second handle. (That it is no write of the list: tests/shared_object_write_in_list.)
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource N {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public fn int32 wipe(Shared<Rows> from) { from.clear(); this.v = this.v + 1; return this.v; }
+}
+type resource Rows {
+    DynamicArray<Shared<N>> list;
+    public ctor make() { this.list = DynamicArray.empty(); this.list.add(item: new N.make(v: 1)); }
+    public fn void clear() { this.list = DynamicArray.empty(); }
+    public fn int32 go(Shared<Rows> other) { return this.list[0].wipe(from: other); }
+}
+fn uint8 main() {
+    Shared<Rows> a = new Rows.make();
+    Shared<Rows> b = a;
+    return cast<uint8>(a.go(other: b));
+}

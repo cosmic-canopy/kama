@@ -1,0 +1,58 @@
+// A write of the object a `Shared` holds is no write of what the handle is reached through, a list's element or a field:
+// another handle to that object writes it with no access there at all. So a loop or a window over the list may call a
+// method that changes an element's object, lend it, and store its fields. Each of these panicked "a `Shared` value is
+// mutated while a borrow into it is live". What changes the list still traps: tests/trap/shared_object_write_*.
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::Deque };
+type contract Bumps for resource { fn void bump(); const fn int32 get(); }
+type resource N implements Bumps {
+    int32 v;
+    DynamicArray<Shared<N>> kids;
+    public ctor make(int32 v) { this.v = v; this.kids = DynamicArray.empty(); }
+    public fn void add(int32 v) { this.kids.add(item: new N.make(v: v)); }
+    public const fn int32 get() { return this.v; }
+    public fn void bump() { this.v = this.v + 1; }
+    public fn int32 tree() {                                            // fields of another node, in the node's own type
+        foreach (const ref Shared<N> k in this.kids) {
+            this.kids[0].v = k.v + 1;                                   // 2, then 3
+            this.kids[0].v += 1;                                        // 3, then 4
+            this.kids[1].kids.add(item: new N.make(v: 1));
+            foreach (const ref Shared<N> g in this.kids[1].kids) { this.kids[1].kids[0].v = 2; }
+        }
+        return this.kids[0].v + cast<int32>(this.kids[1].kids.length()) + this.kids[1].kids[0].v;   // 4 + 2 + 2
+    }
+}
+fn void poke(ref N n) { n.bump(); }
+fn void pokeAny(Bumps n) { n.bump(); }
+fn void both(ref N n, ref N m) { n.bump(); m.bump(); }
+type resource Rows {
+    DynamicArray<Shared<N>> list;
+    Deque<Shared<N>> deque;
+    DynamicArray<DynamicArray<Shared<N>>> nested;
+    DynamicArray<Shared<Bumps>> any;
+    Shared<N> one;
+    public ctor make() {
+        this.list = DynamicArray.empty(); this.list.add(item: new N.make(v: 0)); this.list.add(item: new N.make(v: 0));
+        this.deque = Deque.empty(); this.deque.pushBack(item: new N.make(v: 0)); this.deque.pushBack(item: new N.make(v: 0));
+        DynamicArray<Shared<N>> row = DynamicArray.empty(); row.add(item: new N.make(v: 0)); row.add(item: new N.make(v: 0));
+        this.nested = DynamicArray.empty(); this.nested.add(item: give row);
+        this.any = DynamicArray.empty(); this.any.add(item: new N.make(v: 0)); this.any.add(item: new N.make(v: 0));
+        Shared<N> o = new N.make(v: 0); this.one = give o;
+    }
+    public fn int32 go() {                                              // two turns each
+        foreach (const ref Shared<N> x in this.list) { this.list[0].bump(); poke(n: ref this.list[0]); pokeAny(n: this.list[0]); }   // 6
+        foreach (const ref Shared<N> x in this.deque) { this.deque[0].bump(); }                          // 2
+        foreach (const ref Shared<N> x in this.nested[0]) { this.nested[0][0].bump(); }                  // 2
+        foreach (const ref Shared<Bumps> x in this.any) { this.any[0].bump(); pokeAny(n: this.any[0]); } // 4
+        foreach (const ref Shared<N> x in this.list) { this.list[1].bump(); this.one.bump(); }   // 2, 2
+        borrow this.list.view() as v { this.list[1].bump(); }                                            // 1
+        both(n: ref this.list[0], m: ref this.list[1]);                                                  // 1, 1: two objects, one list
+        return this.list[0].get() + this.deque[0].get() + this.nested[0][0].get() + this.any[0].get()
+             + this.list[1].get() + this.one.get();                     // 21
+    }
+}
+fn uint8 main() {
+    Shared<Rows> held = new Rows.make();
+    Shared<N> root = new N.make(v: 0);
+    root.add(v: 1); root.add(v: 2);
+    return cast<uint8>(held.go() + root.tree() + 13);                   // 21 + 8 + 13
+}

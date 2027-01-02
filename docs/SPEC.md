@@ -2195,6 +2195,9 @@ What the model counts:
   `Shared<T>`, a class boxed into a `Shared<Contract>`, and their bases and subclasses. The object may be reached
   through `this`, a `ref`, or a handle. A field's own internals, such as `items`' buffer, are covered by the access on
   the field. <!-- test: shared_exclusivity_precise -->
+  Where a place goes on past a `Shared`, the object it ends in is written, and the field or the list that holds the handle
+  is only read. So `this.rows[0].bump()` and `this.rows[0].n = 1` run in a loop over `this.rows`, as they do through a <!-- test: shared_object_write_in_list -->
+  second handle to that object; a store into `this.rows[0]` itself, or a `bump` that empties `rows`, traps. <!-- test: trap/shared_object_write_reseats, trap/shared_object_write_frees_list -->
 - **Instant accesses.** A field write is an instant access. So is a whole object handed to `std::memory`'s `replace` or
   `swap`, which stores there. <!-- test: shared_operands_bound -->
 - **Accesses that last a call.** A call handed a field's interior is an access for the call's length: a non-`const`
@@ -8035,7 +8038,7 @@ receiver, a type with only `ref T operator[]` is refused, naming the declaration
 its `const` receiver is its read-only form (*A marked type's members are checked as its read-only form reads them*).
 A writable `operator[]` is a method that is not `const` to every rule that guards a write — a frozen place, an
 argument a later argument writes — except on std's buffer containers (`DynamicArray`, `FixedArray`, `InlineDynamicArray`, `Deque`, `View`), whose <!-- test: index_pair_writes_in_place -->
-operator hands out a slot and moves nothing. Each of std's indexed types declares both but `View`, which is marked and
+operator hands out a slot and moves nothing: where nothing is written there, it is a read to the run-time check too. Each of std's <!-- test: shared_nested_list_read --> indexed types declares both but `View`, which is marked and
 declares the first alone: through `View<const T>`, and through a `const` view, which reads as that form, it hands
 back a read-only place. A type whose elements are read-only by construction declares `const ref T operator[]` alone.
 

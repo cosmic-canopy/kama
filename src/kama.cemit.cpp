@@ -8928,7 +8928,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // reached the C compiler as `k_fo = k_y`.
         const std::string lc = v->token == EQ ? lvalueCType(v->unaryExpression) : std::string();
         const bool intoContract = isInterface(lc) && exprClass(v->expression) != lc;
-        if (isInterface(lc)) markIndexWrite(v->expression);   // the binding borrows it for writing (KR-579)
+        if (isInterface(lc)) markIndexWrite(v->expression, lendsObject(exprClass(v->expression), lc));   // the binding borrows it for writing (KR-579)
         std::string rhs = intoContract ? emitPlace(v->expression) : emitExpression(v->expression);
         // `this` is `self`, the receiver's address, so a store of it stores the object it points at (KR-590), as a
         // declaration and a `return` of it already do.
@@ -8942,7 +8942,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                 rejectContractNonConformance(lc, v->expression, what.c_str(), v->line);
                 if (_diagAttempts == said) rhs = contractBorrowOf(lc, v->expression, rhs, false, what, v->line, /*readOnly=*/false);
             }
-            else judgeContractBorrow(v->expression, " — " + what + " borrows it for writing; declare it `const "
+            else judgeContractBorrow(v->expression, lc, " — " + what + " borrows it for writing; declare it `const "
                                                     + demangleForDisplay(lc) + "` if it only reads", v->line);
             if (_diagAttempts == said && _contractObjectRefused != v->expression.get()) {   // refused, it holds nothing
                 bindContractLocal(ln, v->expression, /*rebind=*/true, /*replace=*/_writeChecked == v);
@@ -15381,7 +15381,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         // KR-534: the local borrows its initializer, for writing unless it is `const`.
                         if (!isConstDecl) {
                             const long said = _diagAttempts;
-                            judgeContractBorrow(d->initializer, " — the contract local `" + nm + "` borrows it for writing; "
+                            judgeContractBorrow(d->initializer, ty, " — the contract local `" + nm + "` borrows it for writing; "
                                                 "declare it `const " + demangleForDisplay(ty) + " " + nm + "` if it only reads",
                                                 n->line, /*constantInPlace=*/true);
                             // Refused, it stands for nothing: a write through it would only say the same thing again.
@@ -29675,14 +29675,17 @@ bool CEmitter::indexOnlyReads(ElementAccessNode* ea, const std::string& cls)
 
 // A place about to be written: every `[]` on its spine is indexed writable (selectIndexOp). A field of an element is
 // in the element, and an element of an element in the outer one, so the walk goes down to the root. `reached`: it is only
-// the way to an element that is read, whose receiver must be writable.
+// the way to an element that is read, whose receiver must be writable, or to a `Shared` whose object is written.
 void CEmitter::markIndexWrite(SharedExpression e, bool reached)
 {
     for (int hops = 0; e && hops < 256; ++hops) {
         ASTNode* n = e.get();
         if (auto* h = dynamic_cast<HandoffNode*>(n)) e = h->value;
-        else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) e = ma->expression;
-        else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+        else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+            e = ma->expression;
+            const std::string c = e ? exprClass(e) : std::string();   // a field of the object a `Shared` holds
+            if (sharedHandleKind(c) && ma->identifier && ma->identifier->value && !fieldOnWrapper(c, *ma->identifier->value)) reached = true;
+        } else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
             const bool first = _indexWrites.insert(ea).second;
             if (!reached) _indexReached.erase(ea); else if (first) _indexReached.insert(ea);
             e = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
@@ -29694,8 +29697,8 @@ void CEmitter::markIndexWrite(SharedExpression e, bool reached)
             bool writes = false;
             if (!ma || !ma->expression || !callSignature(inv, sig, &writes)) return;
             if (!writes && !(invocationReturnsPlace(inv) && !invocationIsConstPlace(inv))) return;
-            if (writes) reached = false;
             e = ma->expression;
+            reached = (ma->identifier && ma->identifier->value && callsPastHandle(e, *ma->identifier->value)) || (!writes && reached);
         } else return;
     }
 }
@@ -39751,10 +39754,10 @@ void CEmitter::contractBorrowPlaces(SharedExpression e, std::vector<SharedExpres
     if (const std::vector<SharedExpression>* ps = contractLocalPlaces(e)) out.insert(out.end(), ps->begin(), ps->end());
 }
 
-void CEmitter::judgeContractBorrow(SharedExpression e, const std::string& via, int line, bool constantInPlace)
+void CEmitter::judgeContractBorrow(SharedExpression e, const std::string& iface, const std::string& via, int line, bool constantInPlace)
 {
     if (refuseTernaryWrite(e, line)) return;   // borrowed for writing, as a contract: a `?:` is never written (KR-585)
-    markIndexWrite(e);   // its `[]` is the writable one (KR-579); a caller that emits it first marks it first too
+    markIndexWrite(e, lendsObject(exprClass(e), iface));   // its `[]` is the writable one (KR-579); a caller that emits it first marks it first too
     std::vector<SharedExpression> places;
     contractBorrowPlaces(e, places, constantInPlace);
     if (places.empty()) return;
@@ -39913,7 +39916,7 @@ std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpressio
     if (dynamic_cast<MatchNode*>(e.get())) return val;
     const long said = _diagAttempts;
     if (!readOnly)
-        judgeContractBorrow(e, " — " + what + " borrows it for writing; declare it `const "
+        judgeContractBorrow(e, iface, " — " + what + " borrows it for writing; declare it `const "
                                + demangleForDisplay(iface) + "` if it only reads", line);
     std::string c = receiverClass(e);
     if (c.empty() && _classes.count(constantTempCType(e))) c = constantTempCType(e);   // `Level::Low` into a contract
@@ -43321,7 +43324,7 @@ std::string CEmitter::dropHolds(const std::vector<std::string>& hs)
     return s;
 }
 
-void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts, bool view, int sayAt, bool sayFirst)
+void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts, bool view, int sayAt, bool sayFirst, bool past)
 {
     if (!place || _probingTemplate || _ctCheck) return;
     // A constructor's `this` is no `Shared`'s yet, and a destructor's is no longer: what either reaches through a
@@ -43339,8 +43342,8 @@ void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts
     // object is reached through code is refused here: the call's own access looks at no arm, and through 0.9.1253
     // `slc2(s: c ? x.getH().atS(i: 0) : d.atS(i: 0), t: b.shorten())` handed `slc2` the string `shorten` had replaced.
     if (auto* te = dynamic_cast<TernaryExpressionNode*>(place.get())) {
-        heldTargets(te->LHS, ts, view, sayAt, /*sayFirst=*/true);
-        heldTargets(te->RHS, ts, view, sayAt, /*sayFirst=*/true);
+        heldTargets(te->LHS, ts, view, sayAt, /*sayFirst=*/true, past);
+        heldTargets(te->RHS, ts, view, sayAt, /*sayFirst=*/true, past);
         return;
     }
     // What a `ref` argument hands a callee is in each object its path leads to, and, where it is a handle read through
@@ -43413,7 +43416,7 @@ void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts
                         for (size_t i = 0; i < a->bindings->size(); ++i)
                             if (auto& b = (*a->bindings)[i]) if (*b != "_" && !armBindsView(m, *a, i)) gone.push_back(*b);
                     for (auto& g : gone) _armNames.insert(g);
-                    if (!armBindingTargets(m, *a, av, ts, view, sayAt)) heldTargets(av, ts, view, sayAt, /*sayFirst=*/true);
+                    if (!armBindingTargets(m, *a, av, ts, view, sayAt)) heldTargets(av, ts, view, sayAt, /*sayFirst=*/true, past);
                     for (auto& g : gone) _armNames.erase(_armNames.find(g));
                 }
             }
@@ -43474,19 +43477,47 @@ void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts
     // through one is. The first object's is refused by the access itself, except a contract argument's (`sayFirst`).
     // Every object, however deep: through 0.9.1253 the walk stopped at eight, and a place nine `Shared`s down was held
     // in none it was in, so the object it was in grew under it.
+    // Each but the last is only read: the handle in it is the way to the next, and another handle to that object writes it
+    // with no access here at all. So is the last where the place is a handle and its object is used (`past`). Written, as
+    // until 0.10.32, `this.rows[0].bump()` in a loop over `this.rows` trapped, and so did `this.kids[0].n = 1`.
     if (armNameReached(place, sayAt)) return;
     path = own;
+    size_t last = ts.size();   // where the one before went, if it was taken
+    bool had = false;
     for (int k = 0;; ++k) {
         AccessTarget t; bool impure = false;
         if (!accessTargetOf(place, t, &impure, _holdWhole, k)) {
+            // (A bare name of a handle is no place in an object: its target is the object itself.)
+            if (past && !impure && had && !(ts[last].handle && dynamic_cast<IdentifierNode*>(place.get()))) ts[last].reached = true;
             if (impure && sayAt && (k > 0 ? !taken : sayFirst))
                 unsupported(("`" + heldText(place) + "` reaches a value a `Shared` may hold through `" + t.shown + "`, "
                              "whose reading runs code, and what runs until this place is used may change that value — name the "
                              "object first, so the place can be held").c_str(), sayAt);
             return;
         }
+        if (had) ts[last].reached = true;
+        last = ts.size();
         take(t);
+        had = ts.size() > last;
     }
+}
+
+// Does `recv.method(…)`, on a `Shared`, work on the object it holds and leave the handle as it is? Every method does, the
+// handle's own too, but one that consumes it.
+bool CEmitter::callsPastHandle(SharedExpression recv, const std::string& method)
+{
+    const std::string c = exprClass(recv);
+    if (!sharedHandleKind(c) || !_classes.count(c)) return false;
+    return !isConsumingMethod(methodPastWrapper(c, method) ? nullptr : findMethod(&_classes[c], method, nullptr));
+}
+
+// Is a `from` handed where a `to` is wanted the object a `Shared` holds, and not the handle? (`ref this.rows[0]` to a
+// `ref N`, or to a contract `N` implements: contractBorrowOf.)
+bool CEmitter::lendsObject(const std::string& from, const std::string& to)
+{
+    if (!sharedHandleKind(from) || sharedHandleKind(to) || to.empty() || to == from) return false;
+    return !isInterface(to) || !handleContractOf(from, to).empty()
+        || !derefCoercion(from, [&](const std::string& t) { return classDeclaresContract(t, to); }).empty();
 }
 
 // A place rooted at a payload binding of a `match` arm the hold is walking, which is out of scope where the hold begins
@@ -44474,7 +44505,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // the marker (give=move / copy=retain) only matters for a smart pointer passed
         // BY VALUE (ownership transfer) — it's meaningless on a borrow.
         SharedExpression argExpr = f->second->expression;
-        if (paramWrites(p)) markIndexWrite(argExpr);   // a place its callee may write (KR-579)
+        if (paramWrites(p)) markIndexWrite(argExpr, lendsObject(exprClass(argExpr), p.className));   // a place its callee may write (KR-579)
         // A parameter whose type names a refused import, which said why (KR-530): the value is indexed, not lowered.
         if (refusedCType(p.className)) { indexOnly([&] { emitExpression(argExpr); }); s += "0"; continue; }
         const long argSaid = _diagAttempts;   // what this argument's own emission reports — see the ownership rule
@@ -45330,7 +45361,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     std::vector<int> heldHands;   // ...and, when nothing it can name is held, what the calls that reached them hand back
     // Each object the place handed over is in, however many handles lead to it (heldTargets): through 0.9.1370 only the
     // first was held, so `f(xs: ref this.h.items, o: copy other)` held `this.h` and `f` freed the items through `o`.
-    auto targetsOf = [&](const SharedExpression& e, bool view) {
+    auto targetsOf = [&](const SharedExpression& e, bool view, const std::string& as) {
         std::vector<AccessTarget> ts, out;
         AccessTarget t; bool impure = false;
         if (!forwardsHandedPlace(e) && !accessTargetOf(e, t, &impure) && impure) {
@@ -45338,7 +45369,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                          "code — name the object first, so the call's access knows which object it hands out").c_str(), srcLine);
             return out;
         }
-        heldTargets(e, ts, view, srcLine, /*sayFirst=*/true);
+        heldTargets(e, ts, view, srcLine, /*sayFirst=*/true, lendsObject(exprClass(e), as));
         std::set<std::string> seen;
         for (auto& x : ts) if ((view || !ownsNothing(x)) && seen.insert(x.obj + "|" + x.lo + "|" + x.len).second) out.push_back(x);
         return out;
@@ -45361,7 +45392,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 ScopedPtr<std::vector<AccessTarget>> _plain(_plainTargets, &plain);
                 for (auto& b : borrowed) {
                     plain.clear();
-                    const std::vector<AccessTarget> bts = targetsOf(b, false);
+                    const std::vector<AccessTarget> bts = targetsOf(b, false, p.className);
                     noteArgPlace(calleeKey, (int)pi, b, shown, !plain.empty(), srcLine);
                     for (size_t i = 0; i < bts.size() + plain.size(); ++i) {
                     ArgAccess a{ i < bts.size() ? bts[i] : plain[i - bts.size()], !p.isConst, pi, false, unparseExpr(b) };
@@ -45390,7 +45421,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             if (borrowsTemp[pi]) continue;
             std::vector<AccessTarget> plain;
             ScopedPtr<std::vector<AccessTarget>> _plain(_plainTargets, &plain);
-            for (auto& t : targetsOf(f->second->expression, view))
+            for (auto& t : targetsOf(f->second->expression, view, p.className))
                 argAccesses.push_back({ t, view ? !isConstViewCType(p.className) : !p.isConst, pi, view,
                                         unparseExpr(f->second->expression) });
             for (auto& t : plain) plainAccesses.push_back({ t, !p.isConst, pi, false, unparseExpr(f->second->expression) });
@@ -45441,7 +45472,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             std::vector<CallAccess> all;
             auto emitAccess = [&](const AccessTarget& t, const std::string& hlo, const std::string& hlen,
                                   const std::string& hcls, bool modify, int holds, int op) {
-                all.push_back({ t, hlo, hlen, hcls, modify, modify ? holds : 0, op, "", "", false });
+                const bool w = writesTarget(t, modify);
+                all.push_back({ t, hlo, hlen, hcls, w, w ? holds : 0, op, "", "", false });
             };
             auto begin = [&](const AccessTarget& t, bool modify, const std::string& handed, const std::string& hcls, int op) {
                 emitAccess(t, handed, "sizeof(*" + handed + ")", hcls, modify, kHolds, op);
@@ -50308,7 +50340,8 @@ void CEmitter::armReceiverAccess(SharedExpression recvExpr, const MethodInfo* mi
     // 0.9.1370 the call held `this.h` and not that, so a callee that reached it by a second handle freed what it worked on.
     std::vector<AccessTarget> ts, plain;
     { ScopedPtr<std::vector<AccessTarget>> _plain(_plainTargets, &plain);
-      heldTargets(recvExpr, ts, isViewCType(exprClass(recvExpr)), _curLine, /*sayFirst=*/true); }
+      const std::string rcls = exprClass(recvExpr);
+      heldTargets(recvExpr, ts, isViewCType(rcls), _curLine, /*sayFirst=*/true, sharedHandleKind(rcls) && !isConsumingMethod(mi)); }
     r.plain = plain;
     std::set<std::string> seen;
     for (auto& x : ts) {
@@ -50353,7 +50386,7 @@ std::string CEmitter::writeAccessC(SharedExpression target, int line)
     std::string out = first;
     for (const AccessTarget& t : ts) {
         if (!first.empty() && t.obj == t0.obj && t.lo == t0.lo) continue;
-        const std::string c = (t.guard.empty() ? std::string() : "(" + t.guard + ") ? ") + accessCheckC(t, true, line)
+        const std::string c = (t.guard.empty() ? std::string() : "(" + t.guard + ") ? ") + accessCheckC(t, writesTarget(t, true), line)
                             + (t.guard.empty() ? "" : " : (void)0");
         if (t.hand) {
             std::vector<std::string>& cs = _handCaps[t.hand].checks;
@@ -50395,6 +50428,12 @@ std::string CEmitter::firstWriteAccessC(SharedExpression target, int line)
             unsupported(("this write reaches a value a `Shared` may hold through `" + t.shown + "`, whose reading runs "
                          "code — name the object first, so the write's access knows which object it changes").c_str(), line);
         return "";
+    }
+    AccessTarget on;   // ...and where the place goes on past a handle in it, it is only read (heldTargets)
+    t.reached = accessTargetOf(target, on, nullptr, /*bareWhole=*/true, 1);
+    if (!writesTarget(t, true)) {
+        const std::string c = accessCheckC(t, false, line);
+        return t.obj == "self" && _thisClean && !insideOwnWindow() ? "(__builtin_expect(kama_tclean, 1) ? (void)0 : " + c + ")" : c;
     }
     if (t.obj == "self" && _thisClean && !insideOwnWindow()) {   // clean on entry: see emitMethodOrCtorBody
         // The site is a constant: only the object goes in a register, so the cold call costs a small method little.
@@ -50586,15 +50625,17 @@ void CEmitter::beginAccesses(const std::vector<AccessTarget>& in, bool modify, c
             }
         if (modify || _lending)
             for (const AccessTarget* t : rest) {
-                const std::string c = (t->guard.empty() ? std::string() : "if (" + t->guard + ") ") + accessCheckC(*t, modify, line) + ";";
+                const std::string c = (t->guard.empty() ? std::string() : "if (" + t->guard + ") ")
+                                    + accessCheckC(*t, writesTarget(*t, modify), line) + ";";
                 indent(depth); *_out << (t->hand ? handFrag(t->hand, c) : c) << "\n";
             }
-        if (_besideWindows && !modify) {
-            if (first) checkBesideWindows(*first, depth, line);
-            for (const AccessTarget* t : rest) checkBesideWindows(*t, depth, line);
+        if (_besideWindows) {
+            if (first && !writesTarget(*first, modify)) checkBesideWindows(*first, depth, line);
+            for (const AccessTarget* t : rest) if (!writesTarget(*t, modify)) checkBesideWindows(*t, depth, line);
         }
-        if (first) beginAccess(*first, modify, handedC, handedLenC, depth, line, handedCls);
-        for (const AccessTarget* t : rest) beginAccess(*t, false, handedC, handedLenC, depth, line, handedCls, /*checked=*/true, modify);
+        if (first) beginAccess(*first, writesTarget(*first, modify), handedC, handedLenC, depth, line, handedCls);
+        for (const AccessTarget* t : rest)
+            beginAccess(*t, false, handedC, handedLenC, depth, line, handedCls, /*checked=*/true, writesTarget(*t, modify));
     }
 }
 
@@ -55082,7 +55123,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
     // object, never a copy of it, which a view that closes its window would refuse to be.
     if (what == kMatchArm && v && isInterface(dstCType) && !exprClass(v).empty() && exprClass(v) != dstCType) {
         bool ph = _hoistOK; _hoistOK = true;
-        if (!_matchTargetConst) markIndexWrite(v);   // borrowed for writing: its `[]` is the writable one (KR-579)
+        if (!_matchTargetConst) markIndexWrite(v, lendsObject(exprClass(v), dstCType));   // borrowed for writing: its `[]` is the writable one (KR-579)
         std::string e = contractBorrowOf(dstCType, v, emitPlace(v), false, "a `match` arm", line, _matchTargetConst);
         _hoistOK = ph;
         flushHoisted(depth);
@@ -73783,7 +73824,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     {   // A method that is not `const` writes its receiver, so a `[]` it is reached by is the writable one (KR-579).
         std::vector<ParamSig> sig;
         bool writes = false;
-        if (callSignature(call, sig, &writes) && writes) markIndexWrite(receiver);
+        if (callSignature(call, sig, &writes) && writes) markIndexWrite(receiver, callsPastHandle(receiver, method));
     }
     // KR-261 — a consuming method (`give fn`). The call says so where the move happens (`give w.finish()`), the
     // receiver is one the caller owns, and the caller's local is moved by it: no drop follows, and a use after it is

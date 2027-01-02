@@ -1,0 +1,19 @@
+// A handle in a list replaced through a second handle while a loop runs over the list: the loop's `x` would read an object
+// the store freed. Only a write past the handle is none of the list (tests/shared_object_write_in_list).
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource N { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 get() { return this.v; } }
+type resource Rows {
+    DynamicArray<Shared<N>> list;
+    public ctor make() { this.list = DynamicArray.empty(); this.list.add(item: new N.make(v: 1)); }
+    public fn void reseat() { this.list[0] = new N.make(v: 2); }
+    public fn int32 go(Shared<Rows> other) {
+        int32 t = 0;
+        foreach (const ref Shared<N> x in this.list) { other.reseat(); t = t + x.get(); }
+        return t;
+    }
+}
+fn uint8 main() {
+    Shared<Rows> a = new Rows.make();
+    Shared<Rows> b = a;
+    return cast<uint8>(a.go(other: b));
+}
