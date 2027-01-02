@@ -9383,6 +9383,8 @@ fn uint8 main() {
   `>>` needs no space. `type value`/`resource` generics both work (a generic resource is move-only with a
   per-instance dtor). Function type args are inferred from the call — inside a generic body too, where an
   argument typed by the enclosing `T` infers per instantiation (`fn T outer<T>(T v) { return ident(x: v); }`). <!-- test: generic_infer_in_generic -->
+  A call a name makes is read as its declared result: a function's, a type's `static fn`'s (`must(r: Maker::build())`), <!-- test: infer_from_named_call -->
+  a `fnptr` local's, and an enum's case as its enum (`id(x: Ev::Quit)`). <!-- test: infer_from_named_call -->
   What the argument names there may be a parameter's field or element, `this.field`, a `comptime` parameter or another <!-- test: generic_infer_in_place -->
   call's result, as outside one.
   An argument read through `const` infers what it is there, its type's read-only form: over a `const ref <!-- test: const_infer_read_only -->

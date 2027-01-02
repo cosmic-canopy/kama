@@ -2648,7 +2648,7 @@ private:
     void recordPlaceCalls(const std::set<PlaceCall>& calls, int line);
     void recordDerefWrite(const std::vector<std::string>& chain, int line);
     static SharedExpression placeBase(SharedExpression e);
-    MethodInfo* staticMethodCalled(InvocationNode* ci);
+    MethodInfo* staticMethodCalled(InvocationNode* ci, std::string* home = nullptr);   // `home`: the type that declares it
     void checkForeignEntryStatics();
     // ROADMAP row 2 — `@onPanic(recover: <literal>)`: a `@noheap` body whose panics (bounds, arithmetic,
     // `panic`, `assert`, …) longjmp back to its prologue and return the literal, instead of aborting the

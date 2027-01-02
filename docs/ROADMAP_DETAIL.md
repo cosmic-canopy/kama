@@ -10952,21 +10952,6 @@ result can borrow only its `ref` arguments or static storage, and each callee's 
 walk above also takes each `ref`/`const ref` argument of a place call as a root, and accepts the call when every root is
 `this`, a `ref` parameter or static storage. Rust elides the lifetime the same way when one reference goes in.
 
-<a id="s2-infer-static-call"></a>
-### A generic does not infer from a static call's result (KR-840)
-
-**Measured 2027-01-01 on `0.9.1524`,** and older. `fn T must<T>(Result<T, Oops> r)` over a type with a static function:
-
-```kama
-type value Maker { public static fn Result<int32, Oops> build() { return Result::Ok(value: 7); } }
-int32 b = must(r: Maker::build());      // cannot infer type parameter 'T' from the call arguments
-```
-
-The same call over a free function that returns `Result<int32, Oops>` infers. So the argument's type is not read from a `Type::f()` call.
-
-**Fix.** Where the inference reads an argument's type from a call, read a static function's declared result as it reads a free
-function's. Check a static of a generic type too (`Box::<int32>::of()`). A turbofish works today. **Size:** S.
-
 <a id="s4"></a>
 
 ## 4. Reflection + serialization — remaining follow-ups (1.x)

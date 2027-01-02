@@ -26007,7 +26007,7 @@ SharedIdentifier CEmitter::exprTypeNodeImpl(SharedExpression e, std::map<std::st
         if (id->qualifier && !id->qualifier->empty()) {
             auto tq = std::make_shared<StringList>(id->qualifier->begin(), id->qualifier->end() - 1);
             const std::string owner = resolveUserName(*id->qualifier->back(), tq);
-            if (_enums.count(owner)) return synthId(owner);
+            if (_enums.count(owner) || (_classes.count(owner) && isVariantCtorExpr(id))) return synthId(owner);
             auto tc = findTypeConst(boundHeadType(id, owner), *id->value);
             if (tc != _typeConsts.end()) {
                 if (!tc->second.type) return nullptr;
@@ -26184,6 +26184,23 @@ SharedIdentifier CEmitter::exprTypeNodeImpl(SharedExpression e, std::map<std::st
         // (`pick(a: 0, b: xs.length())` used to be "not a literal or a locally-typed value").
         if (iv->expression) return mintReturnTypeNode(e, localTys);
         if (iv->identifier && iv->identifier->value && !iv->expression) {
+            // The other calls a bare name makes, in the emitter's order (callReturnTypeRaw): an enum's case, a static function
+            // and a `fnptr` local. Through 0.10.44 none had a type here, and each had to go through a local (KR-840).
+            if (isVariantCtorExpr(iv)) {
+                auto q = std::make_shared<StringList>(iv->identifier->qualifier->begin(), iv->identifier->qualifier->end() - 1);
+                const std::string en = resolveUserName(*iv->identifier->qualifier->back(), q);
+                return _classes.count(en) ? synthId(en) : nullptr;   // a generic one's arguments come from where it goes
+            }
+            std::string home;
+            if (MethodInfo* sm = staticMethodCalled(iv, &home)) return sm->returnType ? declaredTypeAtHome(home, sm->returnType) : nullptr;
+            const bool bare = !iv->identifier->qualifier || iv->identifier->qualifier->empty();
+            auto lt = bare ? localTys.find(*iv->identifier->value) : localTys.end();
+            if (lt != localTys.end()) {
+                const SigInfo* s = lt->second ? calledSig(cType(lt->second)) : nullptr;
+                if (!s || !s->node || !s->node->returnType) return nullptr;
+                ScopedFileHome sh(*this, s->declFile);
+                return absolutizeType(s->node->returnType);
+            }
             std::string k = resolveFunc(*iv->identifier->value, iv->identifier->qualifier);
             if (!_generics.count(k)) {
                 auto fit = _funcs.find(k);
@@ -60878,7 +60895,7 @@ const SigInfo* CEmitter::calleeSig(InvocationNode* inv)
 }
 
 // `Type::m()`: the method a qualified bare call names, the qualifier naming its type (nullptr for anything else).
-MethodInfo* CEmitter::staticMethodCalled(InvocationNode* ci)
+MethodInfo* CEmitter::staticMethodCalled(InvocationNode* ci, std::string* home)
 {
     if (!ci || ci->expression || !ci->identifier || !ci->identifier->value) return nullptr;
     if (!ci->identifier->qualifier || ci->identifier->qualifier->empty()) return nullptr;
@@ -60891,12 +60908,17 @@ MethodInfo* CEmitter::staticMethodCalled(InvocationNode* ci)
         && _genericTypeParams.count(cls))
         cls = genericTypeMangle(cls, ci->identifier->qualifierGenericArgs);
     ClassInfo* owner = nullptr;
+    auto found = [&](ClassInfo* in) {
+        MethodInfo* mi = findMethod(in, *ci->identifier->value, &owner);
+        if (mi && home) *home = owner ? owner->name : in->name;
+        return mi;
+    };
     auto c = _classes.find(cls);
-    if (c != _classes.end()) return findMethod(&c->second, *ci->identifier->value, &owner);
+    if (c != _classes.end()) return found(&c->second);
     // ...a number's or an enum's, whose members are its adapters'.
     auto ts = tq->empty() ? _typeSubst.find(*ci->identifier->qualifier->back()) : _typeSubst.end();
     ClassInfo* pc = ts != _typeSubst.end() && ts->second ? primConformance(primKey(ts->second)) : nullptr;
-    return pc ? findMethod(pc, *ci->identifier->value, &owner) : nullptr;
+    return pc ? found(pc) : nullptr;
 }
 
 // The parts of the static `root` that `target` names, at their widest nameable extent (an element is its container's, as

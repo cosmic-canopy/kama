@@ -1,0 +1,40 @@
+// KR-840: a generic infers from a call a name makes, whichever it is: a static function of a type, of a generic type's
+// instance and of a type parameter's type, an enum's case and a `fnptr` local. Through 0.10.44 each was "cannot infer type
+// parameter", and the same value through a local, a free function or a turbofish built.
+import { std::memory::replace };
+
+type enum Oops implements Error { Bad; public const fn string message() { return "bad"; } }
+type contract Made for value { static fn Optional<int32> made(); }
+type value Maker implements Made {
+    public static fn Result<int32, Oops> build() { return Result::Ok(value: 7); }
+    public static fn Optional<int32> made() { return Optional::Some(value: 5); }
+    public static fn int32 three() { return 3; }
+}
+type value Box<T: Copyable<T>> {
+    public T v;
+    public ctor of(T v) { this.v = v; }
+    public static fn Optional<T> none() { return Optional::None; }
+}
+type enum Ev { Key(int32 code), Quit }
+fnptr int32 Step(int32 x);
+
+fn int32 inc(int32 x) { return x + 1; }
+fn T id<T>(T x) { return give x; }
+fn T must<T: Copyable<T>>(const ref Result<T, Oops> r) { return match (r) { case Ok(value: v): copy v; case Err(error: _): { panic(msg: "not built"); } }; }
+fn int32 count<T>(const ref Optional<T> o) { return match (o) { case Some(value: _): 1; case None: 0; }; }
+fn int32 through<K: Made>() { return count(o: K::made()); }
+fn int32 code(Ev e) { return match (e) { case Key(code: c): c; case Quit: 0; }; }
+
+fn uint8 main() {
+    Step s = inc;
+    int32 t = must(r: Maker::build());                     // 7
+    t += id(x: Maker::three());                            // 10
+    t += count(o: Box::<int32>::none());                   // 10
+    t += through::<Maker>();                               // 11
+    t += id(x: s(x: 8));                                   // 20
+    t += code(e: id(x: Ev::Key(code: 12)));                // 32
+    t += code(e: id(x: Ev::Quit));                         // 32
+    Ev held = Ev::Quit;
+    Ev was = replace(place: ref held, with: Ev::Key(code: 10));
+    return cast<uint8>(t + code(e: give held) + code(e: give was));   // 42
+}
