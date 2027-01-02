@@ -1,7 +1,8 @@
 // KR-373: `bootNow()` counts the time the system spent asleep, and is otherwise `monotonicNow()`'s twin. A suite cannot
 // suspend its host (bench/time/suspend.kama reads both across a real sleep, by hand), so this holds what it can: the
 // boot clock steps under a microsecond, never runs backward, and a span read around an awake one is never shorter, since
-// the two run at one rate and the boot clock adds what a suspend took. Its surface is `Instant`'s. A target with no such
+// the two run at one rate and the boot clock adds what a suspend took. Never by more than the nanosecond each clock rounds
+// its own 41.67 ns steps to on a Mac, that is: one span in nine read back to back there. Its surface is `Instant`'s. A target with no such
 // clock refuses it (tests/xfail/wasm_boot_clock.d), so the wasm leg skips this.
 import { std::time::BootInstant, std::time::bootNow, std::time::Instant, std::time::monotonicNow, std::time::Duration,
          std::time::sleep };
@@ -29,7 +30,7 @@ fn uint8 main() {
     sleep(d: Duration.fromMillis(ms: 20));
     Instant a1 = monotonicNow();
     BootInstant b1 = bootNow();
-    if (b1 - b0 < a1 - a0) { return 3; }
+    if (b1 - b0 + Duration.fromNanos(n: 1) < a1 - a0) { return 3; }
     if ((a1 - a0).asMillis() < 20i64) { return 4; }
 
     BootInstant later = b0 + Duration.fromMillis(ms: 5);

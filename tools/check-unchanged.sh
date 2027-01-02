@@ -85,7 +85,11 @@ cp "$WORK/libthing1.a" "$P/libs/libthing.a"
 ( cd "$P" && "$KAMA" pkg install kama.json ) > "$WORK/log" 2>&1 || { cat "$WORK/log" >&2; bad "the install failed"; }
 
 FLAGS="-o made/all"
+# Two jobs at least: a build of several files in one job has no stamp (`-j 1` hands them to one command), and the runner sets one.
+export KAMA_BUILD_JOBS=2
 run_build() { ( cd "$P" && KAMA_TIMING=1 "$KAMA" build kama.json $FLAGS "$@" ) > "$WORK/log" 2>&1; }
+# ...in spite of a stamp that holds. In a shell of its own: `X=1 f` of a function `f` leaves X set in bash's `sh`, as macOS has it.
+run_verified() { ( KAMA_VERIFY_UNCHANGED=1; export KAMA_VERIFY_UNCHANGED; run_build "$@" ); }
 # <what> : the build that follows says nothing changed
 holds() {
     run_build || { sed 's/^/    /' "$WORK/log" >&2; bad "the build failed: $1"; return 0; }
@@ -178,7 +182,7 @@ done
 # 3. The check of all this: build in spite of a stamp that holds, and compare. It passes here, and says so when something that is
 #    not in the stamp went into the build. Such a hole, made on purpose: a `--cc` that reads a file no list names, and leaves
 #    it out of its account when it is asked what it does (`-v -E`). One that told of it would be built again by itself.
-if KAMA_VERIFY_UNCHANGED=1 run_build && grep -q '^kama: built again and the same' "$WORK/log"; then ok "a verified build is the same"; else sed 's/^/    /' "$WORK/log" >&2; bad "a verified build is not the same"; fi
+if run_verified && grep -q '^kama: built again and the same' "$WORK/log"; then ok "a verified build is the same"; else sed 's/^/    /' "$WORK/log" >&2; bad "a verified build is not the same"; fi
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) CC_="sh $(kama_native_path "$WORK")/cc" ;;
     *) CC_="sh $WORK/cc" ;;
@@ -190,7 +194,7 @@ echo 10 > "$WORK/secret"
 run_build --cc "$CC_" || { sed 's/^/    /' "$WORK/log" >&2; bad "the build with a wrapper failed"; }
 run_build --cc "$CC_" && grep -q ' is up to date$' "$WORK/log" || bad "a build with a wrapper is not up to date after itself ($(sed -n 's/^kama-timing: not up to date: //p' "$WORK/log"))"
 echo 20 > "$WORK/secret"
-if KAMA_VERIFY_UNCHANGED=1 run_build --cc "$CC_"; then bad "the verified build did not notice what a wrapper read"
+if run_verified --cc "$CC_"; then bad "the verified build did not notice what a wrapper read"
 elif grep -q 'made another file' "$WORK/log"; then ok "a verified build notices what the stamp does not hold"
 else sed 's/^/    /' "$WORK/log" >&2; bad "the verified build failed for another reason"; fi
 
