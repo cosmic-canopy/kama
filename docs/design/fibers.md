@@ -539,6 +539,18 @@ every 61 runs, and each look a fiber's `Poller.wait` takes before it parks, cost
 `KEVENT_FLAG_IMMEDIATE` and no timeout answers the same in 0.14 µs, and lost no edge in 3.8 million rounds. Every call on a
 `Poller`'s or the scheduler's queue is `kevent64` now, since a queue refuses the other kind with `EINVAL` (`kama__kevent`).
 
+*A wake on the same isolate (`0.9.1528`):* a fiber parked in `Poller.wait` and woken by another fiber of its scheduler went
+through the kernel: a trigger, the scheduler's next poll, and a look. The wake now marks the waker and readies the fiber
+(`kama__waker_here`), and the wait after it skips its look when the last one found nothing and nothing has been reported since.
+On io_uring the `Poller`'s descriptor is therefore watched through the epoll set, which the ring watches, and not by a
+submission of its own, which only its completion could take back. A round trip through a `Waker`, ns:
+
+| | `0.9.1524` | the look alone | both | a channel |
+|---|---|---|---|---|
+| macOS (M6) | 12,100 | 730 | 81 | 75 |
+| Linux, epoll (M6, container) | 1,070 | — | 100 | — |
+| Linux, io_uring (M6, container) | 1,030 | — | 95 | — |
+
 ### Decision 13 — descriptor lifetime
 
 With decision 3, the case that bites Go, "fiber B closes a socket fiber A is parked on, and its number is reused",

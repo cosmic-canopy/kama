@@ -1,0 +1,274 @@
+// A `Waker` used on the isolate whose fiber waits in that `Poller` readies the fiber as a channel's send does, with no
+// system call, and no socket's event is lost for it. Each case is a return code's tens, the check in it the ones; 42 is right.
+//   1  the woken fiber runs at its turn, while two others keep the isolate busy: through 0.9.1527 it ran after the scheduler's next
+//      poll, up to 30 of their rounds later
+//   2  a fiber woken without pause still hears its sockets: every byte arrives, one read at a time, and one written here in time
+//   3  three wakers and a list of one: each is reported once, and nothing after them
+//   4  a socket that is ready when it is added, between two waits that asked the kernel nothing
+//   5  one channel's `wakeOnSend`, sent to from here and from another isolate: every item arrives
+//   6  a deadline that passes as the wake comes: no wake is lost
+//   7  the `Poller` moves to another isolate after a wake from here, and a wake from here still reaches it
+//   8  a fiber that wakes its own `Poller` and then waits in it gets that wake at once, after a look that found nothing
+// Not Windows, whose `Poller` has no descriptor to park a fiber on, so its wait holds the thread (KR-3 step 7).
+import { std::net::Poller, std::net::Events, std::net::Event, std::net::Interest, std::net::UnixStream, std::net::UnixStreamPair,
+         std::concurrent::Fiber, std::concurrent::Isolate, std::concurrent::Waker, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver, std::concurrent::RecvError, std::io::IoError, std::time::sleep, std::time::Duration,
+         std::collections::FixedArray };
+
+comptime uint64 WAKE = 1ui64;
+comptime uint64 SOCK = 2ui64;
+
+fn T must<T>(Result<T, IoError> r) { return match (give r) { case Ok(value: x): give x; case Err(error: e): { panic(msg: e.message()); } }; }
+unsafe fn void put(ref UnixStream s, isize n) { FixedArray<uint8> b = FixedArray.make(size: n); _ = s.write(bytes: b.view()); }
+unsafe fn isize take(ref UnixStream s, isize n) {
+    FixedArray<uint8> b = FixedArray.make(size: n);
+    return match (s.read(into: b.viewMut())) { case Ok(value: k): k; case Err(error: e): -1; };
+}
+
+// ---- 1 ----
+static bool stop = false;
+static int32 answered = 0;
+fn int32 pong(Receiver<int32> from, Sender<int32> to) { while (true) { match (from.recv()) { case Some(value: x): { _ = to.send(item: x); } case None: { return 0; } }; } }
+unsafe fn int32 answer(Poller p, int32 times) {
+    Events ev = Events.withCapacity(capacity: 4);
+    while (answered < times) { if (must(r: p.wait(events: ref ev, timeoutMs: 5000)) != 1) { return 1; } answered = answered + 1; }
+    return 0;
+}
+// A round trip with `pong` after another, a wake in some of them: how many pass before the woken fiber has run, at worst.
+unsafe fn int32 ping(Waker w, Sender<int32> to, Receiver<int32> from, int32 times) {
+    int32 worst = 0; int32 asked = 0; int32 since = 0;
+    for (int32 i = 0; answered < times && i < 1000000; i = i + 1) {
+        if (answered == asked && asked < times && i % 7 == 0) { asked = asked + 1; since = 0; w.wake(); }
+        _ = to.send(item: i); _ = from.recv();
+        if (answered < asked) { since = since + 1; if (since > worst) { worst = since; } }
+    }
+    return worst;
+}
+unsafe fn int32 prompt() {
+    Poller p = must(r: Poller.open());
+    Waker w = must(r: p.waker(token: WAKE));
+    Channel<int32> a = Channel.bounded(capacity: 1); Channel<int32> b = Channel.bounded(capacity: 1);
+    Fiber<int32> d = spawn fiber answer(p: give p, times: 200);
+    Fiber<int32> other = spawn fiber pong(from: a.receiver(), to: b.sender());
+    Fiber<int32> asks = spawn fiber ping(w: give w, to: a.sender(), from: b.receiver(), times: 200);
+    int32 worst = give asks.join();
+    int32 r = give d.join();
+    _ = give other.join();
+    if (r != 0) { return r; }
+    return worst <= 3 ? 0 : 2;
+}
+
+// ---- 2 ----
+// Two fibers that only talk to each other, so the scheduler polls between any two of the others' turns.
+fn int32 chat(Sender<int32> to, Receiver<int32> from) { while (!stop) { _ = to.send(item: 1); _ = from.recv(); } return 0; }
+static int32 turns = 0;       // wakes so far
+static int32 wroteAt = -1;    // the turn a byte was written here at, until it is read
+static int32 late = 0;
+static int32 got = 0;
+comptime int32 FAR = 3000;
+comptime int32 NEAR = 100;
+unsafe fn UnixStream otherEnd(ref UnixStreamPair p) { return must(r: UnixStream.adopt(descriptor: must(r: p.second().duplicateDescriptor()))); }
+unsafe fn void writeFar(UnixStream s) {
+    UnixStream mine = give s;
+    for (int32 i = 0; i < FAR / 3; i = i + 1) { put(s: ref mine, n: 3); if (i % 50 == 0) { sleep(d: Duration.fromMicros(us: 300)); } }
+}
+unsafe fn int32 drive(Poller p, UnixStreamPair far, UnixStreamPair near, Sender<int32> back) {
+    UnixStreamPair f = give far; UnixStreamPair n = give near;
+    _ = p.add(fd: f.first().rawHandle(), interest: Interest::Read, token: SOCK);
+    _ = p.add(fd: n.first().rawHandle(), interest: Interest::Read, token: SOCK + 1ui64);
+    Events ev = Events.withCapacity(capacity: 1);        // one at a time, so a wake and a socket compete for it
+    while (got < FAR + NEAR && !stop) {
+        if (must(r: p.wait(events: ref ev, timeoutMs: 5000)) < 1) { return 1; }
+        foreach (Event e in ev) {
+            if (e.token == WAKE) { _ = back.send(item: 0); }
+            else if (e.token == SOCK) { if (take(s: ref f.first(), n: 1) != 1) { return 2; } got = got + 1; }      // the rest is reported again
+            else {
+                if (take(s: ref n.first(), n: 1) != 1) { return 3; }
+                got = got + 1;
+                if (turns - wroteAt > late) { late = turns - wroteAt; }
+                wroteAt = -1;
+            }
+        }
+    }
+    stop = true;
+    _ = back.send(item: 0);
+    return 0;
+}
+unsafe fn int32 pester(Waker w, UnixStream near, Receiver<int32> heard) {
+    UnixStream end = give near;
+    int32 wrote = 0;
+    while (!stop) {
+        w.wake();
+        _ = heard.recv();
+        turns = turns + 1;
+        if (wroteAt >= 0 && turns - wroteAt > 20000) { stop = true; late = 20000; return 5; }      // it was lost
+        if (wrote < NEAR && wroteAt < 0 && turns % 97 == 0) { wroteAt = turns; wrote = wrote + 1; put(s: ref end, n: 1); }
+    }
+    return 0;
+}
+unsafe fn int32 busy() {
+    stop = false;
+    Poller p = must(r: Poller.open());
+    Waker w = must(r: p.waker(token: WAKE));
+    UnixStreamPair fp = must(r: UnixStreamPair.open()); UnixStreamPair np = must(r: UnixStreamPair.open());
+    UnixStream farEnd = otherEnd(p: ref fp); UnixStream nearEnd = otherEnd(p: ref np);
+    Channel<int32> back = Channel.bounded(capacity: 4); Channel<int32> a = Channel.bounded(capacity: 1); Channel<int32> b = Channel.bounded(capacity: 1);
+    Isolate other = spawn writeFar(s: give farEnd);
+    Fiber<int32> d = spawn fiber drive(p: give p, far: give fp, near: give np, back: back.sender());
+    Fiber<int32> e = spawn fiber pester(w: give w, near: give nearEnd, heard: back.receiver());
+    Fiber<int32> f = spawn fiber pong(from: a.receiver(), to: b.sender());
+    Fiber<int32> g = spawn fiber chat(to: a.sender(), from: b.receiver());
+    int32 y = give e.join(); int32 x = give d.join();
+    _ = give g.join(); _ = give f.join();
+    give other.join();
+    if (x != 0) { return x; }
+    if (y != 0) { return y; }
+    return late <= 150 ? 0 : 4;
+}
+
+// ---- 3, 4 ----
+unsafe fn int32 three(Poller p, Sender<int32> up, UnixStreamPair ready) {
+    Events one = Events.withCapacity(capacity: 1);
+    int32 seen = 0;
+    _ = up.send(item: 0);
+    for (int32 i = 0; i < 3; i = i + 1) {
+        if (must(r: p.wait(events: ref one, timeoutMs: 5000)) != 1) { return 31; }
+        foreach (Event e in one) { seen = seen * 10 + cast<int32>(e.token); }
+    }
+    if (seen != 123) { return 32; }
+    if (must(r: p.wait(events: ref one, timeoutMs: 20)) != 0) { return 33; }
+    _ = up.send(item: 0);
+    if (must(r: p.wait(events: ref one, timeoutMs: 5000)) != 1) { return 41; }        // a wake from here: the kernel was not asked
+    _ = p.add(fd: ready.first().rawHandle(), interest: Interest::Read, token: 9ui64);
+    if (must(r: p.wait(events: ref one, timeoutMs: 2000)) != 1) { return 42; }
+    foreach (Event e in one) { if (e.token != 9ui64) { return 43; } }
+    return 0;
+}
+unsafe fn int32 lists() {
+    Poller p = must(r: Poller.open());
+    Waker a = must(r: p.waker(token: 1ui64)); Waker b = must(r: p.waker(token: 2ui64)); Waker c = must(r: p.waker(token: 3ui64));
+    UnixStreamPair sp = must(r: UnixStreamPair.open());
+    put(s: ref sp.second(), n: 1);
+    Channel<int32> up = Channel.bounded(capacity: 1);
+    Receiver<int32> isUp = up.receiver();
+    Fiber<int32> d = spawn fiber three(p: give p, up: up.sender(), ready: give sp);
+    _ = isUp.recv(); sleep(d: Duration.fromMillis(ms: 2));
+    a.wake(); b.wake(); c.wake(); a.wake();
+    _ = isUp.recv(); sleep(d: Duration.fromMillis(ms: 2));
+    b.wake();
+    return give d.join();
+}
+
+// ---- 5 ----
+comptime int32 EACH = 20000;
+fn void produce(Sender<int32> to) { for (int32 i = 0; i < EACH; i = i + 1) { _ = to.send(item: 1); } }
+unsafe fn int32 drain(Receiver<int32> from) {
+    Poller p = must(r: Poller.open());
+    from.wakeOnSend(waker: must(r: p.waker(token: WAKE)));
+    Events ev = Events.withCapacity(capacity: 4);
+    int32 sum = 0;
+    while (true) {
+        if (must(r: p.wait(events: ref ev, timeoutMs: 5000)) < 1) { return 1; }
+        bool more = true;
+        while (more) {
+            match (from.tryRecv()) {
+                case Ok(value: v): { sum = sum + v; }
+                case Err(error: e): { more = false; match (e) { case Closed: { return sum == 2 * EACH ? 0 : 2; } case Empty: { } }; }
+            };
+        }
+    }
+}
+unsafe fn int32 both() {
+    Channel<int32> ch = Channel.bounded(capacity: 16);
+    Fiber<int32> d = spawn fiber drain(from: ch.receiver());
+    Sender<int32> here = ch.sender(); Sender<int32> there = ch.sender();
+    scope { spawn produce(to: give there); spawn fiber produce(to: give here); }
+    return give d.join();
+}
+
+// ---- 6 ----
+unsafe fn int32 hurried(Poller p, Sender<int32> back) {
+    Events ev = Events.withCapacity(capacity: 4);
+    int32 wakes = 0;
+    int32 empty = 0;
+    while (wakes < 200) {
+        int32 n = must(r: p.wait(events: ref ev, timeoutMs: 1));
+        if (n > 0) { wakes = wakes + 1; _ = back.send(item: 0); empty = 0; }
+        else { empty = empty + 1; if (empty > 3000) { stop = true; _ = back.send(item: 0); return 1; } }
+    }
+    return 0;
+}
+unsafe fn int32 deadlines() {
+    stop = false;
+    Poller p = must(r: Poller.open());
+    Waker w = must(r: p.waker(token: WAKE));
+    Channel<int32> back = Channel.bounded(capacity: 1);
+    Receiver<int32> heard = back.receiver();
+    Fiber<int32> d = spawn fiber hurried(p: give p, back: back.sender());
+    for (int32 i = 0; i < 200 && !stop; i = i + 1) { sleep(d: Duration.fromMicros(us: 900 + cast<int64>(i % 20) * 10)); w.wake(); _ = heard.recv(); }
+    return give d.join();
+}
+
+// ---- 7 ----
+unsafe fn int32 once(ref Poller p) { Events ev = Events.withCapacity(capacity: 4); return must(r: p.wait(events: ref ev, timeoutMs: 5000)); }
+unsafe fn Poller first(Poller p) { Poller q = give p; if (once(p: ref q) != 1) { panic(msg: "the first wait"); } return give q; }
+unsafe fn void away(Poller p, Sender<int32> said) { Poller q = give p; _ = said.send(item: once(p: ref q)); }
+unsafe fn int32 moved() {
+    Poller p = must(r: Poller.open());
+    Waker w = must(r: p.waker(token: WAKE));
+    Fiber<Poller> d = spawn fiber first(p: give p);
+    sleep(d: Duration.fromMillis(ms: 1));
+    w.wake();
+    Poller back = give d.join();
+    Channel<int32> ch = Channel.bounded(capacity: 1);
+    Receiver<int32> heard = ch.receiver();
+    Isolate there = spawn away(p: give back, said: ch.sender());
+    sleep(d: Duration.fromMillis(ms: 5));
+    w.wake();
+    int32 n = match (heard.recv()) { case Some(value: x): x; case None: 0; };
+    give there.join();
+    return n == 1 ? 0 : 1;
+}
+
+// ---- 8 ----
+static int32 rounds = 0;
+unsafe fn int32 talk(Sender<int32> to, Receiver<int32> from) { while (!stop) { _ = to.send(item: 1); _ = from.recv(); rounds = rounds + 1; } return 0; }
+unsafe fn int32 wakesItself(Poller p) {
+    Waker w = must(r: p.waker(token: WAKE));
+    Events ev = Events.withCapacity(capacity: 4);
+    int32 worst = 0;
+    for (int32 i = 0; i < 200; i = i + 1) {
+        if (must(r: p.wait(events: ref ev, timeoutMs: 0)) != 0) { stop = true; return 1; }
+        int32 at = rounds;
+        w.wake();
+        if (must(r: p.wait(events: ref ev, timeoutMs: 5000)) != 1) { stop = true; return 2; }
+        if (rounds - at > worst) { worst = rounds - at; }
+    }
+    stop = true;
+    return worst <= 3 ? 0 : 3;
+}
+unsafe fn int32 itself() {
+    stop = false;
+    Channel<int32> a = Channel.bounded(capacity: 1); Channel<int32> b = Channel.bounded(capacity: 1);
+    Fiber<int32> f = spawn fiber pong(from: a.receiver(), to: b.sender());
+    Fiber<int32> g = spawn fiber talk(to: a.sender(), from: b.receiver());
+    Fiber<int32> d = spawn fiber wakesItself(p: must(r: Poller.open()));
+    int32 r = give d.join();
+    _ = give g.join(); _ = give f.join();
+    return r;
+}
+
+unsafe fn int32 run() {
+    int32 a = prompt();    if (a != 0) { return 10 + a; }
+    int32 b = busy();      if (b != 0) { return 20 + b; }
+    int32 c = lists();     if (c != 0) { return c == 42 ? 44 : c; }
+    int32 e = both();      if (e != 0) { return 50 + e; }
+    int32 f = deadlines(); if (f != 0) { return 60 + f; }
+    int32 g = moved();     if (g != 0) { return 70 + g; }
+    int32 h = itself();    if (h != 0) { return 80 + h; }
+    return 42;
+}
+@compileFor(!OS_WINDOWS)
+fn uint8 main() { return cast<uint8>(run()); }
+@compileFor(OS_WINDOWS)
+fn uint8 main() { return 42; }

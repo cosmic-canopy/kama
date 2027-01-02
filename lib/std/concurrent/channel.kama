@@ -93,7 +93,8 @@ extern fn void  kama_waker_release(UnsafePtr w);
 // It is Sendable and `Copyable(bare: give)`: `copy w` is another handle to the SAME wake source, and the state lives
 // until the last handle and the Poller have both let go, so a handle that outlives its Poller wakes nothing and is
 // safe to drop. A wake is COALESCED: only the first of several before the wait reports them makes a system call, and
-// the wait reports one event for them all. The OS object is each Poller backend's own (an eventfd under epoll,
+// the wait reports one event for them all. A wake from another fiber of the isolate whose fiber is parked in that wait
+// makes none (not on Windows). The OS object is each Poller backend's own (an eventfd under epoll,
 // EVFILT_USER under kqueue, a packet posted to the completion port on Windows, a pipe elsewhere). It lives beside
 // the channel because the channel is what wakes it most: a program that only uses channels compiles nothing more.
 type resource Waker implements Sendable, Copyable<This>(bare: give) {

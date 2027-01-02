@@ -4609,6 +4609,9 @@ typedef struct kama__waker {
     int32_t refs;
     int32_t pending;
     uint64_t token;
+    void* home;                     // while a fiber is parked in the Poller's wait, its scheduler: see kama__wakers
+    int32_t here;                   // woken by another fiber of that scheduler, with no signal: the wait takes it
+    struct kama__wakers* of;        // the Poller's; read only where `home` says the Poller waits on this thread
 #if defined(_WIN32)
     HANDLE port;
 #elif defined(__linux__) && !defined(__EMSCRIPTEN__)
@@ -4619,8 +4622,18 @@ typedef struct kama__waker {
     int rd, wr;
 #endif
 } kama__waker;
-// The Poller's own references, one per waker it made (usually one).
-typedef struct kama__wakers { kama__waker** v; int n, cap; } kama__wakers;
+// The Poller's own references, one per waker it made (usually one), and what a fiber's wait keeps (kama__poller_wait_parked).
+//
+// A WAKE ON THE SAME THREAD asks the kernel nothing. While a fiber is parked in this Poller's wait, each waker's `home` is
+// its scheduler, and a `wake` from another fiber of that scheduler marks the waker and readies the parked fiber, as a
+// channel's send does. Any other wake sees another scheduler or none there, touches nothing else, and sends the signal. A mark
+// never outlives the wait it ended: one that cannot be reported from it is sent as a signal then.
+typedef struct kama__wakers {
+    kama__waker** v; int n, cap;
+    int32_t quiet;                  // the last look at the kernel found nothing, and nothing was added or reported since
+    int32_t marks;                  // how many wakers are marked `here`
+    void* io;                       // the parked wait's registration with its scheduler
+} kama__wakers;
 static inline int kama__wakers_push(kama__wakers* ws, kama__waker* w) {
     if (ws->n == ws->cap) {
         int nc = ws->cap ? ws->cap * 2 : 4;
@@ -4630,6 +4643,7 @@ static inline int kama__wakers_push(kama__wakers* ws, kama__waker* w) {
         if (ws->v) kama_free(ws->v, (size_t)ws->cap * sizeof *nv, _Alignof(kama__waker*));
         ws->v = nv; ws->cap = nc;
     }
+    w->of = ws;
     ws->v[ws->n++] = w;
     return 0;
 }
@@ -5178,6 +5192,7 @@ static inline void* kama_poller_waker(void* ph, uint64_t token) {
 }
 static inline int32_t kama_poller_add(void* ph, ptrdiff_t fd, int32_t interest, uint64_t token) {
     kama__poller* p = (kama__poller*)ph;
+    p->wk.quiet = 0;
     struct epoll_event ev; memset(&ev, 0, sizeof ev);
     ev.events = (uint32_t)((interest & 1 ? EPOLLIN | EPOLLRDHUP : 0) | (interest & 2 ? EPOLLOUT : 0));
     ev.data.u64 = token;
@@ -5194,6 +5209,7 @@ static inline int32_t kama_poller_wait(void* ph, void* eh, int32_t timeoutMs) {
     kama__poller* p = (kama__poller*)ph; kama__poll_events* e = (kama__poll_events*)eh;
     struct epoll_event* os = (struct epoll_event*)e->os;
     int n = epoll_wait(p->epfd, os, e->kama_cap, (int)timeoutMs);
+    p->wk.quiet = n == 0;
     if (n < 0) return -1;
     for (int i = 0; i < n; i++) {
         uint32_t ev = os[i].events;
@@ -5289,6 +5305,7 @@ static inline int32_t kama_poller_add(void* ph, ptrdiff_t fd, int32_t interest, 
     kama__poller* p = (kama__poller*)ph;
     if (fd < 0) { errno = EBADF; return -1; }
     if (kama__kq_reserve(p, (size_t)fd) != 0) return -1;
+    p->wk.quiet = 0;
     int missing;
     if (kama__kq_change(p, fd, interest, &missing) != 0) return -1;
     p->fds[fd].token = token;
@@ -5308,6 +5325,7 @@ static inline int32_t kama_poller_wait(void* ph, void* eh, int32_t timeoutMs) {
     struct timespec ts; struct timespec* pts = NULL;
     if (timeoutMs >= 0) { ts.tv_sec = timeoutMs / 1000; ts.tv_nsec = (long)(timeoutMs % 1000) * 1000000L; pts = &ts; }
     int n = kama__kevent(p->kq, NULL, 0, os, e->kama_cap, pts);
+    p->wk.quiet = n == 0;
     if (n < 0) return -1;
     if (++p->gen == 0) {                     // the generation wrapped: forget every slot, then start at 1
         for (size_t i = 0; i < p->nfds; i++) p->fds[i].gen = 0;
@@ -5435,12 +5453,16 @@ static inline void kama__waker_release(void* wp) {
     kama__waker_close(w);
     kama_free(w, sizeof *w, _Alignof(kama__waker));
 }
-static inline int32_t kama__waker_wake(void* wp) {
-    kama__waker* w = (kama__waker*)wp;
-    if (__atomic_exchange_n(&w->pending, 1, __ATOMIC_ACQ_REL)) return 0;   // a wake is on its way already
+static inline int32_t kama__waker_send(kama__waker* w) {
     if (kama__waker_signal(w) == 0) return 0;
     __atomic_store_n(&w->pending, 0, __ATOMIC_RELEASE);                   // nothing was sent: let the next one try
     return -1;
+}
+static inline int kama__waker_here(kama__waker* w);
+static inline int32_t kama__waker_wake(void* wp) {
+    kama__waker* w = (kama__waker*)wp;
+    if (__atomic_exchange_n(&w->pending, 1, __ATOMIC_ACQ_REL)) return 0;   // a wake is on its way already
+    return kama__waker_here(w) ? 0 : kama__waker_send(w);
 }
 static inline const kama_waker_ops* kama__waker_ops(void) {
     static const kama_waker_ops ops = { kama__waker_wake, kama__waker_retain, kama__waker_release };
@@ -5915,6 +5937,10 @@ static inline int     kama__proc_park(int pid);                                 
 static inline int     kama__net_ending(void);                                      // the isolate's landing ends this fiber's waits (KR-502)
 static inline void    kama__net_leave(void);                                       // ...and the fiber ends here, holding nothing
 static inline int     kama__handle_park(void* h, uint64_t by);                     // Windows: until a handle is signaled (0) or `by` (1); -1 cannot
+static inline void*   kama__net_openPoller(ptrdiff_t fd);                          // ...a Poller's own descriptor
+static inline void*   kama__net_homeOf(void* io);                                  // its scheduler
+static inline int     kama__net_isHere(void* sched);                               // that scheduler is this thread's
+static inline int     kama__net_unpark(void* io);                                  // ready its reader: 0 it was ready already
 static inline void*   kama_pipe_self(void);                                        // an in-memory stream's wait: below
 static inline void    kama_pipe_park(uint64_t by);
 static inline void    kama_pipe_wake(void* fiber);
@@ -6221,16 +6247,62 @@ static inline ptrdiff_t kama_poller_fd(void* ph) {
 // there the wait blocks the thread until step 7's offload pool takes it. At the isolate's landing (KR-502) the park
 // answers as the deadline would, and the fiber ends there; kama__poller_wait_parked returns instead, to a caller that
 // holds what it must release first.
+#if defined(KAMA__OS_FIBERS)
+// A wake from the thread whose fiber is parked in this waker's Poller: marked, and the fiber readied. 1 when it was.
+static inline int kama__waker_here(kama__waker* w) {
+    void* const home = __atomic_load_n(&w->home, __ATOMIC_RELAXED);      // set and cleared on the parked fiber's thread
+    if (!home || !kama__net_isHere(home)) return 0;
+    w->here = 1;
+    // A reader readied by something else first has left no trace on the record, so the next wait asks the kernel.
+    if (w->of->marks++ == 0 && !kama__net_unpark(w->of->io)) w->of->quiet = 0;
+    return 1;
+}
+static inline void kama__wakers_open(kama__wakers* ws, void* io, void* home) {
+    ws->io = io;
+    for (int i = 0; i < ws->n; i++) __atomic_store_n(&ws->v[i]->home, home, __ATOMIC_RELAXED);
+}
+// The park is over: what was marked, as events. What does not fit the list, or comes as the isolate lands, is signaled
+// instead, and the next wait reports it.
+static inline int32_t kama__wakers_close(kama__wakers* ws, kama__poll_events* e) {
+    int32_t n = 0;
+    for (int i = 0; i < ws->n; i++) {
+        kama__waker* w = ws->v[i];
+        __atomic_store_n(&w->home, (void*)0, __ATOMIC_RELAXED);
+        if (!w->here) continue;
+        w->here = 0;
+        if (n == e->kama_cap || kama__net_ending()) { (void)kama__waker_send(w); continue; }
+        kama__waker_seen(w);
+        e->out[n].token = w->token; e->out[n].bits = 1; n++;
+    }
+    if (!ws->marks) ws->quiet = 0;      // readiness, the deadline or a hint: any of them wants a look
+    ws->marks = 0;
+    return n;
+}
+static inline int kama__wakers_signaled(const kama__wakers* ws) {
+    for (int i = 0; i < ws->n; i++) if (__atomic_load_n(&ws->v[i]->pending, __ATOMIC_RELAXED)) return 1;
+    return 0;
+}
+#else
+static inline int kama__waker_here(kama__waker* w) { (void)w; return 0; }
+#endif
 static inline int32_t kama__poller_wait_parked(void* ph, void* eh, int32_t timeoutMs, void** io) {
 #if defined(KAMA__OS_FIBERS)
     if (*io && !kama__net_mine(*io)) { kama__net_drop(*io); *io = NULL; }   // it moved here from another isolate
     const ptrdiff_t pfd = kama_poller_fd(ph);
     if (timeoutMs != 0 && pfd >= 0 && kama__net_here()) {
-        if (!*io && !(*io = kama__net_open(pfd))) return -1;
+        kama__wakers* const ws = &((kama__poller*)ph)->wk;
+        if (!*io) { if (!(*io = kama__net_openPoller(pfd))) return -1; ws->quiet = 0; }
         const uint64_t by = timeoutMs > 0 ? kama_now_mono_ns() + (uint64_t)timeoutMs * 1000000ull : 0;
+        void* const home = kama__net_homeOf(*io);
         for (;;) {
-            const int32_t n = kama_poller_wait(ph, eh, 0);
-            if (n != 0 || !kama__net_park(*io, 1, by)) return n;           // events, an error, or the time ran out
+            if (!ws->quiet || kama__wakers_signaled(ws)) {
+                const int32_t n = kama_poller_wait(ph, eh, 0);
+                if (n != 0) return n;                                      // events, or an error
+            }
+            kama__wakers_open(ws, *io, home);
+            const int32_t woke = kama__net_park(*io, 1, by);
+            const int32_t n = kama__wakers_close(ws, (kama__poll_events*)eh);
+            if (n != 0 || !woke) return n;                                 // woken from here, or the time ran out
         }
     }
 #endif

@@ -3910,6 +3910,10 @@ loop handles events, so the loop learns what woke it there.
 - **Coalesced.** Only the first of several wakes before a wait makes a system call, and the wait reports one event for
   them all. The wait clears the flag before it reports, so a wake that lands while the loop drains is reported again
   at the next wait, never lost. A busy producer pays no system call per message (Go, libuv and Java do the same).
+- **From a fiber of the same isolate, no system call.** Where the loop is a fiber parked in `p.wait`, a wake from <!-- test: fiber_waker_here -->
+  another fiber of its isolate, a channel's included, readies it as a channel's send readies a receiver: it runs at its turn, and
+  the wait reports the event as any other. Other descriptors that became ready meanwhile are reported by the next wait. A
+  Windows `Poller` holds its thread, so there is no such wake there.
 - **Each OS's own mechanism:** an eventfd under epoll; `EVFILT_USER` under kqueue, with no descriptor of its own; a
   packet posted to the completion port under AFD; a pipe under `poll(2)`.
 - **Infallible.** It fails only when the OS has run out of the resources to take the signal, which panics, as running

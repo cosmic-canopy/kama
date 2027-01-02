@@ -119,6 +119,7 @@ typedef struct kama_sched_io {
     // and to write, which 5b's watcher arms in its own epoll set before a window package's wait (KR-412).
     struct kama_sched_io *ringPrev, *ringNext;
     int32_t ringIn, ringOut;
+    int32_t inSet;                  // a `Poller`'s: in the epoll set, which the ring watches, and waits as the epoll arm does
 #endif
 } kama_sched_io;
 #define KAMA__SCHED_GONE ((kama_sched_io*)(uintptr_t)1)   // `freed` once the scheduler has ended
@@ -151,6 +152,7 @@ struct kama_sched {
     void* ringMap; size_t ringLen, sqesLen;
     kama_sched_io* ringWaiting;     // the sockets with a submission in flight (kama__sched_ringBegin)
     int watchOn, watchFd;           // kama_sched_watchFd's epoll set, while a watcher waits on it
+    int setOn;                      // the ring watches the Poller's epoll set (kama__sched_ringSet)
 #endif
 #elif defined(KAMA__SCHED_KQUEUE)
     kama__kev ev[KAMA__SCHED_EVENTS];
@@ -227,6 +229,7 @@ static inline int kama__sched_ringOpen(kama_sched* s) {
     return 0;
 }
 static inline void kama__sched_ringWaker(kama_sched* s);
+static inline void kama__sched_ringSet(kama_sched* s);
 #endif
 
 #if defined(KAMA_ONPANIC)
@@ -249,7 +252,11 @@ static inline kama_sched* kama_sched_current(void) {
 #endif
     if (!s->waker) kama_panic(kama_string_lit("fiber scheduler: the OS readiness queue could not be made", 57));
 #if defined(KAMA__SCHED_URING)
-    if (kama__sched_ringOpen(s) == 0) kama__sched_ringWaker(s);
+    if (kama__sched_ringOpen(s) == 0) {
+        struct epoll_event ev; memset(&ev, 0, sizeof ev);   // the ring watches the waker itself: the set is the Pollers'
+        (void)epoll_ctl(((kama__poller*)s->poller)->epfd, EPOLL_CTL_DEL, ((kama__waker*)s->waker)->efd, &ev);
+        kama__sched_ringWaker(s);
+    }
 #endif
     t->sched = s;
     t->root.sched = s; t->root.heapIx = -1; t->root.refs = 1;   // the root parks here too, and is never freed
@@ -497,15 +504,17 @@ static inline int kama__sched_ring(const kama_sched* s) {
 // ---- the ring arm (KR-253) --------------------------------------------------------------------------------------
 // A submission's record, on the stack of the fiber that waits for it (decision 10): its completion's user_data is this
 // record's address, and the fiber leaves its wait only once that completion has arrived. Two user_data values name no
-// record: 0, a cancel's own completion, and the waker's poll.
+// record: 0, a cancel's own completion, the waker's poll and the set's.
 typedef struct kama__ring_op { kama_fiber* f; int32_t res; int32_t done; } kama__ring_op;
 #define KAMA__RING_WAKER 1u
+#define KAMA__RING_SET   2u
+static inline int kama__sched_take(kama_sched* s, int timeoutMs);
 
 // Make ready every fiber whose submission completed, and keep the waker's poll armed.
 static inline void kama__sched_ringReap(kama_sched* s) {
     unsigned head = *s->cqHead;
     const unsigned tail = __atomic_load_n(s->cqTail, __ATOMIC_ACQUIRE);
-    int rearm = 0;
+    int rearm = 0, set = 0, resetSet = 0;
     for (; head != tail; head++) {
         const struct io_uring_cqe* c = &s->cqes[head & *s->cqMask];
         if (c->user_data == KAMA__RING_WAKER) {       // drain, then clear, as the epoll arm does
@@ -515,6 +524,7 @@ static inline void kama__sched_ringReap(kama_sched* s) {
             if (!(c->flags & IORING_CQE_F_MORE)) rearm = 1;   // the kernel ended the multishot poll
             continue;
         }
+        if (c->user_data == KAMA__RING_SET) { set = 1; if (!(c->flags & IORING_CQE_F_MORE)) resetSet = 1; continue; }
         if (!c->user_data) continue;                  // a cancel's own completion
         kama__ring_op* op = (kama__ring_op*)(uintptr_t)c->user_data;
         op->res = c->res; op->done = 1;
@@ -522,6 +532,8 @@ static inline void kama__sched_ringReap(kama_sched* s) {
     }
     __atomic_store_n(s->cqHead, head, __ATOMIC_RELEASE);
     if (rearm) kama__sched_ringWaker(s);
+    if (resetSet) kama__sched_ringSet(s);             // before the take, so what comes after it is reported
+    if (set) while (kama__sched_take(s, 0) == KAMA__SCHED_EVENTS) { }
 }
 // Submit what was queued, wait up to `timeoutNs` for a completion (-1: until one comes; 0: not at all), and reap.
 static inline void kama__sched_ringEnter(kama_sched* s, int64_t timeoutNs) {
@@ -557,6 +569,19 @@ static inline void kama__sched_ringWaker(kama_sched* s) {
     struct io_uring_sqe* e = kama__sched_sqe(s);
     e->opcode = IORING_OP_POLL_ADD; e->fd = ((kama__waker*)s->waker)->efd;
     e->poll32_events = EPOLLIN; e->len = IORING_POLL_ADD_MULTI; e->user_data = KAMA__RING_WAKER;
+}
+// The epoll set, which under the ring holds only what a `Poller`'s wait registered, watched by one multishot poll from the
+// first such wait on. So a fiber that waits in `Poller.wait` can be readied by a wake on its own thread and wait again
+// with nothing to cancel: a submission of its own would be in the kernel's hands until it completed.
+static inline void kama__sched_ringSet(kama_sched* s) {
+    struct io_uring_sqe* e = kama__sched_sqe(s);
+    e->opcode = IORING_OP_POLL_ADD; e->fd = ((kama__poller*)s->poller)->epfd;
+    e->poll32_events = EPOLLIN; e->len = IORING_POLL_ADD_MULTI; e->user_data = KAMA__RING_SET;
+}
+// 5b's watcher sees the set through its own, as it sees the waker's eventfd: level, and a pass drains it.
+static inline void kama__sched_watchSet(kama_sched* s) {
+    struct epoll_event ev; memset(&ev, 0, sizeof ev); ev.events = EPOLLIN;
+    if (s->setOn && s->watchOn) (void)epoll_ctl(s->watchFd, EPOLL_CTL_ADD, ((kama__poller*)s->poller)->epfd, &ev);
 }
 // A socket's submission starts (`dir` 1 a read, 2 a write) and ends. While one is in flight the socket is in
 // `ringWaiting`, so 5b's watcher can be told what the ring waits on (KR-412).
@@ -629,6 +654,15 @@ static inline int kama__sched_ringPoll(kama_sched_io* io, int32_t interest, uint
 }
 #endif
 
+// Whether `io` waits by submissions of its own: a ring scheduler's, but a `Poller`'s.
+static inline int kama__sched_ioRing(const kama_sched_io* io) {
+#if defined(KAMA__SCHED_URING)
+    return io->s->sqes != NULL && !io->inSet;
+#else
+    (void)io; return 0;
+#endif
+}
+
 // A socket released with a submission in flight would let the kernel complete into a record that is gone. The
 // language rules it out (a parked fiber borrows its socket, so it cannot close or move), and a debug build checks.
 static inline void kama__sched_ioIdle(const kama_sched_io* io) {
@@ -680,15 +714,23 @@ static inline void kama__sched_arm(kama_sched_io* io) {
 // Register `fd` with this isolate's scheduler, in the record `io` the caller holds. -1 when the OS refuses it (errno
 // set): a regular file, which no readiness queue watches (those go to the offload pool, decision 8), or a device such
 // as /dev/null (epoll EPERM, kqueue EINVAL).
-static inline int kama_sched_io_init(kama_sched_io* io, ptrdiff_t fd) {
+static inline int kama__sched_ioInit(kama_sched_io* io, ptrdiff_t fd, int poller) {
     kama_sched* s = kama_sched_current();
     memset(io, 0, sizeof *io);
     io->fd = fd; io->s = s;
+#if defined(KAMA__SCHED_URING)
+    io->inSet = poller && kama__sched_ring(s);
+#else
+    (void)poller;
+#endif
 #if defined(KAMA__SCHED_EPOLL)
     struct epoll_event ev; memset(&ev, 0, sizeof ev);
     ev.events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET;
     ev.data.ptr = io;
-    if (!kama__sched_ring(s) && epoll_ctl(((kama__poller*)s->poller)->epfd, EPOLL_CTL_ADD, (int)fd, &ev) != 0) return -1;
+    if (!kama__sched_ioRing(io) && epoll_ctl(((kama__poller*)s->poller)->epfd, EPOLL_CTL_ADD, (int)fd, &ev) != 0) return -1;
+#if defined(KAMA__SCHED_URING)
+    if (io->inSet && !s->setOn) { s->setOn = 1; kama__sched_ringSet(s); kama__sched_watchSet(s); }
+#endif
 #elif defined(KAMA__SCHED_KQUEUE)
     // At once, not on the next wait's changelist: a socket may move to another isolate before that wait, and a
     // change still queued here would then register a record the other isolate has already released.
@@ -699,13 +741,15 @@ static inline int kama_sched_io_init(kama_sched_io* io, ptrdiff_t fd) {
     s->ios++;
     return 0;
 }
-// A registration that lives as long as its descriptor's owner: a socket's, a Poller's, a pipe end kama made.
-static inline kama_sched_io* kama_sched_io_open(ptrdiff_t fd) {
+static inline int kama_sched_io_init(kama_sched_io* io, ptrdiff_t fd) { return kama__sched_ioInit(io, fd, 0); }
+// A registration that lives as long as its descriptor's owner: a socket's, a pipe end kama made, a Poller's (`poller`).
+static inline kama_sched_io* kama__sched_ioOpen(ptrdiff_t fd, int poller) {
     kama_sched_io* io = (kama_sched_io*)kama_alloc(sizeof *io, _Alignof(kama_sched_io));
     if (!io) { errno = ENOMEM; return NULL; }
-    if (kama_sched_io_init(io, fd) != 0) { const int e = errno; kama_free(io, sizeof *io, _Alignof(kama_sched_io)); errno = e; return NULL; }
+    if (kama__sched_ioInit(io, fd, poller) != 0) { const int e = errno; kama_free(io, sizeof *io, _Alignof(kama_sched_io)); errno = e; return NULL; }
     return io;
 }
+static inline kama_sched_io* kama_sched_io_open(ptrdiff_t fd) { return kama__sched_ioOpen(fd, 0); }
 // Take `io` off the scheduler, before its descriptor closes (decision 13: epoll watches the open file description, so
 // a descriptor dup'd elsewhere would keep a closed one's registration alive). A fiber still waiting on it is woken,
 // and its retry meets the closed socket. The record itself stays the caller's.
@@ -716,7 +760,7 @@ static inline void kama_sched_io_fini(kama_sched_io* io) {
     io->reader = io->writer = NULL;
 #if defined(KAMA__SCHED_EPOLL)
     struct epoll_event ev; memset(&ev, 0, sizeof ev);
-    if (!kama__sched_ring(s)) (void)epoll_ctl(((kama__poller*)s->poller)->epfd, EPOLL_CTL_DEL, (int)io->fd, &ev);
+    if (!kama__sched_ioRing(io)) (void)epoll_ctl(((kama__poller*)s->poller)->epfd, EPOLL_CTL_DEL, (int)io->fd, &ev);
 #elif defined(KAMA__SCHED_KQUEUE)
     kama__sched_purge(s, io);                         // a change not yet applied would name freed memory
     kama__kev del[2];
@@ -770,7 +814,7 @@ static inline int kama_sched_io_wait(kama_sched_io* io, int32_t interest, uint64
     kama_fiber* f = kama__sched_self(msg, sizeof msg - 1);
     if (kama__park_ending()) return 0;
 #if defined(KAMA__SCHED_URING)
-    if (kama__sched_ring(io->s)) return kama__sched_ringPoll(io, interest, deadline) && !kama__park_ending();
+    if (kama__sched_ioRing(io)) return kama__sched_ringPoll(io, interest, deadline) && !kama__park_ending();
 #endif
 #if !defined(KAMA__SCHED_POLLER)
     if (io->ready & interest) { io->ready &= ~interest; return 1; }   // it came while nobody waited
@@ -873,7 +917,7 @@ static inline void kama_sched_io_release(kama_sched_io* io) {
     kama__sched_ioIdle(io);
 #if defined(KAMA__SCHED_EPOLL)
     struct epoll_event ev; memset(&ev, 0, sizeof ev);
-    if (!kama__sched_ring(s)) (void)epoll_ctl(((kama__poller*)s->poller)->epfd, EPOLL_CTL_DEL, (int)io->fd, &ev);
+    if (!kama__sched_ioRing(io)) (void)epoll_ctl(((kama__poller*)s->poller)->epfd, EPOLL_CTL_DEL, (int)io->fd, &ev);
 #elif defined(KAMA__SCHED_KQUEUE)
     kama__kev del[2], res[2];
     KAMA__KEV_SET(&del[0], io->fd, EVFILT_READ, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
@@ -905,6 +949,34 @@ static inline void kama__sched_drainFreed(kama_sched* s, int gone) {
     if (n) { s->ios -= n; __atomic_sub_fetch(&s->refs, n, __ATOMIC_ACQ_REL); }   // the thread's own reference outlives this
 }
 
+#if defined(KAMA__SCHED_EPOLL)
+// What a wait on the epoll set reported.
+static inline void kama__sched_took(kama_sched* s, int n) {
+    for (int i = 0; i < n; i++) {
+        kama_sched_io* io = (kama_sched_io*)s->ev[i].data.ptr;
+        if (!io) {                                    // the waker (token 0): drain, then clear, as kama_poller_wait does
+            kama__waker* w = (kama__waker*)s->waker; uint64_t v;
+            while (read(w->efd, &v, sizeof v) == (long)sizeof v) { }
+            kama__waker_seen(w);
+            continue;
+        }
+        const uint32_t ev = s->ev[i].events;
+        int32_t bits = 0;
+        if (ev & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) bits |= 1;
+        if (ev & (EPOLLOUT | EPOLLHUP | EPOLLERR)) bits |= 2;
+        if (ev & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) io->closed |= 1;   // reported once: kama_sched_io_short
+        if (ev & (EPOLLHUP | EPOLLERR)) io->closed |= 2;
+        kama__sched_ioReady(io, bits);
+    }
+}
+#if defined(KAMA__SCHED_URING)
+static inline int kama__sched_take(kama_sched* s, int timeoutMs) {
+    const int n = epoll_wait(((kama__poller*)s->poller)->epfd, s->ev, KAMA__SCHED_EVENTS, timeoutMs);
+    kama__sched_took(s, n);
+    return n;
+}
+#endif
+#endif
 // Wait for I/O, a remote wake or `timeoutNs` (-1: until something comes), and make ready what came.
 static inline void kama__sched_wait(kama_sched* s, int64_t timeoutNs) {
 #if defined(KAMA__SCHED_EPOLL)
@@ -928,22 +1000,7 @@ static inline void kama__sched_wait(kama_sched* s, int64_t timeoutNs) {
         int timeoutMs = timeoutNs < 0 ? -1 : (int)((timeoutNs + 999999) / 1000000);   // rounded up: never early
         n = epoll_wait(p->epfd, s->ev, KAMA__SCHED_EVENTS, timeoutMs);
     }
-    for (int i = 0; i < n; i++) {
-        kama_sched_io* io = (kama_sched_io*)s->ev[i].data.ptr;
-        if (!io) {                                    // the waker (token 0): drain, then clear, as kama_poller_wait does
-            kama__waker* w = (kama__waker*)s->waker; uint64_t v;
-            while (read(w->efd, &v, sizeof v) == (long)sizeof v) { }
-            kama__waker_seen(w);
-            continue;
-        }
-        const uint32_t ev = s->ev[i].events;
-        int32_t bits = 0;
-        if (ev & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) bits |= 1;
-        if (ev & (EPOLLOUT | EPOLLHUP | EPOLLERR)) bits |= 2;
-        if (ev & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) io->closed |= 1;   // reported once: kama_sched_io_short
-        if (ev & (EPOLLHUP | EPOLLERR)) io->closed |= 2;
-        kama__sched_ioReady(io, bits);
-    }
+    kama__sched_took(s, n);
 #elif defined(KAMA__SCHED_KQUEUE)
     kama__poller* p = (kama__poller*)s->poller;
     struct timespec ts; struct timespec* pts = NULL;
@@ -1157,6 +1214,7 @@ static inline int kama_sched_watchFd(int* drains) {
         struct epoll_event ev; memset(&ev, 0, sizeof ev); ev.events = EPOLLIN;   // level: a pass drains it
         if (epoll_ctl(q, EPOLL_CTL_ADD, ((kama__waker*)s->waker)->efd, &ev) != 0) { close(q); return -1; }
         s->watchOn = 1; s->watchFd = q;
+        kama__sched_watchSet(s);
         kama__sched_ringArm(s);
         return q;
     }
@@ -1261,6 +1319,17 @@ static inline void kama__net_drop(void* io) { kama_sched_io_release((kama_sched_
 static inline void kama__net_short(void* io, int32_t interest) { kama_sched_io_short((kama_sched_io*)io, interest); }
 static inline int kama__net_drained(void* io, int32_t interest) { return kama_sched_io_drained((kama_sched_io*)io, interest); }
 static inline int kama__net_ring(void* io) { return kama__sched_ring(((kama_sched_io*)io)->s); }
+static inline void* kama__net_openPoller(ptrdiff_t fd) { return kama__sched_ioOpen(fd, 1); }
+static inline void* kama__net_homeOf(void* io) { return ((kama_sched_io*)io)->s; }
+static inline int kama__net_isHere(void* sched) { return sched == kama__fibers.sched; }
+// The reader comes off the record as it is readied, so what the queue reports before it runs is kept in `ready`.
+static inline int kama__net_unpark(void* io) {
+    kama_fiber* f = ((kama_sched_io*)io)->reader;
+    if (!f) return 0;
+    ((kama_sched_io*)io)->reader = NULL;
+    kama_sched_unpark(f);
+    return 1;
+}
 // One wait on a descriptor kama does not own the mode of (KR-7): stdin, an inherited or adopted pipe, an end handed
 // out. Its record lives on this stack for the one wait, so a descriptor several values share (fd 0) is never
 // registered twice, and a `@noheap` caller stays legal. 0 when the OS will not watch it (/dev/null): the caller's call
@@ -1369,6 +1438,10 @@ static inline int kama__net_here(void) { return 0; }
 static inline int kama__net_mine(void* io) { (void)io; return 1; }
 static inline void* kama__net_open(ptrdiff_t fd) { (void)fd; return NULL; }
 static inline int32_t kama__net_park(void* io, int32_t interest, uint64_t by) { (void)io; (void)interest; (void)by; return 0; }
+static inline void* kama__net_openPoller(ptrdiff_t fd) { (void)fd; return NULL; }
+static inline void* kama__net_homeOf(void* io) { (void)io; return NULL; }
+static inline int kama__net_isHere(void* sched) { (void)sched; return 0; }
+static inline int kama__net_unpark(void* io) { (void)io; return 0; }
 static inline void kama__net_drop(void* io) { (void)io; }
 static inline void kama__net_short(void* io, int32_t interest) { (void)io; (void)interest; }
 static inline int kama__net_drained(void* io, int32_t interest) { (void)io; (void)interest; return 0; }
