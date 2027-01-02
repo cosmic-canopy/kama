@@ -19233,12 +19233,14 @@ Whether a symbol is exported shipped in `0.9.897` (`exported` on every query res
 ### Checking a chain of elements reached through handles grows with each link (KR-845)
 
 **Found 2026-12-31** when two long-chain fixtures ran out of a scan's minute. `tests/trap/shared_hold_deep`, 25 lines with eight links, takes
-21.5 s to check on `0.10.18` and on `0.9.1514`, and 26 s on `0.9.1437`. On the M4, `kama check`, `kids` a `DynamicArray<Shared<N>>`:
+14 s to check on `0.10.18`. Measured again 2027-01-01 on the M4, each program twice, in turn with the compiler of two days before: that
+one takes 18 s, and is a fifth slower on every row below, so the check-speed work of `0.9.1521` took a fifth off and left the growth as
+it was. `kama check`, `kids` a `DynamicArray<Shared<N>>`:
 
 | links of `.kids[0]` | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|
-| `root….at(i: 0) += leaf.grow()` | 0.14 s | 0.24 s | 0.58 s | 1.52 s | 3.64 s | 8.28 s |
-| `int32 z = root….at(i: 0)` | 0.12 s | 0.16 s | 0.30 s | 0.71 s | 1.66 s | 3.81 s |
+| `root….at(i: 0) += leaf.grow()` | 0.12 s | 0.20 s | 0.50 s | 1.20 s | 2.80 s | 6.35 s |
+| `int32 z = root….at(i: 0)` | 0.10 s | 0.13 s | 0.25 s | 0.54 s | 1.28 s | 2.92 s |
 
 **Where it goes.** A sample of the seven-link check is in `exprClass`, `receiverClass`, `isConstReceiver`, `readThroughConst` and `elemPlaces`:
 each link asks the one before it more than once, and that one does the same. `exprClass` is memoized within one question
