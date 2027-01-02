@@ -2061,6 +2061,30 @@ beside the source. `out/` is a project's concept, and one file is not a project.
 
 ### `.kama-cache/` — rebuilds skip what did not change
 
+**A build of a project in which nothing changed says so and ends**, debug and release alike: `kama: out/…/app is up to
+date`, before anything is parsed. Once a build has succeeded it writes down what it was made from, in
+`.kama-cache/<binary>.unchanged`, and the next one asks all of it again:
+
+- the command, the folder, the whole environment (as one hash; what names the shell or its window is left out), and kama itself;
+- **the content of every file it read**, by its hash, always: a time and a size are not asked, since `cp -p`, `tar` and
+  `rsync -t` can put another file in place with both unchanged;
+- every folder it listed, and every path it looked for and did not find, so a new source file or an earlier `kama.json` counts;
+- what the C read and where its headers were looked for, as an object's stamp has it (below), and the libraries the link's `-l`
+  finds, or does not, in the folders its `-L` names;
+- the output's own content, its debug information and a library's header included: one that was edited or removed is made again.
+
+It may build again what it need not have, and it never says "up to date" when it is not so (`tools/check-unchanged.sh`).
+`KAMA_TIMING=1` says what had changed. `KAMA_VERIFY_UNCHANGED=1` builds in spite of a stamp that holds and fails if another
+file comes out, as Go's `gocacheverify=1` does. What it does not see, as Go does not: a library the linker finds by itself in
+the system's folders, and the linker, when either changes under an unchanged C compiler. `--no-cache` builds again. A
+warning of the C compiler's is said by the build that compiled the file, not by one that is up to date.
+
+Always built: a loose file, a `--keep-c` or `--no-cache` build, a web page, an app that is packaged, a build with Swift in it,
+and a debug build of several files in one compiler command (`zig cc`, `-j 1`), which cannot say what each of them read.
+Assets beside the program are seen to either way: one is copied again when it changed after its copy was made.
+
+**When something did change, the C that did not is not compiled again.**
+
 A build writes its generated C into a directory of its own output, `.kama-cache/<binary>/` beside it (`<binary>` is
 the output's name less its extension: `app` for `-o out/app.exe`), compiles it there, and keeps each translation unit's
 object there for the next build, which reuses the ones whose input did not change. The C goes as the build ends;
@@ -2102,8 +2126,7 @@ So an edited `extern "…"` C header, a changed `cflags`, a kama or system upgra
 clang to gcc all rebuild what they must (`tools/check-obj-cache-headers.sh`). What kama cannot see it does not guess at:
 an object is made every time when an assembler `.incbin` reads a file into it, when a macro names the header a
 `__has_include` asks for, or when a flag turns on clang's modules or a profile, and once more after a header
-it read was edited while it compiled. Not seen, as in Go: a system *library* that changes. Every build links afresh, so
-only a program built before the change keeps the old one.
+it read was edited while it compiled. Not seen, as in Go: a system *library* that changes.
 
 Two shapes have no per-unit objects to cache, and get nothing from it: a **`--release`** build (the program
 folds into one unity translation unit) and any build pinned to `-j 1`. A **`zig cc`** toolchain brings its
@@ -2133,7 +2156,8 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
 | `KAMA_STORE` | `kama pkg` | the shared package store (default `~/.kama/store`) |
 | `KAMA_HOME` / `KAMA_NO_STD` | `install.sh` | install prefix (default `~/.kama`); skip the bundled stdlib |
 | `KAMA_LSP_MAX_FILES` | `kama lsp` | the cap on a guessed, manifest-less project ([editors.md](editors.md)) |
-| `KAMA_TIMING` | every analysis | `1` prints one `kama-timing:` line per analysis to stderr; `2` adds one per unit |
+| `KAMA_TIMING` | every analysis | `1` prints one `kama-timing:` line per analysis to stderr, and why a `kama build` was not up to date; `2` adds one per unit |
+| `KAMA_VERIFY_UNCHANGED` | `kama build` | `1` builds a project that is up to date all the same, and fails if its output comes out another ([§ `.kama-cache/`](#kama-cache--rebuilds-skip-what-did-not-change)) |
 | `KAMA_PRUNE_TRACE` / `KAMA_NO_PRUNE` | module resolution | report what import pruning decided / turn pruning off — diagnosis only |
 
 ## Platform notes

@@ -54,7 +54,9 @@ build() { ( cd "$TMP/p" && "$KAMA" build kama.json -o out "$@" ) >"$TMP/build.lo
 # Which objects a build REWROTE: a marker file touched just before it, then POSIX `find -newer`. Not
 # `ls --time-style`, which is GNU-only — this repo is built on macOS too, where that flag does not exist.
 # The sleeps straddle the marker because a file system's timestamp granularity can be a whole second.
-mark()      { sleep 1; : > "$TMP/mark"; sleep 1; }
+# A build of nothing changed ends before it looks at an object (KR-768, check-unchanged.sh), so its stamp goes first: what is
+# asked here is whether the objects hold.
+mark()      { find "$TMP" -name '*.unchanged' -exec rm -f {} \;; sleep 1; : > "$TMP/mark"; sleep 1; }
 rewritten() { find "${1:-$TMP/p/.kama-cache}" -name '*.o' -newer "$TMP/mark" -print 2>/dev/null \
               | sed 's|.*/||' | sort | tr '\n' ' '; }
 

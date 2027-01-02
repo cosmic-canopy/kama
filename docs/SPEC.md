@@ -11857,7 +11857,7 @@ changed ([targets.md](targets.md#kama-cache--rebuilds-skip-what-did-not-change))
 wasm, instead folds every module into **one unity translation unit** so the C compiler can inline across module
 boundaries — a `std::math` operator or a collection accessor inlines into the caller's hot loop and then
 auto-vectorizes, which is what lands numeric code at C parity. The fold leaves the cache nothing to keep, so a release
-build compiles the whole program each time. The
+build compiles the whole program after any edit. The
 numeric-safety checks (division by zero, `TYPE_MIN / -1`, a bad shift, an out-of-range float cast, a
 narrowing cast, signed overflow in debug) are the compiler's own, in the emitted C — **no `-fsanitize` flag
 in either tier**; signed overflow wraps (`-fwrapv`, passed in both tiers) in release.

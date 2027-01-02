@@ -2,6 +2,7 @@
 #include "kama.ast.h"
 #include "kama.context.h"    // CodeGenContext — to synthesize primitive type nodes
 #include "kama.parser.hpp"   // bison token constants (PLUS, STAR, EQEQ, ...)
+std::string readInputFile(const std::string& path, bool* opened);   // kama.driver.cpp: how a file is read, so the build's stamp knows of it
 
 #include <cstdio>
 #include <cstring>
@@ -59674,11 +59675,9 @@ void CEmitter::ensureRuntimeHeaders()
     // it is worked out once a process, and again only for a file whose content is another.
     static std::map<std::string, std::shared_ptr<const CHeader>> known;
     for (const std::string& path : _runtimeHeaders) {
-        std::ifstream f(path.c_str(), std::ios::binary);
-        if (!f.good()) continue;      // an install without headers scans less; it never scans something wrong
-        std::ostringstream buf;
-        buf << f.rdbuf();
-        std::string raw = buf.str();
+        bool opened = false;
+        std::string raw = readInputFile(path, &opened);
+        if (!opened) continue;        // an install without headers scans less; it never scans something wrong
         std::shared_ptr<const CHeader>& k = known[path];
         if (!k || k->raw != raw) k = std::make_shared<const CHeader>(readHeader(path, std::move(raw)));
         _headerTexts.push_back(k);

@@ -77,6 +77,7 @@ extern "C" int sysctlbyname(const char*, void*, size_t*, void*, size_t);
 #else
   #include <dirent.h>           // opendir / readdir — listDir's POSIX arm
   #include <unistd.h>
+  extern char** environ;        // macOS's <unistd.h> does not declare it
   #include <sys/wait.h>         // WEXITSTATUS
   #include <signal.h>           // sigaction — the `-j` pool ignores SIGINT once per wave, not per job
   #include <errno.h>            // EINTR — waitpid restart
@@ -175,6 +176,69 @@ static std::string osp(const std::string& p) { return kama_win_ospath(p); }
 static const std::string& osp(const std::string& p) { return p; }
 #endif
 
+static std::string readWhole(const std::string& path, bool* opened)
+{
+    std::string text;
+    FILE* f = fopen(osp(path).c_str(), "rb");   // raw: answers readInput
+    if (opened) *opened = f != nullptr;
+    if (!f) return text;
+    char buf[65536]; size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+    if (opened && ferror(f)) *opened = false;
+    fclose(f);
+    return text;
+}
+
+static uint64_t hash64(const std::string& s)
+{
+    // Eight bytes a step, each step one-to-one in the state and in the bytes: 6 MB of system headers in a few ms.
+    uint64_t h = 1469598103934665603ULL ^ s.size();
+    size_t i = 0;
+    for (; i + 8 <= s.size(); i += 8) { uint64_t w; memcpy(&w, s.data() + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ULL; h ^= h >> 32; }
+    for (; i < s.size(); ++i) { h = (h ^ (unsigned char)s[i]) * 1099511628211ULL; }
+    h ^= h >> 32;
+    return h ? h : 1;                                        // 0 is "could not be read"
+}
+
+// What a build asked of the disk and of other programs, and what each answered (KR-768, `BuildStamp`). The functions that ask
+// write it down themselves, so no caller can forget to: `readInput` ('r', the content's hash), `fileExists` ('f'), `dirExists`
+// ('d'), `listDirInto` ('l'), `absolutePath` ('p', where its links lead), `resolvedProgram` ('w') and `runCmdCapture` ('x').
+// `answerOf` asks one again. tools/check-unchanged.sh refuses a direct open anywhere else, unless its line says `raw:` and why.
+struct Asked {
+    bool on = false;
+    std::map<std::pair<char, std::string>, std::string> said;
+    std::set<std::pair<char, std::string>> differed;             // asked again within the build, and answered otherwise
+    void note(char q, const std::string& about, const std::string& answer)
+    {
+        if (!on) return;
+        auto had = said.emplace(std::make_pair(q, about), answer);
+        if (!had.second && had.first->second != answer) differed.insert(had.first->first);
+    }
+};
+static Asked g_asked;
+static std::string answerOf(char q, const std::string& about);
+static std::string contentAnswer(bool opened, const std::string& text) { return opened ? std::to_string(hash64(text)) : "-"; }
+
+// An input, read whole. The bytes noted are the ones returned, so an edit made while the build runs is not taken for what was read.
+std::string readInput(const std::string& path, bool* opened)
+{
+    bool was = false;
+    std::string text = readWhole(path, &was);
+    if (g_asked.on) g_asked.note('r', path, contentAnswer(was, text));
+    if (opened) *opened = was;
+    return text;
+}
+
+// ...as a stream, false when it cannot be opened.
+struct InFile : std::istringstream {
+    explicit InFile(const std::string& path)
+    {
+        bool opened = false;
+        str(readInput(path, &opened));
+        if (!opened) setstate(std::ios::failbit);
+    }
+};
+
 // The lock a project's build holds on its output directory, from writing the generated C through the link (KR-433).
 // Every generated file and cached object there has a fixed name, so two kamas building one project at once (two runs, a
 // run and a build, two builds) wrote, compiled and removed each other's files. The second now waits, says so as Cargo
@@ -244,7 +308,7 @@ static std::string toolPath(const std::string& p) { return kama_win_shortpath(p)
 static const std::string& toolPath(const std::string& p) { return p; }
 #endif
 
-std::string absolutePath(const std::string& path)
+static std::string realPathOf(const std::string& path)
 {
 #ifdef _WIN32
     // ⚠️ Win32 answers in BACKSLASHES, and everything else in this driver builds paths by joining with
@@ -293,9 +357,15 @@ std::string absolutePath(const std::string& path)
     return s;
 #else
     char buf[PATH_MAX];
-    if (realpath(path.c_str(), buf)) return std::string(buf);
+    if (realpath(path.c_str(), buf)) return std::string(buf);   // raw: answers absolutePath
     return path; // fall back to as-given (e.g. file doesn't exist yet)
 #endif
+}
+std::string absolutePath(const std::string& path)
+{
+    std::string s = realPathOf(path);
+    g_asked.note('p', path, s);
+    return s;
 }
 
 // The entries of `dir`, without `.` and `..`, in the filesystem's order — every caller that needs
@@ -303,12 +373,12 @@ std::string absolutePath(const std::string& path)
 // POSIX: dirent. Windows: FindFirstFileW through kama.winpath — see the include block for why not dirent.
 // `listDirInto` tells the two apart, and what each entry is in `kinds`: 'f' a file, 'd' a folder, 'l' for the caller to
 // ask (a link, or a file system that does not say).
-static bool listDirInto(const std::string& dir, std::vector<std::string>& out, std::string* kinds = nullptr)
+static bool listRaw(const std::string& dir, std::vector<std::string>& out, std::string* kinds)
 {
 #ifdef _WIN32
     return kama_win_listdir(dir, out, kinds);
 #else
-    DIR* d = opendir(dir.c_str());
+    DIR* d = opendir(dir.c_str());   // raw: answers listDirInto
     if (!d) return false;
     while (struct dirent* e = readdir(d)) {
         const char* n = e->d_name;
@@ -319,6 +389,27 @@ static bool listDirInto(const std::string& dir, std::vector<std::string>& out, s
     closedir(d);
     return true;
 #endif
+}
+// A listing as one text, an entry a line with its kind last, in an order of its own: the file system's is not fixed.
+static std::string listingAnswer(bool opened, const std::vector<std::string>& names, const std::string& kinds)
+{
+    if (!opened) return "-";
+    std::vector<std::string> lines;
+    for (size_t i = 0; i < names.size(); ++i) lines.push_back(names[i] + " " + kinds[i] + "\n");
+    std::sort(lines.begin(), lines.end());
+    std::string text;
+    for (const std::string& l : lines) text += l;
+    return text;
+}
+static bool listDirInto(const std::string& dir, std::vector<std::string>& out, std::string* kinds = nullptr)
+{
+    if (!g_asked.on) return listRaw(dir, out, kinds);
+    std::vector<std::string> names; std::string what;
+    const bool opened = listRaw(dir, names, &what);
+    g_asked.note('l', dir, listingAnswer(opened, names, what));
+    out.insert(out.end(), names.begin(), names.end());
+    if (kinds) *kinds += what;
+    return opened;
 }
 static std::vector<std::string> listDir(const std::string& dir)
 {
@@ -420,10 +511,16 @@ std::string stripExtension(const std::string& path)
     return path.substr(0, dot);
 }
 
+static bool fileIsThere(const std::string& p)
+{
+    std::ifstream f(osp(p).c_str());   // raw: answers fileExists
+    return f.good();
+}
 bool fileExists(const std::string& p)
 {
-    std::ifstream f(osp(p).c_str());
-    return f.good();
+    const bool is = fileIsThere(p);
+    g_asked.note('f', p, is ? "1" : "0");
+    return is;
 }
 
 // Where kama_runtime.h lives, resolved so an INSTALLED binary finds it from any
@@ -447,10 +544,16 @@ std::string resolveRuntimeDir(const char* argv0)
     return ".";
 }
 
-bool dirExists(const std::string& p)
+static bool dirIsThere(const std::string& p)
 {
     struct stat st;
-    return stat(osp(p).c_str(), &st) == 0 && S_ISDIR(st.st_mode);   // POSIX + mingw-w64
+    return stat(osp(p).c_str(), &st) == 0 && S_ISDIR(st.st_mode);   // POSIX + mingw-w64. raw: answers dirExists
+}
+bool dirExists(const std::string& p)
+{
+    const bool is = dirIsThere(p);
+    g_asked.note('d', p, is ? "1" : "0");
+    return is;
 }
 
 // The `*.kama` files directly inside `dir`, sorted for deterministic emit order.
@@ -571,7 +674,7 @@ static const char* embeddedSourceOf(const std::string& unitName)
 // costs a path, while a spurious match is the whole fault this exists to prevent.
 static bool fileMatchesEmbedded(const std::string& path, const char* embedded)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) return false;
     std::string disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::string src(embedded);
@@ -654,7 +757,7 @@ static const std::map<std::string, SrcRange>& builtinDocIndex()
     built = true;
     const std::string path = builtinSourcePath("<builtin>");
     if (path.empty()) return idx;                       // no such file (a --no-std install): no locations
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) return idx;
     auto isIdent = [](char c) { return isalnum((unsigned char)c) || c == '_'; };
     std::string line, curType;
@@ -746,7 +849,7 @@ std::string resolveCCompiler(const char* argv0)
 // the shell reports itself. For a failure message: `kama: clang failed` named the configured name, so with emsdk's
 // `upstream/bin` ahead of msys2's on PATH a native build ran emsdk's clang, which has no Windows sysroot, failed on
 // <stdio.h>, and read as a broken install.
-static std::string resolvedProgram(const std::string& cmd)
+static std::string programAt(const std::string& cmd)
 {
     std::string prog;
     if (!cmd.empty() && cmd[0] == '"') prog = cmd.substr(1, cmd.find('"', 1) - 1);
@@ -778,13 +881,29 @@ static std::string resolvedProgram(const std::string& cmd)
         for (const auto& e : exts) {
             const std::string c = d + "/" + prog + e;
             struct stat st;
-            if (stat(osp(c).c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            if (stat(osp(c).c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;   // raw: answers resolvedProgram
 #ifndef _WIN32
-            if (access(c.c_str(), X_OK) != 0) continue;
+            if (access(c.c_str(), X_OK) != 0) continue;                             // raw: the same
 #endif
-            return absolutePath(c);
+            return realPathOf(c);
         }
     return "";
+}
+
+// A program's own file: a rebuild of one version says nothing new under `-v`, and it is too large to read each time.
+static std::string programStamp(const std::string& driver)
+{
+    std::string path = programAt(driver);
+    if (path.empty()) path = !driver.empty() && driver[0] == '"' ? driver.substr(1, driver.find('"', 1) - 1) : driver.substr(0, driver.find(' '));
+    struct stat st;
+    if (stat(osp(path).c_str(), &st) != 0) return "program " + path + "\n";          // raw: the same
+    return "program " + path + " " + std::to_string((long long)st.st_size) + " " + std::to_string((long long)st.st_mtime) + "\n";
+}
+
+static std::string resolvedProgram(const std::string& cmd)
+{
+    if (g_asked.on) g_asked.note('w', cmd, programStamp(cmd));
+    return programAt(cmd);
 }
 
 // emscripten's file packager, which kama runs itself for `preloadFiles` (KR-479), when `compiler` is emcc. Found the
@@ -792,6 +911,7 @@ static std::string resolvedProgram(const std::string& cmd)
 // emcc. "" with `why` empty when the compiler is not emcc (`--cc "echo emcc"`); "" with `why` said when it is and its
 // packager cannot be found.
 std::string runCmdCapture(const std::string& cmd, int* exitCode = nullptr, bool binary = false);   // defined below, with the other spawns
+static std::string captureRaw(const std::string& cmd, int* exitCode, bool binary);                // ...not noted in `g_asked`
 static std::string emFilePackager(const std::string& compiler, std::string& why)
 {
     std::string prog = !compiler.empty() && compiler[0] == '"' ? compiler.substr(1, compiler.find('"', 1) - 1)
@@ -893,7 +1013,7 @@ const std::string& ccIdentity(const std::string& cc)
 #else
     const std::string ask = "LC_ALL=C " + cc + " -v 2>&1";
 #endif
-    std::string out = runCmdCapture(ask, &rc);
+    std::string out = captureRaw(ask, &rc, false);   // raw: an object's stamp holds the same and more (`ObjectStamps::searchOf`)
     if (rc != 0) out.clear();
     return cache[cc] = out;
 }
@@ -953,7 +1073,7 @@ static uint64_t changedAt(const std::string& path)
     return kama_win_changed(path);
 #else
     struct stat st;
-    if (stat(path.c_str(), &st) != 0) return 0;
+    if (stat(path.c_str(), &st) != 0) return 0;   // raw: a time, which no build is made from
   #ifdef __APPLE__
     const struct timespec m = st.st_mtimespec, c = st.st_ctimespec;
   #else
@@ -1002,7 +1122,7 @@ struct ObjectStamps {
         if (it != searches.end()) return it->second;
         Search& s = searches[ask];
         const std::string answer = probe(ask);
-        s.head = "cwd " + absolutePath(".") + "\n" + programStamp(driver) + answer + "\n";
+        s.head = "cwd " + realPathOf(".") + "\n" + programStamp(driver) + answer + "\n";
         // `#include "..." search starts here:`, one folder a line behind a blank, `End of search list.` — the same in
         // clang and gcc, in the C locale the question is asked in.
         bool in = false;
@@ -1039,11 +1159,10 @@ struct ObjectStamps {
         return s;
     }
 
-    // Is the object stamped `stamp` still what this compile would make? `head` is `stampHead` of it.
-    bool holds(const std::string& stamp, const std::string& head, const std::vector<int>& folders)
+    // Is the object stamped `stamp` still what this compile would make? `head` is `stampHead` of it. `files` takes what it read.
+    bool holds(const std::string& stamp, const std::string& head, const std::vector<int>& folders, std::vector<std::string>& files)
     {
         if (stamp.compare(0, head.size(), head) != 0) return false;
-        std::vector<std::string> files;
         size_t at = head.size();
         for (;;) {
             const size_t eol = stamp.find('\n', at);
@@ -1055,6 +1174,31 @@ struct ObjectStamps {
             at = eol + 1;
         }
         return stamp == stampText(head, files, folders);
+    }
+
+    // What the build's compiles read, for the build's own stamp (`BuildStamp`): every compile that searches the same folders is
+    // one `Read`, whose files are all of theirs. `untold` once one of them cannot say what it read.
+    struct Read { std::string driver, ask; std::vector<std::string> given; std::set<std::string> files; };
+    std::vector<Read> reads;
+    bool untold = false;
+    void took(const Read& what, const std::vector<std::string>& files)
+    {
+        size_t i = 0;
+        while (i < reads.size() && !(reads[i].driver == what.driver && reads[i].ask == what.ask && reads[i].given == what.given)) ++i;
+        if (i == reads.size()) reads.push_back(what);
+        reads[i].files.insert(files.begin(), files.end());
+    }
+    // The stamp of one: as an object's, for what the build did not write itself. "" when it cannot be told.
+    std::string readText(const Read& r)
+    {
+        const Search& s = searchOf(r.driver, r.ask);
+        if (!s.ok) return "";
+        std::vector<int> folders;
+        for (const std::string& g : r.given) if (!isOwn(g)) folders.push_back(folderId(g, false));   // its own are empty by the next build
+        folders.insert(folders.end(), s.folders.begin(), s.folders.end());
+        std::vector<std::string> files;
+        for (const std::string& f : r.files) if (!isOwn(f)) files.push_back(f);
+        return stampText(s.head, files, folders);
     }
 
     // The whole stamp, or "" when what the object was made from cannot be told.
@@ -1145,15 +1289,24 @@ struct ObjectStamps {
         if (FILE* f = fopen(osp(marker).c_str(), "wb")) { fputs("\n", f); fclose(f); }
         began = changedAt(marker);
         blank = marker;
-        own = ours;
-        for (std::string& o : own) o = bare(o);
+        own.clear();
+        for (const std::string& o : ours) { own.push_back(bare(o)); own.push_back(slashed(realPathOf(o))); }   // a compiler lists either
     }
     bool still(const std::vector<std::string>& files, const std::vector<int>& folders)
     {
         if (!began) return false;
         for (const std::string& f : files) if (hasMoved(f) || hasMoved(dirName(f))) return false;
         for (int f : folders) if (hasMoved(folderList[f].path)) return false;
+        for (const auto& f : looked) if (f.second ? hasMoved(f.first) : changedAt(f.first) != 0) return false;
         return true;
+    }
+
+    // The stamp of a compile that just ended, or "". ⚠️ What it read is hashed and looked up first, and asked after whether it
+    // changed since `begin`: the other way round, an edit between the two was stamped as what the compile had read.
+    std::string stampMade(const std::string& head, const std::vector<std::string>& files, const std::vector<int>& folders)
+    {
+        const std::string text = head.empty() ? std::string() : stampText(head, files, folders);
+        return text.empty() || still(files, folders) ? text : std::string();
     }
 
     // A folder kama itself gives a compile; false if it cannot be listed.
@@ -1179,6 +1332,13 @@ private:
     std::string blank;                                           // `begin`'s marker, which holds no C
     std::vector<std::string> own;
     std::unordered_map<std::string, bool> moved;
+    std::map<std::string, bool> looked;                          // every folder a name was looked for in (`sub` too, for `sub/x.h`), and was it there
+
+    void lookIn(const std::string& dir)
+    {
+        looked.emplace(dir, changedAt(dir) != 0);
+        moved.erase(dir);                                        // an earlier answer is from before this look
+    }
 
     // zig needs two things of this. On Windows it cannot read `NUL`, so the question is about a file, `blank`. And it names a
     // dependency file by chance in its own temp folder: an output of the question, which is taken out of the answer. Without
@@ -1189,9 +1349,9 @@ private:
         // The answer is on stderr; what `-E` makes of an empty file is on stdout. In the C locale, as `ccIdentity` asks.
         const std::string about = ask + "-v -E \"" + toolPath(blank) + "\" 2>&1 >" KAMA_DEVNULL;
 #ifdef _WIN32
-        std::string out = runCmdCapture("set \"LC_ALL=C\" && " + about, &rc);
+        std::string out = captureRaw("set \"LC_ALL=C\" && " + about, &rc, false);
 #else
-        std::string out = runCmdCapture("LC_ALL=C " + about, &rc);
+        std::string out = captureRaw("LC_ALL=C " + about, &rc, false);
 #endif
         const size_t at = out.find("-dependency-file"), from = at == std::string::npos ? at : out.find(' ', at);
         if (from != std::string::npos && from + 1 < out.size()) {
@@ -1199,40 +1359,6 @@ private:
             out.erase(from, end == std::string::npos ? end : end - from);
         }
         return rc == 0 ? out : std::string();
-    }
-
-    // The compiler's own file: a rebuild of one version says nothing new under `-v`.
-    static std::string programStamp(const std::string& driver)
-    {
-        std::string path = resolvedProgram(driver);
-        if (path.empty()) path = !driver.empty() && driver[0] == '"' ? driver.substr(1, driver.find('"', 1) - 1) : driver.substr(0, driver.find(' '));
-        struct stat st;
-        if (stat(osp(path).c_str(), &st) != 0) return "program " + path + "\n";
-        return "program " + path + " " + std::to_string((long long)st.st_size) + " " + std::to_string((long long)st.st_mtime) + "\n";
-    }
-
-    static std::string readWhole(const std::string& path, bool* opened)
-    {
-        std::string text;
-        FILE* f = fopen(osp(path).c_str(), "rb");
-        if (opened) *opened = f != nullptr;
-        if (!f) return text;
-        char buf[65536]; size_t n;
-        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
-        if (opened && ferror(f)) *opened = false;
-        fclose(f);
-        return text;
-    }
-
-    static uint64_t hash64(const std::string& s)
-    {
-        // Eight bytes a step, each step one-to-one in the state and in the bytes: 6 MB of system headers in a few ms.
-        uint64_t h = 1469598103934665603ULL ^ s.size();
-        size_t i = 0;
-        for (; i + 8 <= s.size(); i += 8) { uint64_t w; memcpy(&w, s.data() + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ULL; h ^= h >> 32; }
-        for (; i < s.size(); ++i) { h = (h ^ (unsigned char)s[i]) * 1099511628211ULL; }
-        h ^= h >> 32;
-        return h ? h : 1;                                        // 0 is "could not be read"
     }
 
     static std::string lower(std::string s) { for (char& c : s) if (c >= 'A' && c <= 'Z') c = (char)(c + 32); return s; }
@@ -1350,8 +1476,9 @@ private:
         auto it = listings.find(dir);
         if (it != listings.end()) return it->second;
         Listing& l = listings[dir];
+        lookIn(dir);
         std::vector<std::string> entries; std::string kinds;
-        l.opened = listDirInto(dir, entries, &kinds);
+        l.opened = listRaw(dir, entries, &kinds);
         for (size_t i = 0; i < entries.size(); ++i) l.byLower[lower(entries[i])].push_back({ entries[i], kinds[i] });
         for (auto& e : l.byLower) if (e.second.size() > 1) std::sort(e.second.begin(), e.second.end(), [](const Entry& a, const Entry& b) { return a.name < b.name; });
         return l;
@@ -1360,7 +1487,7 @@ private:
     static char kindOf(const std::string& path)
     {
         struct stat st;
-        if (stat(osp(path).c_str(), &st) != 0) return '-';
+        if (stat(osp(path).c_str(), &st) != 0) return '-';   // raw: a header's question, which the stamp holds itself
         return S_ISDIR(st.st_mode) ? 'd' : 'f';
     }
 
@@ -1376,7 +1503,9 @@ private:
             if ((unsigned char)c >= 0x80 || c == '~' || c == ':' || ((c == '.' || c == ' ') && next == '/')) plain = false;
         }
         if (!plain) {
-            const char k = kindOf(isAbsolutePath(name) ? name : dir + "/" + name);
+            const std::string path = isAbsolutePath(name) ? name : dir + "/" + name;
+            lookIn(dirName(path));
+            const char k = kindOf(path);
             return k == '-' ? std::string() : std::string(1, k);
         }
         std::string at = dir, found;
@@ -1386,6 +1515,8 @@ private:
             const std::string part = name.substr(i, z - i);
             i = z + 1;
             if (part.empty()) continue;
+            // The way to a file kama wrote itself is not looked at: it leads through the folder the link writes to.
+            if (at.size() > dir.size() && isOwn(dir + "/" + name)) return "/own";
             const Listing& l = listing(at);
             auto it = l.byLower.find(lower(part));
             if (it == l.byLower.end()) return "";
@@ -1417,6 +1548,7 @@ private:
         if (at.size() <= (size_t)folder) at.resize(folderList.size(), 1);
         if (at[folder] != 1) return at[folder];
         if (isAbsolutePath(names[n])) {   // one file from every folder: every listed header has such a name, so it is asked once
+            lookIn(dirName(names[n]));
             const char k = kindOf(names[n]);
             std::fill(at.begin(), at.end(), k == '-' ? 0 : hash64(names[n] + " " + k) | 2);
             return at[folder];
@@ -1433,27 +1565,239 @@ private:
         return at[folder] = found.empty() ? 0 : hash64(names[n] + " " + found) | 2;
     }
 
+    bool isOwn(const std::string& path) const
+    {
+        const std::string p = bare(path);
+        for (const std::string& o : own)
+            if (p.compare(0, o.size(), o) == 0 && (p.size() == o.size() || p[o.size()] == '/')) return true;
+        return false;
+    }
+
     bool hasMoved(const std::string& path)
     {
         auto it = moved.find(path);
         if (it != moved.end()) return it->second;
-        const std::string p = bare(path);
-        for (const std::string& o : own)
-            if (p.compare(0, o.size(), o) == 0 && (p.size() == o.size() || p[o.size()] == '/')) return moved[path] = false;
+        if (isOwn(path)) return moved[path] = false;
         const uint64_t at = changedAt(path);
         return moved[path] = at == 0 || at >= began;
     }
 };
 
-std::string readFileText(const std::string& path)
-{
-    FILE* f = fopen(osp(path).c_str(), "rb");
-    if (!f) return "";
-    std::string text; char buf[8192]; size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
-    fclose(f);
-    return text;
-}
+// ---- The build's own stamp (KR-768) --------------------------------------------------------------------
+//
+// A build is made from its request, every answer the disk and other programs gave kama (`Asked`), what its C read
+// (`ObjectStamps::reads`) and the libraries its link names. All of it is written down once a build has succeeded, with the
+// content of what was built, and `kama build` asks it all again before it parses anything. Where nothing answers otherwise,
+// the build would make the same again, so it says so and ends.
+//
+// ⚠️ THE RULE is the object cache's: it may miss, and it never answers "unchanged" when it is not so. Contents are hashed,
+// always; a folder that was listed and a path that was not there are answers as much as a file is; and what cannot be told is a
+// miss. `KAMA_VERIFY_UNCHANGED=1` builds in spite of a stamp that holds and compares, as Go's `gocacheverify=1` does.
+//
+// What it does not see, as Go's does not: a library the linker finds by itself, in the system's folders, and the linker.
+bool timingOn(int level);
+struct BuildStamp {
+    std::string path;                                            // "" for a build that keeps none
+    std::string why;                                             // the last miss, for KAMA_TIMING
+    std::vector<std::pair<std::string, std::string>> outputs;    // of a stamp that held: a file and its content
+
+    // `folder` is the build's own, where its generated C and objects are, and `assets` where it lays them.
+    void begin(const std::string& folder, const std::string& assets, int argc, char** argv)
+    {
+        path = folder + ".unchanged";
+        own = { lexical(folder), lexical(path), lexical(folder + ".lock"), lexical(assets) };
+        std::string t = std::string(KAMA_VERSION) + "\n" + programStamp("\"" + selfExePath(argv[0]) + "\"") + realPathOf(".") + "\n";
+        for (int i = 1; i < argc; ++i) t += std::to_string(strlen(argv[i])) + " " + argv[i] + "\n";
+        // The whole environment: the C compiler reads it too, and nobody can list what it reads. But for what names the shell or
+        // its window, and for what only reports. Hashed, since it holds people's secrets.
+        static const std::set<std::string> none = { "_", "PWD", "OLDPWD", "SHLVL", "WT_SESSION", "TERM_SESSION_ID", "WINDOWID", "TMUX_PANE",
+                                                    "STY", "KAMA_TIMING", "KAMA_VERIFY_UNCHANGED" };
+#ifdef _WIN32
+        char** e = _environ;
+#else
+        char** e = environ;
+#endif
+        std::vector<std::string> env;
+        for (; e && *e; ++e) if (!none.count(std::string(*e).substr(0, std::string(*e).find('=')))) env.push_back(*e);
+        std::sort(env.begin(), env.end());
+        for (const std::string& v : env) t += std::to_string(v.size()) + " " + v + "\n";
+        request = std::to_string(hash64(t));
+    }
+
+    bool isOwn(const std::string& p) const
+    {
+        const std::string a = lexical(p);
+        for (const std::string& o : own) if (a == o || (a.size() > o.size() && a.compare(0, o.size(), o) == 0 && a[o.size()] == '/')) return true;
+        return false;
+    }
+
+    // Would this build make what the last one made?
+    bool holds(ObjectStamps& c)
+    {
+        bool opened = false;
+        const std::string text = readWhole(path, &opened);
+        if (!opened) return miss("no stamp");
+        ObjectStamps::Read read;
+        bool whole = false;
+        size_t at = 0;
+        for (size_t line = 0, eol; (eol = text.find('\n', at)) != std::string::npos; ++line, at = eol + 1) {
+            const std::string l = text.substr(at, eol - at);
+            if (line == 0) { if (l != kFormat) return miss("another format"); continue; }
+            if (l.size() < 2) return miss("unreadable");
+            // A line is a letter, a space, and for an answer its hash and a space.
+            const size_t sp = l.find(' ', 2);
+            const std::string rest = l.substr(2), hash = l.substr(2, sp == std::string::npos ? sp : sp - 2), about = sp == std::string::npos ? "" : l.substr(sp + 1);
+            switch (l[0]) {
+                case 'B': if (rest != request) return miss("the command, the environment or kama"); break;
+                case 'O':
+                    if (contentAnswer(true, readWhole(about, &opened)) != hash || !opened) return miss("the output " + about);
+                    outputs.push_back({ about, hash });
+                    own.push_back(lexical(about));
+                    break;
+                case 'K': if (rest != strangers({})) return miss("a file kama did not put in " + own[0]); break;
+                case 'D': read = ObjectStamps::Read(); read.driver = rest; break;
+                case 'A': read.ask = rest; break;
+                case 'G': read.given.push_back(rest); break;
+                case 'F': read.files.insert(rest); break;
+                case 'H': if (std::to_string(hash64(c.readText(read))) != rest) return miss("what the C reads"); break;   // "" is never written
+                case 'E': whole = true; break;
+                default: {                                       // a question, by its letter
+                    auto had = g_asked.said.find(std::make_pair(l[0], about));
+                    if (answerHash(l[0], about, had != g_asked.said.end() ? had->second : answerOf(l[0], about)) != hash) return miss(std::string(1, l[0]) + " " + about);
+                }
+            }
+        }
+        return whole || miss("cut short");
+    }
+
+    // What this build was made from, once it has succeeded. `made` are the files it wrote for the one who asked for them, and
+    // `passing` those it is about to remove.
+    void write(ObjectStamps& c, const std::vector<std::string>& made, const std::vector<std::string>& passing)
+    {
+        g_asked.on = false;
+        if (c.untold) { miss("a compile that does not say what it read"); return; }
+        std::string t = std::string(kFormat) + "\nB " + request + "\n";
+        for (const std::string& m : made) {
+            own.push_back(lexical(m));
+            bool opened = false;
+            const std::string text = readWhole(m, &opened);
+            if (opened) t += "O " + contentAnswer(true, text) + " " + m + "\n";
+        }
+        // The files read come first: an edit is what usually changed.
+        for (const char* q = "rlfdpwx"; *q; ++q)
+            for (auto it = g_asked.said.lower_bound(std::make_pair(*q, std::string())); it != g_asked.said.end() && it->first.first == *q; ++it) {
+                const std::string& about = it->first.second;
+                std::string answer = it->second;
+                if (*q != 'w' && *q != 'x') {
+                    if (isOwn(about)) continue;
+                    // A folder the build's own is in, which it may just have made: the output, which is checked, is in it too.
+                    if (isAbove(about)) { if (*q == 'd' || *q == 'f') continue; if (*q == 'p') answer = realPathOf(about); }
+                }
+                if (g_asked.differed.count(it->first) && !(*q == 'p' && isAbove(about))) { miss(std::string("changed while it was read: ") + *q + " " + about); return; }
+                if (about.find_first_of("\r\n") != std::string::npos) { miss("a name of two lines"); return; }
+                t += std::string(1, *q) + " " + answerHash(*q, about, answer) + " " + about + "\n";
+            }
+        t += "K " + strangers(passing) + "\n";
+        for (const ObjectStamps::Read& r : c.reads) {
+            const std::string text = c.readText(r);
+            if (text.empty()) { miss("a compile that cannot be told"); return; }
+            t += "D " + r.driver + "\nA " + r.ask + "\n";
+            for (const std::string& g : r.given) if (!isOwn(g)) t += "G " + g + "\n";
+            for (const std::string& f : r.files) if (!isOwn(f)) t += "F " + f + "\n";
+            t += "H " + std::to_string(hash64(text)) + "\n";
+        }
+        t += "E \n";
+        if (FILE* f = fopen(osp(path).c_str(), "wb")) { fwrite(t.data(), 1, t.size(), f); fclose(f); }
+    }
+
+    // The files a link reads, as far as its command names them: each word that is one, and what each `-l` finds in each `-L`, or
+    // does not. Ones the build made itself are left out.
+    std::vector<std::string> linkReads(const std::string& command) const
+    {
+        std::vector<std::string> out, words, in, libs, frameworks;
+        std::string word; char quote = 0;
+        for (char c : command + " ") {
+            if (quote ? c == quote : c == '"' || c == '\'') { quote = quote ? 0 : c; continue; }
+            if (c != ' ' || quote) { word += c; continue; }
+            if (!word.empty()) words.push_back(word);
+            word.clear();
+        }
+        for (size_t i = 1; i < words.size(); ++i) {
+            const std::string& w = words[i];
+            const bool alone = w.size() == 2 && i + 1 < words.size();
+            if (w == "-framework" && i + 1 < words.size()) { frameworks.push_back(words[++i]); continue; }
+            if (w.compare(0, 2, "-L") == 0 || w.compare(0, 2, "-F") == 0) { in.push_back(alone ? words[++i] : w.substr(2)); continue; }
+            if (w.compare(0, 2, "-l") == 0) { libs.push_back(alone ? words[++i] : w.substr(2)); continue; }
+            // `-Wl,--version-script=x.map`, `-T x.ld`, `@args`, `lib/libz.a`
+            for (size_t from = 0; from <= w.size(); ) {
+                size_t to = w.find_first_of(",=", from);
+                if (to == std::string::npos) to = w.size();
+                const std::string file = w.substr(from + (from < w.size() && w[from] == '@'), to - from);
+                if (!file.empty() && fileIsThere(file) && !dirIsThere(file) && !isOwn(file)) out.push_back(file);
+                from = to + 1;
+            }
+            if (!w.empty() && fileIsThere(w) && !dirIsThere(w) && !isOwn(w)) out.push_back(w);   // a name with a comma or an equals sign in it
+        }
+        for (const std::string& dir : in) {
+            for (const std::string& l : libs) {
+                if (l[0] == ':') { out.push_back(dir + "/" + l.substr(1)); continue; }
+                for (const char* end : { ".so", ".dylib", ".tbd", ".a", ".dll.a", ".dll", ".lib" }) out.push_back(dir + "/lib" + l + end);
+                for (const char* end : { ".lib", ".dll.lib", ".dll", ".a" }) out.push_back(dir + "/" + l + end);
+            }
+            for (const std::string& f : frameworks) for (const char* end : { "", ".tbd" }) out.push_back(dir + "/" + f + ".framework/" + f + end);
+        }
+        return out;
+    }
+
+private:
+    static constexpr const char* kFormat = "kama-unchanged 1";
+    std::string request;
+    std::vector<std::string> own;
+
+    bool miss(const std::string& w)
+    {
+        why = w;
+        if (timingOn(1)) fprintf(stderr, "kama-timing: not up to date: %s\n", w.c_str());
+        return false;
+    }
+    // What is in the build's own folder that kama does not put there: a header left in it is the first one its C would find.
+    std::string strangers(const std::vector<std::string>& passing) const
+    {
+        static const std::set<std::string> mine = { ".o", ".obj", ".d", ".stamp" };
+        std::set<std::string> gone = { ".began", ".kama-headers" };
+        for (const std::string& p : passing) if (lexical(dirName(p)) == own[0]) gone.insert(baseName(p));
+        std::vector<std::string> names; std::string kinds, kept;
+        listRaw(own[0], names, &kinds);
+        std::sort(names.begin(), names.end());
+        for (const std::string& n : names) if (!gone.count(n) && !mine.count(n.substr(stripExtension(n).size()))) kept += n + "\n";
+        return std::to_string(hash64(kept));
+    }
+    static std::string lexical(std::string p)
+    {
+        for (char& c : p) if (c == '\\') c = '/';
+        return isAbsolutePath(p) ? joinPathLexical(p, "") : joinPathLexical(realPathOf("."), p);
+    }
+    bool isAbove(const std::string& p) const
+    {
+        const std::string a = lexical(p), &o = own[0];
+        return a == o || (o.size() > a.size() && o.compare(0, a.size(), a) == 0 && (o[a.size()] == '/' || a.back() == '/'));
+    }
+    // An answer as the stamp keeps it. A listing leaves out what the build itself put there: what it built, and the `out` or
+    // `build` it built in, which nothing that lists a folder for sources looks into.
+    std::string answerHash(char q, const std::string& about, const std::string& answer) const
+    {
+        if (q != 'l' || !isAbove(about)) return std::to_string(hash64(answer));
+        std::string kept;
+        for (size_t at = 0, eol; (eol = answer.find('\n', at)) != std::string::npos; at = eol + 1) {
+            const std::string name = answer.substr(at, eol - at - 2), full = about + "/" + name;
+            if (isOwn(full) || ((name == "out" || name == "build" || name == ".kama-cache") && isAbove(full))) continue;
+            kept += answer.substr(at, eol + 1 - at);
+        }
+        return std::to_string(hash64(kept));
+    }
+};
+
+std::string readFileText(const std::string& path) { return readInput(path, nullptr); }
 
 // kama reads UTF-8 — source, manifests, the lock, a registry index (SPEC "Model"). A leading UTF-8 byte-order
 // mark is skipped, as Go, rustc, clang and C# do, because Windows tools write one unasked; UTF-16 is refused
@@ -2876,7 +3220,7 @@ SharedCompilationUnit parseFile(const std::string& inputFile)
     // is absent from mingw-w64, and the two invalidations above make sub-second resolution moot.
     struct stat st;
     bool cacheable = false;
-    if (g_parseCache && stat(osp(inputFile).c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+    if (g_parseCache && stat(osp(inputFile).c_str(), &st) == 0 && S_ISREG(st.st_mode)) {   // raw: the editor's cache, in no build
         cacheable = (st.st_mtime + 1 < time(nullptr));
         if (cacheable) {
             auto it = g_parseCacheMap.find(configKeyOfParse(inputFile) + "\n" + inputFile);
@@ -2900,15 +3244,14 @@ SharedCompilationUnit parseFile(const std::string& inputFile)
 
     yylex_init_extra(&extra, &scanner);
 
-    FILE* input = fopen(osp(inputFile).c_str(), "rb");
-    if (!input) {
+    bool opened = false;
+    // The encoding is judged on the file's BYTES, so a fault's offset is the file's own.
+    const std::string raw = readInput(inputFile, &opened);
+    if (!opened) {
         fprintf(stderr, "kama: error: cannot open input file '%s'\n", inputFile.c_str());
         yylex_destroy(scanner);
         return nullptr;
     }
-    fclose(input);
-    // The encoding is judged on the file's BYTES, so a fault's offset is the file's own.
-    const std::string raw = readFileText(inputFile);
     int bom = byteOrderMark(raw.data(), raw.size());
     if (bom < 0 || refuseNonUtf8Source(*extra.codeGenContext, raw.data(), raw.size(), (size_t)bom)) {
         if (bom < 0) extra.codeGenContext->handleError(1, KAMA_LEXERINSTANCE_DEFAULT_COLUMN_ONE, "Encoding", kUtf16Refusal);
@@ -3622,7 +3965,7 @@ static std::string archiverFor(const TargetSpec& target)
     if (hostTarget().os != "macos" || target.isMacOS() || target.os == "ios") return "ar";
     for (const char* c : { "llvm-ar", "/opt/homebrew/opt/llvm/bin/llvm-ar", "/usr/local/opt/llvm/bin/llvm-ar" }) {
         const std::string p = c;
-        if (p[0] == '/') { if (access(p.c_str(), X_OK) == 0) return "\"" + p + "\""; }
+        if (p[0] == '/') { if (fileExists(p)) return "\"" + p + "\""; }
         else if (!resolvedProgram(p).empty()) return p;
     }
     if ((target.arch.compare(0, 3, "arm") == 0 || target.arch.compare(0, 5, "thumb") == 0)
@@ -4911,8 +5254,8 @@ static bool makeDirs(const std::string& path);   // defined below, with the othe
 // Do two files hold the same bytes?
 static bool sameBytes(const std::string& a, const std::string& b)
 {
-    FILE* x = fopen(osp(a).c_str(), "rb");
-    FILE* y = x ? fopen(osp(b).c_str(), "rb") : nullptr;
+    FILE* x = fopen(osp(a).c_str(), "rb");   // raw: a copy beside the output, which every build sees to
+    FILE* y = x ? fopen(osp(b).c_str(), "rb") : nullptr;   // raw: the same
     bool same = x && y;
     char p[65536], q[65536];
     for (size_t n = 1; same && n; ) { n = fread(p, 1, sizeof p, x); same = fread(q, 1, sizeof q, y) == n && memcmp(p, q, n) == 0 && !ferror(x) && !ferror(y); }
@@ -4928,13 +5271,13 @@ static bool sameBytes(const std::string& a, const std::string& b)
 static bool copyIfChanged(const std::string& src, const std::string& dst, const char* what, std::string& err)
 {
     struct stat s, d;
-    if (stat(osp(src).c_str(), &s) != 0) { err = std::string("cannot read the ") + what + " " + src; return false; }
-    if (stat(osp(dst).c_str(), &d) == 0 && d.st_size == s.st_size) {
+    if (stat(osp(src).c_str(), &s) != 0) { err = std::string("cannot read the ") + what + " " + src; return false; }   // raw: the same
+    if (stat(osp(dst).c_str(), &d) == 0 && d.st_size == s.st_size) {   // raw: the same
         const uint64_t was = changedAt(src);
         if (s.st_dev == d.st_dev && was ? changedAt(dst) > was : sameBytes(src, dst)) return true;
     }
     if (!dirExists(dirName(dst)) && !makeDirs(dirName(dst))) { err = "cannot create " + dirName(dst); return false; }
-    FILE* in = fopen(osp(src).c_str(), "rb");
+    FILE* in = fopen(osp(src).c_str(), "rb");   // raw: the same
     FILE* out = in ? fopen(osp(dst).c_str(), "wb") : nullptr;
     bool ok = in && out;
     char buf[65536]; size_t k;
@@ -7448,7 +7791,7 @@ static const ManifestModules& manifestModulesCached(const std::string& manifest)
     ManifestModules m;
     std::string err, rawName;
     if (fileExists(manifest)) {
-        std::ifstream in(osp(manifest), std::ios::binary);
+        InFile in(manifest);
         std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         std::set<std::string> declared, defaults;
         std::map<std::string, DepSpec> deps, devDeps;
@@ -7794,9 +8137,9 @@ static std::string danglingLinkTarget(const std::string& link)
     return !t.empty() && !dirExists(t) ? t : std::string();
 #else
     struct stat ls, ts;
-    if (lstat(link.c_str(), &ls) != 0 || !S_ISLNK(ls.st_mode) || stat(link.c_str(), &ts) == 0) return "";
+    if (lstat(link.c_str(), &ls) != 0 || !S_ISLNK(ls.st_mode) || stat(link.c_str(), &ts) == 0) return "";   // raw: for a message of a build that fails
     char buf[PATH_MAX];
-    const ssize_t n = readlink(link.c_str(), buf, sizeof(buf) - 1);
+    const ssize_t n = readlink(link.c_str(), buf, sizeof(buf) - 1);   // raw: the same
     if (n <= 0) return "?";
     const std::string t(buf, (size_t)n);
     return t[0] == '/' ? t : joinPathLexical(dirName(link), t);   // a path dependency's link is relative
@@ -7936,7 +8279,7 @@ static bool loadManifestTargets(const std::string& path, std::map<std::string, T
                                 std::map<std::string, SelectGroup>& groupsOut, std::string& err,
                                 std::string* defaultTargetOut = nullptr)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> ignoredDeclared, ignoredDefaults;
@@ -7979,7 +8322,7 @@ static bool loadManifestFlags(const std::string& path,
                               std::string& err,
                               std::map<std::string, std::vector<std::string>>* implies = nullptr)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     ManifestReader r(src, declared, defaults, path);
@@ -7994,7 +8337,7 @@ static bool loadManifestDeps(const std::string& path, std::map<std::string, DepS
                              std::map<std::string, DepSpec>* devDeps = nullptr, RegConfig* reg = nullptr,
                              std::string* kamaReq = nullptr)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8049,7 +8392,7 @@ static std::string packageImportNameOf(const std::string& packageDir)
 static bool loadManifestLocalInstall(const std::string& path, std::map<std::string, DepSpec>& overrides,
                                      RegConfig& reg, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8063,7 +8406,7 @@ static bool loadManifestLocalInstall(const std::string& path, std::map<std::stri
 // Load a `kama_workspace.local.json`'s `overrides` (KR-517), the only key it may hold.
 static bool loadWorkspaceLocal(const std::string& path, std::map<std::string, DepSpec>& overrides, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8089,7 +8432,7 @@ static std::string owningWorkspaceDir(const std::string& projectDir)
 // (M2.3 — read by `kama run` when no file is passed.)
 static bool loadManifestEntry(const std::string& path, std::string& entryOut, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8103,7 +8446,7 @@ static bool loadManifestEntry(const std::string& path, std::string& entryOut, st
 // which the caller reads as the default "out". Returns false + sets `err` only on malformed JSON.
 static bool loadManifestOutDir(const std::string& path, std::string& outDir, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8120,7 +8463,7 @@ static bool loadManifestArtifactFlags(const std::string& path, bool& webgpu, boo
                                       std::vector<std::string>* debugOptimize = nullptr,
                                       ReleaseOpt* release = nullptr)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8137,7 +8480,7 @@ static bool loadManifestArtifactFlags(const std::string& path, bool& webgpu, boo
 // (with the target tier merged in) every dependency's, through loadBuildSettings.
 static bool loadManifestProjectFlags(const std::string& path, BuildSettings& out, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8166,7 +8509,7 @@ static bool loadManifestProjectFlags(const std::string& path, BuildSettings& out
 // must reject it; the value itself is validated by the reader. Returns false + `err` on malformed JSON.
 static bool loadManifestKind(const std::string& path, std::string& kindOut, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8179,7 +8522,7 @@ static bool loadManifestKind(const std::string& path, std::string& kindOut, std:
 // ...and its `programs`: the ones `std::test::program` finds beside the project's own (KR-747).
 static bool loadManifestPrograms(const std::string& path, std::map<std::string, std::string>& out, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8194,7 +8537,7 @@ static bool loadManifestPrograms(const std::string& path, std::map<std::string, 
 // the PATH selector — a cheap read of one key, done *before* any compiler runs. (M1.)
 static bool loadManifestToolchain(const std::string& path, std::string& tcOut, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8216,7 +8559,7 @@ static bool loadManifestToolchain(const std::string& path, std::string& tcOut, s
 // subdirectory keeps all four structurally outside it and the rule exemption-free.
 static bool loadManifestSource(const std::string& path, std::string& out, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8244,7 +8587,7 @@ static bool loadManifestSource(const std::string& path, std::string& out, std::s
 // compose to the project's own name), and reading it separately would mean two parses of one file.
 static bool loadManifestModules(const std::string& path, std::vector<ModuleNode>& out, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8277,7 +8620,7 @@ static bool loadManifestModules(const std::string& path, std::vector<ModuleNode>
 static bool loadWorkspace(const std::string& path, std::vector<std::pair<std::string, bool>>& out,
                           std::map<std::string, DepSpec>* depsOut, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8293,7 +8636,7 @@ static bool loadWorkspace(const std::string& path, std::vector<std::pair<std::st
 // Reuses ManifestReader. Returns false + `err` on malformed JSON or an invalid level name. (M5.)
 static bool loadManifestLog(const std::string& path, LogConfig& out, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8308,7 +8651,7 @@ static bool loadManifestLog(const std::string& path, LogConfig& out, std::string
 static bool loadManifestNameVersion(const std::string& path, std::string& nameOut, std::string& versionOut,
                                     std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8323,7 +8666,7 @@ static bool loadManifestNameVersion(const std::string& path, std::string& nameOu
 static bool loadManifestPackageMeta(const std::string& path, PackageMeta& meta, std::string& kamaReq,
                                     std::set<std::string>& keys, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -8336,7 +8679,7 @@ static bool loadManifestPackageMeta(const std::string& path, PackageMeta& meta, 
 // Load a manifest's `publish.exclude` (empty if absent). Returns false + `err` only on a malformed manifest.
 static bool loadManifestPublishExclude(const std::string& path, std::vector<std::string>& out, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::set<std::string> declared, defaults;   // unused here
@@ -9109,7 +9452,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
         // mechanism, honoured by every editor and by the CLI, and gitignored so CI never sees it.
         std::string mdir = dirName(manifest);
         std::string localManifest = (mdir == "." ? std::string() : mdir + "/") + "kama.local.json";
-        if (std::ifstream(osp(localManifest)).good()) {
+        if (fileExists(localManifest)) {
             out.localManifest = localManifest;
             std::set<std::string> ldeclared, ldefaults;
             if (!loadManifestFlags(localManifest, ldeclared, ldefaults, err, &localImplies)) {
@@ -10409,7 +10752,7 @@ struct LockReader {
 // Read a kama.lock into name -> LockEntry (empty file / `{}` -> empty map + true). Caller does fileExists.
 static bool parseLockFile(const std::string& path, std::map<std::string, LockEntry>& pkgs, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     LockReader r(src);
@@ -10489,7 +10832,7 @@ static bool linkDir(const std::string& target, const std::string& linkPath)
 // Whether a file is at `path` that is not C kama wrote: every C file kama writes says so in its first line.
 static bool isForeignC(const std::string& path)
 {
-    std::ifstream old(osp(path));
+    std::ifstream old(osp(path));   // raw: what an earlier build wrote
     std::string first;
     return old && !(std::getline(old, first) && first.rfind("/* Generated by kama.", 0) == 0);
 }
@@ -10497,7 +10840,7 @@ static bool isForeignC(const std::string& path)
 // Whether kama wrote the header at `path`: its first line says so. `exists` says whether there is a file at all.
 static bool kamaWroteHeader(const std::string& path, bool& exists)
 {
-    std::ifstream old(osp(path));
+    std::ifstream old(osp(path));   // raw: what an earlier build wrote
     std::string first;
     exists = static_cast<bool>(old);
     return exists && std::getline(old, first) && first.rfind("/* " + baseName(path) + " — generated by kama.", 0) == 0;
@@ -11444,7 +11787,7 @@ int runCmdsParallel(const std::vector<std::string>& cmds, int jobs, std::vector<
 // in input order reproduces exactly that.
 static void replayAndRemove(const std::string& path, FILE* to)
 {
-    if (FILE* f = fopen(osp(path).c_str(), "rb")) {
+    if (FILE* f = fopen(osp(path).c_str(), "rb")) {   // raw: a command's own output
         char buf[8192];
         size_t n;
         while ((n = fread(buf, 1, sizeof buf, f)) > 0) fwrite(buf, 1, n, to);
@@ -11481,13 +11824,13 @@ int cmdUpdate(const std::string& pinned) { return runInstaller(pinned, /*makeDef
 // subprocess's OUTPUT (a hasher's hex digest, a git commit), not just its status like runCmd. `binary`
 // returns the bytes exactly — untrimmed, and on Windows read in binary mode, where text mode would turn
 // "\r\n" into "\n" and stop at the first 0x1A (a file's committed bytes, for `kama publish`).
-std::string runCmdCapture(const std::string& cmd, int* exitCode, bool binary)
+static std::string captureRaw(const std::string& cmd, int* exitCode, bool binary)
 {
 #ifdef _WIN32
     // _popen is `cmd /c` too, so a command that leads with a quoted program path takes runCmd's outer pair.
-    FILE* p = _popen((!cmd.empty() && cmd[0] == '"' ? "\"" + cmd + "\"" : cmd).c_str(), binary ? "rb" : "r");
+    FILE* p = _popen((!cmd.empty() && cmd[0] == '"' ? "\"" + cmd + "\"" : cmd).c_str(), binary ? "rb" : "r");   // raw: answers runCmdCapture
 #else
-    FILE* p = popen(cmd.c_str(), "r");
+    FILE* p = popen(cmd.c_str(), "r");   // raw: answers runCmdCapture, or streams a device
 #endif
     if (!p) { if (exitCode) *exitCode = -1; return ""; }
     std::string out; char buf[4096]; size_t n;
@@ -11500,6 +11843,31 @@ std::string runCmdCapture(const std::string& cmd, int* exitCode, bool binary)
     if (exitCode) *exitCode = rc;
     while (!binary && !out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
     return out;
+}
+static std::string commandAnswer(int rc, const std::string& out) { return std::to_string(rc) + " " + std::to_string(hash64(out)); }
+std::string runCmdCapture(const std::string& cmd, int* exitCode, bool binary)
+{
+    int rc = 0;
+    std::string out = captureRaw(cmd, &rc, binary);
+    if (g_asked.on) g_asked.note('x', cmd, commandAnswer(rc, out));
+    if (exitCode) *exitCode = rc;
+    return out;
+}
+
+// One question of `g_asked`'s, asked now and not noted.
+static std::string answerOf(char q, const std::string& about)
+{
+    bool opened = false; int rc = 0; std::vector<std::string> names; std::string text;
+    switch (q) {
+        case 'r': text = readWhole(about, &opened); return contentAnswer(opened, text);
+        case 'f': return fileIsThere(about) ? "1" : "0";
+        case 'd': return dirIsThere(about) ? "1" : "0";
+        case 'l': opened = listRaw(about, names, &text); return listingAnswer(opened, names, text);
+        case 'p': return realPathOf(about);
+        case 'w': return programStamp(about);
+        case 'x': text = captureRaw(about, &rc, false); return commandAnswer(rc, text);
+    }
+    return "?";
 }
 
 // Cross-platform recursive delete of the DIRECTORY `p` (staging cleanup / dedup). Same shell-out as
@@ -11580,8 +11948,8 @@ static bool sshSign(const std::string& file, const std::string& keyPath,
     remove(osp(sigfile).c_str());
     int rc = runCmd("ssh-keygen -Y sign -f \"" + keyPath + "\" -n " + kSigNamespace + " \"" + file + "\" >" KAMA_DEVNULL " 2>&1");
     if (rc != 0) { err = "ssh-keygen -Y sign failed (is the key '" + keyPath + "' an SSH private key?)"; return false; }
-    { std::ifstream f(osp(sigfile), std::ios::binary); sigOut.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }
-    { std::ifstream f(osp(keyPath + ".pub"), std::ios::binary); pubKeyOut.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }
+    { InFile f(sigfile); sigOut.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }
+    { InFile f(keyPath + ".pub"); pubKeyOut.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }
     remove(osp(sigfile).c_str());
     // trim a trailing newline on the public key line (keeps the index tidy)
     while (!pubKeyOut.empty() && (pubKeyOut.back() == '\n' || pubKeyOut.back() == '\r')) pubKeyOut.pop_back();
@@ -11615,10 +11983,10 @@ static bool collectFilesRel(const std::string& root, const std::string& rel, std
         const std::string p = root + "/" + childRel;
 #ifdef _WIN32
         struct stat st;
-        const bool ok = !kama_win_is_reparse(p) && stat(osp(p).c_str(), &st) == 0;
+        const bool ok = !kama_win_is_reparse(p) && stat(osp(p).c_str(), &st) == 0;   // raw: a fetched package's tree, in no build
 #else
         struct stat st;
-        const bool ok = lstat(p.c_str(), &st) == 0;
+        const bool ok = lstat(p.c_str(), &st) == 0;   // raw: a fetched package's tree, in no build
 #endif
         if (ok && S_ISDIR(st.st_mode)) { if (!collectFilesRel(root, childRel, out, bad)) return false; }
         else if (ok && S_ISREG(st.st_mode)) out.push_back(childRel);
@@ -11641,7 +12009,7 @@ std::string treeHashOf(const std::string& dir, std::string& bad)
     if (!out) return "";
     for (auto& rel : files) {
         out.write(rel.data(), rel.size()); out.put('\0');
-        std::ifstream f(osp(dir + "/" + rel), std::ios::binary);
+        InFile f(dir + "/" + rel);
         std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         out.write(bytes.data(), bytes.size());
     }
@@ -12095,14 +12463,14 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
     };
     const std::string wsDir = owningWorkspaceDir(base);
     const std::string wsLocal = wsDir.empty() ? std::string() : wsDir + "/" + kWorkspaceLocalFile;
-    if (!wsLocal.empty() && std::ifstream(osp(wsLocal)).good()) {
+    if (!wsLocal.empty() && fileExists(wsLocal)) {
         std::map<std::string, DepSpec> wsOv; std::string lerr;
         if (!loadWorkspaceLocal(wsLocal, wsOv, lerr)) { fprintf(stderr, "kama: %s: %s\n", wsLocal.c_str(), lerr.c_str()); return 2; }
         for (const auto& kv : wsOv) wsOverrideNames.insert(kv.first);
         takeOverrides(wsOv, wsDir, kWorkspaceLocalFile);
     }
     std::string localManifest = base + "/kama.local.json";
-    if (std::ifstream(osp(localManifest)).good()) {
+    if (fileExists(localManifest)) {
         RegConfig localReg; std::string lerr; std::map<std::string, DepSpec> own;
         if (!loadManifestLocalInstall(localManifest, own, localReg, lerr)) {
             fprintf(stderr, "kama: %s: %s\n", localManifest.c_str(), lerr.c_str()); return 2;
@@ -12786,9 +13154,9 @@ static bool findSection(const std::string& s, const std::string& section,
 static bool manifestAddDep(const std::string& path, const std::string& name, const DepSpec& d,
                            bool dev, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
-    std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()); in.close();
+    std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::string section = dev ? "dev-dependencies" : "dependencies";
     std::string val = depEntryValue(d);
 
@@ -12823,9 +13191,9 @@ static bool manifestAddDep(const std::string& path, const std::string& name, con
 // Remove `name` from whichever section holds it. Returns true even if absent (idempotent); sets *found.
 static bool manifestRemoveDep(const std::string& path, const std::string& name, std::string& err, bool* found = nullptr)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
-    std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()); in.close();
+    std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (found) *found = false;
     for (const char* section : {"dependencies", "dev-dependencies"}) {
         size_t topOpen, keyPos, objOpen, objClose;
@@ -12970,9 +13338,9 @@ static bool appendIndexEntry(const std::string& indexPath, const std::string& na
           << entryJson << "\n  ]\n}\n";
         return true;
     }
-    std::ifstream in(osp(indexPath), std::ios::binary);
+    InFile in(indexPath);
     if (!in) { err = "cannot open '" + indexPath + "'"; return false; }
-    std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()); in.close();
+    std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     size_t vk = s.find("\"versions\"");
     size_t br = (vk == std::string::npos) ? std::string::npos : s.find('[', vk);
     if (br == std::string::npos) { err = "malformed registry index '" + indexPath + "' (no versions array)"; return false; }
@@ -13067,7 +13435,7 @@ static bool writeRegistryCatalog(const std::string& regDir, std::string& err)
     std::string lines;
     for (const auto& pkg : indexes) {
         const std::string path = regDir + "/" + pkg + "/index.json";
-        std::ifstream in(osp(path), std::ios::binary);
+        InFile in(path);
         std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         Json idx; std::string perr;
         if (!jsonParse(src, idx, perr)) { err = "malformed registry index '" + path + "': " + perr; return false; }
@@ -13489,7 +13857,7 @@ int cmdPublish(const std::string& base, const std::string& registryArg, const st
     std::string pkgDir = regDir + "/" + name;
     std::string indexPath = pkgDir + "/index.json";
     if (!regDir.empty() && fileExists(indexPath)) {   // immutability: refuse to overwrite an already-published version
-        std::ifstream f(osp(indexPath), std::ios::binary);
+        InFile f(indexPath);
         std::string idx((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         std::vector<IndexEntry> existing; IndexReader ir(idx);
         if (!ir.parse(existing)) { fprintf(stderr, "kama publish: malformed %s: %s\n", indexPath.c_str(), ir.err.c_str()); return 1; }
@@ -14642,7 +15010,7 @@ void toolchainUsage()
 // `~/.kama/default` record.
 static std::string readTrimmedFile(const std::string& path)
 {
-    std::ifstream f(osp(path), std::ios::binary);
+    InFile f(path);
     if (!f) return "";
     std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     while (!s.empty() && (s.back()=='\n'||s.back()=='\r'||s.back()==' '||s.back()=='\t')) s.pop_back();
@@ -14700,7 +15068,7 @@ static std::string resolvePin(const std::string& manifest)
 {
     if (!manifest.empty()) {
         std::string local = dirName(manifest) + "/kama.local.json";
-        if (std::ifstream(osp(local)).good()) {
+        if (fileExists(local)) {
             std::string tc, err;
             if (loadManifestToolchain(local, tc, err) && !tc.empty()) return tc;
         }
@@ -14716,9 +15084,9 @@ static std::string resolvePin(const std::string& manifest)
 static bool manifestSetTopString(const std::string& path, const std::string& key,
                                  const std::string& value, std::string& err)
 {
-    std::ifstream in(osp(path), std::ios::binary);
+    InFile in(path);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
-    std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()); in.close();
+    std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     size_t topOpen = s.find('{');
     if (topOpen == std::string::npos) { err = "manifest is not a JSON object"; return false; }
     std::vector<std::pair<std::string,std::string>> top; size_t kp = 0, ve = 0;
@@ -14822,7 +15190,7 @@ static std::string selfExePath(const char* argv0)
     char* p = nullptr;
     if (_get_pgmptr(&p) == 0 && p) return p;   // full path of the running .exe (no windows.h needed)
 #elif defined(__linux__)
-    char buf[PATH_MAX]; ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    char buf[PATH_MAX]; ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);   // raw: kama's own file
     if (n > 0) { buf[n] = '\0'; return buf; }
 #elif defined(__APPLE__)
     char buf[PATH_MAX]; unsigned int sz = sizeof(buf);       // _NSGetExecutablePath declared up top (extern "C")
@@ -15294,6 +15662,8 @@ static int reportTests(const std::string& subject, const std::vector<size_t>& ch
 }
 
 } // namespace
+
+std::string readInputFile(const std::string& path, bool* opened) { return readInput(path, opened); }   // for kama.cemit.cpp
 
 // The LSP's external seams into the front end (declared in kama.lsp.h). Mirror the `kama check` setup —
 // a FRESH CEmitter per call (analysis is not re-runnable on one instance), the embedded prelude + built-in
@@ -16387,7 +16757,7 @@ static std::string browserSnap(const std::string& exe)
     };
     std::string snap = launcher(exe);
     if (!snap.empty()) return snap;
-    std::ifstream in(exe, std::ios::binary);
+    std::ifstream in(exe, std::ios::binary);   // raw: a browser, for a run
     char head[16384];
     in.read(head, sizeof head);
     const std::string text(head, (size_t)in.gcount());
@@ -17062,7 +17432,7 @@ static std::string iosIconProblem(const std::string& path)
         return "";
     }
     if (!endsWith(".png") && !endsWith(".PNG")) return "is neither an Icon Composer `.icon` nor a `.png`";
-    FILE* f = fopen(osp(path).c_str(), "rb");
+    FILE* f = fopen(osp(path).c_str(), "rb");   // raw: an iOS app's icon, for Xcode
     if (!f) return "does not exist";
     unsigned char h[33];
     const size_t got = fread(h, 1, sizeof h, f);
@@ -17873,9 +18243,9 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
                 const std::string f = d + "/" + n;
                 struct stat st;
 #ifdef _WIN32
-                if (kama_win_is_reparse(f) || stat(osp(f).c_str(), &st) != 0) continue;
+                if (kama_win_is_reparse(f) || stat(osp(f).c_str(), &st) != 0) continue;   // raw: an iOS package's files, for Xcode
 #else
-                if (lstat(f.c_str(), &st) != 0) continue;
+                if (lstat(f.c_str(), &st) != 0) continue;   // raw: an iOS package's files, for Xcode
 #endif
                 if (S_ISDIR(st.st_mode)) pending.push_back(f); else bytes += (uint64_t)st.st_size;
             }
@@ -17988,12 +18358,12 @@ static void streamAppLines(const std::string& cmd, const std::function<bool(std:
 {
 #ifdef _WIN32
     SetConsoleCtrlHandler(onRunCtrl, 1);
-    FILE* p = _popen((!cmd.empty() && cmd[0] == '"' ? "\"" + cmd + "\"" : cmd).c_str(), "r");
+    FILE* p = _popen((!cmd.empty() && cmd[0] == '"' ? "\"" + cmd + "\"" : cmd).c_str(), "r");   // raw: streams a device
 #else
     struct sigaction sa, old;
     memset(&sa, 0, sizeof sa); sa.sa_handler = onRunSigint; sa.sa_flags = SA_RESTART; sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, &old);
-    FILE* p = popen(cmd.c_str(), "r");
+    FILE* p = popen(cmd.c_str(), "r");   // raw: answers runCmdCapture, or streams a device
 #endif
     if (p) {
         char line[4096];
@@ -18694,6 +19064,7 @@ static int kamaMain(int argc, char** argv)
     g_argv0 = argv[0];               // the exe-relative resolvers' anchor (runtime headers, stdlib, prelude)
 
     maybeReExec(argv, subcommand);   // PATH selector: hand off to the version this directory pins (M1)
+    g_asked.on = subcommand == "build";   // from the first question, for the build's stamp (KR-768)
 
     if (subcommand == "toolchain") {
         if (argc < 3) { toolchainUsage(); return 2; }
@@ -18929,7 +19300,7 @@ static int kamaMain(int argc, char** argv)
             // that NO member's graph holds is a misspelling or a leftover, refused as a project's own is (KR-517).
             const std::string wsLocal = insDir + "/" + kWorkspaceLocalFile;
             std::map<std::string, DepSpec> wsOv; std::string lerr;
-            if (std::ifstream(osp(wsLocal)).good() && loadWorkspaceLocal(wsLocal, wsOv, lerr))
+            if (fileExists(wsLocal) && loadWorkspaceLocal(wsLocal, wsOv, lerr))
                 for (const auto& kv : wsOv)
                     if (!wsUsed.count(kv.first)) {
                         fprintf(stderr, "kama: override '%s' in %s is in no member's dependency graph\n",
@@ -19854,7 +20225,7 @@ static int kamaMain(int argc, char** argv)
             // ---- lines. The lexer marked every line it saw (kama.ast.h lineFlags); the total comes from the
             // bytes, so trailing blank lines — which produce no token and no comment — are counted too.
             {
-                std::ifstream in(osp(r), std::ios::binary);
+                InFile in(r);
                 std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
                 c.total = (size_t)std::count(text.begin(), text.end(), '\n');
                 if (!text.empty() && text.back() != '\n') ++c.total;
@@ -20584,7 +20955,7 @@ static int kamaMain(int argc, char** argv)
         bool needText = false;
         for (const auto& q : questions) needText = needText || qNeedsText(q.mode);
         if (needText) {
-            std::ifstream in(osp(input), std::ios::binary);
+            InFile in(input);
             if (!in) { fprintf(stderr, "kama query: cannot read %s\n", input.c_str()); return 1; }
             fileText.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         }
@@ -21143,9 +21514,9 @@ static int kamaMain(int argc, char** argv)
         if (crossing && !ccIsExplicit && !isZig(compiler)) {
             static const bool zigOnPath = [] {
 #ifdef _WIN32
-                return runCmd("zig version >NUL 2>&1") == 0;
+                int rc = -1; runCmdCapture("zig version 2>NUL", &rc); return rc == 0;
 #else
-                return runCmd("zig version >" KAMA_DEVNULL " 2>&1") == 0;
+                int rc = -1; runCmdCapture("zig version 2>" KAMA_DEVNULL, &rc); return rc == 0;
 #endif
             }();
             if (zigOnPath) compiler = "zig cc";
@@ -21307,6 +21678,34 @@ static int kamaMain(int argc, char** argv)
             }
             ~GenCleanup() { now(); }
         } genCleanup{genFiles, keepC, genDir, false};
+        // The assets beside a native executable, where std::asset reads them (step 3). A run reads the project's own
+        // directories instead (`$KAMA_ASSET_DIR`, below), rather than copying them for every run; the web preloads them. They
+        // are laid for a build that is up to date too, by their own rule (`copyIfChanged`): a stamp would have to read them.
+        auto layAssets = [&]() {
+            if (g_assetDirs.empty() || androidApp || wasm || startMode || outputKind != "EXE") return true;
+            std::string serr;
+            if (syncAssets(g_assetNames, g_assetFrom, dirName(outPath) + "/assets", serr)) return true;
+            fprintf(stderr, "kama: %s\n", serr.c_str());
+            return false;
+        };
+        // A build of nothing changed ends here (KR-768). A project's alone, behind its lock; not one whose C is to be kept, which
+        // the last build removed, nor a packaged app's or a web page's, which other programs put together.
+        BuildStamp stamp;
+        bool verifying = false;
+        if (g_asked.on && buildLock.h != -1 && !keepC && !wasm && !androidApp && !iosApp && !packagedApp && linkNeedsOut.empty()) {
+            stamp.begin(genDir, dirName(outPath) + "/assets", argc, argv);
+            ObjectStamps now;
+            genFiles.push_back(genDir + "/.began");
+            now.begin(genFiles.back(), { genDir });
+            if (!stamp.holds(now)) { stamp.outputs.clear(); remove(osp(stamp.path).c_str()); }
+            else if (getenv("KAMA_VERIFY_UNCHANGED")) verifying = true;
+            else {
+                if (!layAssets()) return 1;
+                if (!builtPathOut.empty()) return writeIfChanged(builtPathOut, absolutePath(outPath)) ? 0 : 1;
+                fprintf(stderr, "kama: %s is up to date\n", outPath.c_str());
+                return 0;
+            }
+        }
         std::string headerDir;
 
         // Parse the CLI inputs and transitively pull in every imported module. A single
@@ -22581,7 +22980,12 @@ static int kamaMain(int argc, char** argv)
         // Compile every input on its own and join the results, rather than handing them all to one
         // invocation. STATIC has always done this (an archive has no other shape); `-j` widens it to
         // executables and shared libraries, where the join is a link rather than an `ar`.
-        const bool perTU = outStatic || nJobs > 1;
+        // An output beside the source too, where one command would do (KR-768): its link puts a file in a folder the C is
+        // looked for in, and then nobody can say whether that folder changed while the C was read.
+        const std::string outFolder = realPathOf(dirName(outPath));
+        const bool beside = !stamp.path.empty() && ccInputs.size() == 1
+                         && (outFolder == realPathOf(".") || outFolder == realPathOf(dirName(input)));
+        const bool perTU = outStatic || nJobs > 1 || beside;
 
         // OUTPUT=OBJECT is ONE translation unit by definition, and this is where that is enforced —
         // before the per-TU/single-invocation split rather than inside the single-invocation arm.
@@ -22663,21 +23067,25 @@ static int kamaMain(int argc, char** argv)
         // What one input's object is stamped with before its list of files, and the folders its headers are looked for in.
         // The compiler is asked once per language, for the folders beyond those kama gives, which are added here: they
         // differ by owner, and a `-O` level or C's `-std` moves none.
-        auto stampHead = [&](const CcInput& in, const std::string& command, std::vector<int>& folders) {
+        // `read` takes the same for the build's own stamp.
+        auto stampHead = [&](const CcInput& in, const std::string& command, std::vector<int>& folders, ObjectStamps::Read& read) {
             const std::string tail = "cmd " + command + "\nfiles\n";
             if (in.lang == CLang::Swift) return "kama-object 2\n" + ccVersion + "\n" + tail;
             const bool cxxLang = in.lang == CLang::Cxx || in.lang == CLang::ObjCxx;
             const std::string flags = in.tok.substr(0, in.tok.rfind('"', in.tok.size() - 3));   // `-x c++ <flags> "file" `
-            const ObjectStamps::Search& s = made.searchOf(cxxLang ? cxxDriver : compiler, fitCommand(
-                prefixFor(baseAt(std::string()), in.lang == CLang::C ? CLang::Kama : in.lang, &noFolders)
-                + (flags.empty() ? std::string("-x c ") : flags), {}, genFiles));
+            read.driver = cxxLang ? cxxDriver : compiler;
+            read.ask = fitCommand(prefixFor(baseAt(std::string()), in.lang == CLang::C ? CLang::Kama : in.lang, &noFolders)
+                                  + (flags.empty() ? std::string("-x c ") : flags), {}, genFiles);
+            const ObjectStamps::Search& s = made.searchOf(read.driver, read.ask);
             if (!s.ok) return std::string();
+            read.given.push_back(genDir);   // the folder of the C kama wrote, where its own `#include "…"` looks first
             SpillList given;
             if (in.lang == CLang::Kama) given.add(base.substr(foldersAt, foldersEnd - foldersAt));
             else { given.add(kamaFolders); given.add(foldersOf(in.owner).text); }
             for (const std::string& a : given.args) {
                 if (a == "-iquote" || a.compare(0, 2, "-D") == 0) continue;
-                if (!made.addFolder(a.compare(0, 2, "-I") == 0 ? a.substr(2) : a, folders)) return std::string();
+                read.given.push_back(a.compare(0, 2, "-I") == 0 ? a.substr(2) : a);
+                if (!made.addFolder(read.given.back(), folders)) return std::string();
             }
             folders.insert(folders.end(), s.folders.begin(), s.folders.end());
             return "kama-object 2\n" + s.head + tail;
@@ -22724,6 +23132,7 @@ static int kamaMain(int argc, char** argv)
                                std::vector<std::string>& objs) {
             std::vector<std::string> cmds, mine, stamps, deps, heads, owners;
             std::vector<std::vector<int>> searched;
+            std::vector<ObjectStamps::Read> reads;
             if (useCache) {
                 genFiles.push_back(cacheDir + "/.began");
                 made.begin(genFiles.back(), { genDir, headerDir.empty() ? genDir : headerDir });
@@ -22758,9 +23167,13 @@ static int kamaMain(int argc, char** argv)
                 // away first: a compile that ends without its own (interrupted, or refused below) would leave the last
                 // one beside an object it does not describe, to match again once the edit was undone.
                 std::vector<int> folders;
-                const std::string head = useCache ? stampHead(*in, cmdStr, folders) : std::string();
-                if (!head.empty() && fileExists(objPath) && made.holds(readFileText(stamp), head, folders)) continue;
+                ObjectStamps::Read read;
+                const std::string head = useCache ? stampHead(*in, cmdStr, folders, read) : std::string();
+                std::vector<std::string> had;
+                if (!verifying && !head.empty() && fileExists(objPath) && made.holds(readFileText(stamp), head, folders, had)) { made.took(read, had); continue; }
                 if (useCache) remove(osp(stamp).c_str());
+                if (read.driver.empty()) made.untold = true;   // Swift's, which names no folders
+                reads.push_back(read);
                 heads.push_back(head);
                 owners.push_back(in->lang == CLang::Kama || in->lang == CLang::Swift || in->owner == "std" || in->owner == "android"
                                      ? std::string() : in->owner);
@@ -22795,13 +23208,23 @@ static int kamaMain(int argc, char** argv)
                     const std::vector<std::string> files = ObjectStamps::readDepFile(deps[i]);
                     if (!owners[i].empty())
                         for (const std::string& name : made.askedInVain(files, searched[i])) noteProjectHeader(owners[i], name, "asks whether there is a");
-                    const std::string text = made.still(files, searched[i]) ? made.stampText(heads[i], files, searched[i]) : std::string();
+                    const std::string text = made.stampMade(heads[i], files, searched[i]);
+                    if (text.empty()) made.untold = true; else made.took(reads[i], files);
                     if (FILE* f = text.empty() ? nullptr : fopen(osp(stamps[i]).c_str(), "wb")) { fwrite(text.data(), 1, text.size(), f); fclose(f); }
                 }
             }
             return r;
         };
         std::string failedTool = compiler;   // what a nonzero `rc` below is reported against
+        // The link, or the one command that compiles kama's C and links. What it names is noted before it runs and asked again
+        // after, so a library replaced meanwhile is an answer that differed.
+        auto linkWith = [&](const std::string& whole, std::initializer_list<SpillList*> lists) {
+            const std::vector<std::string> named = stamp.path.empty() ? std::vector<std::string>() : stamp.linkReads(whole);
+            for (const std::string& f : named) readInput(f, nullptr);
+            const int r = runCmd(fitCommand(whole, lists, genFiles));
+            for (const std::string& f : named) readInput(f, nullptr);
+            return r;
+        };
         // kama packs `preloadFiles` (KR-479) before the command that links its script in. The script ends with the
         // newline the packager's standard output ends with, which is what emcc links: `--js-output` leaves it off. In a
         // build that may also run in an AudioWorklet, the whole script is skipped there (KR-528): the packager returns
@@ -22813,7 +23236,7 @@ static int kamaMain(int argc, char** argv)
             if (r != 0) return r;
             std::string script;
             if (packSkipsWorklet) {
-                { std::ifstream in(osp(preloadScript), std::ios::binary);   // closed before the file is written again
+                { InFile in(preloadScript);   // closed before the file is written again
                   script.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); }
                 script = "if (!(typeof ENVIRONMENT_IS_AUDIO_WORKLET !== 'undefined' && ENVIRONMENT_IS_AUDIO_WORKLET)) {\n"
                        + script + "\n}";
@@ -22877,7 +23300,7 @@ static int kamaMain(int argc, char** argv)
                     SpillList ldObjs; ldObjs.rsp = genDir + "/" + baseName(stripExtension(outPath)) + ".objects.rsp";
                     for (auto& o : objs) ldObjs.add("\"" + toolPath(o) + "\" ");
                     ld << ldObjs.text << link.str() << "-o \"" << toolPath(linkOut) << "\"";
-                    rc = runCmd(fitCommand(ld.str(), { &incList, &ldObjs }, genFiles));
+                    rc = linkWith(ld.str(), { &incList, &ldObjs });
                 }
             }
         } else {
@@ -22889,8 +23312,8 @@ static int kamaMain(int argc, char** argv)
             // measured, COFF refuses it (zig → windows) and zig's wasm-ld drops the symbols. And not a
             // loss for zig: libsodium's 120 files are 0.9 s warm this way against 1.7 s for one `-r`.
             // ...and so can't an input at another level (`debug.optimize`, `release.speed`/`.size`): `-O` is not positional either.
-            std::vector<const CcInput*> ownStd;
-            for (auto& in : ccInputs) if (in.lang != CLang::Kama || !in.level.empty()) ownStd.push_back(&in);
+            std::vector<const CcInput*> ownStd, here;   // ...and what stays in this command
+            for (auto& in : ccInputs) (in.lang != CLang::Kama || !in.level.empty() ? ownStd : here).push_back(&in);
             std::vector<std::string> objs;
             rc = ownStd.empty() ? 0 : compileEach(ownStd, poolJobs, objs);
             if (rc == 0) {
@@ -22914,7 +23337,26 @@ static int kamaMain(int argc, char** argv)
                 if (cxxLinks && cflagsCxx != cflagsCc) one.replace(cflagsPos, cflagsEnd - cflagsPos, cflagsCxx);
                 one.insert(stdEnd, noStamp(cxxLinks ? cxxDriver : compiler));
                 if (cxxLinks) one.replace(stdPos, stdEnd - stdPos, " -std=c11 " + ccWarnFlags(cxxDriver));
-                rc = runCmd(fitCommand(linkDriver(one), { &incList, &oneObjs, &oneIns }, genFiles));
+                // One input says what it read as an object's compile does. Several would write their lists over each other's, in
+                // the one file a command names, so that build has no stamp.
+                ObjectStamps::Read read;
+                std::vector<int> folders;
+                std::string head;
+                const std::string dep = genDir + "/one.d";
+                if (stamp.path.empty() || !useCache || here.size() > 1) made.untold = true;
+                else if (here.size() == 1) {
+                    genFiles.push_back(genDir + "/.began");
+                    made.begin(genFiles.back(), { genDir });
+                    head = stampHead(*here[0], one, folders, read);
+                    genFiles.push_back(dep);
+                    one.insert(stdPos, " -MD -MF \"" + toolPath(dep) + "\"");   // ahead of a span that starts with a space
+                }
+                rc = linkWith(linkDriver(one), { &incList, &oneObjs, &oneIns });
+                if (rc == 0 && here.size() == 1 && !made.untold) {
+                    const std::vector<std::string> files = ObjectStamps::readDepFile(dep);
+                    if (made.stampMade(head, files, folders).empty()) made.untold = true;
+                    else made.took(read, files);
+                }
             }
         }
 
@@ -22987,12 +23429,7 @@ static int kamaMain(int argc, char** argv)
             if (prc != 0) return prc;
             outPath = iosOut;
         }
-        // The assets beside a native executable, where std::asset reads them (step 3). A run reads the project's own
-        // directories instead (`$KAMA_ASSET_DIR`, below), rather than copying them for every run; the web preloads them.
-        if (!g_assetDirs.empty() && !androidApp && !wasm && !startMode && outputKind == "EXE") {
-            std::string serr;
-            if (!syncAssets(g_assetNames, g_assetFrom, dirName(outPath) + "/assets", serr)) { fprintf(stderr, "kama: %s\n", serr.c_str()); return 1; }
-        }
+        if (!layAssets()) return 1;
         // A target's packager (KR-463 decision D) packages an app, and `kama run` hands it the run (below). Both read the
         // build's context from one file beside it (E3), the build's assets staged as one folder beside the artifact and
         // empty when the build has none.
@@ -23080,6 +23517,28 @@ static int kamaMain(int argc, char** argv)
                                 "  do not need to debug it.\n", drc);
                 return drc;
             }
+        }
+
+        // What was built, and what from (KR-768). Its debug information is part of it where that is a file of its own, and so are
+        // a DLL's import library and the header a host includes.
+        if (!stamp.path.empty() && fileExists(linkDest)) {
+            const std::string bare = stripExtension(linkDest);
+            std::vector<std::string> wrote = { linkDest };
+            for (const std::string& f : { bare + ".pdb", bare + ".dll.lib", bare + ".dll.exp", g_hostHeaderOut,
+                                          linkDest + ".dSYM/Contents/Resources/DWARF/" + baseName(linkDest) })
+                if (fileIsThere(f)) wrote.push_back(f);
+            if (verifying) {
+                for (const auto& o : stamp.outputs) {
+                    bool opened = false;
+                    const std::string text = readWhole(o.first, &opened);
+                    if (contentAnswer(opened, text) == o.second) continue;
+                    fprintf(stderr, "kama: error: %s was up to date, and building it again made another file. Something this build is made "
+                                    "from is not in its stamp (%s), or the build is not the same twice\n", o.first.c_str(), stamp.path.c_str());
+                    return 1;
+                }
+                fprintf(stderr, "kama: built again and the same: %s\n", outPath.c_str());
+            }
+            stamp.write(made, wrote, genFiles);
         }
 
         // `kama run`: exec the freshly built binary, forward its exit code, then remove the temp. `-- <args>`

@@ -23,7 +23,9 @@ fail=0
 bad() { echo "check-obj-cache-headers: FAIL — $1" >&2; fail=1; }
 ok()  { echo "  ok: $1"; }
 # As check-obj-cache.sh's: which objects a build rewrote.
-mark()      { sleep 1; : > "$WORK/mark"; sleep 1; }
+# A build of nothing changed ends before it looks at an object (KR-768, check-unchanged.sh), so its stamp goes first: what is
+# asked here is whether the objects hold.
+mark()      { find "$WORK" -name '*.unchanged' -exec rm -f {} \;; sleep 1; : > "$WORK/mark"; sleep 1; }
 rewritten() { find "$1" -name '*.o' -newer "$WORK/mark" -print 2>/dev/null | sed 's|.*/||' | sort | tr '\n' ' '; }
 
 # 1. ⚠️ What the C compiler LOOKED FOR, as well as what it read (KR-811). A header that appears in an earlier folder takes
@@ -32,7 +34,7 @@ rewritten() { find "$1" -name '*.o' -newer "$WORK/mark" -print 2>/dev/null | sed
 #    through 0.9.1515 most of them printed the line before. In a folder with a space in its name, built from the folder
 #    above it, so every path the compiler lists holds the space: through 0.9.1515 nothing edited there was ever noticed.
 W="$WORK/w x"; P="$W/p"
-mkdir -p "$P/src" "$P/first" "$P/second" "$P/sys"
+mkdir -p "$P/src" "$P/first/sub" "$P/second" "$P/sys"
 manifest() { cat > "$P/kama.json" <<JSON
 { "name": "looks", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
   "csources": ["first/show.c", "second/other.c"], "cflags": [$1],
@@ -52,7 +54,7 @@ cat > "$P/first/show.c" <<'C'
 #endif
 #if defined(__has_include)
 # if __has_include("extra.h") /* asked, and
-     answered no */ || __has_include("later.h")
+     answered no */ || __has_include("later.h") || __has_include("sub/late.h")
 #  define EXTRA 1
 # endif
 #endif
@@ -125,6 +127,10 @@ printf '#define CONF 5\n' > "$P/second/conf.h"
 kama_rm_tree "$P/.kama-cache"   # a first compile: nothing it reads was hashed before it ran
 ( cd "$WORK" && KAMA_GUARD_AFTER="printf '#define CONF 6\n' > '$P/second/conf.h'" "$KAMA" build "w x/p/kama.json" -o "w x/p/looks" --cc "$CCW" ) >/dev/null 2>&1 || bad "the build failed as a header was edited"
 sees "a header edited while its compile ran" "conf 6 sys 5 named 1 extra 0" --cc "$CCW"
+# Through 0.10.28 only the folders on the compiler's list were asked whether they had changed, not one below them.
+kama_rm_tree "$P/.kama-cache"
+( cd "$WORK" && KAMA_GUARD_AFTER=": > '$P/first/sub/late.h'" "$KAMA" build "w x/p/kama.json" -o "w x/p/looks" --cc "$CCW" ) >/dev/null 2>&1 || bad "the build failed as a header appeared"
+sees "a header that appeared below a searched folder while a compile ran" "conf 6 sys 5 named 1 extra 1" --cc "$CCW"
 
 # 3. An assembler's `.incbin` reads a file no compiler lists, so an object holding one is made every time.
 mkdir -p "$WORK/i/src"

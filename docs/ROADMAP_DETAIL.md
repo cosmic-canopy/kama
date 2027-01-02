@@ -18105,14 +18105,11 @@ build one can step through. SPEC's `usize` paragraph says "kama traps signed ove
 
 <a id="s9-unchanged-build"></a>
 
-### A build does again what nothing changed (KR-768)
+### A package's C is compiled again in every project, and a built web page cannot be run (KR-768)
 
-Reported 2026-12-27, measured the same day (`0.9.1366`) and again 2026-12-29 (`0.9.1406`), all on the Windows box:
+What is left of a row that also had a build of nothing changed do everything again. That shipped in `0.10.23`
+([targets.md, *`.kama-cache/`*](targets.md#kama-cache--rebuilds-skip-what-did-not-change)). Measured on the Windows box:
 
-- **An unchanged project is analysed, emitted and linked again.** A generated project of 100 value types, each held by a
-  `DynamicArray` of its own: 2.57 s the first time and 1.67 to 1.75 the second, of which the analysis is 1.43. The cache spares clang and
-  nothing else, and a `--release` build keeps no object at all: 2.93 s, then 2.82. Asking the C compiler who it is (`clang -v`)
-  is 0.15 s of every build.
 - **A web page cannot be run again without a build.** `kama run --target WASM` links the page into a directory of its own each
   time, since the page carries a script that reports to the runner (4.0 s for a one-file program, 2.5 again), and no form of `run`
   opens a page `kama build` wrote: `kama run out/app.html` reads it as kama source.
@@ -18123,23 +18120,12 @@ Reported 2026-12-27, measured the same day (`0.9.1366`) and again 2026-12-29 (`0
   headers, 1.6 MB. Tables of them made when the compiler is built would spare about 5, since the files are still read to know they are the ones
   the tables came from, so there are none.
 
-**What the others do**, read from their sources and docs:
-
-| | nothing changed is decided by | the output | a dependency's C |
-|---|---|---|---|
-| Go 1.27 | a hash of every input's content, the flags and the tool's identity | the id is stamped into the binary, and a link whose id matches is skipped | one cache per user; what 5 days did not use goes, looked for at most once a day |
-| Zig 0.14 | size, time and inode; the content's hash where they differ | a manifest per output, in the cache | a global cache per user beside a local one |
-| Cargo 0.86 (Rust 1.85) | times (a checksum, size first, is optional) | a fingerprint per unit | `target/`, so once per workspace |
-| ninja | times, and the command line | a log beside the build | none |
-| .NET | `dotnet run` builds first unless told `--no-build` | | |
-
-Go does not see a change to a C library of the system and says so (`go help cache`: rebuild with `-a`). Zig does not
-trust a time that falls in the same tick as its manifest, since a second write in that tick leaves no trace.
+**What the others do** with a dependency's C, read from their sources and docs: Go 1.27 keeps one cache per user, where what 5 days did
+not use goes, looked for at most once a day. Zig 0.14 has a global cache per user beside a local one. Cargo 0.86 (Rust 1.85)
+compiles it once per workspace, in `target/`. ninja shares none.
 
 **What was measured for the answer:**
 
-- *Looking is cheap.* The 149 files of `include/` and `lib/` (3.4 MB): 1.5 ms for size and time (8.6 the first time), 21 ms to
-  read and hash (84 the first time).
 - *A package's C object can be shared.* Compiled in two projects, the release objects are the same bytes, and the debug ones
   differ only by the project's folder in the debug information; with `-fdebug-compilation-dir=.` they are the same too.
 - *A built page can report.* The runner put its script (`src/webrun/pre.js`) into the page as it served it, ahead of
@@ -18147,25 +18133,10 @@ trust a time that falls in the same tick as its manifest, since a second write i
   1.3 s. It cannot reach a page whose own shell replaces `Module`, nor one built as a module (`-sMODULARIZE`).
 
 **Decisions, ruled 2026-12-30.** The maintainer's condition on all of it: **a cache may miss, and never answers
-"unchanged" when it is not so.** Where a check costs a little and a guess costs nothing, the check is taken.
+"unchanged" when it is not so.** Where a check costs a little and a guess costs nothing, the check is taken. The numbers are the
+ones they were ruled under; 1 is the one that shipped, whose stamp asks the C compiler who it is where the ruling took its file's
+time, since a Mac's `/usr/bin/clang` stays the same file when Xcode is updated.
 
-1. **A build of nothing changed: yes.** A stamp beside the objects, written once a build has succeeded and read before anything is parsed.
-   When all of it holds, the build says it is up to date and ends, debug and release alike. It holds:
-   - the request, its flags and gates, and the environment the build and the C compiler read;
-   - **every file read, by the hash of its content, always.** Size and time first, as Zig does, was the first recommendation, and saves about
-     20 ms a build here. A tool that keeps a file's time (`cp -p`, `tar`, `rsync -t`) can replace one by another of the same size, and
-     the condition rules that out;
-   - every folder listed, and **every path looked for and not found**. The object cache does both for the C (`ObjectStamps`, `0.9.1516`):
-     what an object read and where its headers were looked for is there to ask;
-   - the C's system headers too, which the objects' lists name;
-   - the output itself, by its hash;
-   - kama and the C compiler, each by its version with its file's path, size and time, since they are too large to read each time (a kama
-     with its symbols is 152 MB). The version alone will not do: two builds of kama can carry one.
-   - *What is still not seen, stated in the docs:* a system **library** that changes under an unchanged compiler, as in Go. `--no-cache`
-     builds again.
-   - *What holds it:* the lists are written where kama opens and lists files, never by hand at each caller. A guard changes each kind of
-     input in turn and wants a rebuild, and a verify mode builds in spite of the stamp and compares, as Go's `gocacheverify=1` does; the
-     gate runs it.
 2. **A package's C, compiled once for the user: yes, for a fetched package, at the same version of the package AND of kama.** Projects on one
    machine run different kamas, so the cache has a folder for each, beside the package store (`~/.kama/`), and no kama reads another's.
    - *The key:* kama as in 1, the package's version and the hash of its content (the store has it) with its dependencies', the command
@@ -18181,9 +18152,10 @@ trust a time that falls in the same tick as its manifest, since a second write i
    it has neither the output nor the status. `kama run --target WASM` then runs the page the build wrote, the one that ships, where today it runs a
    private copy. A page the script cannot reach is refused by name, not left to time out.
 
-**Order:** 1, 3 and 2. **Size:** M, S and M. Web objects stay KR-782. Analysis kept between builds
-is a further step, put off on 2026-12-27: the whole-program walks (heap use, locks, re-entry) need facts from every body, so a cache
-would have to hold those too.
+**Order:** 3, then 2. **Size:** S and M. **Left out of 1, and measured before either is taken up:** a build of a web page and a debug
+build of several files in one compiler command (`zig cc`) keep no stamp, and `kama run` of a program nothing changed in still links it.
+Web objects stay KR-782. Analysis kept between builds is a further step, put off on 2026-12-27: the whole-program walks (heap use,
+locks, re-entry) need facts from every body, so a cache would have to hold those too.
 
 <a id="s9-web-objects"></a>
 
@@ -18214,8 +18186,8 @@ on 16 cores takes 250 s in one command, and 26 s as one `emcc` each, ten at a ti
 **Recommended (not built):** a wasm debug build takes the native path: ask `emcc --cflags` once, with the build's own compile
 flags, compile each file with the clang it stands on, keep the objects, and leave the link to `emcc`. **To settle first:**
 where that clang is found (`emcc` can print its configuration), and what `--cflags` answers for `-pthread` and
-`--use-port=emdawnwebgpu`, whose headers a port must have fetched. An object's key names the compiler's version already. A build that
-does nothing at all when nothing changed is KR-768. **Size:** M.
+`--use-port=emdawnwebgpu`, whose headers a port must have fetched. An object's key names the compiler's version already. A build of
+nothing changed, which ends at once on native (`0.10.23`), could then do so here too: each file would say what it read. **Size:** M.
 
 <a id="s9-fnptr-indirect"></a>
 
