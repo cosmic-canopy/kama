@@ -22657,9 +22657,12 @@ static int kamaMain(int argc, char** argv)
         if (!wasm && !stopsAtObject && g_target.isWin32())
             link << (g_target.isMsvc() ? "-Wl,/STACK:8388608 " : "-Wl,--stack,8388608 ");
         // The program carries no link time, as its objects carry none (noStamp). GNU ld and lld write it into the PE header, to
-        // the second, so one program released twice was two files: the stamp, and the checksum over it. An MSVC link writes
-        // none. zig is left as it is: it refuses a linker flag it does not know, and this one was never tried on it.
-        if (!wasm && !stopsAtObject && g_target.isWin32() && !g_target.isMsvc() && !isZig(compiler))
+        // the second, and so does `link.exe`, which gives a debug build's PDB a random id too: one program built twice was two
+        // files. `/Brepro` puts a hash of the content in place of both. zig refuses GNU's spelling, and its release link writes no
+        // time; a debug one does, and is left as it is, since an older zig may refuse the `-Brepro` that 0.16 takes.
+        if (!wasm && !stopsAtObject && g_target.isMsvc())
+            link << "-Wl,/Brepro ";
+        else if (!wasm && !stopsAtObject && g_target.isWin32() && !isZig(compiler))
             link << "-Wl,--no-insert-timestamp ";
         // A debug build's PDB (KR-462 decision 7): `-g` makes clang's link step pass `/DEBUG`, and `link.exe` writes CodeView
         // into `<out>.pdb` beside the output. `/DEBUG` also turned on incremental linking, which kama never uses, and left an
@@ -23531,7 +23534,7 @@ static int kamaMain(int argc, char** argv)
                 for (const auto& o : stamp.outputs) {
                     bool opened = false;
                     const std::string text = readWhole(o.first, &opened);
-                    if (contentAnswer(opened, text) == o.second) continue;
+                    if (contentAnswer(opened, text) == o.second || (g_target.isMsvc() && o.first == bare + ".pdb")) continue;   // link.exe lays no two PDBs out alike
                     fprintf(stderr, "kama: error: %s was up to date, and building it again made another file. Something this build is made "
                                     "from is not in its stamp (%s), or the build is not the same twice\n", o.first.c_str(), stamp.path.c_str());
                     return 1;

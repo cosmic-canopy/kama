@@ -2186,7 +2186,8 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
   `vswhere.exe` from the Visual Studio Installer. A target's `cc` (or `--cc`) skips the search, and with none found
   the build is refused naming where kama looked. It links the hybrid CRT ([Runtime linkage](#runtime-linkage)). A debug
   build writes its debug info as CodeView into `<out>.pdb` beside the binary, and the binary names it by file name
-  alone, as rustc's does, so no path from the building machine is inside; lldb reads it. Libraries take Visual Studio's
+  alone, as rustc's does, so no path from the building machine is inside; lldb reads it. The binary carries no link time,
+  so one program built twice is one file (its PDB is not: `link.exe` lays out each anew). Libraries take Visual Studio's
   names ([Output kinds](#output-kinds)), and a static one is archived by the toolset's `lib.exe`. CI builds and runs the
   whole fixture suite on `x86_64-windows-msvc` beside mingw's, and `./dev test msvc` runs it on a Windows host.
 - **→ wasm**: uses Emscripten (`emcc`), not zig — it emits an `.html` + `.js` + `.wasm` harness, and

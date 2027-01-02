@@ -232,6 +232,23 @@ if ! cmp -s "$tmp/four/app" "$tmp/five/app"; then
     exit 1
 fi
 
+# ...and for the MSVC ABI, where Visual Studio is: a debug build too, whose PDB had a random id that the program names. (The PDB
+# itself is laid out anew at each link, whatever link.exe is told.) Through 0.10.29 both had the link's time.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
+    for how in --release --debug; do
+        for d in six seven; do
+            "$KAMA" build "$tmp/src/main.kama" "$tmp/src/a/x.kama" "$tmp/src/b/x.kama" --target x86_64-windows-msvc $how -o "$tmp/$d/app.exe" > "$tmp/msvc.log" 2>&1 && { sleep 1; continue; }
+            if grep -qF 'no Visual Studio' "$tmp/msvc.log"; then echo "  skip: the MSVC ABI — no Visual Studio on this host"; break 2; fi
+            echo "check-c-reproducible: FAIL — the fixture does not build for the MSVC ABI with $how:" >&2; cat "$tmp/msvc.log" >&2; exit 1
+        done
+        if ! cmp -s "$tmp/six/app.exe" "$tmp/seven/app.exe"; then
+            echo "check-c-reproducible: FAIL — one program built twice for the MSVC ABI with $how is two different files:" >&2
+            cmp -l "$tmp/six/app.exe" "$tmp/seven/app.exe" 2>&1 | head -8 | sed 's/^/  /' >&2
+            exit 1
+        fi
+    done ;;
+esac
+
 # ---- 7. nor does a run ---------------------------------------------------------------------------------
 # What the emitter knows of an expression is keyed by its node's address, and it makes nodes of its own (an operator's
 # call, a hole's `format`). Through 0.9.1521 those were freed after use, and the next one took the address and what was
