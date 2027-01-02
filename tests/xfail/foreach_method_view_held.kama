@@ -1,0 +1,16 @@
+// A `foreach` over an iterator a method lends of itself walks the object, so the body may not grow it. What a method hands
+// back by value is the loop's own, and freezes nothing (foreach_made_operand).
+import { std::collections::Map, std::collections::MapValueIter };
+
+type resource Board {
+    Map<int32, int32> levels = Map.withCapacity(capacity: 8);
+    public ctor make() { this.levels.put(key: 1, value: 1); }
+    public fn MapValueIter<int32> each() { return this.levels.values(); }
+    public fn void grow() { foreach (int32 v in this.each()) { this.levels.put(key: v + 1, value: v); } }
+}
+
+fn uint8 main() {
+    Board b = Board.make();
+    b.grow();
+    return 0;
+}

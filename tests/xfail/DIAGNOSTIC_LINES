@@ -1070,6 +1070,8 @@ foreach_gated_iterator	foreach_gated_iterator.kama:11:4
 foreach_gated_iterator_generic	foreach_gated_iterator_generic.kama:7:4
 foreach_gated_iterator_map	foreach_gated_iterator_map.kama:13:4
 foreach_inline_element_grow_container	foreach_inline_element_grow_container.kama:9:35
+foreach_method_place_held	foreach_method_place_held.kama:13:36
+foreach_method_view_held	foreach_method_view_held.kama:9:63
 foreach_owning_iter_const	foreach_owning_iter_const.kama:10:51
 foreach_owning_iter_give	foreach_owning_iter_give.kama:10:46 foreach_owning_iter_give.kama:10:71
 foreach_ref_closing_alias	foreach_ref_closing_alias.kama:16:65

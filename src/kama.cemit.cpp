@@ -13214,10 +13214,26 @@ bool CEmitter::loopWritesHost(SharedExpression host, int line)
     return true;
 }
 
+// Is a loop's operand, or what it walks, a value a call made for it? `foreach (l in this.levels(tree: t))`, a list handed
+// back by value, and `this.names().values()`, an iterator over one: the loop holds it, as it would a local of it, and
+// nothing the call was handed is walked. Through 0.10.38 the receiver was frozen all the same, and the body could not
+// write the object whose method had made the list.
+bool CEmitter::madeForLoop(const SharedExpression& e)
+{
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get())) return madeForLoop(ma->expression);
+    if (auto* ea = dynamic_cast<ElementAccessNode*>(e.get())) return madeForLoop(ea->expression);
+    auto* inv = dynamic_cast<InvocationNode*>(e.get());
+    if (!inv || invocationReturnsPlace(inv) || typeOfExpr(e).empty()) return false;
+    if (!carriesView(e)) return true;
+    auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+    return ma && (!inv->args || inv->args->empty()) && madeForLoop(ma->expression);
+}
+
 // A loop's operand, frozen in `sc`. Its roots, so `m.values()` is `m` and not nothing, and what a binding among them stands
 // at. `named`: an owning iterator advanced where it is named, exactly that place (KR-672).
 void CEmitter::freezeLoopHost(Scope& sc, SharedExpression host, const std::string& alias, int line, bool reads, bool named)
 {
+    if (madeForLoop(host)) return;
     std::vector<std::vector<std::string>> ops;
     viewRootPlaces(host, ops);
     const size_t own = ops.size();

@@ -6684,6 +6684,7 @@ private:
     bool elementStore(SharedExpression op, std::vector<std::vector<std::string>>& out);   // where `op[…]` is all of it
     std::map<std::string, SharedExpression> _viewAliasRecv;   // a view `borrow`'s alias -> the receiver its mint was called on
     std::set<std::string> _lockWindows;   // the view `borrow` aliases a lock's mint opened (isLockMint)
+    bool madeForLoop(const SharedExpression& e);   // a loop's operand that a call made for it, which the loop then owns
     // what a loop over `host` holds for its body, `alias` naming the element or the operand (KR-713)
     void freezeLoopHost(Scope& sc, SharedExpression host, const std::string& alias, int line, bool reads, bool named = false);
     // `places`, then every place each stands at through its bindings, each once; `info` gets one entry per place added.

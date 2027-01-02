@@ -1,0 +1,15 @@
+// A `foreach` over a place a method hands back, `fn ref`, walks the object, so the body may not grow it. What a method
+// hands back by value is the loop's own, and freezes nothing (foreach_made_operand).
+import { std::collections::DynamicArray };
+
+type resource Board {
+    DynamicArray<int32> levels = DynamicArray.empty();
+    public ctor make() { this.levels.add(item: 1); }
+    public fn ref DynamicArray<int32> list() { return this.levels; }
+}
+
+fn uint8 main() {
+    Board b = Board.make();
+    foreach (int32 v in b.list()) { b.list().add(item: v); }
+    return 0;
+}

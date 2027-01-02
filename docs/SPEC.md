@@ -648,6 +648,8 @@ iterator over its operand for the extent of the body, so the operand is frozen t
 containers' mods counter used to raise. The operand roots through its receiver, so `foreach (v in
 m.values())` freezes `m`, and an element operand is iterated where it lives and freezes its container:
 `foreach (x in arr[0]) { arr.add(…) }` is refused. <!-- xfail: foreach_element_grow_container, foreach_inline_element_grow_container -->
+An iterator or a place that a method lends of its object freezes the object. What a call hands back by value is the <!-- xfail: foreach_method_view_held, foreach_method_place_held -->
+loop's own, and freezes nothing: `foreach (isize l in this.ends(edge: 0)) { this.levels[l] = 1; }`. <!-- test: foreach_made_operand -->
 A loop whose binding writes, `foreach (ref …)` or `parallel_for (ref …)`, writes its operand: it is refused where <!-- xfail: parfor_held_operand -->
 that storage is held (an open window or `borrow`, an enclosing loop, a `match` payload, a `static` lent to a child),
 and it ends a view a call made into it. Splitting the window's own view, a slice of it or the half of a `splitAt` nothing holds

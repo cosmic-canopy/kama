@@ -1,0 +1,64 @@
+// A `foreach` over what a call hands back by value walks that value, which the loop holds, and nothing the call was asked
+// of: the body writes the object whose method made the list, grows the field the list was copied from, and the same under
+// a loop already walking another. Through 0.10.38 each of these was refused, as frozen by its own loop, where binding the
+// list to a local first was taken. What a method lends of itself stays frozen: xfail/foreach_method_view_held and
+// xfail/foreach_method_place_held.
+import { std::collections::DynamicArray };
+
+type value Edge { public isize a = 0; public isize b = 1; public ctor make() { } }
+
+type resource Board {
+    DynamicArray<int32> levels = DynamicArray.empty();
+    DynamicArray<Edge> edges = DynamicArray.empty();
+    string title = "ab";
+
+    public ctor make() { this.levels.add(item: 0); this.levels.add(item: 0); this.edges.add(item: Edge.make()); }
+
+    const fn InlineArray<isize>#(2) ends(isize edge) { return [this.edges[edge].a, this.edges[edge].b]; }
+    const fn DynamicArray<int32> snapshot() { return copy this.levels; }
+    const fn string name() { return "${this.title}!"; }
+    public const fn int32 at(isize i) { return this.levels[i]; }
+    public const fn isize count() { return this.levels.length(); }
+    public const fn isize titled() { return this.title.length(); }
+
+    // an array in place, writing an element of the field it was read beside
+    public fn void raise() { foreach (isize l in this.ends(edge: 0)) { this.levels[l] = this.levels[l] + 1; } }
+
+    // a list, growing the field it is a copy of
+    public fn void twice() { foreach (int32 v in this.snapshot()) { this.levels.add(item: v + 10); } }
+
+    // a string, replacing the one it was made from
+    public fn void spell() { foreach (uint8 c in this.name()) { if (c == 33) { this.title = "${this.title}?"; } } }
+
+    // one inside another
+    public fn void nested() {
+        foreach (isize l in this.ends(edge: 0)) {
+            foreach (int32 v in this.snapshot()) { this.levels[l] = this.levels[l] + v - v + 1; }
+        }
+    }
+}
+
+fn DynamicArray<int32> halves(const ref DynamicArray<int32> xs) {
+    DynamicArray<int32> out1 = DynamicArray.empty();
+    foreach (int32 x in xs) { out1.add(item: x / 2); }
+    return out1;
+}
+
+fn uint8 main() {
+    Board b = Board.make();
+    b.raise();                                                   // 1 1
+    b.twice();                                                   // 1 1 11 11
+    if (b.count() != 4 || b.at(i: 0) != 1 || b.at(i: 3) != 11) { return 1; }
+    b.spell();                                                   // ab?
+    if (b.titled() != 3) { return 2; }
+    b.nested();                                                  // 5 5 11 11
+    if (b.at(i: 0) != 5 || b.at(i: 1) != 5) { return 3; }
+
+    // ...and what a free function takes by reference, which its result does not hold
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 8); xs.add(item: 6);
+    foreach (int32 h in halves(xs: xs)) { xs.add(item: h); }     // 8 6 4 3
+    int32 sum = 0;
+    foreach (int32 x in xs) { sum = sum + x; }
+    return cast<uint8>(sum * 2);
+}
