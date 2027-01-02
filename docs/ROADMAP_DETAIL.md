@@ -18181,20 +18181,6 @@ own "N passed, M failed". CI is not affected, since its legs run without podman.
 **Fix (recommended):** `run_ni` in `tools/cdev` leaves out `--rm`, asks the engine for the ended container's exit code, removes the
 container, and ends with that code. An answer it cannot get is a failure. It must still remove the container after a Ctrl+C. **Size:** S.
 
-<a id="s10-std-by-path"></a>
-
-### Called by its name from the `PATH`, `kama` does not find its std (KR-839)
-
-**Measured 2027-01-01 on `0.9.1524`, macOS,** and older. With `out/Darwin-arm64` first on the `PATH`, `kama check a.kama` over a file that
-imports `std::collections` is refused, "cannot resolve module", with the note that std is read "at lib". By its whole path the same
-binary is right. The installer's users do not meet it: the selector in `~/.kama/bin` calls the versioned compiler by its path.
-
-**Why.** `resolveRuntimeDir` and `resolveStdlibDir` start from `argv[0]`, which is the bare name after a `PATH` lookup, so both look
-beside the working directory. `selfExePath` asks the OS and is right; its comment says `argv[0]` is unreliable for this reason.
-
-**Fix (recommended):** `main` takes `selfExePath(argv[0])` for `argv[0]` once, before anything reads it, and a guard calls a copy of the
-compiler by its name from another folder. Check the version selector, which compares the two. **Size:** S.
-
 <a id="s10-generate-step"></a>
 
 ### A manifest step that generates code before analysis (KR-338)

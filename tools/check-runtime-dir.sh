@@ -113,6 +113,14 @@ else
     say_fail "the staged payload cannot resolve the stdlib — is release.yml still copying everything lib/ needs?"
     head -5 "$t/err" | sed 's/^/      /' >&2
 fi
+# The same payload called by its NAME, as a shell calls what it finds on the PATH (KR-839), from a folder that holds
+# neither: std and the headers are beside the program, not beside the caller.
+if ( cd "$tmp" && PATH="$t/bin:$PATH" && export PATH && kama build "$tmp/s.kama" -o "$t/named.exe" >"$t/err" 2>&1 ); then
+    say_ok "...and so it does when called by its name from the PATH"
+else
+    say_fail "called by its name from the PATH, kama does not find what it ships with"
+    head -5 "$t/err" | sed 's/^/      /' >&2
+fi
 
 # The PRELUDE half of the same claim, and it is a separate assertion because it fails separately: the
 # prelude is EMBEDDED, so every `Optional` in the world resolves whether or not the source ships. What

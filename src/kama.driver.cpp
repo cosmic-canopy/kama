@@ -19475,6 +19475,10 @@ static int kamaMain(int argc, char** argv)
     }
 
     std::string subcommand = argv[1];
+    // KR-839: what a shell found on the `PATH` is called by its bare name, so the OS says where this file is. Through
+    // 0.10.45 the resolvers took the name as a path, and looked for std and the headers beside the working directory.
+    static const std::string self = selfExePath(argv[0]);
+    argv[0] = const_cast<char*>(self.c_str());
     g_argv0 = argv[0];               // the exe-relative resolvers' anchor (runtime headers, stdlib, prelude)
 
     maybeReExec(argv, subcommand);   // PATH selector: hand off to the version this directory pins (M1)
