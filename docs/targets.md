@@ -2088,7 +2088,8 @@ date`, before anything is parsed. Once a build has succeeded it writes down what
 
 It may build again what it need not have, and it never says "up to date" when it is not so (`tools/check-unchanged.sh`).
 `KAMA_TIMING=1` says what had changed. `KAMA_VERIFY_UNCHANGED=1` builds in spite of a stamp that holds and fails if another
-file comes out, as Go's `gocacheverify=1` does. What it does not see, as Go does not: a library the linker finds by itself in
+file comes out, as Go's `gocacheverify=1` does; a debug program `zig cc` links for Windows always does, since that link writes its time
+into it. What it does not see, as Go does not: a library the linker finds by itself in
 the system's folders, and the linker, when either changes under an unchanged C compiler. `--no-cache` builds again. A
 warning of the C compiler's is said by the build that compiled the file, not by one that is up to date.
 

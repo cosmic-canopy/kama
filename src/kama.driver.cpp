@@ -23647,6 +23647,9 @@ static int kamaMain(int argc, char** argv)
         auto linkWith = [&](const std::string& whole, std::initializer_list<SpillList*> lists) {
             const std::vector<std::string> named = stamp.path.empty() ? std::vector<std::string>() : stamp.linkReads(whole);
             for (const std::string& f : named) readInput(f, nullptr);
+            // link.exe adds to a PDB it finds, and writes into the program how often that has been: through 0.10.41 a debug
+            // build over an earlier one came out another file, by that one byte.
+            if (g_target.isMsvc() && !stopsAtObject) remove(osp(stripExtension(linkOut) + ".pdb").c_str());
             const int r = runCmd(fitCommand(whole, lists, genFiles));
             for (const std::string& f : named) readInput(f, nullptr);
             return r;

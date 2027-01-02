@@ -233,10 +233,11 @@ if ! cmp -s "$tmp/four/app" "$tmp/five/app"; then
 fi
 
 # ...and for the MSVC ABI, where Visual Studio is: a debug build too, whose PDB had a random id that the program names. (The PDB
-# itself is laid out anew at each link, whatever link.exe is told.) Through 0.10.29 both had the link's time.
+# itself is laid out anew at each link, whatever link.exe is told.) Through 0.10.29 both had the link's time. The second folder is
+# built into twice: link.exe adds to a PDB it finds, and counts that in the program.
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
     for how in --release --debug; do
-        for d in six seven; do
+        for d in six seven seven; do
             "$KAMA" build "$tmp/src/main.kama" "$tmp/src/a/x.kama" "$tmp/src/b/x.kama" --target x86_64-windows-msvc $how -o "$tmp/$d/app.exe" > "$tmp/msvc.log" 2>&1 && { sleep 1; continue; }
             if grep -qF 'no Visual Studio' "$tmp/msvc.log"; then echo "  skip: the MSVC ABI — no Visual Studio on this host"; break 2; fi
             echo "check-c-reproducible: FAIL — the fixture does not build for the MSVC ABI with $how:" >&2; cat "$tmp/msvc.log" >&2; exit 1
