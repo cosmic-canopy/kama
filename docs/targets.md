@@ -1484,7 +1484,8 @@ program here and an Android app on a device:
    the object cache, as a native run does ([packages.md](packages.md#a-minimal-project)). Only the page is the run's,
    so `out/` never holds one that reports to a runner. A loose file, or `--no-cache`, builds wholly in the run's
    directory. A project's `shellFile` is the page, and keeps its own `Module` hooks beside the run's. With none, the page
-   is a bare one of kama's own, a canvas filling the window under emscripten's name for it (`#canvas`): the output is
+   is a bare one of kama's own, a canvas filling the window under emscripten's name for it (`#canvas`), which starts a
+   program built as a module (`MODULARIZE`, `EXPORT_ES6`) too: the output is
    the terminal's, and emscripten's default page (which `kama build` still writes) copies every line into a textarea, at
    a cost that grows with all the text before it.
 3. **It serves the build on `127.0.0.1`**, on a free port, under a path no other page can guess. A build whose memory

@@ -24,6 +24,7 @@
 #     where the run keeps only what its build made (KR-433). Run from a shell a snap browser takes no signal from
 #     (VS Code's terminal on Ubuntu), this is what holds the service manager delivering the signal the kernel refused;
 #     CI's runners are unconfined, and never need it;
+#   - a program built as a module (`MODULARIZE`, under a name of its own or not, and `EXPORT_ES6`) is started by kama's page;
 #   - a page `kama build` wrote runs as it is (`kama run app.html`, KR-768): the same lines, args and status, its shell's
 #     hooks, isolation and input, a debug and a release one, and its folder the same bytes after; an option of a build, a
 #     second operand, and a page the runner's script cannot reach (`SINGLE_FILE`, a module) are refused by name;
@@ -640,6 +641,18 @@ left "a built page with threads" threads
 page input; open input
 expect_input "a page already built"
 
+# A program built as a module is a function the page calls. Through 0.10.34 kama's own page did not, so nothing ever
+# started, and the run waited for ever in silence.
+cp "$tmp/lines/src/main.kama" "$tmp/module.kama"; proj module ', "emSettings": { "MODULARIZE": 1 }'
+cp "$tmp/lines/src/main.kama" "$tmp/named.kama"; proj named ', "emSettings": { "MODULARIZE": 1, "EXPORT_NAME": "makeApp" }'
+cp "$tmp/lines/src/main.kama" "$tmp/es6.kama"; proj es6 ', "emSettings": { "EXPORT_ES6": 1 }'
+for m in module named es6; do
+    run $m "x y" "a&b=c"
+    cp "$tmp/$m.out" "$tmp/lines.out"; cp "$tmp/$m.err" "$tmp/lines.err"
+    expect_lines "a program built as a module ($m)"
+    left "a program built as a module ($m)" $m
+done
+
 # An abort: emscripten's line, then a native abort's status.
 cat > "$tmp/trap.kama" <<'EOF'
 fn uint8 main() {
@@ -730,8 +743,9 @@ built 'does not exist' "a page that is not there" "$tmp/built/none.html"
 built 'runs alone' "a page beside a project" "$tmp/built/lines.html" "$tmp/lines/kama.json"
 cp "$tmp/native.kama" "$tmp/single.kama"; proj single ', "emSettings": { "SINGLE_FILE": 1 }'; page single
 built 'does not load a single.js' "a SINGLE_FILE page" "$tmp/built/single.html"
-cp "$tmp/native.kama" "$tmp/module.kama"; proj module ', "emSettings": { "MODULARIZE": 1 }'; page module
+page module; page es6
 built 'was built as a module' "a module's page" "$tmp/built/module.html"
+built 'was built as a module' "an ES6 module's page" "$tmp/built/es6.html"
 [ -z "$(ls -A "$tmp/runs")" ] || fail "a refused page left a run directory behind"
 
 echo "check-wasm-run: OK (lines, args, status, a page already built, --scale, --window, what the project and command line tell the browser and the input a program asks for, through $browsers; $webgpu; audio with no gesture; a shellFile keeps its hooks; isolation only for shared memory; abort 134; nothing left; SIGTERM; a page never asked for; refusals)"

@@ -19,5 +19,10 @@
 <canvas id="canvas" tabindex="-1"></canvas>
 <script>var Module = { canvas: document.getElementById('canvas') };</script>
 {{{ SCRIPT }}}
+<!-- A build that is a module (`MODULARIZE`) is a function its page calls, as emscripten's own page does. `EXPORT_ES6`'s is
+  called by what stands for the script above. -->
+#if MODULARIZE && !EXPORT_ES6
+<script>{{{ EXPORT_NAME }}}({ canvas: document.getElementById('canvas') });</script>
+#endif
 </body>
 </html>
