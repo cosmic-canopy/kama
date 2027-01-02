@@ -19384,7 +19384,8 @@ kama), and about 660 `compileFor` entries sit in manifests. The change is mechan
 2. The names typed at the command line that are not flags (`--target WASM`) stay: a project that declares a built-in target's name
    is refused where it declares it, and no gate reads one.
 3. The old spelling is an error that names the new one, and `kama fmt` rewrites nothing: the change is a rename a script does in one pass.
-4. In the same release as KR-532's renames (`ConstView<T>`, `UnsafeConstPtr<T>`), so a project moves once.
+4. In the same release as KR-532's renames (`ConstView<T>`, `UnsafeConstPtr<T>`), so a project moves once. *Ruled again 2027-01-01:*
+   those renames shipped in `0.10.0` without it, so that waiting projects could move on, and it goes in a later release.
 
 *The sacrifice:* every gate is five characters longer, and every project changes on the day it takes that release.
 
