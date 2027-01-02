@@ -1,0 +1,82 @@
+// A store between two places runs its value first and reads it where it lies: no copy on the stack, and the same answer as one.
+import { std::collections::DynamicArray };
+
+type value Pose {
+    public InlineArray<float32>#(64) now = [0.0; 64];
+    public InlineArray<float32>#(64) before = [0.0; 64];
+    public int32 tag = 0;
+    public ctor make(float32 v, int32 tag) { this.now[3] = v; this.tag = tag; }
+}
+type value Row { public InlineArray<Pose>#(2) cells = [Pose.make(v: 0.0, tag: 0); 2]; public ctor make() { } }
+type resource Store {
+    DynamicArray<Pose> items;
+    public ctor make() {
+        this.items = DynamicArray.empty();
+        this.items.add(item: Pose.make(v: 1.0, tag: 1)); this.items.add(item: Pose.make(v: 2.0, tag: 2));
+    }
+    public fn void carry(isize i, isize j) { this.items[i].before = this.items[j].now; }
+    public fn void whole(isize i, isize j) { this.items[i] = this.items[j]; }
+    public const fn float32 sum() { return this.items[0].before[3] * 10.0 + this.items[0].now[3]; }
+}
+// Its own `operator[]` may write on the way to the place, so here the value is still copied first.
+type resource Ring {
+    DynamicArray<Pose> items;
+    int32 asked;
+    public ctor make() { this.asked = 0; this.items = DynamicArray.empty(); this.items.add(item: Pose.make(v: 1.0, tag: 1)); this.items.add(item: Pose.make(v: 2.0, tag: 2)); }
+    public ref Pose operator[](isize i) { this.asked += 1; this.items[1].now[3] += 100.0; return this.items[i]; }
+    public const fn int32 times() { return this.asked; }
+    public const fn float32 kept() { return this.items[0].before[3]; }
+}
+
+fn isize next(ref isize at) { at += 1; return at - 1; }
+
+fn uint8 main() {
+    DynamicArray<Pose> a = DynamicArray.empty();
+    for (int32 k = 0; k < 3; k += 1) { a.add(item: Pose.make(v: cast<float32>(k + 1), tag: k)); }
+    a[0].before = a[2].now;                 // a field from another element's
+    if (a[0].before[3] != 3.0) { return 1; }
+    a[1] = a[0];                            // a whole element
+    if (a[1].now[3] != 1.0 || a[1].before[3] != 3.0 || a[1].tag != 0) { return 2; }
+    a[1] = a[1];                            // ...onto itself
+    a[1].before = a[1].before;
+    if (a[1].before[3] != 3.0) { return 3; }
+    isize at = 0;
+    a[next(at: ref at)].before = a[next(at: ref at)].now;   // the place's index runs first, as written
+    if (at != 2 || a[0].before[3] != 1.0) { return 4; }
+    const Pose rest = Pose.make(v: 9.0, tag: 9);
+    a[2].before = rest.now;
+    a[2].now = a[2].before;
+    if (a[2].now[3] != 9.0) { return 5; }
+
+    DynamicArray<Row> g = DynamicArray.empty();
+    g.add(item: Row.make());
+    g[0].cells[1].now[3] = 4.0;
+    isize k = 0;
+    g[0].cells[k].before = g[0].cells[1 - k].now;
+    g[0].cells[k].now = g[0].cells[k].before;
+    g[0].cells[1] = g[0].cells[k];
+    if (g[0].cells[1].before[3] != 4.0) { return 6; }
+
+    Store s = Store.make();
+    s.carry(i: 0, j: 1);
+    if (s.sum() != 21.0) { return 7; }
+    s.whole(i: 0, j: 1);
+    if (s.sum() != 2.0) { return 8; }
+
+    Ring r = Ring.make();
+    r[0].before = r[1].now;                 // the value's `[]` makes 2 into 102, and the place's then 202
+    if (r.times() != 2 || r.kept() != 102.0) { return 9; }
+
+    InlineArray<Pose>#(2) pair = [Pose.make(v: 5.0, tag: 5), Pose.make(v: 6.0, tag: 6)];
+    pair[0].before = pair[1].now;
+    pair[1] = pair[0];
+    a[0] = pair[1];
+    if (a[0].before[3] != 6.0 || a[0].tag != 5) { return 10; }
+
+    Owned<Pose> o = new Pose.make(v: 7.0, tag: 7);
+    o.before = a[0].before;                 // through a handle
+    a[2].now = o.before;
+    a[1].now = o.now;
+    if (a[2].now[3] != 6.0 || a[1].now[3] != 7.0) { return 11; }
+    return 42;
+}

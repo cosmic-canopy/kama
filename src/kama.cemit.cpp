@@ -8693,9 +8693,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             const bool ordered = _chainTemps.count(ea) || (storeValueFirst(v) && (indexesUserOp(ea) || indexesBuiltin(ea)));
             if (ordered) {   // the value, then the place: a call's, reached already, or an element's
                 const size_t refusedAt = _heldRefused.size();
-                std::string value = emitExpression(v->expression);
-                if (!storeValueFirst(v)) return "(" + emitPlace(v->unaryExpression) + " = " + value + ")";
-                const HeldValue hv = holdStoreValue(value, exprClass(v->unaryExpression));
+                const bool valueFirst = storeValueFirst(v), from = valueFirst && storesFromPlace(v);
+                std::string value = from ? emitPlace(v->expression) : emitExpression(v->expression);
+                if (!valueFirst) return "(" + emitPlace(v->unaryExpression) + " = " + value + ")";
+                const HeldValue hv = holdStoreValue(value, exprClass(v->unaryExpression), from);
                 const PlaceAfterValue pav(*this, refusedAt);
                 return storeHeldValue(hv, emitPlace(v->unaryExpression), /*simple=*/false);
             }
@@ -8929,7 +8930,8 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         const std::string lc = v->token == EQ ? lvalueCType(v->unaryExpression) : std::string();
         const bool intoContract = isInterface(lc) && exprClass(v->expression) != lc;
         if (isInterface(lc)) markIndexWrite(v->expression, lendsObject(exprClass(v->expression), lc));   // the binding borrows it for writing (KR-579)
-        std::string rhs = intoContract ? emitPlace(v->expression) : emitExpression(v->expression);
+        const bool from = valueFirst && !intoContract && storesFromPlace(v);
+        std::string rhs = intoContract || from ? emitPlace(v->expression) : emitExpression(v->expression);
         // `this` is `self`, the receiver's address, so a store of it stores the object it points at (KR-590), as a
         // declaration and a `return` of it already do.
         if (!intoContract && nodeCast<ThisAccessNode*>(v->expression.get())) rhs = receiverObject(rhs);
@@ -8950,7 +8952,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             }
         }
         if (valueFirst) {   // a place that runs code, hoisted any, or can move (a name or a field of one cannot) takes a temporary
-            const HeldValue hv = holdStoreValue(rhs, exprClass(v->unaryExpression));
+            const HeldValue hv = holdStoreValue(rhs, exprClass(v->unaryExpression), from);
             {
                 const PlaceAfterValue pav(*this, refusedAt);
                 lhs = emitExpression(v->unaryExpression);
@@ -42273,6 +42275,41 @@ bool CEmitter::storeValueFirst(AssignmentNode* v)
     return false;
 }
 
+// Is `e` a place, and does the way there only read, or panic: a name, a field, one of what an `Owned` holds, an element of a
+// built-in container or of one of std's by an index that runs nothing? Any other handle, and a program's own operator, may write.
+bool CEmitter::reachOnlyReads(const SharedExpression& e)
+{
+    ASTNode* n = e.get();
+    if (_storeTemps.count(n) || dynamic_cast<IdentifierNode*>(n) || dynamic_cast<ThisAccessNode*>(n)) return true;
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+        std::string cls = ma->expression ? exprClass(ma->expression) : std::string();
+        const std::string held = ownedPointeeClass(cls);
+        if (!held.empty()) cls = held;
+        auto c = _classes.find(cls);
+        return c != _classes.end() && !isSmartPtrClass(cls) && derefTarget(cls).empty() && ma->identifier && ma->identifier->value
+            && findFieldOwner(&c->second, *ma->identifier->value) && reachOnlyReads(ma->expression);
+    }
+    auto* ea = dynamic_cast<ElementAccessNode*>(n);
+    if (!ea || !(indexesUserOp(ea) || indexesBuiltin(ea)) || indexesProgramOp(ea) || !ea->expressionlist || ea->expressionlist->size() != 1)
+        return false;
+    const SharedExpression ix = (*ea->expressionlist)[0];
+    return (_storeTemps.count(ix.get()) || !operandMayAct(ix))
+        && reachOnlyReads(ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier));
+}
+
+// A store that runs its value first, of a plain value read from a place: nothing between the two can change or free it, so it is
+// read where it lies once the store's own place is reached, and what is held meanwhile is its address. Held by value, from 0.9.1286
+// to 0.10.37, `a[k].before = a[k].now` copied the field to the stack and from there, and a debug build gives each such
+// store in a function a slot of its own: four of 4 KB took a frame of 16 KB.
+bool CEmitter::storesFromPlace(AssignmentNode* v)
+{
+    const std::string cls = exprClass(v->expression);
+    auto c = _classes.find(cls);
+    return c != _classes.end() && !c->second.destructible && !c->second.isBorrow && !isEnum(cls) && !isInterface(cls)
+        && !isSmartPtrClass(cls) && !ownsByValue(cls) && !isValueVectorKind(c->second.collKind) && exprClass(v->unaryExpression) == cls
+        && !packedContainer(v->expression) && reachOnlyReads(v->expression) && reachOnlyReads(v->unaryExpression);
+}
+
 // The value of a store that runs it first, just emitted: into a temporary declared after its own statements, so it runs
 // before anything the place hoists, and in flight while the place runs, so a `return` or `break` there drops it. The
 // place is emitted after this, as it runs: a move or a write in the value is then seen by the place that reads what it
@@ -42281,15 +42318,20 @@ bool CEmitter::storeValueFirst(AssignmentNode* v)
 // consume(r: give x)` read the `x` the value had freed, `rows[p.idx()].q = growQ(xs: ref xs)` a payload binding into the
 // `xs` it had grown, and a `return` in the place's `match` dropped the `x` the value had taken (a double free), leaked
 // what the value had built, or named a temporary of the place declared after it (a clang error).
-CEmitter::HeldValue CEmitter::holdStoreValue(const std::string& value, const std::string& cls)
+// With `place` the value is one that stays where it is, and the temporary its address (storesFromPlace).
+CEmitter::HeldValue CEmitter::holdStoreValue(const std::string& value, const std::string& cls, bool place)
 {
     HeldValue h;
     h.t = "kama_sv" + std::to_string(_tempCounter++);
     h.value = value;
-    h.read = h.t;
+    h.place = place;
+    h.read = place ? "(*" + h.t + ")" : h.t;
     h.at = _hoisted.size();
     h.hoisted = _hoistOK;
-    if (h.hoisted) { _hoisted.push_back("__auto_type " + h.t + " = (" + value + ");"); h.read = holdInFlight(h.t, cls); }
+    if (h.hoisted) {
+        _hoisted.push_back("__auto_type " + h.t + " = " + (place ? "&" : "") + "(" + value + ");");
+        if (!place) h.read = holdInFlight(h.t, cls);
+    }
     h.after = _hoisted.size();
     return h;
 }
@@ -42298,12 +42340,12 @@ CEmitter::HeldValue CEmitter::holdStoreValue(const std::string& value, const std
 // nothing the value can change, and takes the value as written; with no statement slot the two are a statement expression.
 std::string CEmitter::storeHeldValue(const HeldValue& h, const std::string& place, bool simple)
 {
-    if (simple && h.read == h.t && _hoisted.size() == h.after) {
+    if (simple && (h.place || h.read == h.t) && _hoisted.size() == h.after) {
         if (h.hoisted) _hoisted.erase(_hoisted.begin() + (long)h.at);
         return "(" + place + " = " + h.value + ")";
     }
     if (h.hoisted) return "(" + place + " = " + h.read + ")";
-    return "({ __auto_type " + h.t + " = (" + h.value + "); " + place + " = " + h.t + "; })";
+    return "({ __auto_type " + h.t + " = " + (h.place ? "&" : "") + "(" + h.value + "); " + place + " = " + h.read + "; })";
 }
 
 // A store's place that its old value's drop and the store both write, reached once, after the value: when its C runs
