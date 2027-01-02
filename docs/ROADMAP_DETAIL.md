@@ -6495,9 +6495,11 @@ A gate meant to outlive the session runs under `systemd-run --user`, never as th
 
 **What is next: a release.** The maintainer ruled the audit's four rules yes on 2026-12-31, the first without its mark, and the whole arc was pushed the same day, `0.9.1421` to `0.9.1514`, tip `e8ed6278e`, with the audit's other findings filed (KR-826 to KR-835). Its CI passed on Linux, macOS, both Windows legs, iOS, wasm, MSan, TSan, the frames and the compiler under ASan: the arc's first run on macOS, Windows and iOS.
 One leg failed, the editor grammars: `check-syntax.sh` compares a fixture that `0.9.1465` respelled with a snapshot nobody had blessed again. It skips where the extension's packages are not installed, so no gate of the arc had run it. What is left, in order:
-1. **Release,** once the Windows failure below is named, or the maintainer says not to wait for it. The tag is `v` and `VERSION`, annotated, its message the notes (`docs/PUBLISHING.md`, section 6). The notes name the spellings that go away (`ConstView<T>`, `UnsafeConstPtr<T>`, `IteratorMut<T>` and `IteratorConst<T>`, and the collections' iterators named for them; `tools/respell-const.sh` rewrites them all), and say that a handle read through `const` is read-only now, which refuses programs that wrote through one.
+1. **Release.** The Windows failure it waited for is named and fixed (below). The tag is `v` and `VERSION`, annotated, its message the notes (`docs/PUBLISHING.md`, section 6). The notes name the spellings that go away (`ConstView<T>`, `UnsafeConstPtr<T>`, `IteratorMut<T>` and `IteratorConst<T>`, and the collections' iterators named for them; `tools/respell-const.sh` rewrites them all), and say that a handle read through `const` is read-only now, which refuses programs that wrote through one.
    `release.yml` builds Windows as best effort: a failure there leaves Windows out of the release and does not stop it.
 2. **The packages,** each in its own repo (*After the push*, below).
+
+*Named and fixed, 2027-01-01 (`0.9.1523`, `e6635a99`).* It was the request to stop's own `proc_stop_request` (98 where 42 is right): `terminateGroup()` right after `wait()` answered `Ok` for a group whose last process had just ended. Every failing run below lacks that fix. Since it, the MSVC leg has passed on `e6635a99`, `68efb3d8` and `60f1320a`, and the x64 leg on `68efb3d8`. Step 1 no longer waits for it. What follows is how it looked before.
 
 *A Windows failure comes and goes, and is not named.* The MSVC leg was green up to `5b24af38a`, and since then red on `9e68466b8`, red on `f7915223b`, green on `e8ed6278e` and red on `ec156f759` (run 53092268899, job 164406283152, the suite's own step; every other leg of that run passed). Only documents and a highlighting snapshot changed between the last two, so one compiler did both, and the first two came before the arc was pushed: if the three are one failure, it is not `const`'s. The x64 leg was red once in the same stretch, on `f7915223b` (`4876 passed, 1 failed`), which may or may not be the same failure.
    What entered between `5b24af38a` and `9e68466b8` (`0.9.1404` to `0.9.1419`) includes the request to stop and its fixtures (`proc_stop_request`, `stop_request`, `proc_terminate_in_job`), which start children and send console events at fixed times. That is a suspicion from the dates alone. The job's `FAIL` line names it; reading the log needs a GitHub sign-in. Running those three over and over on a Windows machine with `KAMA_MSVC=1` may show it too, and a quiet run there clears nothing.
@@ -11063,9 +11065,39 @@ result can borrow only its `ref` arguments or static storage, and each callee's 
 walk above also takes each `ref`/`const ref` argument of a place call as a root, and accepts the call when every root is
 `this`, a `ref` parameter or static storage. Rust elides the lifetime the same way when one reference goes in.
 
+<a id="s2-infer-static-call"></a>
+### A generic does not infer from a static call's result (KR-840)
+
+**Measured 2027-01-01 on `0.9.1524`,** and older. `fn T must<T>(Result<T, Oops> r)` over a type with a static function:
+
+```kama
+type value Maker { public static fn Result<int32, Oops> build() { return Result::Ok(value: 7); } }
+int32 b = must(r: Maker::build());      // cannot infer type parameter 'T' from the call arguments
+```
+
+The same call over a free function that returns `Result<int32, Oops>` infers. So the argument's type is not read from a `Type::f()` call.
+
+**Fix.** Where the inference reads an argument's type from a call, read a static function's declared result as it reads a free
+function's. Check a static of a generic type too (`Box::<int32>::of()`). A turbofish works today. **Size:** S.
+
 <a id="s4"></a>
 
 ## 4. Reflection + serialization — remaining follow-ups (1.x)
+
+<a id="s4-owned-sendable"></a>
+
+### A parsed document and a hash in progress cannot go to another isolate (KR-841)
+
+**Measured 2027-01-01 on `0.9.1524`.** A `Sendable` type may not hold a `JsonValue`, a `Sha1`, a `Sha256` or a `Sha512`: "its field is not
+Sendable", because none of them declares it. Each owns everything it holds. A `JsonValue` is numbers, strings, a `DynamicArray` and an
+`OrderedMap` of itself, both of which are `Sendable` when what they hold is; a digest is a value of two arrays and two numbers.
+
+**Why it matters.** A program that parses on one isolate and uses the document on another keeps the text and parses it again at every
+read, and whoever hashes what arrives in pieces cannot move to another isolate half way.
+
+**Fix (recommended):** declare `implements Sendable` on the four. Tried in a copy of std: a type that holds all four is then accepted, and
+`kama check lib/kama.json` passes. What is left is a fixture that sends each through a channel, SPEC's list of what is `Sendable`, and a
+look at std's other exported values for more of the kind. **Size:** S.
 
 <a id="s4-json-comments"></a>
 
@@ -11762,153 +11794,6 @@ row rules should agree with that shape rather than add a second one. And `Locked
 which is sound only while nothing but `main` can reach it: an answer here that lets an interrupt handler reach a `Locked` must
 make it an interrupt-masking critical section there (Rust's `critical-section`, `cortex_m::interrupt::Mutex`), not leave it a
 no-op, since a handler spinning on a lock `main` holds never returns on one core.
-
-<a id="s5-stop-request"></a>
-
-### A program cannot hear a request to stop (KR-802)
-
-**Filed 2026-12-29, briefed and ruled 2026-12-30: decisions 1–8 as recommended. Being built on the M6 Mac.** A server, a worker and a command-line tool
-are all asked to stop by the system: `docker stop`, systemd and Kubernetes send SIGTERM and wait, and a terminal sends SIGINT. kama can
-send the request (`Process.terminate()`, `terminateGroup()`) and cannot receive it.
-
-**Done when** a child that waits for the request finishes its work, runs its destructors and exits 0, on a fiber (the isolate's other
-fibers keep running) and off one; and a second request while it finishes ends it at once.
-
-**Today** (`0.9.1402`, macOS): a child holds a resource whose destructor prints, and sleeps on a fiber inside a `scope`. After the
-parent's `terminate()` the destructor never runs, and `wait()` answers `Signaled(15)`. As PID 1 of a Linux container the same program
-ignores SIGTERM altogether, since the kernel does not apply a default action to PID 1. `docker stop` then waits out its grace period
-and kills it.
-
-**The recommended shape.** The request is one item on a channel:
-
-```kama
-Receiver<StopRequest> stop = match (stopRequest()) { case Ok(value: r): { := give r; } case Err(error: e): { return 1; } };
-scope {
-    spawn fiber work();
-    match (stop.recv()) { case Some(value: why): println(s: "stopping"); case None: {} };
-}
-```
-
-`Receiver` already waits in every way kama has: `recv` parks a fiber or blocks a thread, `recvTimeout` takes a limit, `tryRecv` looks
-between two pieces of work, and `wakeOnSend` ends a `Poller`'s wait. It is `Sendable`, so any isolate may hold it. Nothing about waiting
-is added.
-
-**How.** A signal handler may do almost nothing, so it writes one byte to a pipe. A detached thread of 64 KiB reads that byte, sends the
-item and ends. (`kevent` is not on POSIX's list of what a handler may call, so `Waker`'s kqueue arm cannot be used from one.) On Windows
-the console already calls its handler on a thread of its own, which can send directly. `kama test` does the same on both systems
-(`Watch` in `src/kama.testrun.cpp`).
-
-**The prototype, measured 2026-12-30** (macOS arm64, and Linux arm64 in the container; a throwaway worktree, not kept):
-
-| probe | result |
-|---|---|
-| SIGTERM while `main` waits in a `scope` beside a fiber | the fiber runs on to its end, destructors run, exit 0 |
-| a second SIGTERM, or SIGINT then SIGTERM | ends at once by that signal |
-| SIGTERM during `sleep`, `recvTimeout`, `Atomic.waitUntil`, `Command.run`, `Process.wait`, `accept` and `Poller.wait`, each on a fiber and off one | all 14 waits run their full time and answer as they would without it, the handler seen to run on the program's own thread |
-| the `Receiver` dropped, then SIGTERM | ends by the signal, as if the program never listened |
-| a `Poller` loop with `stop.wakeOnSend(waker)` | one event, and `tryRecv` has the request |
-| a fiber server: hear, connect to its own port to wake `accept`, stop accepting | the open connection finishes, exit 0 |
-| PID 1 in a container: one SIGTERM, then a second | exit 0, then exit 143 at once |
-| a parent that listens starts a child and calls `terminate()` straight away | **the parent hears the child's request**, by the second child at the latest |
-| the same, the handler comparing `getpid()` with the listener's | still heard in 25 of 40 runs of 400 children on a loaded Mac, though in none of 3 quiet ones |
-| the same, signals held across the `fork` and the child's handlers reset before they are let through | none in 60 loaded runs of 400, half on each system |
-| what listening costs (release, macOS) | about 10 µs once, and 16 KiB |
-
-**A start holds signals back.** `kama_proc_spawn` blocks every signal before `fork`. The parent restores its mask after, and the child sets
-SIGTERM and SIGINT to their default, then restores the mask, then execs. Go's runtime does the same. Until its `exec` a child has the
-parent's handler and the parent's pipe, which is how the parent heard its request. A process-id check looks enough and is not: on macOS
-`getpid()` seems to answer the parent's id for a moment after the fork (inferred from the numbers, not read in Apple's source). It
-stays in the handler for a `fork` in a program's own C.
-
-The handler:
-
-```c
-static void kama__stop_on(int sig) {
-    const int e = errno;
-    if (getpid() != kama__stop_pid) kama__stop_die(sig);   // a fork in the program's own C: the pipe is the parent's
-    if (__atomic_fetch_add(&kama__stop_seen, 1, __ATOMIC_RELAXED) != 0) kama__stop_die(sig);   // a second request
-    const uint8_t b = (uint8_t)sig; (void)!write(kama__stop_wr, &b, 1);
-    errno = e;
-}
-// kama__stop_die: SIG_DFL, unblock, kill(getpid(), sig), then _exit(128 + sig), which is what ends PID 1.
-```
-
-It is installed with `SA_RESTART | SA_ONSTACK`. A fiber's stack is small, and `kama_fiber.h` already gives each thread that runs
-fibers an alternate one.
-
-**Not run: Windows.** Everything about it here is Microsoft's documentation. This Mac cannot run it, and CI's Windows jobs run on a push
-to `dev`.
-
-**What others do.** Go delivers to a channel (`signal.Notify`) or cancels a context (`NotifyContext`), and its `Stop` restores the
-default. tokio awaits `ctrl_c()` or `unix::signal(…)`, and never restores the default once a listener has existed. .NET has
-`PosixSignalRegistration`. Node emits `process.on('SIGTERM')`. Rust's std has nothing.
-
-**Decisions:**
-
-1. **What the call gives back.** *Recommended:* a `Receiver<StopRequest>` that yields one item and then `None`. A type of its own would
-   repeat `Receiver`'s four waits, and a callback would run on a thread that owns none of the program's data.
-2. **The names.** *Recommended:* `std::process::stopRequest()` and `StopRequest { Terminate, Interrupt }`, `@nonExhaustive`. SIGTERM is
-   `Terminate` and SIGINT is `Interrupt`. SIGHUP keeps its default, which ends the program: some daemons take it as "read your
-   settings again", so it can become a case later.
-3. **The second request.** *Recommended:* it ends the program at once, whichever of the two signals it is.
-4. **A dropped `Receiver`.** *Recommended:* the program is back to the default, so a request ends it. It falls out of `send` answering
-   that nobody is left. tokio's rule would leave a program that nothing but SIGKILL can end.
-5. **A second call.** *Recommended:* `Err(AlreadyExists)`. One place in a program decides how it stops, and passes that on by its own means.
-6. **A signal ignored when the program starts** (`nohup`, or `server &` in a script, where the shell ignores SIGINT). *Recommended:* it stays
-   ignored, as `kama test` leaves it. Go's `Notify` takes it over, and so did the prototype.
-7. **Asking on Windows.** `terminate()` there is `TerminateProcess`, the same as `kill()`, and a child cannot hear it. Ctrl+Break is the one
-   event a parent can send to one child, and only to a child in a group of its own (`ProcessGroup::New`) on the same console; Ctrl+C
-   cannot be limited to a group. *Recommended:* `terminate()` and `terminateGroup()` send Ctrl+Break, and answer `Unsupported` where the child
-   has no group of its own; `kill()` and `killGroup()` stay what ends. The other choice keeps `terminate()` and adds a method, which leaves
-   two names for one act everywhere else. **This changes what existing code does, on Windows only:** a `terminate()` on a child in the
-   parent's group kills it today, and would be refused.
-   - Heard there: Ctrl+C is `Interrupt`. Ctrl+Break and closing the console are `Terminate`, as are logoff and shutdown where Windows
-     reports them. After a close Windows ends the process within 5 seconds, or as soon as the handler returns, so the handler holds on.
-8. **Where it cannot work.** *Recommended:* the call exists on every hosted target and answers `Err(Unsupported)` on the web, on the Xbox
-   and in a `--shared` library, whose signals belong to its host (the emitter knows which it builds, as it does for SIGPIPE). iOS and Android take the
-   POSIX arm; an app there is stopped through `std::app`'s `Lifecycle`, not by a signal.
-
-**Ruled 2026-12-30: all eight as recommended.** `terminateGroup()` keeps the `InvalidInput` it already answers for a child with no
-group of its own, on every system; `terminate()` on Windows answers `Unsupported` for one.
-
-**Corrections, from reading the code before building:**
-
-- Whether this is a program is `kama_argv != NULL`, which kama's `main` sets. It covers a static library and an object beside
-  `--shared`, and an Android app counts as a program.
-- C needs no new way to a `Sender`: `Channel` befriends `stopRequest`, and the C registers a sender with `kama_channel_add_sender`.
-- The child asks `sigaction` and resets SIGTERM and SIGINT unless ignored, so an inherited ignore survives.
-- The thread's stack is at least `PTHREAD_STACK_MIN`, which is 128 KiB on Linux arm64.
-
-**Steps, one commit each:**
-
-1. The POSIX arm: `include/kama_stop.h`, `lib/std/process/stop.kama` (gated `HOSTED`, not `CHILD_PROCESSES`), the held signals in
-   `kama_proc_spawn`, and a way for std to hand a `Sender`'s channel to C. The thread starts with asynchronous signals blocked, as the
-   job pool's do.
-2. The Windows arm, and `terminate()` as decision 7 rules it.
-3. KR-806, `kama run`.
-4. SPEC: the call, and what `terminate()` does on each system.
-
-**Fixtures.** A program that starts itself as the child (`programPath()`, and an environment variable that names the case): on a
-fiber, off one, the second request, the dropped receiver, the second call, an inherited ignore, a `Poller`, and 400 children stopped
-the moment they start. They run on Windows too, except the ignore and the 400. Two are run by hand: PID 1, which needs a container,
-and the 400 ten at a time, since a quiet run passes with the wrong fix. **Size:** M.
-
-Ending fibers that are parked when the request arrives is KR-296. This row does not wait for it: the server above drains without it.
-
-<a id="s5-run-orphan"></a>
-
-### SIGTERM to `kama run` leaves its program running (KR-806)
-
-**Found 2026-12-30 on `0.9.1402`, macOS,** while probing KR-802. `kama run plain.kama`, then SIGTERM to that `kama`: the launcher ends by
-the signal at once, the program runs on with no parent, and `$TMPDIR/kama-run-<pid>` stays behind. A supervisor, or a container whose
-command is `kama run`, therefore stops the launcher and not the program. Ctrl+C is right today, since a terminal sends it to both.
-
-**Why.** A native run is `system()` (`runCmd`), which ignores SIGINT while it waits and does nothing about SIGTERM. The launcher
-cannot `exec` the program in its place, because it removes the folder afterwards. `kama test` starts its children itself and handles all three.
-
-**Fix (recommended):** start the program with `fork` and `exec`, pass SIGTERM and SIGHUP on to it, wait, remove the folder, and end with
-the program's own status. SIGINT is not passed on: from a terminal the program already has it, and a second one would end a program that
-is finishing (KR-802, decision 3). A guard that stops a run and looks for both the program and the folder. **Size:** S.
 
 <a id="s5-file-watch-macos"></a>
 
@@ -18427,6 +18312,39 @@ binaries hold an indirect branch keeps it so. The numbers in older results do no
 <a id="s10"></a>
 
 ## 10. Tooling / distribution (deferred)
+
+<a id="s10-podman-status"></a>
+
+### A failed container leg can be reported as passed on a Mac (KR-838)
+
+**Seen once, 2026-12-30, on the M6 Mac (podman 6.2.0).** `tools/cdev exec env KAMA_MSAN=1 KAMA_SKIP_CHECKS=1 ./run_tests.sh` ran for
+30 minutes and printed "4680 passed, 1 failed". `podman events` records that its container ended with 1. The `podman run --rm` that
+`tools/cdev` waits on answered 0. A second container ran beside it and ended a minute later, with 0.
+
+**Not reproduced.** The sanitizer leg failed twice the same day after as long a run, also beside another container, and both times
+answered 1. So did 15 containers that end at once, one that ends after 45 seconds, and the same leg over one fixture. The cause is not
+known. Podman's client on a Mac talks to a virtual machine, and `--rm` removes the container as it ends, so a status asked for late may
+have nothing left to answer it.
+
+**Why it matters.** `./dev test san|tsan|msan|wasm` and `./dev matrix` go by that status on a Mac. Until this is fixed, read the log's
+own "N passed, M failed". CI is not affected, since its legs run without podman.
+
+**Fix (recommended):** `run_ni` in `tools/cdev` leaves out `--rm`, asks the engine for the ended container's exit code, removes the
+container, and ends with that code. An answer it cannot get is a failure. It must still remove the container after a Ctrl+C. **Size:** S.
+
+<a id="s10-std-by-path"></a>
+
+### Called by its name from the `PATH`, `kama` does not find its std (KR-839)
+
+**Measured 2027-01-01 on `0.9.1524`, macOS,** and older. With `out/Darwin-arm64` first on the `PATH`, `kama check a.kama` over a file that
+imports `std::collections` is refused, "cannot resolve module", with the note that std is read "at lib". By its whole path the same
+binary is right. The installer's users do not meet it: the selector in `~/.kama/bin` calls the versioned compiler by its path.
+
+**Why.** `resolveRuntimeDir` and `resolveStdlibDir` start from `argv[0]`, which is the bare name after a `PATH` lookup, so both look
+beside the working directory. `selfExePath` asks the OS and is right; its comment says `argv[0]` is unreliable for this reason.
+
+**Fix (recommended):** `main` takes `selfExePath(argv[0])` for `argv[0]` once, before anything reads it, and a guard calls a copy of the
+compiler by its name from another folder. Check the version selector, which compares the two. **Size:** S.
 
 <a id="s10-generate-step"></a>
 
