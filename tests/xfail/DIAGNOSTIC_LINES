@@ -1272,6 +1272,7 @@ iface_field	iface_field.kama:5:0
 iface_method_private	iface_method_private.kama:7:0
 iface_ref_concrete	iface_ref_concrete.kama:12:23
 iface_return	iface_return.kama:5:0
+immutable_base_mutable_derived	immutable_base_mutable_derived.kama:11:0
 immutable_bound_mutable	immutable_bound_mutable.kama:11:11
 immutable_declared	immutable_declared.kama:5:0
 immutable_field_write	immutable_field_write.kama:10:4 immutable_field_write.kama:11:4 immutable_field_write.kama:12:4 immutable_field_write.kama:13:4 immutable_field_write.kama:15:4 immutable_field_write.kama:18:4 immutable_field_write.kama:19:32 immutable_field_write.kama:7:27
@@ -1941,6 +1942,7 @@ parfor_clause_grows	parfor_clause_grows.kama:11:45 parfor_clause_grows.kama:12:5
 parfor_clause_twice	parfor_clause_twice.kama:6:48
 parfor_const_view	parfor_const_view.kama:9:8
 parfor_contract_capture	parfor_contract_capture.kama:16:8
+parfor_contract_unsendable	parfor_contract_unsendable.kama:16:0
 parfor_elem_undeclared	parfor_elem_undeclared.kama:11:0
 parfor_fiber_static	parfor_fiber_static.kama:10:0 parfor_fiber_static.kama:11:0 parfor_fiber_static.kama:12:0 parfor_fiber_static.kama:14:0 parfor_fiber_static.kama:18:0 parfor_fiber_static.kama:9:0
 parfor_foreach_ref_capture	parfor_foreach_ref_capture.kama:9:4

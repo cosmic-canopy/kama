@@ -1,0 +1,46 @@
+// A `Shared<T>` is `Sendable` when `T` is `Immutable`, and a number, a payload-less enum and a bare `fnptr` are: none has
+// an inside to change. Such a handle crossed and was counted without atomics through 0.10.24, since the count's own question
+// knew classes alone. Every isolate below copies and lets go of one object's handles at once. Run under KAMA_TSAN=1.
+import { std::concurrent::Isolate, std::collections::DynamicArray, std::memory::Shared, std::memory::Weak };
+type enum Hue { Red, Green }
+fnptr int32 Op(int32 a);
+fn int32 twice(int32 a) { return a * 2; }
+
+fn int32 opened<T>(const ref Weak<T> w) { return w.tryUpgrade().isSome() ? 1 : 0; }
+fn void churn(Shared<int32> n, Shared<Hue> h, Shared<Op> f, Weak<int32> w) {
+    int32 got = 0;
+    for (int32 i = 0; i < 2000; i += 1) {
+        Shared<int32> n2 = copy n; Shared<Hue> h2 = copy h; Shared<Op> f2 = copy f; Weak<int32> w2 = copy w;
+        Weak<Hue> hw = h2.downgrade();
+        got += opened(w: w2) + opened(w: hw);
+    }
+    if (got != 4000) { panic(msg: "an object went while it was held"); }
+}
+
+// A contract that requires `Sendable` still reaches every worker.
+type contract Tone for resource implements Sendable { const fn int32 shade(); }
+type resource Paint implements Tone, Sendable {
+    Shared<int32> v; int32 n;
+    public ctor make(Shared<int32> v, int32 n) { this.v = v; this.n = n; }
+    public const fn int32 shade() { Shared<int32> mine = this.v; return this.n; }
+}
+fn int32 painted(Tone t) {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    for (int32 i = 0; i < 200; i += 1) { xs.add(item: 0); }
+    parallel_for (ref int32 x in xs, chunks: 4) { x = t.shade(); }
+    int32 sum = 0;
+    foreach (const ref int32 x in xs) { sum += x; }
+    return sum;
+}
+fn uint8 main() {
+    int32 seven = 7; Hue g = Hue::Green; Op op = twice;
+    Shared<int32> n = new copy seven; Shared<Hue> h = new copy g; Shared<Op> f = new copy op;
+    Weak<int32> w = n.downgrade();
+    scope {
+        spawn churn(n: copy n, h: copy h, f: copy f, w: copy w);
+        spawn churn(n: copy n, h: copy h, f: copy f, w: copy w);
+        spawn churn(n: copy n, h: copy h, f: copy f, w: copy w);
+    }
+    Paint p = Paint.make(v: n, n: 7);
+    return painted(t: p) == 1400 ? 42 : 1;
+}

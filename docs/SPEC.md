@@ -10880,6 +10880,8 @@ non-contiguous container such as a `Map` has no `.viewMut()` and is rejected, an
 The element and every captured local reach the workers by `ref`, which is the borrow form of a `spawn`
 argument, so each faces the same sendability gate: a user element type must declare `implements Sendable` <!-- xfail: parfor_elem_undeclared -->
 (a primitive needs nothing — see *Channels* below for the whole rule), and `parallel_spawn` shares the gate. <!-- test: ecs_pattern, parallel_spawn_pool -->
+A captured contract value lends an object known only by its contract, so the contract must require `Sendable` of its <!-- xfail: parfor_contract_unsendable -->
+implementors, as it must for an `Owned` of one to cross.
 
 A body reads a capture wherever a local can be named: a `match` arm, an interpolation hole, an index, a nested form. <!-- test: parfor_capture_shapes -->
 It writes none but an `Atomic<T>`, through its operations, which are `const fn`s; replacing the whole cell is a write like <!-- xfail: parallel_for_atomic_replaced -->
@@ -11315,8 +11317,15 @@ constructor, read-only after) and `const fn` the per-method one.
 A `Shared<T>` over a deeply-immutable `T` is Sendable — `std::memory` writes it as `Sendable when
 [T: Immutable]` on the type itself — so any number of isolates can hold and read
 the same asset with no copy. Its control block switches to an atomic refcount only in that case, so
-an ordinary single-isolate `Shared` pays nothing. This is distinct from a `const` binding, which
+a `Shared` of a type that may change pays nothing. A number, a payload-less enum and a bare `fnptr` are `Immutable` too, <!-- test: shared_scalar_across_isolates -->
+so a `Shared<int32>` crosses and counts atomically. This is distinct from a `const` binding, which
 only promises *this* alias will not mutate and therefore cannot license cross-isolate sharing.
+
+**How an object is counted belongs to the object, not to the handle.** Widened to a `Shared<Tone>`, `Tone` a contract, or
+to a `Shared` of its base, an immutable object is still the one another isolate counts. So its control block says that its <!-- test: shared_immutable_as_contract -->
+count is atomic, and a `Shared` or `Weak` over a contract, whose object may be of any type, reads that before it counts:
+a load and a branch at each copy and drop. A handle over a class asks nothing, since **a type that extends an `immutable`
+one is `immutable` itself**, and is refused otherwise. <!-- xfail: immutable_base_mutable_derived -->
 
 **What a shared immutable value points at is never replaced.** Every isolate holding a `Shared<Leaf>` reads one
 object, so nothing may put another value in its place: over an immutable `T`, `Shared` and `Weak` have no `derefMut()`

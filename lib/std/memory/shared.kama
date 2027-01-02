@@ -8,7 +8,7 @@ extern fn void  kama_ctrl_retain_strong(UnsafePtr c, int32 atomic);
 extern fn int32 kama_ctrl_release_strong(UnsafePtr c, int32 atomic);
 extern fn int32 kama_ctrl_finish_strong(UnsafePtr c, int32 atomic);
 extern fn void  kama_ctrl_retain_weak(UnsafePtr c, int32 atomic);
-extern fn void  kama_ctrl_init(UnsafePtr c);
+extern fn void  kama_ctrl_init(UnsafePtr c, int32 atomic);
 // The one-block layout (kama_runtime.h, KR-399): the counts head the object's own block.
 extern fn UnsafePtr kama_ctrl_of(UnsafePtr obj);
 extern fn UnsafePtr kama_head_block(UnsafePtr obj, usize hsize, usize align);
@@ -70,14 +70,14 @@ unsafe fn void moveOut<T>(UnsafePtr<const T> from, out T into) {
     // `new` drew the counts with the pointee (`HeapHeader<Ctrl>`), so this allocates nothing: it sets them.
     public unsafe ctor adopt(UnsafePtr<T> raw) when [A: default] {
         UnsafePtr<Ctrl> ctrl = cast<UnsafePtr<Ctrl>>(kama_ctrl_of(obj: cast<UnsafePtr>(raw)));
-        kama_ctrl_init(c: cast<UnsafePtr>(ctrl));
+        kama_ctrl_init(c: cast<UnsafePtr>(ctrl), atomic: __kama_ctrl_atomic());
         this.p = raw; this.c = ctrl;
     }
     // Placement adopt: a pointee whose block came FROM `allocator`; store the handle so the dtor releases the block
     // through it (the `new(allocator: a) T(...)` path). Allocates nothing, as `adopt` does.
     public unsafe ctor adoptIn(UnsafePtr<T> raw, A allocator) {
         UnsafePtr<Ctrl> ctrl = cast<UnsafePtr<Ctrl>>(kama_ctrl_of(obj: cast<UnsafePtr>(raw)));
-        kama_ctrl_init(c: cast<UnsafePtr>(ctrl));
+        kama_ctrl_init(c: cast<UnsafePtr>(ctrl), atomic: __kama_ctrl_atomic());
         return Shared.make(p: raw, c: ctrl, alloc: allocator);
     }
     // The one route from an `Owned` to a `Shared` (Rust's `Rc::from(Box<T>)`, KR-405). A `Shared` keeps its counts in
@@ -103,7 +103,7 @@ unsafe fn void moveOut<T>(UnsafePtr<const T> from, out T into) {
         copyElements(ptr: to, from: was, count: cast<isize>(bytes));
         alloc.deallocate(pointer: cast<UnsafePtr>(old), bytes: bytes, align: align);   // moved out: nothing to drop
         UnsafePtr<Ctrl> ctrl = cast<UnsafePtr<Ctrl>>(kama_ctrl_of(obj: obj));
-        kama_ctrl_init(c: cast<UnsafePtr>(ctrl));
+        kama_ctrl_init(c: cast<UnsafePtr>(ctrl), atomic: __kama_ctrl_atomic());
         return Shared.make(p: cast<UnsafePtr<T>>(obj), c: ctrl, alloc: alloc);
     }
     public unsafe const fn const ref T deref() { return this.p[0]; }   // the read-only half (prelude `Deref`)

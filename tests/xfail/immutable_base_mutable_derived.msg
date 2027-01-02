@@ -1,0 +1,1 @@
+extends the `immutable` type `Base` and is not `immutable` itself

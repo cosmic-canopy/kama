@@ -1,0 +1,19 @@
+// A contract value lends an object known only by its contract, and a `parallel_for` or a `parallel_spawn` hands it to every
+// worker. The contract must require `Sendable` of its implementors, as `Owned<C>` already had to: `Holder` is not one, and its
+// method counts the object its `Shared` field holds, which every worker then did at once (a data race through 0.10.24, from
+// code that named no handle at the crossing). Must fail.
+import { std::collections::DynamicArray, std::concurrent::Isolate, std::memory::Shared, std::memory::Weak };
+type contract Tone for resource { const fn int32 shade(); }
+type resource Mut { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 get() { return this.v; } }
+type resource Holder implements Tone {
+    Shared<Mut> t;
+    public ctor make(Shared<Mut> t) { this.t = t; }
+    public const fn int32 shade() { Weak<const Mut> w = this.t.downgrade(); return this.t.get(); }
+}
+fn int32 run(Tone h) {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    for (int32 i = 0; i < 1000; i += 1) { xs.add(item: i); }
+    parallel_for (ref int32 x in xs, chunks: 4) { x = h.shade(); }      // ERROR
+    return xs[3];
+}
+fn uint8 main() { Shared<Mut> m = new Mut.make(v: 1); Holder h = Holder.make(t: m); return cast<uint8>(run(h: h)); }

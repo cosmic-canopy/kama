@@ -2660,7 +2660,7 @@ static inline void* kama_box_shared(const void* v, size_t n, size_t align) {
     void* p = kama_head_place(kama_alloc(kama_head_bytes(sizeof(kama_ctrl), n, align), kama_head_align(_Alignof(kama_ctrl), align)),
                               sizeof(kama_ctrl), align);
     if (!p) kama_panic(kama_string_lit("out of memory", 13));
-    kama_ctrl_init(kama_ctrl_of(p));
+    kama_ctrl_init(kama_ctrl_of(p), 0);
     kama_copy(p, v, n);
     return p;
 }
@@ -2677,7 +2677,7 @@ static inline void* kama_box_shared_d(void* v, size_t n, size_t align, void (*dr
     void* p = kama_head_place(kama_alloc(kama_head_bytes(sizeof(kama_ctrl), n, align), kama_head_align(_Alignof(kama_ctrl), align)),
                               sizeof(kama_ctrl), align);
     if (!p) { if (kama_recovering()) drop(v); kama_panic(kama_string_lit("out of memory", 13)); }
-    kama_ctrl_init(kama_ctrl_of(p));
+    kama_ctrl_init(kama_ctrl_of(p), 0);
     kama_copy(p, v, n);
     return p;
 }

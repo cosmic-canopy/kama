@@ -13,9 +13,12 @@
 //   * `atomic == 1` (a `Shared<immutable T>`): Arc-correct atomics — a deeply-immutable payload is
 //     race-free even when several isolates clone/drop the handle concurrently (M6.2's safe-sharing seam).
 //
-// `atomic` is a COMPILE-TIME constant at every call site (the emitter passes `__kama_ctrl_atomic()`, which
-// lowers to 0/1 per Shared/Weak instance), so the `if (atomic)` branch folds away — the plain path keeps
-// `c->kama_strong++` and never pays for atomics it doesn't use. The `__atomic_*` builtins lower to lock-free
+// `atomic` is a COMPILE-TIME constant where the handle's type settles it, a handle over a class (the emitter passes
+// `__kama_ctrl_atomic()`, which lowers to 0/1 per Shared/Weak instance), so the `if (atomic)` branch folds away — the
+// plain path keeps `c->kama_strong++` and never pays for atomics it doesn't use. A handle over a CONTRACT holds an
+// object of any type, an immutable one that another isolate's `Shared<Paint>` counts too, so it asks the block, which
+// knows (`kama_ctrl_atomic`): through 0.10.24 it counted plainly, and two isolates that each widened a `Shared<Paint>`
+// to a `Shared<Tone>` lost counts and freed the object twice (KR-850). The `__atomic_*` builtins lower to lock-free
 // instructions on native AND emscripten from one source, exactly like kama_atomic.h.
 //
 // Ordering follows Rust's `Arc`: retains are RELAXED (no data published by acquiring a reference); the
@@ -83,7 +86,18 @@
 // last `Weak` let go on another isolate in that window freed the block under the drop, and the strong release then
 // freed it again. Every site that makes a block calls this (an allocator does not zero), so a field added to
 // `kama_ctrl` is set in one place.
-static inline void kama_ctrl_init(kama_ctrl* c) { c->kama_strong = 1; c->kama_weak = 1; }
+//
+// `atomic` says whether another isolate may hold the object: 1 where the block is made for a `Shared<immutable T>`, 0
+// for any other, and for one made behind a contract handle, which never crosses. It is kept as the top bit of the weak
+// count, so the block does not grow, and it never changes, so a count beside it moves under it (KR-850).
+#define KAMA_CTRL_ATOMIC ((size_t)1 << (sizeof(size_t) * 8 - 1))
+static inline void kama_ctrl_init(kama_ctrl* c, int atomic) {
+    c->kama_strong = 1; c->kama_weak = atomic ? KAMA_CTRL_ATOMIC + 1 : 1;
+}
+// Is the block's count atomic? A relaxed load: another isolate may be counting a `Weak` in the same word.
+static inline int kama_ctrl_atomic(kama_ctrl* c) {
+    return (KAMA__CTRL_LOAD(&c->kama_weak, __ATOMIC_RELAXED) & KAMA_CTRL_ATOMIC) != 0;
+}
 
 // The control block of a `Shared`'s object: the header of the object's own block, immediately before it (KR-399, the
 // one-block layout beside `kama_head_offset`). `new` places the object; the box's `adopt` finds and sets its counts here.
@@ -124,10 +138,10 @@ static inline int kama_ctrl_release_strong(kama_ctrl* c, int atomic) {
 }
 
 // Release one weak reference: a `Weak`'s, or the one the strong handles hold together (kama_ctrl_init). Returns 1 iff
-// it was the last, and the block is to be freed.
+// it was the last, and the block is to be freed. A plain block's word is its count: its top bit is clear.
 static inline int kama_ctrl_release_weak(kama_ctrl* c, int atomic) {
     if (atomic) {
-        if (KAMA__CTRL_SUB(&c->kama_weak, (size_t)1, __ATOMIC_RELEASE) == 1) {
+        if (KAMA__CTRL_SUB(&c->kama_weak, (size_t)1, __ATOMIC_RELEASE) == KAMA_CTRL_ATOMIC + 1) {
             KAMA__CTRL_ACQUIRE(&c->kama_weak);
             return 1;
         }

@@ -1,0 +1,84 @@
+// A `Shared` of an immutable type counts atomically, since another isolate may hold the same object, and that is true of
+// the object and not of the handle: widened to a contract or to a base, in one isolate, it is still the block another
+// isolate counts. Through 0.10.24 a handle over a contract counted plainly, whatever it held, so two isolates that each
+// widened one lost counts and freed the object twice (ThreadSanitizer, and ASan some of the time). Each isolate below
+// takes every way such a handle is copied and let go of. Run under KAMA_TSAN=1.
+import { std::concurrent::Isolate, std::collections::DynamicArray, std::memory::Shared, std::memory::Weak,
+         std::serialization::text::json::serializeJsonBuffer, std::serialization::text::json::deserializeJsonBuffer };
+
+type contract Tone for resource { const fn int32 shade(); }
+type contract Loud for resource implements Tone { const fn int32 blare(); }
+@generate(Serializable, Deserializable)
+type immutable resource Paint implements Sendable, Loud {
+    @field int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 shade() { return this.v; }
+    public const fn int32 blare() { return this.v * 2; }
+}
+type virtual(maxDepth: 1) immutable resource Base implements Sendable {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 shade() { return this.tint(); }
+    protected virtual const fn int32 tint() { return this.v; }
+}
+type final immutable resource Coat extends Base {
+    int32 w;
+    public ctor make(int32 v) { this.base = Base.make(v: 0); this.w = v; }
+    protected override const fn int32 tint() { return this.w; }
+}
+type resource Holder {
+    Shared<Tone> t; Weak<Tone> w;
+    public ctor make(Shared<Tone> t) { this.t = t; this.w = t.downgrade(); }
+    public fn Shared<Tone> out() { return copy this.t; }
+    public fn void put(Shared<Tone> t) { this.t = t; }
+    public fn int32 alive() { return match (this.w.tryUpgrade()) { case Some(value: s): s.shade(); case None: 0; }; }
+}
+@generate(Serializable, Deserializable)
+type resource Scene { @field Shared<Paint> a; @field Shared<Paint> b; public ctor make(Shared<Paint> p) { this.a = p; this.b = p; }
+                      public fn Shared<Paint> first() { return copy this.a; } }
+
+fn int32 byArg(Shared<Tone> q) { return q.shade(); }
+fn int32 byBase(Shared<Base> q) { return q.shade(); }
+fn Shared<Tone> pass(Shared<Tone> q) { return give q; }
+fn int32 inCase(Optional<Shared<Tone>> o) { return match (o) { case Some(value: s): s.shade(); case None: 0; }; }
+
+fn int32 once(const ref Shared<Paint> p, const ref Shared<Coat> c, bool odd) {
+    int32 r = byArg(q: p) + byBase(q: c);                                          // 2
+    Shared<Tone> t = p; Shared<Tone> u = t; u = copy t;                            // from the type, from a handle, stored
+    Shared<Loud> l = p; Shared<Tone> fromLoud = l;                                 // a contract to the one it refines
+    Shared<Base> b = c; Shared<Base> b2 = b;
+    r += u.shade() + fromLoud.shade() + b2.shade();                                // 5
+    Weak<Tone> w = t.downgrade(); Weak<Tone> w2 = w;
+    r += match (w2.tryUpgrade()) { case Some(value: s): s.shade(); case None: 0; };   // 6
+    Shared<Tone> either = odd ? copy t : copy u;
+    r += pass(q: either).shade() + inCase(o: Optional::Some(value: t));            // 8
+    DynamicArray<Shared<Tone>> many = DynamicArray.empty(); many.add(item: t); many.add(item: u);
+    DynamicArray<Shared<Tone>> again = copy many;
+    again[0] = many[1];
+    r += again[0].shade() + again[1].shade();                                      // 10
+    Holder h = Holder.make(t: t);
+    h.put(t: h.out());
+    return r + h.alive();                                                          // 11
+}
+fn void churn(Shared<Paint> p, Shared<Coat> c) {
+    for (int32 i = 0; i < 1000; i += 1) { if (once(p: p, c: c, odd: i % 2 == 1) != 11) { panic(msg: "miscounted"); } }
+}
+fn string written(const ref Shared<Paint> p) {
+    Shared<Scene> scene = new Scene.make(p: p);
+    return match (serializeJsonBuffer(v: scene)) { case Ok(value: s): give s; case Err(error: e): ""; };
+}
+fn uint8 main() {
+    Shared<Paint> p = new Paint.make(v: 1);
+    Shared<Coat> c = new Coat.make(v: 1);
+    scope { spawn churn(p: copy p, c: copy c); spawn churn(p: copy p, c: copy c); spawn churn(p: copy p, c: copy c); }
+    // An object read back from the wire is the same: its block was made by the reader.
+    string j = written(p: p);
+    Result<Shared<Scene>, Owned<Error>> back = deserializeJsonBuffer::<Shared<Scene>>(src: give j, strict: true);
+    Shared<Paint> q = match (back) { case Ok(value: s): s.first(); case Err(error: e): { return 2; } };
+    scope { spawn churn(p: copy q, c: copy c); spawn churn(p: copy q, c: copy c); }
+    // ...and let go of last by a contract handle, on whichever isolate is last.
+    Weak<Paint> gone = p.downgrade();
+    scope { Shared<Paint> x = copy p; spawn churn(p: give x, c: copy c); spawn churn(p: give p, c: copy c); }
+    if (gone.tryUpgrade().isSome()) { return 3; }
+    return cast<uint8>(once(p: q, c: c, odd: true) + 31);
+}

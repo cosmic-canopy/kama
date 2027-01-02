@@ -3990,6 +3990,7 @@ private:
     void emitStringBytes(const CollectionInfo& info);              // string.bytes() -> View<const uint8>
     void emitStringIntoBytes(const CollectionInfo& info);          // give string.intoBytes() -> DynamicArray<uint8> (KR-273)
     void emitFixedView(const CollectionInfo& info);                // InlineArray<T,N>.view() -> View<T>               // `.find()` wrapper: kama_string__find_raw -> Optional<usize>
+    static std::string ctrlRetain(const std::string& ctl, CollKind k);
     void emitSharedToWeakDowngrade(const CollectionInfo& info);    // a library `Rc<Shape>`'s downgrade() (Shared IFACE -> Weak partner)
     void registerBindable(SharedIdentifier elem);                  // BindableFunctionPtr<Sig>
     // The KAMA_*_DEFINE macros, split: typesOnly emits the struct typedefs (`_TYPE`,

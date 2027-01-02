@@ -1,0 +1,22 @@
+// A type that extends an `immutable` one is `immutable` too. A `Shared<Base>` crosses to another isolate on the base's
+// promise and may hold a `Kid`, which this isolate holds as a `Shared<Kid>`: through 0.10.24 that built, and the two
+// counted one object two ways, atomically and not (a data race, and a use after free).
+import { std::concurrent::Isolate, std::memory::Shared };
+type virtual(maxDepth: 1) immutable resource Base implements Sendable {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 shade() { return this.tint(); }
+    protected virtual const fn int32 tint() { return this.v; }
+}
+type final resource Kid extends Base {   // ERROR
+    int32 w;
+    public ctor make(int32 v) { this.base = Base.make(v: v); this.w = v; }
+    protected override const fn int32 tint() { return this.w; }
+}
+fn void churn(Shared<Base> p) { for (int32 i = 0; i < 1000; i += 1) { Shared<Base> t = p; } }
+fn uint8 main() {
+    Shared<Kid> k = new Kid.make(v: 1);
+    Shared<Base> b = k;
+    scope { spawn churn(p: give b); for (int32 i = 0; i < 1000; i += 1) { Shared<Kid> t = k; } }
+    return 0;
+}

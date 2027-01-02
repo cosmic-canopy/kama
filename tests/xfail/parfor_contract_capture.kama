@@ -2,7 +2,7 @@
 // writes it from all of them. The gate read class receivers only, and this built to 0.9.1169 (2,030,327 of 8,000,000
 // arrived). Must fail.
 import { std::collections::DynamicArray, std::concurrent::Isolate };
-type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type contract Counter for resource implements Sendable { fn void bump(); const fn int32 get(); }
 type resource Leaf implements Counter, Sendable {
     int32 n;
     public ctor make() { this.n = 0; }

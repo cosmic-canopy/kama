@@ -1,0 +1,1 @@
+it lends an object known only by its contract `Tone`, which does not require `Sendable` of its implementors

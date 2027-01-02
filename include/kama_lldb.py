@@ -421,7 +421,8 @@ def ptr_summary(valobj, internal_dict):
     if c.IsValid() and c.GetValueAsUnsigned(0) != 0:
         ctrl = c.Dereference()
         strong = _u(ctrl, 'k_strong')
-        weak = _u(ctrl, 'k_weak')
+        # The word's top bit says the count is atomic (KAMA_CTRL_ATOMIC), and is no reference.
+        weak = _u(ctrl, 'k_weak') & ((1 << (8 * ctrl.GetChildMemberWithName('k_weak').GetByteSize() - 1)) - 1)
         # The strong handles hold one weak reference together for as long as any of them remains, DROPPING
         # included (kama_ctrl_init: Rust's Rc/Arc layout, since 0.9.1183), so the field reads one more than the
         # `Weak`s a reader is counting.

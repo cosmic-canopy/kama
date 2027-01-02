@@ -15648,7 +15648,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                                 if (smartKind(ty) == CollKind::Shared) {   // ref-counted: the counts head the object's block
                                     indent(depth);
                                     *_out << kName(nm) << ".kama_ctrl = kama_ctrl_of(" << kName(nm) << ".kama_obj); "
-                                          << "kama_ctrl_init(" << kName(nm) << ".kama_ctrl);\n";
+                                          << "kama_ctrl_init(" << kName(nm) << ".kama_ctrl, 0);\n";
                                 }
                             }
                         }
@@ -15839,7 +15839,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         indent(depth);
                         if (doGive) { *_out << smartPtrInvalidate(emitExpression(init), k, isInterface(_classes[ty].collElemClass));
                                       *_out << noteHandleGive(init) << "\n"; }
-                        else        *_out << kName(nm) << ".kama_ctrl->" << (k == CollKind::Weak ? "kama_weak" : "kama_strong") << "++;\n";
+                        else        *_out << ctrlRetain(kName(nm) + ".kama_ctrl", k) << ";\n";
                     } else if (_classes.count(ty) && _classes[ty].isIntrinsicColl
                                && !isPlainFixed(ty) && !isValueVectorKind(_classes[ty].collKind)
                                && isNamedValue(init.get())) {
@@ -17181,7 +17181,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (dup || operandMayAct(rhs)) {                        // before the slot is reached (KR-676)
                     const HeldValue hv = holdStoreValue(src, rc);
                     if (dup && handle)
-                        _hoisted.push_back(hv.t + ".kama_ctrl->" + (smartKind(rc) == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;");
+                        _hoisted.push_back(ctrlRetain(hv.t + ".kama_ctrl", smartKind(rc)) + ";");
                     src = hv.read;
                 }
                 std::string b = emitExpression(as->unaryExpression);
@@ -17236,7 +17236,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 empty += noteHandleGive(rhs);
                 _hoisted.push_back(empty);
             } else if (named && knd != CollKind::Owned)
-                _hoisted.push_back(hv.t + ".kama_ctrl->" + (knd == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;");
+                _hoisted.push_back(ctrlRetain(hv.t + ".kama_ctrl", knd) + ";");
             std::string b;
             {
                 const PlaceAfterValue pav(*this, refusedAt);
@@ -21881,8 +21881,7 @@ bool CEmitter::fixedCopyAllocates(const std::string& cls) const
 std::string CEmitter::elemCopyStmt(const std::string& e, const std::string& dst, const std::string& src, bool atUseSite)
 {
     if (isSmartPtrClass(e))   // a handle comes across bitwise; a copy is one more reference
-        return dst + " = " + src + "; " + dst + ".kama_ctrl->"
-             + (smartKind(e) == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;";
+        return dst + " = " + src + "; " + ctrlRetain(dst + ".kama_ctrl", smartKind(e)) + ";";
     if (ownsByValue(e))
         return dst + " = " + (atUseSite ? copyCall(e, src) : copyFn(e) + "((" + e + "*)&(" + src + "))") + ";";
     return dst + " = " + src + ";";
@@ -28689,6 +28688,13 @@ void CEmitter::registerInstGenerics()
     _nsCtx = savedCtx;
 }
 
+// One more reference through a handle over a contract: `ctl` is its control block's place, and may be reached twice. The
+// object behind it is of any type, so the block says how its count is kept (KR-850).
+std::string CEmitter::ctrlRetain(const std::string& ctl, CollKind k)
+{
+    return std::string("kama_ctrl_retain_") + (k == CollKind::Weak ? "weak" : "strong") + "(" + ctl + ", kama_ctrl_atomic(" + ctl + "))";
+}
+
 // `Weak<T>.tryUpgrade() -> Optional<Shared<T>>` — the type-safe replacement for the empty-
 // Shared sentinel. Wraps the runtime macro's internal `__kama_upgrade` (which does the strong++/empty):
 // a live Shared (ctrl != NULL) becomes `Some`, a dead one `None`. Emitted after the Weak macro,
@@ -28706,7 +28712,7 @@ void CEmitter::emitSharedToWeakDowngrade(const CollectionInfo& info)
           << "    w.kama_obj = self->kama_obj; w.kama_vtbl = self->kama_vtbl; w.kama_ctrl = self->kama_ctrl;\n";
     if (ifaceAlloc)   // carry the allocator so the Weak frees the ctrl through the right A
         *_out << "    w.kama_alloc = self->kama_alloc;\n";
-    *_out << "    if (w.kama_ctrl) w.kama_ctrl->kama_weak++;\n"
+    *_out << "    if (w.kama_ctrl) " << ctrlRetain("w.kama_ctrl", CollKind::Weak) << ";\n"
           << "    return w;\n"
           << "}\n";
 }
@@ -28927,10 +28933,11 @@ void CEmitter::emitIfaceHandleFuncs(CollectionInfo& info, bool alloc)
         // not free the block early, and must not upgrade to a value being dropped — KR-211).
         *_out << "static inline void " << kamaMember(N, "dtor") << "(" << N << "* self) {\n";
         indent(1); *_out << "if (self->kama_ctrl) {\n";
-        indent(2); *_out << "if (kama_ctrl_release_strong(self->kama_ctrl, 0)) {\n";
+        indent(2); *_out << "const int kama_at = kama_ctrl_atomic(self->kama_ctrl);\n";
+        indent(2); *_out << "if (kama_ctrl_release_strong(self->kama_ctrl, kama_at)) {\n";
         layout(3);
         runDtor(3);
-        indent(3); *_out << "if (kama_ctrl_finish_strong(self->kama_ctrl, 0)) " << freeShared << ";\n";
+        indent(3); *_out << "if (kama_ctrl_finish_strong(self->kama_ctrl, kama_at)) " << freeShared << ";\n";
         indent(2); *_out << "}\n";
         indent(2); *_out << "self->kama_obj = NULL; self->kama_ctrl = NULL;\n";
         indent(1); *_out << "}\n}\n";
@@ -28938,7 +28945,7 @@ void CEmitter::emitIfaceHandleFuncs(CollectionInfo& info, bool alloc)
         // `copy h` — a retained duplicate (strong++). The emitter spells every deep copy `copyFn(NAME)(&x)`;
         // a fat handle's copy is a retain, exactly what the library `Shared<T>::copy` does for a thin one.
         *_out << "static inline " << N << " " << kamaMember(N, "copy") << "(" << N << "* self) { if (self->kama_ctrl) "
-              << "self->kama_ctrl->kama_strong++; return *self; }\n";
+              << ctrlRetain("self->kama_ctrl", CollKind::Shared) << "; return *self; }\n";
         if (!info.downgradeName.empty()) emitSharedToWeakDowngrade(info);
         return;
     }
@@ -28947,7 +28954,7 @@ void CEmitter::emitIfaceHandleFuncs(CollectionInfo& info, bool alloc)
     // allocator (the `= {0}` init leaves them zeroed on the expired path).
     *_out << "static inline void " << kamaMember(N, "dtor") << "(" << N << "* self) {\n";
     indent(1); *_out << "if (self->kama_ctrl) {\n";
-    indent(2); *_out << "if (kama_ctrl_release_weak(self->kama_ctrl, 0)) {\n";
+    indent(2); *_out << "if (kama_ctrl_release_weak(self->kama_ctrl, kama_ctrl_atomic(self->kama_ctrl))) {\n";
     layout(3);
     indent(3); *_out << freeShared << ";\n";
     indent(2); *_out << "}\n";
@@ -28956,13 +28963,13 @@ void CEmitter::emitIfaceHandleFuncs(CollectionInfo& info, bool alloc)
     const std::string& S = info.ifacePartner;
     *_out << "static inline " << S << " " << kamaMember(N, "upgrade") << "(" << N << "* self) {\n";
     indent(1); *_out << S << " s = {0};\n";
-    indent(1); *_out << "if (self->kama_ctrl && kama_ctrl_try_upgrade(self->kama_ctrl, 0)) {\n";
+    indent(1); *_out << "if (self->kama_ctrl && kama_ctrl_try_upgrade(self->kama_ctrl, kama_ctrl_atomic(self->kama_ctrl))) {\n";
     indent(2); *_out << "s.kama_obj = self->kama_obj; s.kama_vtbl = self->kama_vtbl; s.kama_ctrl = self->kama_ctrl;\n";
     if (alloc) { indent(2); *_out << "s.kama_alloc = self->kama_alloc;\n"; }
     indent(1); *_out << "} else { s.kama_obj = NULL; s.kama_vtbl = NULL; s.kama_ctrl = NULL; }\n";
     indent(1); *_out << "return s;\n}\n";
     *_out << "static inline " << N << " " << kamaMember(N, "copy") << "(" << N << "* self) { if (self->kama_ctrl) "
-          << "self->kama_ctrl->kama_weak++; return *self; }\n";
+          << ctrlRetain("self->kama_ctrl", CollKind::Weak) << "; return *self; }\n";
     emitWeakTryUpgrade(info);
 }
 
@@ -30742,11 +30749,11 @@ std::string CEmitter::ternaryArmHandoff(const SharedExpression& arm, const std::
             }
             return movedOnOnePath();
         }
-        const std::string pl = emitPlace(v), count = std::string(".kama_ctrl->") + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++";
-        if (!cTextCalls(pl)) return "((" + pl + ")" + count + ", (" + pl + "))";
+        const std::string pl = emitPlace(v);
+        if (!cTextCalls(pl)) return "(" + ctrlRetain("(" + pl + ").kama_ctrl", k) + ", (" + pl + "))";
         // A place that runs code is reached once, inside the arm, since only the arm chosen runs it (KR-801).
         const std::string t = "kama_armh" + std::to_string(_tempCounter++);
-        return "({ " + cls + " " + t + " = (" + pl + "); " + t + count + "; " + t + "; })";
+        return "({ " + cls + " " + t + " = (" + pl + "); " + ctrlRetain(t + ".kama_ctrl", k) + "; " + t + "; })";
     }
     auto it = _classes.find(cls);
     if (it != _classes.end() && it->second.isIntrinsicColl && ownsByValue(cls)) {
@@ -31270,7 +31277,7 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
                        + se + ").kama_vtbl ? (" + se + ").kama_vtbl->" + upSlot(contract) + " : 0;";
         if (k == CollKind::Shared) {
             st += " " + t + ".kama_ctrl = (" + se + ").kama_ctrl;";
-            if (retain) st += " if (" + t + ".kama_ctrl) " + t + ".kama_ctrl->kama_strong++;";
+            if (retain) st += " if (" + t + ".kama_ctrl) " + ctrlRetain(t + ".kama_ctrl", CollKind::Shared) + ";";
         }
         const std::string a = _collections.count(dstC) ? _collections[dstC].allocType : std::string();
         if (!a.empty() && a != preludeName("GlobalAllocator")) st += " " + t + ".kama_alloc = (" + se + ").kama_alloc;";
@@ -31304,7 +31311,7 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
             st += t + ".kama_vtbl = &" + kamaMember(heapOwnerTarget(sc), "as_" + contract) + ";";
             if (smartKind(dstC) == CollKind::Shared) {
                 st += " " + t + ".kama_ctrl = (kama_ctrl*)(" + se + ").k_c;";
-                if (retain) st += " if (" + t + ".kama_ctrl) " + t + ".kama_ctrl->kama_strong++;";
+                if (retain) st += " if (" + t + ".kama_ctrl) " + ctrlRetain(t + ".kama_ctrl", CollKind::Shared) + ";";
             }
             // A stateful allocator travels with the box, so it frees through the allocator the source used.
             const std::string a = _collections.count(dstC) ? _collections[dstC].allocType : std::string();
@@ -31322,7 +31329,8 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
             if (copyable) {
                 const std::string allocArg = boxAllocatorArg(dstC).empty() ? "" : (", (" + se + ").k_alloc");
                 st += t + " = " + dstC + "__make(" + basePtr + ", (" + se + ").k_c" + allocArg + ");";
-                if (retain) st += " (" + se + ").k_c->k_strong++;";
+                if (retain)   // the object's type extends the handle's, so both are `immutable` or neither is (computeDeeplyImmutable)
+                    st += " kama_ctrl_retain_strong((kama_ctrl*)(" + se + ").k_c, " + (_classes[dstC].useAtomicRefcount ? "1" : "0") + ");";
             } else {
                 st += t + " = " + dstC + "__adopt(" + basePtr + ");";
             }
@@ -31825,8 +31833,7 @@ void CEmitter::emitVariantCopy(ClassInfo& ci)
             if (cit == _classes.end() || !byCall(cit->first)) continue;
             const std::string place = "src->kama_u." + kName(v.name) + "." + kMember(ci, f.name);
             if (isSmartPtrClass(cit->first)) {   // the handle came across bitwise; a copy is one more reference
-                indent(3); *_out << "(" << place << ").kama_ctrl->"
-                                 << (smartKind(cit->first) == CollKind::Weak ? "kama_weak" : "kama_strong") << "++;"
+                indent(3); *_out << ctrlRetain("(" + place + ").kama_ctrl", smartKind(cit->first)) << ";"
                                  << (framed ? " ++kama__r.n;" : "") << "\n";
                 continue;
             }
@@ -36375,7 +36382,10 @@ void CEmitter::computeAtomicRefcount()
         auto gi = _genericTypeInsts.find(kv.first);
         if (gi != _genericTypeInsts.end() && !gi->second.typeArgs.empty()) elem = cType(gi->second.typeArgs[0]);
         else { auto ci = _collections.find(kv.first); if (ci != _collections.end()) elem = ci->second.elemClass; }
-        if (elem.empty() || !deeplyImmutable(elem)) continue;
+        // The question `Shared<T> implements Sendable when [T: Immutable]` asks, so a handle that may cross is one whose
+        // count is atomic. Through 0.10.24 this asked `deeplyImmutable`, which knows classes alone: a `Shared<int32>`, or
+        // one of a payload-less enum or a `fnptr`, crossed and was counted without atomics.
+        if (elem.empty() || isInterface(elem) || _genericContracts.count(elem) || !satisfiesBound(elem, "Immutable")) continue;
         kv.second.useAtomicRefcount = true;
         auto ci = _collections.find(kv.first);
         if (ci != _collections.end()) ci->second.useAtomicRefcount = true;
@@ -36460,6 +36470,11 @@ std::string CEmitter::unsendableReason(const std::string& cls)
         if (cls.back() == '*') return "";                              // `UnsafePtr<T>` — the C seam
         if (isSigType(cls)) return "";                                 // a bare `fnptr` value: code, no receiver
         if (isEnum(cls)) return "";                                    // a payload-less enum: a scalar
+        // A contract value lends an object known only by its contract, as `Owned<C>` owns one. Through 0.10.24 nothing was
+        // asked, and a `parallel_for` carried one to every worker, whose method then counted a `Shared` field's object.
+        if (isInterface(cls) || _genericContracts.count(cls))
+            return contractRequiresSendable(cls) ? "" : "it lends an object known only by its contract `" + cls + "`, which does "
+                   "not require `Sendable` of its implementors (`type contract " + cls + " implements Sendable`)";
         const std::string pk = primKeyOfCType(cls);
         if (isScalarPrimKey(pk))
             return declaredOn(pk) ? "" : "`" + pk + "` does not declare `implements Sendable`";
@@ -37227,6 +37242,17 @@ void CEmitter::computeDeeplyImmutable()
     // Diagnostic: a qualified type that did NOT survive has a mutable part — name the first offender.
     for (auto& kv : _classes) {
         ClassInfo& ci = kv.second;
+        // The declaring file, which both messages name.
+        ScopedStr declared(_emitDeclFile, ci.declFile);
+        // ...and what extends an `immutable` type keeps its promise: a `Shared` of the base crosses to another isolate on
+        // it, and may hold this. Through 0.10.24 `type resource K extends B` built, and the two isolates counted one
+        // object two ways (KR-850).
+        if (!ci.isImmutableQualified && ci.base && ci.base->isImmutableQualified) {
+            unsupported(("`" + demangleForDisplay(ci.name) + "` extends the `immutable` type `" + demangleForDisplay(ci.base->name)
+                         + "` and is not `immutable` itself — a `Shared<" + demangleForDisplay(ci.base->name) + ">` may hold one, and "
+                           "another isolate reads it on the base's promise that it never changes. Declare `"
+                         + demangleForDisplay(ci.name) + "` `immutable` too, or extend a type that is not").c_str(), ci.declLine());
+        }
         if (!ci.isImmutableQualified || ci.deeplyImmutable) continue;
         bool inst = enterCtx(ci);
         std::string field, ty;
@@ -43856,7 +43882,7 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
             unsupported("an `Owned` is unique — it can't be `copy`'d; use `give` to move it", srcLine);
         std::string t = "kama_kama_arg" + std::to_string(_tempCounter++);
         std::string side = doGive ? smartPtrInvalidate("(" + val + ")", k, isInterface(_classes[argCls].collElemClass))
-                                  : t + ".kama_ctrl->" + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;";   // `t` holds the handle: the source is not reached twice (KR-801)
+                                  : ctrlRetain(t + ".kama_ctrl", k) + ";";   // `t` holds the handle: the source is not reached twice (KR-801)
         if (doGive) side += noteHandleGive(argExpr);
         // Hoist `T t = (x); <retain/invalidate>` as an ordinary statement (ISO C)
         // everywhere a temp can precede its statement (call/init/return/ctor sites). The
@@ -55069,7 +55095,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
         indent(depth);
         if (doGive) { *_out << smartPtrInvalidate(emitExpression(v), k, isInterface(_classes[rc].collElemClass));
                       *_out << (said ? std::string() : noteHandleGive(v)) << "\n"; }
-        else        *_out << "(" << dst << ").kama_ctrl->" << (k == CollKind::Weak ? "kama_weak" : "kama_strong") << "++;\n";   // `dst` holds the handle now: the source is not read twice
+        else        *_out << ctrlRetain("(" + dst + ").kama_ctrl", k) << ";\n";   // `dst` holds the handle now: the source is not read twice
     }
     // Destructible `resource` VALUE: give MOVES (mark source moved), copy duplicates via copy().
     else if (isMoveOnlyValue(rc) && isNamedValue(v.get())) {
@@ -56622,7 +56648,7 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
         if (useAlloc)
             box += " " + t + ".kama_alloc = " + ap + ";";
         if (smartKind(targetCType) == CollKind::Shared)   // the counts head the object's block (KR-399)
-            box += " " + t + ".kama_ctrl = kama_ctrl_of(" + t + ".kama_obj); kama_ctrl_init(" + t + ".kama_ctrl);";
+            box += " " + t + ".kama_ctrl = kama_ctrl_of(" + t + ".kama_obj); kama_ctrl_init(" + t + ".kama_ctrl, 0);";
         _hoisted.push_back(box);
         return t;
     }
@@ -56968,7 +56994,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                                 "constructed value to a local first", srcLine);
                 std::string t = "kama_kama_varg" + std::to_string(_tempCounter++);
                 std::string side = doGive ? smartPtrInvalidate("(" + val + ")", k, isInterface(_classes[argCls].collElemClass))
-                                          : t + ".kama_ctrl->" + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;";   // not the source again (KR-801)
+                                          : ctrlRetain(t + ".kama_ctrl", k) + ";";   // not the source again (KR-801)
                 if (doGive) side += noteHandleGive(argExpr);
                 _hoisted.push_back(fcls + " " + t + " = (" + val + "); " + side);
                 field = holdInFlight(t, fcls);
@@ -57928,8 +57954,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
                             "relocate them, or hold `Shared`", call);
                 return "(void)0";
             }
-            each = "kama__d[kama__i] = kama__s[kama__i]; kama__d[kama__i].kama_ctrl->"
-                   + std::string(k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;";
+            each = "kama__d[kama__i] = kama__s[kama__i]; " + ctrlRetain("kama__d[kama__i].kama_ctrl", k) + ";";
         } else if (ownsByValue(pc)) {
             auto ci = _collections.find(pc);
             if (ci != _collections.end() && ci->second.elemDestructible && !ci->second.elemCopyable) {
@@ -67424,7 +67449,7 @@ void CEmitter::emitPolyContractResolvers()
                          << layoutOf(K) << "), kama_head_align(_Alignof(kama_ctrl), _Alignof(" << K << "))), sizeof(kama_ctrl), _Alignof("
                          << K << "));\n";
         indent(2); *_out << "if (!__obj) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
-        indent(2); *_out << "__b->ptr = (void*)__obj; __b->kama_ctrl = kama_ctrl_of(__obj); kama_ctrl_init(__b->kama_ctrl);\n";
+        indent(2); *_out << "__b->ptr = (void*)__obj; __b->kama_ctrl = kama_ctrl_of(__obj); kama_ctrl_init(__b->kama_ctrl, " << (deeplyImmutable(K) ? 1 : 0) << ");\n";
         indent(2); *_out << "__b->held = (uint8_t)" << K << "____readInto(__obj, r, g);\n";   // which stamps the vptr (emitReaderVptr)
         indent(2); *_out << "break;\n";
         indent(1); *_out << "}\n";
@@ -67449,13 +67474,13 @@ void CEmitter::emitPolyContractResolvers()
     // the counts and the node together (KR-399), so only when no `Weak` still holds them; a later `Weak` frees it then.
     // Through kama_ctrl.h's seam, as every other release is: it marks the node DROPPING while its destructor runs, and
     // decides the free by the strong handles' own weak reference.
-    indent(1); *_out << "if (__b->kama_ctrl && __b->ptr && kama_ctrl_release_strong(__b->kama_ctrl, 0)) {\n";
+    indent(1); *_out << "if (__b->kama_ctrl && __b->ptr && kama_ctrl_release_strong(__b->kama_ctrl, kama_ctrl_atomic(__b->kama_ctrl))) {\n";
     indent(2); *_out << "switch (__b->type_id) {\n";
     for (auto& K : _graphNodeOrder) {
         if (!graphNodeReads(_classes[K])) continue;
         indent(2); *_out << "case " << _classes[K].graphTypeId << "u: ";
         if (_classes[K].destructible) *_out << kamaMember(K, "dtor") << "((" << K << "*)__b->ptr); ";
-        *_out << "if (kama_ctrl_finish_strong(__b->kama_ctrl, 0)) kama_free(kama_head_block(__b->ptr, sizeof(kama_ctrl), _Alignof(" << K
+        *_out << "if (kama_ctrl_finish_strong(__b->kama_ctrl, kama_ctrl_atomic(__b->kama_ctrl))) kama_free(kama_head_block(__b->ptr, sizeof(kama_ctrl), _Alignof(" << K
               << ")), kama_head_bytes(sizeof(kama_ctrl), " << layoutOf(K) << "), kama_head_align(_Alignof(kama_ctrl), _Alignof(" << K
               << "))); break;\n";
     }
@@ -67514,7 +67539,7 @@ void CEmitter::emitGraphUnreadHelpers()
     // layout before 0.9.1183, and every shell's block leaked.
     *_out << "static inline void __kama_graph_freeShell(kama_de_box* __b)\n{\n";
     indent(1); *_out << "if (!__b) return;\n";
-    indent(1); *_out << "if (__b->ptr && __b->kama_ctrl && kama_ctrl_release_strong(__b->kama_ctrl, 0) && kama_ctrl_finish_strong(__b->kama_ctrl, 0)) {\n";
+    indent(1); *_out << "if (__b->ptr && __b->kama_ctrl && kama_ctrl_release_strong(__b->kama_ctrl, kama_ctrl_atomic(__b->kama_ctrl)) && kama_ctrl_finish_strong(__b->kama_ctrl, kama_ctrl_atomic(__b->kama_ctrl))) {\n";
     indent(2); *_out << "switch (__b->type_id) {\n";
     each([&](const std::string& K) {
         indent(2); *_out << "case " << _classes[K].graphTypeId << "u: kama_free(kama_head_block(__b->ptr, sizeof(kama_ctrl), _Alignof(" << K
@@ -67902,18 +67927,18 @@ void CEmitter::emitGraphEdgeResolve(const GraphEdge& e, const std::string& dst, 
 {
     const std::string& X = e.elemC;
     const bool strong = e.kind == "Shared";
-    const char* cnt = strong ? "kama_strong" : "kama_weak";
+    const std::string count = ctrlRetain("__t->kama_ctrl", strong ? CollKind::Shared : CollKind::Weak) + "; }\n";
     indent(depth); *_out << "kama_de_box* __t = kama_de_graph_lookup(g, " << rid << ");\n";
     indent(depth); *_out << "if (!__t || !__t->held) { " << fail("UnresolvedReference") << " }\n";
     indent(depth); *_out << "else {\n";
     if (e.elemIsContract) {
         indent(depth + 1); *_out << "const struct " << kamaMember(X, "vtbl") << "* __vt = " << kamaMember(X, "graphImplVtbl") << "(__t->type_id);\n";
         indent(depth + 1); *_out << "if (!__vt) { " << fail("TypeMismatch") << " }\n";
-        indent(depth + 1); *_out << "else { (" << dst << ").kama_obj = __t->ptr; (" << dst << ").kama_vtbl = __vt; (" << dst << ").kama_ctrl = __t->kama_ctrl; __t->kama_ctrl->" << cnt << "++; }\n";
+        indent(depth + 1); *_out << "else { (" << dst << ").kama_obj = __t->ptr; (" << dst << ").kama_vtbl = __vt; (" << dst << ").kama_ctrl = __t->kama_ctrl; " << count;
     } else {
         // Any class the edge's class covers, itself or one that extends it; another node is a forged wire.
         indent(depth + 1); *_out << "if " << graphTidOutside(_classes[X], "__t->type_id") << " { " << fail("TypeMismatch") << " }\n";
-        indent(depth + 1); *_out << "else { (" << dst << ").k_p = (" << X << "*)__t->ptr; (" << dst << ").k_c = (void*)__t->kama_ctrl; __t->kama_ctrl->" << cnt << "++; }\n";
+        indent(depth + 1); *_out << "else { (" << dst << ").k_p = (" << X << "*)__t->ptr; (" << dst << ").k_c = (void*)__t->kama_ctrl; " << count;
     }
     indent(depth); *_out << "}\n";
 }
@@ -69100,7 +69125,7 @@ void CEmitter::emitGraphNodeReadBody(ClassInfo& ci, const std::string& fname,
     std::string rbox = deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit(""));
     indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << rbox << " } };\n";
     indent(1); *_out << "}\n";
-    indent(1); *_out << "__ret.k_p = (" << T << "*)__rb->ptr; __ret.k_c = (void*)__rb->kama_ctrl; __rb->kama_ctrl->kama_strong++;\n";
+    indent(1); *_out << "__ret.k_p = (" << T << "*)__rb->ptr; __ret.k_c = (void*)__rb->kama_ctrl; " << ctrlRetain("__rb->kama_ctrl", CollKind::Shared) << ";\n";
     // CLEANUP — drop each shell's construction strong. A node no live edge reaches dies here, so a forged
     // wire cannot leak; one the root reaches survives on the reference just taken.
     indent(1); *_out << (_usesOnPanic ? "kama__fe[0] = 0; " : "") << "__kama_graph_releaseAll(&__g);\n";
@@ -71545,7 +71570,7 @@ std::string CEmitter::emitFallibleNewBox(const std::string& target, const std::s
             s += box + ".kama_alloc = " + ap + "; ";
         }
         if (smartKind(S) == CollKind::Shared)   // the counts head the object's block (KR-399)
-            s += box + ".kama_ctrl = kama_ctrl_of(" + box + ".kama_obj); kama_ctrl_init(" + box + ".kama_ctrl); ";
+            s += box + ".kama_ctrl = kama_ctrl_of(" + box + ".kama_obj); kama_ctrl_init(" + box + ".kama_ctrl, 0); ";
         s +=   lval + " = (" + target + "){ .kama_tag = " + enumConst(target, "Ok") + ", .kama_u.k_Ok = { ." + okName + " = "
                  + box + " } }; ";
         if (foldsNoRoom) s += "} ";
@@ -71777,7 +71802,7 @@ std::string CEmitter::emitTryNewBox(const std::string& target, const std::string
         }
         s += "void* " + obj + " = " + boxPlace(S, cls, raw) + "; ";
         s += "if (!" + obj + ") { " + (letGo.empty() ? std::string() : letGo + " ") + none + "} else { ";
-        if (shared) s += "kama_ctrl* " + ctl + " = kama_ctrl_of(" + obj + "); kama_ctrl_init(" + ctl + "); ";
+        if (shared) s += "kama_ctrl* " + ctl + " = kama_ctrl_of(" + obj + "); kama_ctrl_init(" + ctl + ", 0); ";
         s += ctorStmt;
         if (!letGo.empty()) s += letGo + " ";
         s += S + " " + box + "; " + box + ".kama_obj = " + obj + "; ";
@@ -72669,7 +72694,7 @@ std::string CEmitter::emitDotOnTypeCtorCall(InvocationNode* call, MemberAccessNo
             e += alloc ? oi.allocType + "__deallocate(&" + o + ".kama_alloc, " + o + ".kama_obj, " + o + "_n, " + o + "_a); "
                        : "kama_free(" + o + ".kama_obj, " + o + "_n, " + o + "_a); ";
             e += sc + " " + r + " = {0}; " + r + ".kama_obj = " + b + "; " + r + ".kama_vtbl = " + o + ".kama_vtbl; "
-               + r + ".kama_ctrl = kama_ctrl_of(" + b + "); kama_ctrl_init(" + r + ".kama_ctrl); ";
+               + r + ".kama_ctrl = kama_ctrl_of(" + b + "); kama_ctrl_init(" + r + ".kama_ctrl, 0); ";
             if (alloc) e += r + ".kama_alloc = " + o + ".kama_alloc; ";
             e += r + "; })";
             return e;
