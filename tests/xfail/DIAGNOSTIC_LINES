@@ -1981,6 +1981,9 @@ parfor_workers_label	parfor_workers_label.kama:8:37
 parfor_write_capture	parfor_write_capture.kama:11:4
 parfor_write_capture_arm	parfor_write_capture_arm.kama:9:4
 park_call_access	park_call_access.kama:12:0
+park_derive	park_derive.kama:16:0 park_derive.kama:17:0 park_derive.kama:19:0 park_derive.kama:21:0 park_derive.kama:22:0 park_derive.kama:23:0 park_derive.kama:24:0 park_derive.kama:25:0
+park_derive_other_sink	park_derive_other_sink.kama:13:0
+park_derive_serialize	park_derive_serialize.kama:14:0 park_derive_serialize.kama:15:0 park_derive_serialize.kama:16:0 park_derive_serialize.kama:22:0 park_derive_serialize.kama:30:0 park_derive_serialize.kama:45:0
 park_memory_stream_shared	park_memory_stream_shared.kama:8:0
 park_window_channel_recv	park_window_channel_recv.kama:14:0
 park_window_comparison	park_window_comparison.kama:12:0

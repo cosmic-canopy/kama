@@ -1,0 +1,37 @@
+// KR-773: a body `@generate` writes calls a field's own method, as an author's would, so where a `Shared` may hold the
+// object that call is a lasting access to the field, and the park rule judges it. Through 0.10.44 it held nothing: each
+// type here built, and `reset` on another fiber freed the list `slow` was lent while it slept (ASan). One of each derive
+// over fields, an enum's payload, a generic's field, and a class that extends one.
+import { std::collections::DynamicArray, std::collections::View, std::concurrent::Fiber, std::memory::Shared, std::time::sleep,
+         std::time::Duration };
+fn int32 slow(View<const int32> a) { sleep(d: Duration.fromMillis(ms: 5)); return a[0]; }
+type resource Row implements Equatable<This>, Comparable<This>, Hashable, Formattable {
+    DynamicArray<int32> d;
+    public ctor make(int32 n) { this.d = DynamicArray.empty(); this.d.add(item: n); }
+    public const fn bool equals(const ref Row other) { return slow(a: this.d.view()) == other.d[0]; }
+    public const fn uint64 hash() { return cast<uint64>(slow(a: this.d.view())); }
+    public const fn Ordering compareTo(const ref Row other) { return slow(a: this.d.view()) == other.d[0] ? Ordering::Equal : Ordering::Less; }
+    public const fn void format(ref Formatter f) { f.writeI64(v: cast<int64>(slow(a: this.d.view()))); }
+}
+@generate(Equatable) type resource Eq { Row r; public ctor make() { this.r = Row.make(n: 1); } public fn void reset() { this.r = Row.make(n: 2); } }   // ERROR
+@generate(Equatable, Hashable)
+type resource Ha { @skip int32 k; Row r; public ctor make() { this.k = 0; this.r = Row.make(n: 1); } }   // ERROR
+@generate(Equatable, Comparable)
+type resource Co { Row r; public ctor make() { this.r = Row.make(n: 1); } }   // ERROR
+@generate(Formattable) type resource Fo { Row r; public ctor make() { this.r = Row.make(n: 1); } public const fn string shown() { return "${this}"; } }   // ERROR
+@generate(Equatable) type enum En { A(Row r), B }   // ERROR
+@generate(Equatable) type resource Ge<T: Equatable<T>> { T r; public ctor make(T r) { this.r = give r; } }   // ERROR
+@generate(Equatable) type virtual(maxDepth: 1) resource Ba { Row r; public ctor make() { this.r = Row.make(n: 1); } protected virtual fn int32 kind() { return 0; } }   // ERROR
+type final resource Le extends Ba { Row q; public ctor make() { this.base = Ba.make(); this.q = Row.make(n: 1); } }   // ERROR
+fn void later(Shared<Eq> b) { b.reset(); }
+fn uint8 main() {
+    Shared<Eq> eq = new Eq.make(); Shared<Ha> ha = new Ha.make(); Shared<Co> co = new Co.make(); Shared<Fo> fo = new Fo.make();
+    Shared<En> en = new En::A(r: Row.make(n: 1)); Shared<Ge<Row>> ge = new Ge::<Row>.make(r: Row.make(n: 1)); Shared<Ba> le = new Le.make();
+    bool same = true;
+    scope {
+        spawn fiber later(b: copy eq);
+        same = eq.equals(other: eq) && ha.hash() == 1 && co.compareTo(other: co) == Ordering::Equal && fo.shown() == ""
+            && en.equals(other: en) && ge.equals(other: ge) && le.equals(other: le);
+    }
+    return same ? 42 : 1;
+}

@@ -8094,27 +8094,27 @@ the elements own something?**
 trap stands today for the other order. What it costs at run time is measured before it lands: a check outside every open span is
 two compares. **Size:** M.
 
-<a id="s2-generated-body-holds"></a>
+<a id="s2-serializer-reach"></a>
 
-### A generated method's calls of a field's methods hold nothing (KR-773)
+### Serializing into memory is refused where another serializer waits (KR-863)
 
-Found 2026-12-27 on the Mac, after `==` turned out to hold nothing either (fixed the same day). It predates both.
+Found 2027-01-02, as a derived `serialize` came under the park rule. `xfail/park_derive_other_sink` is the program: a fiber
+serializes a `Shared<Text>` into memory, which waits for nothing, and elsewhere the same program streams a plain value
+through a `JsonSerializer` over a sink that sleeps. The body of `serialize` calls `w.writeString` through the contract, and
+the call graph answers a contract call with every implementer the program makes, the waiting one included.
 
-```kama fragment
-type resource Row implements Equatable<This> { … public const fn bool equals(const ref Row other) { … sleep(…); … } }
-@generate(Equatable) type resource Box { Row r; public fn void reset() { this.r = Row.make(n: 7); } }
-if (b.equals(other: q)) { … }        // one fiber; another calls `reset` during the sleep: heap-use-after-free
-```
+Without that second serializer it builds, and so does a program where the object is one no `Shared` may hold. So a server
+that streams one answer to its socket has to send every one from memory, or copy what it writes out of the shared object.
 
-Written by hand, `return this.r.equals(other: other.r);` is a call on a field of an object a `Shared` may hold, so it is an access
-for the call's length, and a compile error where it reaches a wait on an isolate that runs fibers. The generated body is
-C text the emitter writes directly (`fieldMethodCall`), so it is neither. `compareTo`, `hash`, `format` (reached by `"${this}"`)
-and `serialize` fail alike, each run under ASan; a `serialize` into a sink that waits on a socket is the likeliest in a real
-program. `deserialize` builds a new object, which no other handle reaches. On one fiber the bodies are safe, since each is
-`const` and so are the methods they call.
+**To build.** The entry knows its serializer: `serializeJsonBuffer` makes a `JsonSerializer<StringWriter>` and hands it down. Two ways:
 
-**Fix (recommended):** make the generated call the call it stands for: a region the park rule judges, around each field method
-whose field owns something. The park rule is all they need, since on one fiber nothing can change the field. **Size:** M.
+1. *Judge the region per serializer* (recommended): walk back from a call of `serialize` to where its `Serializer` was made,
+   and judge the body for those types alone. A `Serializer` that comes from a field, a `fnptr` or outside the program keeps
+   the strict answer. Nothing in the language changes.
+2. *A copy of `serialize` for each serializer type*, as a generic has: the calls are direct, so the graph is exact and the
+   writes are faster, and the code grows by one body per type and serializer.
+
+**Size:** M for 1.
 
 <a id="s2-view-return-refused"></a>
 

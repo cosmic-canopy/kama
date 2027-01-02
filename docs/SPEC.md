@@ -2351,9 +2351,15 @@ What the model counts:
   `sleep`. Fibers share the thread's record, which ends accesses in the order they began; a fiber that <!-- xfail: park_window_sleep -->
   parked inside one would let another change what it holds. It is a compile error naming the chain, for a window and <!-- xfail: park_call_access -->
   a call that holds a field alike, a comparison and one over what a call hands back included, <!-- xfail: park_window_handback, park_window_comparison -->
+  a call on a field in a method `@generate` writes, <!-- xfail: park_derive -->
+  the text a derived `serialize` lends its sink, a whole object graph while it is written and a whole `mergeFrom`, <!-- xfail: park_derive_serialize -->
   and so is a call through a `fnptr` inside one, whose target could park. A call that <!-- xfail: park_window_fnptr -->
   only blocks the thread, such as `println`, is no park: no other fiber runs. A spawn is none either,
   so a window may spawn into a `scope` opened outside it, and an isolate that runs no fibers is not held to the rule. <!-- test: park_rule_allowed -->
+  A field that owns nothing is held by no call, so its derived `equals` may wait, and so may that of an object no `Shared` <!-- test: park_derive_ok -->
+  may hold. A graph goes to a socket from a fiber by way of memory: serialize into a buffer, then wait while sending that. <!-- test: park_derive_ok -->
+  A call through the `Serializer` contract may reach any serializer the program makes, so one over a sink that waits <!-- xfail: park_derive_other_sink -->
+  refuses a buffer's too, by hand and derived alike (KR-863): send every one's text from memory. <!-- xfail: park_derive_other_sink -->
   Take what is needed out of the window and wait after it; a broadcast takes the handles out of the list first, and a
   `parallel_for` takes the container, with `std::memory`'s `replace`, and puts it back after the loop. Rust's <!-- test: parfor_shared_taken_out -->
   `RefCell` held across an `.await` panics at run time, and a lint (`await_holding_refcell_ref`) is all that warns.

@@ -2473,6 +2473,7 @@ private:
     struct RegionAccess { std::string shown; std::string callee; int line = 0; std::string file; bool held = false;   // callee: a call's
                           bool split = false;   // what a `parallel_…` splits, which its own close joins
                           std::string lend;     // the `spawn` that lends it, as the sentence names it (KR-753)
+                          std::string derive, fix;   // what wrote it, when no author did, and what to do instead (KR-773)
                           int hand = 0; };      // what a call handed back: no access at all when it hands nothing (resolveHands)
     // `lock` and `other`, as written (KR-569): the first window of its `borrow` that holds a lock, and the first that does
     // not — a plain view, a place, a view that closes its window but holds no lock (a transaction).
@@ -2918,9 +2919,10 @@ private:
                                const std::string& args, int entries, const std::string& drops,
                                const char* link = nullptr);   // a synthesized body's frame
     std::string keyEntryDrop(int ix);
+    int         emitMergeRegion(const ClassInfo& ci);   // the park-rule region a merge opens, or 0 (KR-773)
     void        emitMergeLogFrame(bool open);
     void        emitGraphRootOpen(const std::string& resC, const std::string& fn);
-    void        emitGraphWriteOpen(const std::string& resC, const std::string& T);
+    int         emitGraphWriteOpen(const std::string& resC, const std::string& T);   // its park-rule region, or 0 (KR-773)
     void        emitGraphWriteClose(const std::string& resC, const std::string& T);
     void        emitGraphFailNamed(int depth, const std::string& kind, const std::string& variant);
     void        emitGraphRootClose(const std::string& resC, const std::string& fn, const std::string& valueC);
@@ -4233,6 +4235,10 @@ private:
     std::string selfArg(const std::string& ct, const std::string& place);
     // `Fn(self` for contract method `meth` on the value at `place`: the owner's body when a leaf inherits it (KR-406).
     std::string fieldMethodCall(const std::string& ct, const std::string& meth, const std::string& place);
+    const ClassInfo* _deriveHost = nullptr;   // the type whose derived body is being written
+    int deriveRegion(const std::string& derive, const std::string& callee, const std::string& shown, const std::string& fix);
+    std::string deriveHold(const std::string& derive, const std::string& ct, const std::string& meth, const std::string& access,
+                           const std::string& call);
     std::string fieldMethodPeerCast(const std::string& ct, const std::string& meth);
     std::string constantTempCType(SharedExpression e);
     std::string scalarSlotThunk(const std::string& key, const std::string& cn, const std::string& m);
@@ -4804,7 +4810,7 @@ private:
     void emitGraphEdgeHelpers();                    // per edge type: `Shared_X__kama_serializeEdge` (an expression)
     void emitGraphWorklistLoop(int depth, const std::string& resC);          // the discovery switch over the growing worklist
     void emitGraphObjectTable(int depth);           // `objects: [{id, type, value}]`
-    void emitGraphDriverTail(const std::string& resC);   // free the worklist, sticky flag -> fallible Result
+    void emitGraphDriverTail(const std::string& resC, int region);   // free the worklist, sticky flag -> fallible Result
     void emitGraphRootDriver(ClassInfo& ci);        // a participant's `X__serialize`: open the graph, frame it
     bool emitGraphParticipantCall(SharedIdentifier ty, const std::string& access, int depth, bool sink);
     // The `foreach (ref …)` protocol, resolved for a participant so pass 2 can revisit its elements.

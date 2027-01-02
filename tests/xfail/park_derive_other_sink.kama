@@ -1,0 +1,20 @@
+// KR-863: a call through the `Serializer` contract may reach any serializer the program makes, so the park rule refuses a
+// shared object's `serialize` into memory once another one writes to a sink that waits (`Slow`), though only `Plain`, which
+// no `Shared` holds, goes there. Strict, and not wrong: without `w` it builds. 42 once the rule knows which one it is.
+import { std::collections::DynamicArray, std::collections::View, std::concurrent::Fiber, std::io::IoError, std::io::Writer, std::memory::Owned,
+         std::memory::Shared, std::serialization::text::json::JsonSerializer, std::serialization::text::json::serializeJsonBuffer, std::time::sleep, std::time::Duration };
+type resource Slow implements Writer {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn Result<isize, IoError> write(View<const uint8> bytes) { sleep(d: Duration.fromMillis(ms: 1)); return Result::Ok(value: bytes.length()); }
+    public fn Result<Unit, IoError> flush() { return Result::Ok(value: Unit::Unit); }
+}
+@generate(Serializable) type value Plain { @field int32 n; public ctor make() { this.n = 1; } }
+@generate(Serializable) type resource Text { @field string s; public ctor make() { this.s = "text"; } }   // ERROR
+fn void idle() { sleep(d: Duration.fromMillis(ms: 1)); }
+fn uint8 main() {
+    Shared<Text> t = new Text.make(); bool ok = false;
+    JsonSerializer<Slow> w = JsonSerializer::<Slow>.make(sink: Slow.make());
+    scope { spawn fiber idle(); ok = w.encodeValue(v: Plain.make()).isOk() && serializeJsonBuffer(v: t).isOk(); }
+    return ok ? 42 : 1;
+}

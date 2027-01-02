@@ -1,0 +1,37 @@
+// KR-773: what a derived body may still do on an isolate that runs fibers. A field that owns nothing is held by no call, so
+// its own method may wait (`Num`); an object no `Shared` may hold is reached by no other fiber (`Own`); and a `serialize`
+// into memory waits for nothing, a graph's included. What is refused is xfail/park_derive and park_derive_serialize. 42.
+import { std::collections::DynamicArray, std::collections::View, std::concurrent::Fiber, std::memory::Shared,
+         std::serialization::text::json::serializeJsonBuffer, std::time::sleep, std::time::Duration };
+fn void nap() { sleep(d: Duration.fromMillis(ms: 1)); }
+type value Num implements Equatable<This> {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn bool equals(const ref Num other) { nap(); return this.n == other.n; }
+}
+type resource Row implements Equatable<This> {
+    DynamicArray<int32> d;
+    public ctor make(int32 n) { this.d = DynamicArray.empty(); this.d.add(item: n); }
+    public const fn bool equals(const ref Row other) { int32 a = this.d[0]; nap(); return a == other.d[0]; }
+}
+@generate(Equatable) type resource Held { Num n; DynamicArray<int32> xs; public ctor make() { this.n = Num.make(n: 1); this.xs = DynamicArray.empty(); } }
+@generate(Equatable) type resource Own { Row r; public ctor make() { this.r = Row.make(n: 1); } }
+@generate(Serializable) type resource Node {
+    @field string s; @field Optional<Shared<Node>> next;
+    public ctor make(string s) { this.s = give s; this.next = Optional::None; }
+    public fn void link(Shared<Node> to) { this.next = Optional::Some(value: to); }
+}
+fn uint8 main() {
+    Shared<Held> h = new Held.make(); Shared<Held> g = new Held.make();
+    Own a = Own.make(); Own b = Own.make();
+    Shared<Node> n = new Node.make(s: "a");
+    { Shared<Node> z = new Node.make(s: "b"); n.link(to: z); }
+    int32 r = 0;
+    scope {
+        spawn fiber nap();
+        if (h.equals(other: g)) { r = r + 20; }
+        if (a.equals(other: b)) { r = r + 20; }
+        if (serializeJsonBuffer(v: n).isOk()) { r = r + 2; }
+    }
+    return cast<uint8>(r);
+}

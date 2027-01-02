@@ -35483,6 +35483,7 @@ std::pair<std::string, std::string> CEmitter::derivedSlotSig(const ClassInfo& ro
 // read in its declaring class's scope, which may be another module's.
 void CEmitter::emitDerivedSlotBody(ClassInfo& ci, const ClassInfo& root, const std::string& member)
 {
+    ScopedPtr<const ClassInfo> _host(_deriveHost, &ci);
     const int line = ci.declLine();
     const auto sig = derivedSlotSig(root, member);
     const std::vector<DerivedField> fields = derivedChainFields(ci);
@@ -61652,14 +61653,17 @@ void CEmitter::checkParkWindows()
                                             "and could switch fibers"; }
             else continue;
         }
-        if (!at) at = reg.line;
+        if (!at || !ac.derive.empty()) at = reg.line;   // a derived body has no line of its own but its type's
         if (!said.insert({ reg.file, at }).second) continue;
         ScopedStr _f(_emitDeclFile, reg.file);
         const std::string what = !ac.lend.empty() ? ac.lend
+                               : !ac.derive.empty() && ac.callee.empty() ? ac.derive + ", which holds " + ac.shown
+                               : !ac.derive.empty() ? "the call to `" + ac.callee + "` that " + ac.derive + ", which holds " + ac.shown
                                : ac.held ? ac.shown + ", held until the call or the store that uses it"
                                : ac.callee.empty() ? "a window over " + ac.shown
                                                    : "the call to `" + ac.callee + "`, which holds " + ac.shown;
-        const std::string fix = !ac.lend.empty() ? "Take it out of the object for the `scope`, with `std::memory`'s `replace(place: …, "
+        const std::string fix = !ac.fix.empty() ? ac.fix
+                              : !ac.lend.empty() ? "Take it out of the object for the `scope`, with `std::memory`'s `replace(place: …, "
                                                    "with: …)`, lend the local, and put it back after"
                               : ac.held ? "Wait first, into a local, and write the local after it"
                               : ac.split ? "Take the container out for the loop, with `std::memory`'s `replace(place: …, with: …)`, "
@@ -64813,7 +64817,9 @@ void CEmitter::emitSerFieldWrite(SharedIdentifier ty, const std::string& access,
         return;
     }
     if (ty && ty->builtInVal == IDENTIFIER_STRING_VAL) {
-        indent(depth); *_out << "w->kama_vtbl->k_writeString(w->kama_obj, &(" << access << "));\n";
+        // A sink may wait on a socket, so the text it is lent is held as a field's own `serialize` is.
+        indent(depth); *_out << deriveHold("Serializable", "", "Serializer.writeString", access,
+                                           "w->kama_vtbl->k_writeString(w->kama_obj, &(" + access + "))") << ";\n";
         return;
     }
     const char* suf = serScalarSuffix(ty ? ty->builtInVal : 0);
@@ -64834,7 +64840,8 @@ void CEmitter::emitSerFieldWrite(SharedIdentifier ty, const std::string& access,
     // enum / nested struct / collection -> its own FALLIBLE serialize (self by pointer, Serializer* through).
     std::string innerRes = cType(resultUnitOwnedErrorTypeNode());
     std::string t = "kama_sw" + std::to_string(_tempCounter++);
-    indent(depth); *_out << innerRes << " " << t << " = " << fieldMethodCall(cType(ty), "serialize", access) << ", w);\n";
+    indent(depth); *_out << innerRes << " " << t << " = "
+                         << deriveHold("Serializable", cType(ty), "serialize", access, fieldMethodCall(cType(ty), "serialize", access) + ", w)") << ";\n";
     if (resultCType.empty()) {
         // graph-node/void context: sticky flag carries the failure to the boundary — drop the redundant box.
         indent(depth); *_out << "if (" << t << ".kama_tag == " << enumConst(innerRes, "Err") << ") { "
@@ -65141,7 +65148,7 @@ void CEmitter::emitFmtFieldWrite(SharedIdentifier ty, const std::string& access,
         unsupported(("`@generate(Formattable)` needs every field to be a primitive/string or a type that "
                      "`implements Formattable`; field type `" + (ty && ty->value ? *ty->value : ct)
                      + "` does not").c_str(), line);
-    indent(1); *_out << fieldMethodCall(ct, "format", access) << ", f);\n";
+    indent(1); *_out << deriveHold("Formattable", ct, "format", access, fieldMethodCall(ct, "format", access) + ", f)") << ";\n";
 }
 
 // A method's `self` argument for the value at `place`: its address, except for a type whose methods take
@@ -65164,6 +65171,41 @@ std::string CEmitter::fieldMethodCall(const std::string& ct, const std::string& 
         if (m && owner && owner != &it->second) return m->cName + "((" + owner->name + "*)&(" + place + ")";
     }
     return ct + "__" + meth + "(" + selfArg(ct, place);
+}
+
+static const char* const kSerializeFirst = "Serialize into memory and wait while sending that, in a program whose every serializer writes to "
+    "memory: a call through `Serializer` may reach any of them";
+
+// KR-773: a derived body's call into a field is the call an author would write, so it is a lasting access to the field
+// where a `Shared` may hold the object: a region of the park rule (checkParkWindows) around the call alone. Through
+// 0.10.44 it was none, and `b.equals(other: q)` over a field whose own `equals` waits read what another fiber freed.
+// The park rule is all it needs: on one fiber nothing changes the field meanwhile, since a derived body writes nothing but
+// a merge, which writes once it has read everything.
+int CEmitter::deriveRegion(const std::string& derive, const std::string& callee, const std::string& shown, const std::string& fix)
+{
+    const int r = ++_lockRegionCounter;
+    LockRegion reg; reg.line = _deriveHost->declLine(); reg.file = diagFile();
+    RegionAccess ra; ra.derive = derive + " for `" + demangleForDisplay(_deriveHost->name) + "`";
+    ra.callee = callee; ra.shown = shown; ra.fix = fix; ra.line = reg.line; ra.file = reg.file;
+    reg.accesses.push_back(ra);
+    _lockRegions[r] = reg;
+    return r;
+}
+
+// `call`, whole, on the field at `access` of class `ct` ("" for a `string`), held for its length; as it is when nothing
+// may change the field meanwhile, or when the field owns nothing a change could free (ownsNothing).
+std::string CEmitter::deriveHold(const std::string& derive, const std::string& ct, const std::string& meth, const std::string& access,
+                                 const std::string& call)
+{
+    if (!_deriveHost || _probingTemplate || !isSharedClass(_deriveHost->name)) return call;
+    AccessTarget t; t.partCls = ct;
+    if (!ct.empty() && ownsNothing(t)) return call;
+    std::string field = serdeFieldName(access);   // as written: its C spelling puts `k_` before it (kName)
+    if (_serdeField.empty() && field.compare(0, 2, "k_") == 0) field.erase(0, 2);
+    const std::string callee = ct.empty() ? meth : demangleForDisplay(ct) + "." + meth;
+    const std::string n = std::to_string(deriveRegion("`@generate(" + derive + ")` writes", callee, "its `" + field + "`",
+                                                      derive == "Serializable" ? kSerializeFirst : "Wait first, and let `" + callee + "` read what that gave"));
+    return "({ /*kama:lw+" + n + "*/ " + call + "; /*kama:lw-" + n + "*/ })";
 }
 
 // …and the cast its PEER operand takes, when the member is an ancestor's: `equals`/`compareTo` on two `Circle`s through
@@ -65199,7 +65241,8 @@ std::string CEmitter::eqFieldTest(SharedIdentifier ty, const std::string& a, con
         unsupported(("`@generate(Equatable)` needs every field to be a primitive/string or a type that "
                      "`implements Equatable`; field type `" + (ty && ty->value ? *ty->value : ct)
                      + "` does not").c_str(), line);
-    return fieldMethodCall(ct, "equals", a) + ", " + fieldMethodPeerCast(ct, "equals") + "&" + b + ")";
+    return deriveHold("Equatable", ct, "equals", a,
+                      fieldMethodCall(ct, "equals", a) + ", " + fieldMethodPeerCast(ct, "equals") + "&" + b + ")");
 }
 
 // `@generate(Equatable)` — the synthesized memberwise `equals`. Field order is declaration order, so the
@@ -65240,7 +65283,7 @@ std::string CEmitter::hashFieldExpr(SharedIdentifier ty, const std::string& acce
         unsupported(("`@generate(Hashable)` needs every field to be a primitive/string or a type that "
                      "`implements Hashable`; field type `" + (ty && ty->value ? *ty->value : ct)
                      + "` does not").c_str(), line);
-    return fieldMethodCall(ct, "hash", access) + ")";
+    return deriveHold("Hashable", ct, "hash", access, fieldMethodCall(ct, "hash", access) + ")");
 }
 
 // `@generate(Hashable)` — the field-walked hash. Each field contributes its OWN `hash()` (the same cheap
@@ -65283,8 +65326,9 @@ std::string CEmitter::cmpFieldExpr(SharedIdentifier ty, const std::string& a, co
                      + "` does not").c_str(), line);
         return preludeConst("Ordering", "Equal");
     }
-    return (prim ? key + "__compareTo((" + a + ")" : fieldMethodCall(ct, "compareTo", a)) + ", "
-         + (prim ? std::string() : fieldMethodPeerCast(ct, "compareTo")) + "&(" + b + "))";
+    if (prim) return key + "__compareTo((" + a + "), &(" + b + "))";
+    return deriveHold("Comparable", ct, "compareTo", a,
+                      fieldMethodCall(ct, "compareTo", a) + ", " + fieldMethodPeerCast(ct, "compareTo") + "&(" + b + "))");
 }
 
 // The statements that return from a derived `compareTo` as soon as one field differs.
@@ -66057,12 +66101,27 @@ void CEmitter::emitMergeDefinition(ClassInfo& ci)
     if (framed) emitFramedMergeStep(ci, resC);
     *_out << stat << resC << " " << ci.name << "__mergeFrom(" << ci.name << "* self, kama__Deserializer r)\n{\n";
     indent(1); *_out << "kama_merge_log kama_log = { 0 };\n";
+    const int region = emitMergeRegion(ci);
     emitMergeLogFrame(true);
     indent(1); *_out << resC << " kama_res = " << ci.name << "____mergeStep(self, r, &kama_log);\n";
     emitMergeLogFrame(false);
     indent(1); *_out << "kama_merge_end(&kama_log, kama_res.kama_tag == " << enumConst(resC, "Ok") << ");   // all or nothing\n";
+    if (region) { indent(1); *_out << "/*kama:lw-" << region << "*/\n"; }
     indent(1); *_out << "return kama_res;\n";
     *_out << "}\n\n";
+}
+
+// A merge's log keeps the address of each place it will write, in a map's buffer or behind an `Owned`, until the whole input
+// is read. Through 0.10.44 a `deserialize` that waited let another fiber free one, and the commit wrote there (KR-773).
+int CEmitter::emitMergeRegion(const ClassInfo& ci)
+{
+    bool held = false;
+    for (auto& f : ci.fields) { AccessTarget t; if (f.type) t.partCls = cTypeInInstance(ci.name, f.type); held = held || !ownsNothing(t); }
+    if (!held || _probingTemplate || !isSharedClass(ci.name)) return 0;
+    const int r = deriveRegion("the `mergeFrom` written", std::string(), "every place it writes at its end",
+                               "Read the input first, with no wait in a `deserialize`, and merge after it");
+    indent(1); *_out << "/*kama:lw+" << r << "*/\n";
+    return r;
 }
 
 // KR-502: a merge's log holds every value staged so far, so in a program that declares a region `mergeFrom` links a frame
@@ -66271,6 +66330,7 @@ void CEmitter::emitMergeByKeyDefinition(ClassInfo& ci)
     // The entry: per key when an object is next; a pair array is read whole and replaces the map, as before KR-136.
     *_out << stat << resC << " " << M << "__mergeFrom(" << M << "* self, kama__Deserializer r)\n{\n";
     indent(1); *_out << "kama_merge_log kama_log = { 0 };\n";
+    const int region = emitMergeRegion(ci);
     emitMergeLogFrame(true);
     indent(1); *_out << resC << " kama_res;\n";
     indent(1); *_out << "if (r.kama_vtbl->k_atKeyedMap(r.kama_obj)) kama_res = " << M << "____mergeStep(self, r, &kama_log);\n";
@@ -66284,6 +66344,7 @@ void CEmitter::emitMergeByKeyDefinition(ClassInfo& ci)
     indent(1); *_out << "}\n";
     emitMergeLogFrame(false);
     indent(1); *_out << "kama_merge_end(&kama_log, kama_res.kama_tag == " << enumConst(resC, "Ok") << ");   // all or nothing\n";
+    if (region) { indent(1); *_out << "/*kama:lw-" << region << "*/\n"; }
     indent(1); *_out << "return kama_res;\n";
     *_out << "}\n\n";
 }
@@ -66808,6 +66869,7 @@ bool CEmitter::guardSynthBody(const std::string& fn, const std::string& owner, c
 
 void CEmitter::emitSynthText(ClassInfo& ci, const std::string& name, MethodInfo& mi)
 {
+    ScopedPtr<const ClassInfo> _host(_deriveHost, &ci);
     // A graph node's pair IS the walker: `serialize` writes the whole envelope from this root and
     // `deserialize` reads it back as a handle. Everything else is the by-value derive.
     if (mi.isSynthSer) { ci.reachesPointer ? emitGraphSerializeDefinition(ci)
@@ -69058,8 +69120,9 @@ void CEmitter::emitGraphObjectTable(int depth)
 }
 
 // The tail both drivers share: free the worklist and turn the sink's sticky flag into the fallible Result.
-void CEmitter::emitGraphDriverTail(const std::string& resC)
+void CEmitter::emitGraphDriverTail(const std::string& resC, int region)
 {
+    if (region) { indent(1); *_out << "/*kama:lw-" << region << "*/\n"; }
     indent(1); *_out << "kama_ser_graph_free(&__g);\n";
     indent(1); *_out << "if (w->kama_vtbl->k_failed(w->kama_obj)) {\n";
     std::string box = emitStickyErrBox(preludeName("SerError"), "w->kama_vtbl->k_errorCode(w->kama_obj)");
@@ -69071,12 +69134,21 @@ void CEmitter::emitGraphDriverTail(const std::string& resC)
 
 // KR-502: a graph's writer holds its table, which in a program that declares a region is its frame's one entry
 // (emitSynthFrame). Its drop is `kama_ser_graph_free`, which a second time does nothing, so no exit clears it.
-void CEmitter::emitGraphWriteOpen(const std::string& resC, const std::string& T)
+//
+// The table holds each object by its address, borrowed: the caller's handle keeps the graph alive over a write, which is so
+// while nothing else runs. So the whole write is one lasting access to every object it reaches (KR-773).
+int CEmitter::emitGraphWriteOpen(const std::string& resC, const std::string& T)
 {
     const std::string fn = T + "__serialize", params = T + "* self, kama__Serializer* w";   // framed: `<fn>__fr`
     if (_usesOnPanic) *_out << "static " << resC << " " << fn << "__fr(" << params << ", void** kama__fe)\n{\n";
     else *_out << (_emitStaticClass ? "static inline " : "") << resC << " " << T << "__serialize(" << T << "* self, kama__Serializer* w)\n{\n";
     indent(1); *_out << "struct kama_ser_graph __g; kama_ser_graph_init(&__g);" << (_usesOnPanic ? " kama__fe[0] = &__g;" : "") << "\n";
+    bool held = false;
+    for (auto& K : _graphNodeOrder) held = held || (graphNodeWrites(_classes[K]) && isSharedClass(K));
+    if (!held || _probingTemplate) return 0;
+    const int r = deriveRegion("the object graph written", std::string(), "every object it reaches", kSerializeFirst);
+    indent(1); *_out << "/*kama:lw+" << r << "*/\n";
+    return r;
 }
 
 void CEmitter::emitGraphWriteClose(const std::string& resC, const std::string& T)
@@ -69088,8 +69160,9 @@ void CEmitter::emitGraphWriteClose(const std::string& resC, const std::string& T
 
 void CEmitter::emitGraphSerializeDefinition(ClassInfo& ci)
 {
+    ScopedPtr<const ClassInfo> _host(_deriveHost, &ci);   // a node that writes its own `serialize` comes here directly
     std::string resC = cType(ci.methods["serialize"].returnType);
-    emitGraphWriteOpen(resC, ci.name);
+    const int region = emitGraphWriteOpen(resC, ci.name);
     indent(1); *_out << "uint64_t kama_root = kama_ser_graph_intern(&__g, (uint64_t)(uintptr_t)self, "
                      << graphTidOf(ci, "self") << ");\n";
     emitGraphWorklistLoop(1, resC);
@@ -69100,7 +69173,7 @@ void CEmitter::emitGraphSerializeDefinition(ClassInfo& ci)
     indent(1); *_out << "w->kama_vtbl->k_field(w->kama_obj, " << kamaStrLit("root") << ", 1u);\n";
     indent(1); *_out << "w->kama_vtbl->k_writeU64(w->kama_obj, kama_root);\n";
     indent(1); *_out << "w->kama_vtbl->k_endObject(w->kama_obj);\n";
-    emitGraphDriverTail(resC);
+    emitGraphDriverTail(resC, region);
     emitGraphWriteClose(resC, ci.name);
 }
 
@@ -69115,8 +69188,9 @@ void CEmitter::emitGraphSerializeDefinition(ClassInfo& ci)
 // before `beginArray` — which the positional and numbered backends have nothing else to bound a read with.
 void CEmitter::emitGraphRootDriver(ClassInfo& ci)
 {
+    ScopedPtr<const ClassInfo> _host(_deriveHost, &ci);
     const std::string resC = cType(ci.methods["serialize"].returnType);
-    emitGraphWriteOpen(resC, ci.name);
+    const int region = emitGraphWriteOpen(resC, ci.name);
     indent(1); *_out << "kama__Serializer kama_sink = __kama_null_serializer();\n";
     indent(1); *_out << "{ " << resC << " __d = " << kamaMember(ci.name, "serializeInto") << "(self, &kama_sink, &__g);\n";
     indent(1); *_out << "  if (__d.kama_tag == " << enumConst(resC, "Err") << ") { " << kamaMember(cType(ownedErrorTypeNode()), "dtor")
@@ -69129,7 +69203,7 @@ void CEmitter::emitGraphRootDriver(ClassInfo& ci)
     indent(1); *_out << "{ " << resC << " __r = " << kamaMember(ci.name, "serializeInto") << "(self, w, &__g);\n";
     indent(1); *_out << "  if (__r.kama_tag == " << enumConst(resC, "Err") << ") { kama_ser_graph_free(&__g); return __r; } }\n";
     indent(1); *_out << "w->kama_vtbl->k_endObject(w->kama_obj);\n";
-    emitGraphDriverTail(resC);
+    emitGraphDriverTail(resC, region);
     emitGraphWriteClose(resC, ci.name);
 }
 

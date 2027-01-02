@@ -1,0 +1,64 @@
+// KR-773: a derived `serialize` lends a sink the text and the fields of its object, and a sink may wait on a socket. Where
+// a `Shared` may hold the object, each is a lasting access the park rule judges: a `string`, a field through its own
+// `serialize`, and a graph's writer, which keeps the address of every object it reaches; and a merge's, which keeps each
+// place it writes at its end while a `deserialize` waits. Through 0.10.44 each built; `cut` on another fiber freed the
+// node the graph's writer wrote next, and `reset` the object the merge wrote (ASan).
+import { std::collections::DynamicArray, std::collections::View, std::concurrent::Fiber, std::io::IoError, std::io::Writer, std::memory::Owned,
+         std::memory::Shared, std::serialization::text::json::JsonSerializer, std::serialization::text::json::JsonDeserializer, std::time::sleep, std::time::Duration };
+type resource Slow implements Writer {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn Result<isize, IoError> write(View<const uint8> bytes) { sleep(d: Duration.fromMillis(ms: 5)); return Result::Ok(value: bytes.length()); }
+    public fn Result<Unit, IoError> flush() { return Result::Ok(value: Unit::Unit); }
+}
+@generate(Serializable) type resource Text { @field string s; public ctor make() { this.s = "text"; } }   // ERROR
+@generate(Serializable) type resource List { @field DynamicArray<int32> xs; public ctor make() { this.xs = DynamicArray.empty(); } }   // ERROR
+@generate(Serializable) type resource Node {   // ERROR
+    @field int32 n; @field Optional<Shared<Node>> next;
+    public ctor make(int32 n) { this.n = n; this.next = Optional::None; }
+    public fn void link(Shared<Node> to) { this.next = Optional::Some(value: to); }
+    public fn void cut() { this.next = Optional::None; }
+}
+type resource Hand implements Serializable, Deserializable<This> {   // ERROR
+    int32 v; Optional<Shared<Hand>> next;
+    public ctor make(int32 v) { this.v = v; this.next = Optional::None; }
+    public const fn Result<Unit, Owned<Error>> serialize(ref Serializer w) {
+        w.beginObject(count: 2); w.field(name: "v", id: 0); w.writeI32(v: this.v); w.field(name: "next", id: 1);
+        match (this.next) {   // ERROR
+            case Some(value: n): {
+                w.writeSome();
+                Result<Unit, Owned<Error>> r = n.serialize(w: w);
+                match (give r) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
+            }
+            case None: { w.writeNull(); }
+        };
+        w.endObject(); return Result::Ok(value: Unit::Unit);
+    }
+    public ctor Result<Hand, Owned<Error>> deserialize(Deserializer r) { r.beginObject(count: 2); return Result::Ok(value: Hand.make(v: 0)); }
+}
+type value Lazy implements Deserializable<This> {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public ctor Result<Lazy, Owned<Error>> deserialize(Deserializer r) { this.n = r.readI32(); sleep(d: Duration.fromMillis(ms: 20)); }
+}
+@generate(Deserializable) type resource Inner { @field(default) int32 k = 0; @field(default) Lazy z = Lazy.make(); public ctor make() {} }
+@generate(Deserializable) type resource Conf {   // ERROR
+    @field Owned<Inner> inner;
+    public ctor make() { Owned<Inner> x = new Inner.make(); this.inner = give x; }
+    public fn void reset() { Owned<Inner> x = new Inner.make(); this.inner = give x; }
+}
+fn void swap(Shared<Conf> c) { sleep(d: Duration.fromMillis(ms: 5)); c.reset(); }
+fn void later(Shared<Node> b) { sleep(d: Duration.fromMillis(ms: 12)); b.cut(); }
+fn uint8 main() {
+    Shared<Text> t = new Text.make(); Shared<List> l = new List.make(); Shared<Node> a = new Node.make(n: 1);
+    { Shared<Node> z = new Node.make(n: 2); a.link(to: z); }
+    JsonSerializer<Slow> w = JsonSerializer::<Slow>.make(sink: Slow.make());
+    bool ok = false;
+    scope { spawn fiber later(b: copy a); ok = w.encodeValue(v: a).isOk() && w.encodeValue(v: t).isOk() && w.encodeValue(v: l).isOk(); }
+    Shared<Hand> h = new Hand.make(v: 3);
+    scope { spawn fiber later(b: copy a); ok = w.encodeValue(v: h).isOk() && ok; }
+    Shared<Conf> c = new Conf.make();
+    JsonDeserializer d = JsonDeserializer.make(src: "{\"inner\":{\"k\":7,\"z\":9}}", strict: false);
+    scope { spawn fiber swap(c: copy c); Deserializer r = d; ok = c.mergeFrom(r: r).isOk() && ok; }
+    return ok ? 42 : 1;
+}
