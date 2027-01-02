@@ -1,6 +1,6 @@
 {
   "env": {
-    "generated": "2026-12-27 03:42",
+    "generated": "2027-01-02 04:20",
     "arch": "aarch64",
     "kernel": "Linux",
     "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
@@ -18,8 +18,8 @@
       "track": "native",
       "lang": "kama",
       "workload": "fib",
-      "time_ms": "5.67",
-      "rss_kb": "2844",
+      "time_ms": "5.95",
+      "rss_kb": "2848",
       "size_bytes": "67640",
       "exit": "225"
     },
@@ -27,8 +27,8 @@
       "track": "native",
       "lang": "c",
       "workload": "fib",
-      "time_ms": "5.79",
-      "rss_kb": "2912",
+      "time_ms": "6.0",
+      "rss_kb": "2848",
       "size_bytes": "67640",
       "exit": "225"
     },
@@ -36,7 +36,7 @@
       "track": "native",
       "lang": "cpp",
       "workload": "fib",
-      "time_ms": "5.95",
+      "time_ms": "6.12",
       "rss_kb": "3108",
       "size_bytes": "67640",
       "exit": "225"
@@ -45,8 +45,8 @@
       "track": "native",
       "lang": "rust",
       "workload": "fib",
-      "time_ms": "5.94",
-      "rss_kb": "2848",
+      "time_ms": "6.04",
+      "rss_kb": "2896",
       "size_bytes": "332480",
       "exit": "225"
     },
@@ -54,8 +54,8 @@
       "track": "native",
       "lang": "blood",
       "workload": "fib",
-      "time_ms": "6.21",
-      "rss_kb": "2912",
+      "time_ms": "6.35",
+      "rss_kb": "2848",
       "size_bytes": "133240",
       "exit": "225"
     },
@@ -63,8 +63,8 @@
       "track": "native",
       "lang": "go",
       "workload": "fib",
-      "time_ms": "9.31",
-      "rss_kb": "2836",
+      "time_ms": "9.22",
+      "rss_kb": "2848",
       "size_bytes": "1990438",
       "exit": "225"
     },
@@ -72,8 +72,8 @@
       "track": "native",
       "lang": "csharp",
       "workload": "fib",
-      "time_ms": "28.5",
-      "rss_kb": "20988",
+      "time_ms": "29.64",
+      "rss_kb": "21200",
       "size_bytes": "9728",
       "exit": "225"
     },
@@ -81,8 +81,8 @@
       "track": "native",
       "lang": "java",
       "workload": "fib",
-      "time_ms": "24.1",
-      "rss_kb": "40260",
+      "time_ms": "24.84",
+      "rss_kb": "41504",
       "size_bytes": "5633",
       "exit": "225"
     },
@@ -90,7 +90,7 @@
       "track": "native",
       "lang": "lua",
       "workload": "fib",
-      "time_ms": "87.37",
+      "time_ms": "87.85",
       "rss_kb": "2848",
       "size_bytes": "132",
       "exit": "225"
@@ -99,7 +99,7 @@
       "track": "native",
       "lang": "python",
       "workload": "fib",
-      "time_ms": "212.77",
+      "time_ms": "211.84",
       "rss_kb": "8592",
       "size_bytes": "114",
       "exit": "225"
@@ -108,7 +108,7 @@
       "track": "wasm",
       "lang": "kama-wasm",
       "workload": "fib",
-      "time_ms": "15.82",
+      "time_ms": "16.23",
       "rss_kb": "45616",
       "size_bytes": "622",
       "exit": "225"
@@ -117,8 +117,8 @@
       "track": "wasm",
       "lang": "js",
       "workload": "fib",
-      "time_ms": "31.38",
-      "rss_kb": "47668",
+      "time_ms": "31.97",
+      "rss_kb": "47540",
       "size_bytes": "120",
       "exit": "225"
     },
@@ -126,7 +126,7 @@
       "track": "wasm",
       "lang": "ts",
       "workload": "fib",
-      "time_ms": "31.39",
+      "time_ms": "32.13",
       "rss_kb": "47668",
       "size_bytes": "149",
       "exit": "225"
@@ -135,8 +135,8 @@
       "track": "native",
       "lang": "kama",
       "workload": "pi",
-      "time_ms": "11.38",
-      "rss_kb": "2848",
+      "time_ms": "11.34",
+      "rss_kb": "2896",
       "size_bytes": "67816",
       "exit": "27"
     },
@@ -144,8 +144,8 @@
       "track": "native",
       "lang": "c",
       "workload": "pi",
-      "time_ms": "11.4",
-      "rss_kb": "2912",
+      "time_ms": "11.38",
+      "rss_kb": "2848",
       "size_bytes": "67640",
       "exit": "27"
     },
@@ -153,7 +153,7 @@
       "track": "native",
       "lang": "cpp",
       "workload": "pi",
-      "time_ms": "11.64",
+      "time_ms": "11.63",
       "rss_kb": "3108",
       "size_bytes": "67640",
       "exit": "27"
@@ -162,8 +162,8 @@
       "track": "native",
       "lang": "rust",
       "workload": "pi",
-      "time_ms": "11.57",
-      "rss_kb": "2844",
+      "time_ms": "11.6",
+      "rss_kb": "2912",
       "size_bytes": "332480",
       "exit": "27"
     },
@@ -171,7 +171,7 @@
       "track": "native",
       "lang": "blood",
       "workload": "pi",
-      "time_ms": "11.42",
+      "time_ms": "11.41",
       "rss_kb": "2848",
       "size_bytes": "133240",
       "exit": "27"
@@ -180,8 +180,8 @@
       "track": "native",
       "lang": "go",
       "workload": "pi",
-      "time_ms": "13.14",
-      "rss_kb": "2840",
+      "time_ms": "13.31",
+      "rss_kb": "2848",
       "size_bytes": "1990187",
       "exit": "27"
     },
@@ -189,8 +189,8 @@
       "track": "native",
       "lang": "csharp",
       "workload": "pi",
-      "time_ms": "30.96",
-      "rss_kb": "21904",
+      "time_ms": "32.34",
+      "rss_kb": "21860",
       "size_bytes": "9728",
       "exit": "27"
     },
@@ -198,8 +198,8 @@
       "track": "native",
       "lang": "java",
       "workload": "pi",
-      "time_ms": "34.77",
-      "rss_kb": "41720",
+      "time_ms": "35.57",
+      "rss_kb": "42848",
       "size_bytes": "5633",
       "exit": "27"
     },
@@ -207,8 +207,8 @@
       "track": "native",
       "lang": "lua",
       "workload": "pi",
-      "time_ms": "117.84",
-      "rss_kb": "2912",
+      "time_ms": "120.0",
+      "rss_kb": "2848",
       "size_bytes": "163",
       "exit": "27"
     },
@@ -216,8 +216,8 @@
       "track": "native",
       "lang": "python",
       "workload": "pi",
-      "time_ms": "1559.01",
-      "rss_kb": "8608",
+      "time_ms": "1521.44",
+      "rss_kb": "8616",
       "size_bytes": "149",
       "exit": "27"
     },
@@ -225,7 +225,7 @@
       "track": "wasm",
       "lang": "kama-wasm",
       "workload": "pi",
-      "time_ms": "23.07",
+      "time_ms": "23.23",
       "rss_kb": "45488",
       "size_bytes": "1154",
       "exit": "27"
@@ -234,8 +234,8 @@
       "track": "wasm",
       "lang": "js",
       "workload": "pi",
-      "time_ms": "27.12",
-      "rss_kb": "47924",
+      "time_ms": "27.84",
+      "rss_kb": "47916",
       "size_bytes": "164",
       "exit": "27"
     },
@@ -243,7 +243,7 @@
       "track": "wasm",
       "lang": "ts",
       "workload": "pi",
-      "time_ms": "27.37",
+      "time_ms": "27.6",
       "rss_kb": "47924",
       "size_bytes": "206",
       "exit": "27"
@@ -252,7 +252,7 @@
       "track": "native",
       "lang": "kama",
       "workload": "collatz",
-      "time_ms": "63.94",
+      "time_ms": "65.36",
       "rss_kb": "2912",
       "size_bytes": "67640",
       "exit": "2"
@@ -261,7 +261,7 @@
       "track": "native",
       "lang": "c",
       "workload": "collatz",
-      "time_ms": "63.9",
+      "time_ms": "65.54",
       "rss_kb": "2848",
       "size_bytes": "67640",
       "exit": "2"
@@ -270,7 +270,7 @@
       "track": "native",
       "lang": "cpp",
       "workload": "collatz",
-      "time_ms": "64.11",
+      "time_ms": "65.92",
       "rss_kb": "3108",
       "size_bytes": "67640",
       "exit": "2"
@@ -279,7 +279,7 @@
       "track": "native",
       "lang": "rust",
       "workload": "collatz",
-      "time_ms": "64.13",
+      "time_ms": "65.12",
       "rss_kb": "2848",
       "size_bytes": "332480",
       "exit": "2"
@@ -288,8 +288,8 @@
       "track": "native",
       "lang": "blood",
       "workload": "collatz",
-      "time_ms": "92.18",
-      "rss_kb": "2848",
+      "time_ms": "92.94",
+      "rss_kb": "2912",
       "size_bytes": "133240",
       "exit": "2"
     },
@@ -297,7 +297,7 @@
       "track": "native",
       "lang": "go",
       "workload": "collatz",
-      "time_ms": "89.7",
+      "time_ms": "89.78",
       "rss_kb": "2848",
       "size_bytes": "1990189",
       "exit": "2"
@@ -306,8 +306,8 @@
       "track": "native",
       "lang": "csharp",
       "workload": "collatz",
-      "time_ms": "119.2",
-      "rss_kb": "21644",
+      "time_ms": "119.47",
+      "rss_kb": "21904",
       "size_bytes": "9728",
       "exit": "2"
     },
@@ -315,8 +315,8 @@
       "track": "native",
       "lang": "java",
       "workload": "collatz",
-      "time_ms": "130.49",
-      "rss_kb": "41540",
+      "time_ms": "134.51",
+      "rss_kb": "42848",
       "size_bytes": "5633",
       "exit": "2"
     },
@@ -324,7 +324,7 @@
       "track": "native",
       "lang": "lua",
       "workload": "collatz",
-      "time_ms": "941.09",
+      "time_ms": "953.25",
       "rss_kb": "2848",
       "size_bytes": "170",
       "exit": "2"
@@ -333,7 +333,7 @@
       "track": "native",
       "lang": "python",
       "workload": "collatz",
-      "time_ms": "2890.78",
+      "time_ms": "2900.31",
       "rss_kb": "8592",
       "size_bytes": "181",
       "exit": "2"
@@ -342,7 +342,7 @@
       "track": "wasm",
       "lang": "kama-wasm",
       "workload": "collatz",
-      "time_ms": "93.29",
+      "time_ms": "95.86",
       "rss_kb": "45360",
       "size_bytes": "369",
       "exit": "2"
@@ -351,7 +351,7 @@
       "track": "wasm",
       "lang": "js",
       "workload": "collatz",
-      "time_ms": "439.37",
+      "time_ms": "447.82",
       "rss_kb": "48564",
       "size_bytes": "175",
       "exit": "2"
@@ -360,8 +360,8 @@
       "track": "wasm",
       "lang": "ts",
       "workload": "collatz",
-      "time_ms": "436.81",
-      "rss_kb": "48560",
+      "time_ms": "447.01",
+      "rss_kb": "48496",
       "size_bytes": "204",
       "exit": "2"
     },
@@ -369,7 +369,7 @@
       "track": "native",
       "lang": "kama",
       "workload": "dispatch",
-      "time_ms": "5.96",
+      "time_ms": "6.17",
       "rss_kb": "2848",
       "size_bytes": "67920",
       "exit": "0"
@@ -378,8 +378,8 @@
       "track": "native",
       "lang": "c",
       "workload": "dispatch",
-      "time_ms": "5.91",
-      "rss_kb": "2848",
+      "time_ms": "5.96",
+      "rss_kb": "2912",
       "size_bytes": "67736",
       "exit": "0"
     },
@@ -387,7 +387,7 @@
       "track": "native",
       "lang": "cpp",
       "workload": "dispatch",
-      "time_ms": "6.17",
+      "time_ms": "6.27",
       "rss_kb": "3108",
       "size_bytes": "67848",
       "exit": "0"
@@ -396,8 +396,8 @@
       "track": "native",
       "lang": "rust",
       "workload": "dispatch",
-      "time_ms": "6.16",
-      "rss_kb": "2912",
+      "time_ms": "6.32",
+      "rss_kb": "2848",
       "size_bytes": "332480",
       "exit": "0"
     },
@@ -405,7 +405,7 @@
       "track": "native",
       "lang": "blood",
       "workload": "dispatch",
-      "time_ms": "6.1",
+      "time_ms": "6.3",
       "rss_kb": "2912",
       "size_bytes": "133240",
       "exit": "0"
@@ -414,8 +414,8 @@
       "track": "native",
       "lang": "go",
       "workload": "dispatch",
-      "time_ms": "10.11",
-      "rss_kb": "2840",
+      "time_ms": "10.43",
+      "rss_kb": "2848",
       "size_bytes": "1990671",
       "exit": "0"
     },
@@ -423,8 +423,8 @@
       "track": "native",
       "lang": "csharp",
       "workload": "dispatch",
-      "time_ms": "26.33",
-      "rss_kb": "21776",
+      "time_ms": "26.41",
+      "rss_kb": "21888",
       "size_bytes": "9728",
       "exit": "0"
     },
@@ -432,8 +432,8 @@
       "track": "native",
       "lang": "java",
       "workload": "dispatch",
-      "time_ms": "28.49",
-      "rss_kb": "41896",
+      "time_ms": "28.95",
+      "rss_kb": "43040",
       "size_bytes": "5633",
       "exit": "0"
     },
@@ -441,8 +441,8 @@
       "track": "native",
       "lang": "lua",
       "workload": "dispatch",
-      "time_ms": "100.4",
-      "rss_kb": "2836",
+      "time_ms": "101.6",
+      "rss_kb": "2848",
       "size_bytes": "460",
       "exit": "0"
     },
@@ -450,8 +450,8 @@
       "track": "native",
       "lang": "python",
       "workload": "dispatch",
-      "time_ms": "607.26",
-      "rss_kb": "8592",
+      "time_ms": "612.54",
+      "rss_kb": "8588",
       "size_bytes": "486",
       "exit": "0"
     },
@@ -459,8 +459,8 @@
       "track": "wasm",
       "lang": "kama-wasm",
       "workload": "dispatch",
-      "time_ms": "32.84",
-      "rss_kb": "47408",
+      "time_ms": "32.78",
+      "rss_kb": "47392",
       "size_bytes": "13640",
       "exit": "0"
     },
@@ -468,8 +468,8 @@
       "track": "wasm",
       "lang": "js",
       "workload": "dispatch",
-      "time_ms": "23.17",
-      "rss_kb": "48236",
+      "time_ms": "24.17",
+      "rss_kb": "47924",
       "size_bytes": "523",
       "exit": "0"
     },
@@ -477,8 +477,8 @@
       "track": "wasm",
       "lang": "ts",
       "workload": "dispatch",
-      "time_ms": "23.23",
-      "rss_kb": "48116",
+      "time_ms": "23.38",
+      "rss_kb": "48052",
       "size_bytes": "570",
       "exit": "0"
     },
@@ -486,8 +486,8 @@
       "track": "native",
       "lang": "kama",
       "workload": "alloc",
-      "time_ms": "1.06",
-      "rss_kb": "2896",
+      "time_ms": "1.05",
+      "rss_kb": "2848",
       "size_bytes": "67848",
       "exit": "64"
     },
@@ -495,8 +495,8 @@
       "track": "native",
       "lang": "c",
       "workload": "alloc",
-      "time_ms": "1.0",
-      "rss_kb": "2912",
+      "time_ms": "1.03",
+      "rss_kb": "2848",
       "size_bytes": "67656",
       "exit": "64"
     },
@@ -504,8 +504,8 @@
       "track": "native",
       "lang": "cpp",
       "workload": "alloc",
-      "time_ms": "1.51",
-      "rss_kb": "3108",
+      "time_ms": "1.49",
+      "rss_kb": "3096",
       "size_bytes": "67784",
       "exit": "64"
     },
@@ -513,8 +513,8 @@
       "track": "native",
       "lang": "rust",
       "workload": "alloc",
-      "time_ms": "2.15",
-      "rss_kb": "2848",
+      "time_ms": "2.18",
+      "rss_kb": "2896",
       "size_bytes": "332480",
       "exit": "64"
     },
@@ -522,8 +522,8 @@
       "track": "native",
       "lang": "blood",
       "workload": "alloc",
-      "time_ms": "1.59",
-      "rss_kb": "2848",
+      "time_ms": "1.6",
+      "rss_kb": "2912",
       "size_bytes": "133240",
       "exit": "64"
     },
@@ -531,8 +531,8 @@
       "track": "native",
       "lang": "go",
       "workload": "alloc",
-      "time_ms": "5.72",
-      "rss_kb": "6884",
+      "time_ms": "5.71",
+      "rss_kb": "7268",
       "size_bytes": "1991170",
       "exit": "64"
     },
@@ -540,8 +540,8 @@
       "track": "native",
       "lang": "csharp",
       "workload": "alloc",
-      "time_ms": "25.23",
-      "rss_kb": "26368",
+      "time_ms": "22.82",
+      "rss_kb": "26588",
       "size_bytes": "9728",
       "exit": "64"
     },
@@ -549,8 +549,8 @@
       "track": "native",
       "lang": "java",
       "workload": "alloc",
-      "time_ms": "40.61",
-      "rss_kb": "80356",
+      "time_ms": "41.36",
+      "rss_kb": "81052",
       "size_bytes": "5633",
       "exit": "64"
     },
@@ -558,8 +558,8 @@
       "track": "native",
       "lang": "lua",
       "workload": "alloc",
-      "time_ms": "24.22",
-      "rss_kb": "2912",
+      "time_ms": "23.75",
+      "rss_kb": "2848",
       "size_bytes": "202",
       "exit": "64"
     },
@@ -567,7 +567,7 @@
       "track": "native",
       "lang": "python",
       "workload": "alloc",
-      "time_ms": "108.2",
+      "time_ms": "106.44",
       "rss_kb": "8592",
       "size_bytes": "184",
       "exit": "64"
@@ -576,8 +576,8 @@
       "track": "wasm",
       "lang": "kama-wasm",
       "workload": "alloc",
-      "time_ms": "19.66",
-      "rss_kb": "47380",
+      "time_ms": "19.26",
+      "rss_kb": "47376",
       "size_bytes": "11407",
       "exit": "64"
     },
@@ -585,7 +585,7 @@
       "track": "wasm",
       "lang": "js",
       "workload": "alloc",
-      "time_ms": "19.23",
+      "time_ms": "19.17",
       "rss_kb": "50996",
       "size_bytes": "212",
       "exit": "64"
@@ -594,8 +594,8 @@
       "track": "wasm",
       "lang": "ts",
       "workload": "alloc",
-      "time_ms": "18.86",
-      "rss_kb": "50348",
+      "time_ms": "18.59",
+      "rss_kb": "50344",
       "size_bytes": "233",
       "exit": "64"
     },
@@ -603,8 +603,8 @@
       "track": "native",
       "lang": "kama",
       "workload": "fnptr",
-      "time_ms": "2.34",
-      "rss_kb": "2848",
+      "time_ms": "2.35",
+      "rss_kb": "2840",
       "size_bytes": "67640",
       "exit": "0"
     },
@@ -613,7 +613,7 @@
       "lang": "c",
       "workload": "fnptr",
       "time_ms": "2.3",
-      "rss_kb": "2836",
+      "rss_kb": "2848",
       "size_bytes": "67640",
       "exit": "0"
     },
@@ -621,7 +621,7 @@
       "track": "native",
       "lang": "cpp",
       "workload": "fnptr",
-      "time_ms": "2.56",
+      "time_ms": "2.57",
       "rss_kb": "3108",
       "size_bytes": "67640",
       "exit": "0"
@@ -630,8 +630,8 @@
       "track": "native",
       "lang": "rust",
       "workload": "fnptr",
-      "time_ms": "2.52",
-      "rss_kb": "2844",
+      "time_ms": "2.51",
+      "rss_kb": "2912",
       "size_bytes": "332480",
       "exit": "0"
     },
@@ -639,8 +639,8 @@
       "track": "native",
       "lang": "blood",
       "workload": "fnptr",
-      "time_ms": "3.18",
-      "rss_kb": "2844",
+      "time_ms": "3.17",
+      "rss_kb": "2848",
       "size_bytes": "133240",
       "exit": "0"
     },
@@ -648,8 +648,8 @@
       "track": "native",
       "lang": "go",
       "workload": "fnptr",
-      "time_ms": "4.52",
-      "rss_kb": "2912",
+      "time_ms": "4.49",
+      "rss_kb": "2848",
       "size_bytes": "1990269",
       "exit": "0"
     },
@@ -657,8 +657,8 @@
       "track": "native",
       "lang": "csharp",
       "workload": "fnptr",
-      "time_ms": "31.0",
-      "rss_kb": "21904",
+      "time_ms": "29.54",
+      "rss_kb": "21840",
       "size_bytes": "9728",
       "exit": "0"
     },
@@ -666,8 +666,8 @@
       "track": "native",
       "lang": "java",
       "workload": "fnptr",
-      "time_ms": "28.35",
-      "rss_kb": "41912",
+      "time_ms": "28.66",
+      "rss_kb": "43228",
       "size_bytes": "5633",
       "exit": "0"
     },
@@ -675,7 +675,7 @@
       "track": "native",
       "lang": "lua",
       "workload": "fnptr",
-      "time_ms": "136.36",
+      "time_ms": "135.24",
       "rss_kb": "2848",
       "size_bytes": "273",
       "exit": "0"
@@ -684,8 +684,8 @@
       "track": "native",
       "lang": "python",
       "workload": "fnptr",
-      "time_ms": "691.35",
-      "rss_kb": "8592",
+      "time_ms": "686.06",
+      "rss_kb": "8580",
       "size_bytes": "224",
       "exit": "0"
     },
@@ -693,8 +693,8 @@
       "track": "wasm",
       "lang": "kama-wasm",
       "workload": "fnptr",
-      "time_ms": "14.63",
-      "rss_kb": "45480",
+      "time_ms": "14.38",
+      "rss_kb": "45488",
       "size_bytes": "538",
       "exit": "0"
     },
@@ -702,8 +702,8 @@
       "track": "wasm",
       "lang": "js",
       "workload": "fnptr",
-      "time_ms": "42.49",
-      "rss_kb": "48564",
+      "time_ms": "43.23",
+      "rss_kb": "48436",
       "size_bytes": "242",
       "exit": "0"
     },
@@ -711,8 +711,8 @@
       "track": "wasm",
       "lang": "ts",
       "workload": "fnptr",
-      "time_ms": "42.53",
-      "rss_kb": "48628",
+      "time_ms": "43.13",
+      "rss_kb": "48564",
       "size_bytes": "354",
       "exit": "0"
     },
@@ -720,7 +720,7 @@
       "track": "native",
       "lang": "kama",
       "workload": "map",
-      "time_ms": "4.31",
+      "time_ms": "4.32",
       "rss_kb": "7596",
       "size_bytes": "67848",
       "exit": "192"
@@ -729,7 +729,7 @@
       "track": "native",
       "lang": "cpp",
       "workload": "map",
-      "time_ms": "4.83",
+      "time_ms": "4.69",
       "rss_kb": "7332",
       "size_bytes": "67840",
       "exit": "192"
@@ -738,8 +738,8 @@
       "track": "native",
       "lang": "rust",
       "workload": "map",
-      "time_ms": "6.75",
-      "rss_kb": "5916",
+      "time_ms": "6.85",
+      "rss_kb": "6040",
       "size_bytes": "332504",
       "exit": "192"
     },
@@ -747,7 +747,7 @@
       "track": "native",
       "lang": "blood",
       "workload": "map",
-      "time_ms": "4.07",
+      "time_ms": "4.01",
       "rss_kb": "4184",
       "size_bytes": "133240",
       "exit": "192"
@@ -756,7 +756,7 @@
       "track": "native",
       "lang": "go",
       "workload": "map",
-      "time_ms": "9.27",
+      "time_ms": "9.04",
       "rss_kb": "6500",
       "size_bytes": "1990421",
       "exit": "192"
@@ -765,8 +765,8 @@
       "track": "native",
       "lang": "csharp",
       "workload": "map",
-      "time_ms": "53.5",
-      "rss_kb": "24568",
+      "time_ms": "54.29",
+      "rss_kb": "24788",
       "size_bytes": "9728",
       "exit": "192"
     },
@@ -774,8 +774,8 @@
       "track": "native",
       "lang": "java",
       "workload": "map",
-      "time_ms": "42.26",
-      "rss_kb": "71928",
+      "time_ms": "41.37",
+      "rss_kb": "72912",
       "size_bytes": "5633",
       "exit": "192"
     },
@@ -783,8 +783,8 @@
       "track": "native",
       "lang": "lua",
       "workload": "map",
-      "time_ms": "7.23",
-      "rss_kb": "4124",
+      "time_ms": "7.29",
+      "rss_kb": "4128",
       "size_bytes": "246",
       "exit": "192"
     },
@@ -792,7 +792,7 @@
       "track": "native",
       "lang": "python",
       "workload": "map",
-      "time_ms": "140.66",
+      "time_ms": "123.52",
       "rss_kb": "21684",
       "size_bytes": "206",
       "exit": "192"
@@ -801,8 +801,8 @@
       "track": "wasm",
       "lang": "kama-wasm",
       "workload": "map",
-      "time_ms": "30.08",
-      "rss_kb": "53284",
+      "time_ms": "29.1",
+      "rss_kb": "53292",
       "size_bytes": "14183",
       "exit": "192"
     },
@@ -810,8 +810,8 @@
       "track": "wasm",
       "lang": "js",
       "workload": "map",
-      "time_ms": "46.29",
-      "rss_kb": "56220",
+      "time_ms": "46.16",
+      "rss_kb": "56232",
       "size_bytes": "292",
       "exit": "192"
     },
@@ -819,8 +819,8 @@
       "track": "native",
       "lang": "kama",
       "workload": "map_kernel",
-      "time_ms": "2.52",
-      "rss_kb": "4140",
+      "time_ms": "2.49",
+      "rss_kb": "4136",
       "size_bytes": "67840",
       "exit": "192"
     },
@@ -837,8 +837,8 @@
       "track": "native",
       "lang": "cpp",
       "workload": "map_kernel",
-      "time_ms": "2.74",
-      "rss_kb": "5908",
+      "time_ms": "2.73",
+      "rss_kb": "5912",
       "size_bytes": "67776",
       "exit": "192"
     },
@@ -846,7 +846,7 @@
       "track": "native",
       "lang": "rust",
       "workload": "map_kernel",
-      "time_ms": "2.76",
+      "time_ms": "2.69",
       "rss_kb": "4892",
       "size_bytes": "332480",
       "exit": "192"
@@ -855,8 +855,8 @@
       "track": "native",
       "lang": "blood",
       "workload": "map_kernel",
-      "time_ms": "2.47",
-      "rss_kb": "4680",
+      "time_ms": "2.38",
+      "rss_kb": "4616",
       "size_bytes": "133240",
       "exit": "192"
     },
@@ -864,7 +864,7 @@
       "track": "native",
       "lang": "go",
       "workload": "map_kernel",
-      "time_ms": "4.26",
+      "time_ms": "4.14",
       "rss_kb": "4964",
       "size_bytes": "1990773",
       "exit": "192"
@@ -873,8 +873,8 @@
       "track": "native",
       "lang": "csharp",
       "workload": "map_kernel",
-      "time_ms": "27.32",
-      "rss_kb": "25356",
+      "time_ms": "27.94",
+      "rss_kb": "25428",
       "size_bytes": "9728",
       "exit": "192"
     },
@@ -882,8 +882,8 @@
       "track": "native",
       "lang": "java",
       "workload": "map_kernel",
-      "time_ms": "27.09",
-      "rss_kb": "45304",
+      "time_ms": "27.57",
+      "rss_kb": "46356",
       "size_bytes": "5633",
       "exit": "192"
     },
@@ -891,7 +891,7 @@
       "track": "native",
       "lang": "lua",
       "workload": "map_kernel",
-      "time_ms": "50.22",
+      "time_ms": "49.79",
       "rss_kb": "13876",
       "size_bytes": "1076",
       "exit": "192"
@@ -900,7 +900,7 @@
       "track": "native",
       "lang": "python",
       "workload": "map_kernel",
-      "time_ms": "217.73",
+      "time_ms": "210.38",
       "rss_kb": "19052",
       "size_bytes": "952",
       "exit": "192"
@@ -909,8 +909,8 @@
       "track": "wasm",
       "lang": "kama-wasm",
       "workload": "map_kernel",
-      "time_ms": "20.89",
-      "rss_kb": "49068",
+      "time_ms": "20.73",
+      "rss_kb": "48936",
       "size_bytes": "11751",
       "exit": "192"
     },
@@ -918,8 +918,8 @@
       "track": "wasm",
       "lang": "js",
       "workload": "map_kernel",
-      "time_ms": "28.12",
-      "rss_kb": "54324",
+      "time_ms": "29.05",
+      "rss_kb": "54196",
       "size_bytes": "1208",
       "exit": "192"
     },
@@ -927,7 +927,7 @@
       "track": "native",
       "lang": "kama",
       "workload": "math",
-      "time_ms": "2.94",
+      "time_ms": "2.93",
       "rss_kb": "2848",
       "size_bytes": "67816",
       "exit": "0"
@@ -936,8 +936,8 @@
       "track": "native",
       "lang": "c",
       "workload": "math",
-      "time_ms": "2.9",
-      "rss_kb": "2896",
+      "time_ms": "2.91",
+      "rss_kb": "2848",
       "size_bytes": "67640",
       "exit": "0"
     },
@@ -945,7 +945,7 @@
       "track": "native",
       "lang": "cpp",
       "workload": "math",
-      "time_ms": "3.18",
+      "time_ms": "3.15",
       "rss_kb": "3108",
       "size_bytes": "67640",
       "exit": "0"
@@ -954,8 +954,8 @@
       "track": "native",
       "lang": "rust",
       "workload": "math",
-      "time_ms": "3.7",
-      "rss_kb": "2848",
+      "time_ms": "3.86",
+      "rss_kb": "2896",
       "size_bytes": "332480",
       "exit": "0"
     },
@@ -963,7 +963,7 @@
       "track": "native",
       "lang": "blood",
       "workload": "math",
-      "time_ms": "3.25",
+      "time_ms": "3.24",
       "rss_kb": "2848",
       "size_bytes": "133240",
       "exit": "0"
@@ -972,8 +972,8 @@
       "track": "native",
       "lang": "go",
       "workload": "math",
-      "time_ms": "53.05",
-      "rss_kb": "2844",
+      "time_ms": "53.84",
+      "rss_kb": "2896",
       "size_bytes": "1991268",
       "exit": "0"
     },
@@ -981,8 +981,8 @@
       "track": "native",
       "lang": "csharp",
       "workload": "math",
-      "time_ms": "109.2",
-      "rss_kb": "21692",
+      "time_ms": "111.47",
+      "rss_kb": "21904",
       "size_bytes": "9728",
       "exit": "0"
     },
@@ -990,8 +990,8 @@
       "track": "native",
       "lang": "java",
       "workload": "math",
-      "time_ms": "109.83",
-      "rss_kb": "146696",
+      "time_ms": "111.1",
+      "rss_kb": "147804",
       "size_bytes": "5633",
       "exit": "0"
     },
@@ -999,8 +999,8 @@
       "track": "native",
       "lang": "lua",
       "workload": "math",
-      "time_ms": "3773.74",
-      "rss_kb": "2912",
+      "time_ms": "3794.73",
+      "rss_kb": "2844",
       "size_bytes": "1910",
       "exit": "0"
     },
@@ -1008,8 +1008,8 @@
       "track": "native",
       "lang": "python",
       "workload": "math",
-      "time_ms": "4223.24",
-      "rss_kb": "8804",
+      "time_ms": "4230.04",
+      "rss_kb": "8872",
       "size_bytes": "1864",
       "exit": "0"
     },
@@ -1017,17 +1017,17 @@
       "track": "wasm",
       "lang": "kama-wasm",
       "workload": "math",
-      "time_ms": "18.5",
-      "rss_kb": "45872",
-      "size_bytes": "1757",
+      "time_ms": "18.74",
+      "rss_kb": "45488",
+      "size_bytes": "1383",
       "exit": "0"
     },
     {
       "track": "wasm",
       "lang": "js",
       "workload": "math",
-      "time_ms": "179.51",
-      "rss_kb": "53472",
+      "time_ms": "180.35",
+      "rss_kb": "53444",
       "size_bytes": "1961",
       "exit": "0"
     },
@@ -1035,7 +1035,7 @@
       "track": "native",
       "lang": "kama",
       "workload": "bulk",
-      "time_ms": "10.49",
+      "time_ms": "10.58",
       "rss_kb": "9260",
       "size_bytes": "67856",
       "exit": "173"
@@ -1044,7 +1044,7 @@
       "track": "native",
       "lang": "c",
       "workload": "bulk",
-      "time_ms": "10.35",
+      "time_ms": "10.59",
       "rss_kb": "9124",
       "size_bytes": "67680",
       "exit": "173"
@@ -1053,7 +1053,7 @@
       "track": "native",
       "lang": "cpp",
       "workload": "bulk",
-      "time_ms": "78.61",
+      "time_ms": "79.49",
       "rss_kb": "15392",
       "size_bytes": "67792",
       "exit": "173"
@@ -1062,7 +1062,7 @@
       "track": "native",
       "lang": "rust",
       "workload": "bulk",
-      "time_ms": "10.82",
+      "time_ms": "10.74",
       "rss_kb": "10012",
       "size_bytes": "332480",
       "exit": "173"
@@ -1071,7 +1071,7 @@
       "track": "native",
       "lang": "blood",
       "workload": "bulk",
-      "time_ms": "9.9",
+      "time_ms": "9.92",
       "rss_kb": "9680",
       "size_bytes": "133240",
       "exit": "173"
@@ -1080,8 +1080,8 @@
       "track": "native",
       "lang": "go",
       "workload": "bulk",
-      "time_ms": "274.02",
-      "rss_kb": "42108",
+      "time_ms": "275.93",
+      "rss_kb": "42924",
       "size_bytes": "1990693",
       "exit": "173"
     },
@@ -1089,8 +1089,8 @@
       "track": "native",
       "lang": "csharp",
       "workload": "bulk",
-      "time_ms": "111.86",
-      "rss_kb": "75644",
+      "time_ms": "109.81",
+      "rss_kb": "75956",
       "size_bytes": "9728",
       "exit": "173"
     },
@@ -1098,8 +1098,8 @@
       "track": "native",
       "lang": "java",
       "workload": "bulk",
-      "time_ms": "68.14",
-      "rss_kb": "162040",
+      "time_ms": "66.93",
+      "rss_kb": "163176",
       "size_bytes": "5633",
       "exit": "173"
     },
@@ -1107,7 +1107,7 @@
       "track": "native",
       "lang": "lua",
       "workload": "bulk",
-      "time_ms": "3400.1",
+      "time_ms": "3443.38",
       "rss_kb": "199728",
       "size_bytes": "864",
       "exit": "173"
@@ -1116,8 +1116,8 @@
       "track": "native",
       "lang": "python",
       "workload": "bulk",
-      "time_ms": "23.56",
-      "rss_kb": "16748",
+      "time_ms": "23.6",
+      "rss_kb": "16736",
       "size_bytes": "641",
       "exit": "173"
     },
@@ -1125,17 +1125,17 @@
       "track": "wasm",
       "lang": "kama-wasm",
       "workload": "bulk",
-      "time_ms": "32.48",
+      "time_ms": "33.31",
       "rss_kb": "59744",
-      "size_bytes": "14702",
+      "size_bytes": "14696",
       "exit": "173"
     },
     {
       "track": "wasm",
       "lang": "js",
       "workload": "bulk",
-      "time_ms": "64.42",
-      "rss_kb": "143252",
+      "time_ms": "62.89",
+      "rss_kb": "139568",
       "size_bytes": "1055",
       "exit": "173"
     },
@@ -1143,51 +1143,51 @@
       "track": "wasm",
       "lang": "ts",
       "workload": "bulk",
-      "time_ms": "64.9",
-      "rss_kb": "144008",
+      "time_ms": "61.82",
+      "rss_kb": "137080",
       "size_bytes": "1098",
       "exit": "173"
     }
   ],
   "compile": {
     "kama": {
-      "compile_ms": "3582",
+      "compile_ms": "1834",
       "artifacts": "10"
     },
     "c": {
-      "compile_ms": "352",
+      "compile_ms": "332",
       "artifacts": "9"
     },
     "cpp": {
-      "compile_ms": "855",
+      "compile_ms": "843",
       "artifacts": "10"
     },
     "rust": {
-      "compile_ms": "1733",
+      "compile_ms": "1867",
       "artifacts": "10"
     },
     "blood": {
-      "compile_ms": "3127",
+      "compile_ms": "3043",
       "artifacts": "10"
     },
     "go": {
-      "compile_ms": "1635",
+      "compile_ms": "2180",
       "artifacts": "10"
     },
     "csharp": {
-      "compile_ms": "1666",
+      "compile_ms": "1776",
       "artifacts": "1"
     },
     "java": {
-      "compile_ms": "385",
+      "compile_ms": "373",
       "artifacts": "1"
     },
     "kama-wasm": {
-      "compile_ms": "15968",
+      "compile_ms": "14658",
       "artifacts": "10"
     },
     "ts": {
-      "compile_ms": "230",
+      "compile_ms": "213",
       "artifacts": "1"
     }
   }

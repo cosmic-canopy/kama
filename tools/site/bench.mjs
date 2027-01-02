@@ -17,8 +17,8 @@ import path from 'node:path';
 // The compiled/AOT cohort. C#/Java/Lua/Python are deliberately left out of the GRAPH (not the data):
 // they run 5-40x slower here, so including them would compress this whole cluster to a single pixel.
 // The full table on /docs/benchmarks/ has every language; the prose below links to it and says so.
-const LANGS = ['kama', 'c', 'cpp', 'rust', 'go'];
-const LABEL = { kama: 'kama', c: 'C', cpp: 'C++', rust: 'Rust', go: 'Go' };
+const LANGS = ['kama', 'c', 'cpp', 'rust', 'blood', 'go'];
+const LABEL = { kama: 'kama', c: 'C', cpp: 'C++', rust: 'Rust', blood: 'Blood', go: 'Go' };
 
 // What each workload measures, in a few words — a bar chart with no explanation is a decoration.
 const BLURB = {
@@ -31,6 +31,7 @@ const BLURB = {
   map: 'idiomatic hash maps',
   map_kernel: 'hash map, one algorithm',
   math: 'vector / matrix math',
+  bulk: 'block byte copies',
 };
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
