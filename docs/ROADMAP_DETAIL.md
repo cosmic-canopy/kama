@@ -9577,7 +9577,7 @@ declared optional, and takes it where it is.
 **Use.** Across the kama projects on the maintainer's machine 21 `extern fn`s take a callback, and three calls pass `null`, all in
 `tests/fnptr_null_extern.d`.
 
-**To decide.**
+**Ruled 2027-01-02: 1, the bare `null` is refused.**
 1. *Refuse the bare `null`* (recommended), the message naming `Optional<F>`. One way to write it, and the declaration says which C
    functions take none. The sacrifice: a source break for a binding that clears a callback with `null`, which `0.10.0` gives no other
    spelling for, so such a program changes that declaration and its calls when it moves past that release.
@@ -9652,7 +9652,13 @@ by value.
 3. *The call compares when it runs* and traps, as two elements at computed indices do. It traps on `swapTo(sh: ref s, other: q)` with
    `s` at `q` already, which is harmless, and it checks as the program runs what the compiler already knows.
 
-**Size:** S for 2 or 3, M for 1.
+**Ruled 2027-01-02: 2, the signature.** **Size:** S.
+
+**To build.** The rule is the one tried on `0.10.24`: where the overlap check takes `ref k` for the variable `k`, it also takes each
+object `k` may stand for, as it does for `k` by value, so two `const` names still pass. An `xfail` per spelling in the first paragraph
+(six, and the window), each failing under ASan on `0.10.26` first. The four fixtures named above bind with `=` where they are refused,
+and the refusal says so. Before the commit: the packages are checked against it, and what they would have to change is reported; and a
+fresh reviewer tries to reach freed memory through a `ref` contract name by any other route.
 
 <a id="s2-match-value-contract"></a>
 
