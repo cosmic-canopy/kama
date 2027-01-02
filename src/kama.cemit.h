@@ -4047,10 +4047,11 @@ private:
     bool holdsTypedMutRawPtr(const std::string& ct, std::set<std::string>& seen);   // ...as R3 reads one
     std::map<std::string, bool> _elemHoldsHandle;                     // its answer, per element type
     MethodInfo* selectIndexOp(ElementAccessNode* ea);                // ...with `written` read off `_indexWrites`
-    bool indexWritesReceiver(ElementAccessNode* ea, bool written);
+    bool indexOnlyReads(ElementAccessNode* ea, const std::string& cls);   // one of std's buffers, and nothing is written there
     bool paramWrites(const ParamSig& p);                             // a `ref`/`out`/contract parameter not `const`   // a writable one, on a type std does not vouch for
-    void markIndexWrite(SharedExpression e);                         // every `[]` on a written place's spine
+    void markIndexWrite(SharedExpression e, bool reached = false);   // every `[]` on a written place's spine
     std::set<const ASTNode*> _indexWrites;                           // the `[]`s written where they stand (KR-579)
+    std::set<const ASTNode*> _indexReached;                          // ...those of them on the way to an element only read
     // `foreach` over a user type via the iterator protocol (structural — direct monomorphized calls):
     // value = `iterator()`/`next() -> Optional<T>`; mutable (`ref`) = `iterMut()`/`hasNext()` + a
     // place-returning `next()`. A type that IS an iterator (has `next()`) is iterated directly.
@@ -5585,8 +5586,10 @@ private:
     };
     // An operator's call, emitted through emitReorderedCall as a method's is (KR-655): `self` is the receiver's address,
     // "" for the free form; `params` replaces the operator's own (an integer index, handed over untyped).
+    // `reads`: a writable `operator[]` that writes nothing where it stands (indexOnlyReads).
     std::string emitOperatorCall(const OperatorCallJudge& judged, MethodInfo* op, SharedExpression receiver,
-                                 const std::string& self, int line, const std::vector<ParamSig>* params = nullptr);
+                                 const std::string& self, int line, const std::vector<ParamSig>* params = nullptr,
+                                 bool reads = false);
     std::map<std::string, std::string> _pendingOperandNames;   // ...its operands' words, taken by emitReorderedCall
     bool        isTypeReceiver(MemberAccessNode* ma, std::string& outType);            // X.name -> X is a type?
     std::string unpinnedCtor(const std::string& disp, const std::string& method);   // "cannot tell which `Box` …"

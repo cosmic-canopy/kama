@@ -1,0 +1,21 @@
+// An element of a list inside a list, written through a second handle while a loop runs over that inner list. Reading the
+// inner list there is no write (tests/shared_nested_list_read); this is one, and the access it holds says so.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource Rows {
+    DynamicArray<DynamicArray<int32>> rows;
+    public ctor make() {
+        DynamicArray<int32> one = DynamicArray.empty(); one.add(item: 1); one.add(item: 2);
+        this.rows = DynamicArray.empty(); this.rows.add(item: give one);
+    }
+    public fn void set(int32 v) { this.rows[0][0] = v; }
+    public fn int32 sum(Shared<Rows> other) {
+        int32 t = 0;
+        foreach (int32 x in this.rows[0]) { other.set(v: 9); t = t + x; }
+        return t;
+    }
+}
+fn uint8 main() {
+    Shared<Rows> a = new Rows.make();
+    Shared<Rows> b = a;
+    return cast<uint8>(a.sum(other: b));
+}

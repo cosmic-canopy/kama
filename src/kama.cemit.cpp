@@ -29313,9 +29313,10 @@ std::string CEmitter::emitPlace(SharedExpression e)
                                                : std::static_pointer_cast<ExpressionNode>(ea->identifier);
         if (recv) if (MethodInfo* op = selectIndexOp(ea)) {
             // A writable `operator[]` takes its receiver writable, as a method that is not `const` does (KR-579).
+            const bool reads = !op->isConstPlace && indexOnlyReads(ea, receiverClass(recv));
             if (!op->isConstPlace) {
                 const std::string rc = receiverClass(recv);
-                markIndexWrite(recv);   // first: an element it is in is indexed writable too, before its constness is read
+                markIndexWrite(recv, reads);   // first: an element it is in is indexed writable too, before its constness is read
                 if (isConstReceiver(recv)) {
                     if (!rejectCaptureWrite(recv, ea->line) && !refuseTernaryWrite(recv, ea->line))
                         unsupported(("cannot index `" + unparseExpr(recv) + "`: it is read-only here, and `"
@@ -29370,7 +29371,7 @@ std::string CEmitter::emitPlace(SharedExpression e)
             const auto had = _chainTemps.find(ix.get());   // a store's temporary (orderStore), which ixC converts
             const std::string was = had == _chainTemps.end() ? std::string() : had->second;
             if (!ixC.empty()) _chainTemps[ix.get()] = ixC;
-            const std::string call = emitOperatorCall(judged, op, recv, recvAddr, ea->line, untyped.empty() ? nullptr : &untyped);
+            const std::string call = emitOperatorCall(judged, op, recv, recvAddr, ea->line, untyped.empty() ? nullptr : &untyped, reads);
             if (!ixC.empty()) { if (was.empty()) _chainTemps.erase(ix.get()); else _chainTemps[ix.get()] = was; }
             return "(*" + handWrap(indexCap(ea), call) + ")";
         }
@@ -29651,7 +29652,11 @@ bool CEmitter::holdsTypedMutRawPtr(const std::string& ct, std::set<std::string>&
             for (auto& a : gi->second.typeArgs) if (a && holdsTypedMutRawPtr(cType(a), seen)) return true;
     }
     if (!ci.baseName.empty() && holdsTypedMutRawPtr(ci.baseName, seen)) return true;
-    for (const FieldInfo& f : ci.fields) if (holdsTypedMutRawPtr(fieldCType(ct, f), seen)) return true;
+    // A std resource's own buffer is no handle: a resource's fields are private, std's `const fn`s read theirs read-only,
+    // and a copy has a buffer of its own. From 0.9.1445 to 0.10.30 a list in a list was read through the writable
+    // `operator[]` for it.
+    if (ci.kind != TypeKind::Resource || ct.compare(0, 5, "std__") != 0)
+        for (const FieldInfo& f : ci.fields) if (holdsTypedMutRawPtr(fieldCType(ct, f), seen)) return true;
     for (const VariantCase& vc : ci.variants)
         for (const FieldInfo& f : vc.payload) if (holdsTypedMutRawPtr(fieldCType(ct, f), seen)) return true;
     return false;
@@ -29659,16 +29664,27 @@ bool CEmitter::holdsTypedMutRawPtr(const std::string& ct, std::set<std::string>&
 
 MethodInfo* CEmitter::selectIndexOp(ElementAccessNode* ea) { return pickIndexOp(ea, _indexWrites.count(ea) != 0); }
 
+// Is `ea`, which runs the writable `operator[]` of `cls`, a read all the same? An element that holds a handle is reached
+// through that one wherever it is used (elementHoldsWritableHandle), and std's buffers hand out a slot and move nothing
+// (SPEC), so where nothing is written its access is a read's. Taken for a write until 0.10.31, it met the hold of the place
+// it stands beside: `this.rows[0][this.rows[0].length() - 1]`, and any use of `this.rows[0]` in a loop over it, trapped.
+bool CEmitter::indexOnlyReads(ElementAccessNode* ea, const std::string& cls)
+{
+    return (!_indexWrites.count(ea) || _indexReached.count(ea)) && contiguousElemColl(cls);
+}
+
 // A place about to be written: every `[]` on its spine is indexed writable (selectIndexOp). A field of an element is
-// in the element, and an element of an element in the outer one, so the walk goes down to the root.
-void CEmitter::markIndexWrite(SharedExpression e)
+// in the element, and an element of an element in the outer one, so the walk goes down to the root. `reached`: it is only
+// the way to an element that is read, whose receiver must be writable.
+void CEmitter::markIndexWrite(SharedExpression e, bool reached)
 {
     for (int hops = 0; e && hops < 256; ++hops) {
         ASTNode* n = e.get();
         if (auto* h = dynamic_cast<HandoffNode*>(n)) e = h->value;
         else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) e = ma->expression;
         else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
-            _indexWrites.insert(ea);
+            const bool first = _indexWrites.insert(ea).second;
+            if (!reached) _indexReached.erase(ea); else if (first) _indexReached.insert(ea);
             e = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
         } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
             // A method that writes its receiver, or hands back a writable place in it (`getRefMut`), is reached
@@ -29678,6 +29694,7 @@ void CEmitter::markIndexWrite(SharedExpression e)
             bool writes = false;
             if (!ma || !ma->expression || !callSignature(inv, sig, &writes)) return;
             if (!writes && !(invocationReturnsPlace(inv) && !invocationIsConstPlace(inv))) return;
+            if (writes) reached = false;
             e = ma->expression;
         } else return;
     }
@@ -62384,7 +62401,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     // The last body's view parameters too: through 0.9.1370 a method's `ConstView<…> v` let the function after it
     // `return v`, its own window's alias over a local.
     _viewParams.clear(); _viewRefParams.clear();
-    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
+    _indexWrites.clear(); _indexReached.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _paramNames.clear();
     _paramDeclKeys.clear();   // LSP index: params are per-function (they outlive every scope)
     // `_localCTypes` belongs on this line and was missing from it — here and at the other three
@@ -62525,7 +62542,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
         *_out << "void kama__board_panic(void) { " << name << "(); }\n\n";
 
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
-    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
+    _indexWrites.clear(); _indexReached.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _viewParams.clear();
     _viewRefParams.clear();
 
@@ -63623,7 +63640,7 @@ void CEmitter::emitDtorDefinition(ClassInfo& ci)
     _inUnsafe = ci.dtorNode && modHas(ci.dtorNode->modifiers, "unsafe");
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
     _viewParams.clear(); _viewRefParams.clear(); _paramOrder.clear();
-    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
+    _indexWrites.clear(); _indexReached.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _paramNames.clear();
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
     _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear(); _constBindingSource.clear();
@@ -63956,7 +63973,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     if (ctorBody) _inStaticMethod = false;
     _ctorSelfUsed = false;
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
-    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
+    _indexWrites.clear(); _indexReached.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _paramNames.clear();
     _paramDeclKeys.clear();   // LSP index: params are per-function (they outlive every scope)
     _viewParams.clear();
@@ -64355,7 +64372,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     _scopes.clear();
     _currentClass = nullptr;
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
-    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
+    _indexWrites.clear(); _indexReached.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
     _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear(); _constBindingSource.clear();
     _inStaticMethod = false;
@@ -65600,7 +65617,7 @@ void CEmitter::emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place,
     const HeadFlow noHead(*this, nullptr);
     auto savedHoisted = _hoisted;           ClassInfo* savedClass = _currentClass;  std::string savedRetC = _currentReturnCType;
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _paramNames.clear();
-    _indexWrites.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
+    _indexWrites.clear(); _indexReached.clear();   // a `[]` marked written in one instance of a body is not in another (KR-579)
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
     _constLocals.clear(); _constBindingSource.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear();
     _scopes.clear(); _hoisted.clear();
@@ -73700,7 +73717,7 @@ CEmitter::OperatorCallJudge::OperatorCallJudge(CEmitter& e, SharedExpression rec
 // none of this: `a.atV(i: 0) + b`, whose operand grew the `Shared` the receiver was reached through, read freed memory
 // where `a.atV(i: 0).plus(o: b)` trapped, and `bs[i] + bs[j]` over a writable contract operand compared nothing.
 std::string CEmitter::emitOperatorCall(const OperatorCallJudge& judged, MethodInfo* op, SharedExpression receiver,
-                                       const std::string& self, int line, const std::vector<ParamSig>* params)
+                                       const std::string& self, int line, const std::vector<ParamSig>* params, bool reads)
 {
     // A generic body as written sees `T` abstract, so it hands nothing over: `x + x` under an `Arithmetic` bound is what
     // numeric generics are, and an instance whose resource cannot be reused is refused where that instance is made.
@@ -73714,7 +73731,7 @@ std::string CEmitter::emitOperatorCall(const OperatorCallJudge& judged, MethodIn
     else if (receiver && !op->isStatic) {
         armReceiverAccess(receiver, op);
         const ClassOperatorDeclaratorNode* d = op->opDecl ? op->opDecl->operatorDeclarator.get() : nullptr;
-        _recvAccess.modify = !operatorReadsThis(d, op);   // an operator reads `this` unless it writes it
+        _recvAccess.modify = !reads && !operatorReadsThis(d, op);   // an operator reads `this` unless it writes it
     }
     const size_t k = op->cName.find("kama_op_");
     // An operator a derived type inherits is its base's function, given the base at offset 0 of the derived object, as an

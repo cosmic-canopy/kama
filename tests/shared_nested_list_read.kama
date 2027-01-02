@@ -1,0 +1,58 @@
+// A list inside a list is only read where nothing writes it, also in a method that is not `const`, of an object a
+// `Shared` holds: through the access its call holds, and inside a loop or a window over that same list. Each of these
+// panicked "a `Shared` value is mutated while a borrow into it is live": the inner list was reached through the writable
+// `operator[]` (for the raw pointer std's buffer keeps to itself, or for the handles the elements are), and that was
+// taken for a write. A write of an element still is one: tests/trap/shared_nested_list_write.
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::Deque, std::collections::FixedArray };
+type resource N {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+}
+type resource Row {
+    DynamicArray<int32> cells;
+    public ctor of(DynamicArray<int32> cells) { this.cells = give cells; }
+    public const fn isize size() { return this.cells.length(); }
+    public const fn int32 at(isize i) { return this.cells[i]; }
+}
+type resource Rows {
+    DynamicArray<DynamicArray<int32>> ints;
+    Deque<DynamicArray<int32>> deque;
+    FixedArray<DynamicArray<int32>> fixed;
+    DynamicArray<DynamicArray<Shared<N>>> nodes;
+    DynamicArray<Row> records;
+    public ctor make() {
+        DynamicArray<int32> one = DynamicArray.empty(); one.add(item: 1); one.add(item: 2);
+        this.fixed = FixedArray.filled(size: 1, value: copy one);
+        this.deque = Deque.empty(); this.deque.pushBack(item: copy one);
+        this.records = DynamicArray.empty(); this.records.add(item: Row.of(cells: copy one));
+        this.ints = DynamicArray.empty(); this.ints.add(item: give one);
+        DynamicArray<Shared<N>> row = DynamicArray.empty();
+        row.add(item: new N.make(v: 1)); row.add(item: new N.make(v: 2));
+        this.nodes = DynamicArray.empty(); this.nodes.add(item: give row);
+    }
+    public fn int32 last() {                                            // the index reads the list it indexes
+        return this.ints[0][this.ints[0].length() - 1] + this.deque[0][this.deque[0].length() - 1]
+             + this.fixed[0][this.fixed[0].length() - 1] + this.records[0].at(i: this.records[0].size() - 1)
+             + this.nodes[0][this.nodes[0].length() - 1].get();         // 10
+    }
+    public fn int32 argument() {                                        // an argument reads the receiver's list
+        return this.ints[0].slice(from: 0, count: this.ints[0].length())[1]
+             + this.nodes[0].slice(from: 0, count: this.nodes[0].length())[1].get();   // 4
+    }
+    public fn int32 loops() {                                           // a loop's body reads the list it runs over
+        int32 t = 0;
+        foreach (int32 x in this.ints[0]) { t = t + x * cast<int32>(this.ints[0].length()); }               // 6
+        foreach (int32 x in this.deque[0]) { t = t + x * this.deque[0][1]; }                                // 6
+        foreach (const ref Shared<N> x in this.nodes[0]) { t = t + x.get() * this.nodes[0][1].get(); }      // 6
+        borrow this.ints[0].view() as v { t = t + v[0] + this.ints[0][1]; }                                 // 3
+        return t;
+    }
+}
+fn uint8 main() {
+    Shared<Rows> held = new Rows.make();
+    int32 t = held.derefMut().last();
+    t = t + held.derefMut().argument();
+    t = t + held.derefMut().loops();
+    return cast<uint8>(t + 7);                                          // 10 + 4 + 21 + 7
+}
