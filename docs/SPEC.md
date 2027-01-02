@@ -2235,7 +2235,7 @@ What the model counts:
   returning `this.h.items().viewMut()`, is in the object `this.h` holds, and another handle to that one may grow it. The
   call records each such object as it returns, and the window, the loop, the call or the hold that uses the result is an
   access to every one of them, so `borrow w.viewMut() as q { h.reset(); … }` traps at `reset`'s write. It holds through <!-- test: shared_handback_window -->
-  a contract, a generic, a function that forwards another's result, an `operator[]`, and a `fnptr` wherever it is kept <!-- test: shared_handback_call, shared_handback_callee -->
+  a contract, a generic, a function that forwards another's result, an `operator[]`, and a `fnptr` wherever it is kept <!-- test: shared_handback_call, shared_handback_callee, shared_handback_bound -->
   or whatever it is bound to, and through a handle a call returned (`top.node().child(i: 0).node().num()`), wherever <!-- test: shared_handback_fresh_handle -->
   the result goes: an argument, a receiver, an index, a compound assignment, an enum case's payload. A result read at <!-- test: shared_variant_hold, shared_variant_match -->
   once is no lasting access, and neither is another object's business. A chain of `Shared`s that <!-- test: shared_handback_ok -->

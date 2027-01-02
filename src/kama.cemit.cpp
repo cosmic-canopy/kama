@@ -42068,12 +42068,25 @@ bool CEmitter::argIsPlainRead(const SharedExpression& e)
 //
 // May an operand act — call, assign, move, or run a user operator? Plain reads, constants and casts of them do not, and
 // neither does a built-in operator over operands that do not.
-// Does emitted C call something? A name followed by `(`: a function, or a macro over one. A cast's `(`, `&(` and `({`
-// follow no name.
+// Does emitted C call something? A name followed by `(`: a function, or a macro over one. Or a group that opens `(*`
+// followed by one, a call through a pointer: a `ref` parameter's `(*k_f)(…)`, and a bound one's `((T (*)(void*))…)(…)`,
+// which through 0.10.42 read as no call, so `g()[o.reset()]` read the buffer `reset` freed. A cast's `(`, `&(` and `({`
+// follow neither.
 static bool cTextCalls(const std::string& c)
 {
-    for (size_t i = 1; i < c.size(); ++i)
-        if (c[i] == '(' && (isalnum((unsigned char)c[i - 1]) || c[i - 1] == '_')) return true;
+    std::vector<bool> derefs;   // the groups open here: does each start `(*`
+    for (size_t i = 0; i < c.size(); ++i) {
+        const char ch = c[i];
+        if (ch == '"' || ch == '\'') {
+            for (++i; i < c.size() && c[i] != ch; ++i) if (c[i] == '\\') ++i;
+        } else if (ch == '(') {
+            if (i && (isalnum((unsigned char)c[i - 1]) || c[i - 1] == '_')) return true;
+            derefs.push_back(i + 1 < c.size() && c[i + 1] == '*');
+        } else if (ch == ')' && !derefs.empty()) {
+            if (derefs.back() && i + 1 < c.size() && c[i + 1] == '(') return true;
+            derefs.pop_back();
+        }
+    }
     return false;
 }
 

@@ -1,0 +1,59 @@
+// A view a function pointer hands back, used before its arguments run: a `BindableFunctionPtr` called as the receiver of an
+// index, a write through one and a method, and a pointer taken by `ref`. The argument empties the list the view is of,
+// through another handle, and panics there; its region recovers with 1. Through 0.10.42 the first four read or wrote the
+// buffer `reset` had freed, and a pointer taken by `ref` ran after the index it is indexed by (21).
+import { std::collections::DynamicArray, std::collections::View, std::memory::Shared };
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); for (int32 i = 0; i < 100; i++) { this.xs.add(item: i); } }
+    public fn View<int32> all() { return this.xs.viewMut(); }
+    public fn int32 reset() { this.xs = DynamicArray.empty(); this.xs.add(item: 9); return 50; }
+}
+type resource Log {
+    int32 seen;
+    public ctor make() { this.seen = 0; }
+    public fn int32 mark(int32 n) { this.seen = this.seen * 10 + n; return n; }
+    public const fn int32 all() { return this.seen; }
+}
+type resource W {
+    DynamicArray<int32> own; Shared<Log> log;
+    public ctor make(Shared<Log> log) { this.log = give log; this.own = DynamicArray.empty(); this.own.add(item: 5); this.own.add(item: 6); this.own.add(item: 7); }
+    public fn View<int32> viewMut() { this.log.mark(n: 1); return this.own.viewMut(); }
+}
+fnptr View<int32> Get();
+fnptr View<int32> Mk(ref W w);
+fn View<int32> mk(ref W w) { return w.viewMut(); }
+
+@onPanic(recover: 1) fn int32 indexed() {
+    Shared<Box> h = new Box.make(); Shared<Box> o = copy h;
+    BindableFunctionPtr<Get> g = BindableFunctionPtr.bind(obj: h, method: Box::all);
+    return 100 + g()[o.reset()];
+}
+@onPanic(recover: 1) fn int32 written() {
+    Shared<Box> h = new Box.make(); Shared<Box> o = copy h;
+    BindableFunctionPtr<Get> g = BindableFunctionPtr.bind(obj: h, method: Box::all);
+    g()[o.reset()] = 7;
+    return 100;
+}
+@onPanic(recover: 1) fn int32 sliced() {
+    Shared<Box> h = new Box.make(); Shared<Box> o = copy h;
+    BindableFunctionPtr<Get> g = BindableFunctionPtr.bind(obj: h, method: Box::all);
+    return 100 + g().slice(from: cast<isize>(o.reset()), count: 2)[0];
+}
+fn int32 through(ref BindableFunctionPtr<Get> g, Shared<Box> o) { return 100 + g()[o.reset()]; }
+@onPanic(recover: 1) fn int32 lent() {
+    Shared<Box> h = new Box.make(); Shared<Box> o = copy h;
+    BindableFunctionPtr<Get> g = BindableFunctionPtr.bind(obj: h, method: Box::all);
+    return through(g: ref g, o: give o);
+}
+// The pointer runs first, then the index: 12, and the element is 7.
+fn int32 pick(const ref Mk f, ref W w, Shared<Log> log) { return f(w: ref w)[log.mark(n: 2)]; }
+fn int32 inOrder() {
+    Shared<Log> log = new Log.make(); W w = W.make(log: copy log); Mk f = mk;
+    const int32 e = pick(f: f, w: ref w, log: copy log);
+    return log.all() * 10 + e;
+}
+fn uint8 main() {
+    const int32 n = indexed() + written() + sliced() + lent();   // 4
+    return cast<uint8>(inOrder() + n);                           // 127 + 4
+}
