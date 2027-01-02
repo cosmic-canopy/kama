@@ -9636,6 +9636,51 @@ stands for both objects, so leaving its own name out when it is bound from itsel
 
 **Size:** S.
 
+<a id="s2-copy-ctor-field-fill"></a>
+
+### A container's copy constructor cannot fill its block through its own pointer field (KR-852)
+
+A generic container that owns a block writes its copy the obvious way:
+
+```kama fragment
+public unsafe ctor copy(ref This source) {
+    this.n = source.n;
+    this.data = cast<UnsafePtr<T>>(raw);
+    for (isize i = 0; i < this.n; i = i + 1) { this.data[i] = copy source.data[i]; }
+}
+```
+
+With `T` a `Shared<Leaf>` the store is refused. The constructor is checked a second time as the copy a `const` caller makes, where `source` is
+read-only, so `copy source.data[i]` is a `Shared<const Leaf>`, and `this.data[i]` is still a `Shared<Leaf>`. A field of `this` is let through
+there, since the copy as a whole is read-only; an element behind a pointer field of `this` is not. The message's advice, a `cast` of the
+pointer (`UnsafePtr<T> from = cast<UnsafePtr<T>>(source.data)`), is refused with the same words. What builds is a local pointer filled first and
+stored in the field last (`UnsafePtr<T> to = cast<UnsafePtr<T>>(raw); … to[i] = copy source.data[i]; … this.data = to;`), which is the same
+program. Run on `0.10.19`; `0.9.1392` built all three.
+
+**To build.** In the read-only pass over a copy constructor, a write through a pointer field of `this` is a write into the copy, as a write to
+the field is. Then the message's advice is checked again: it names a way out that has to work.
+
+**Size:** S.
+
+<a id="s2-untrue-beside"></a>
+
+### Five errors that say something untrue beside the right message (KR-853)
+
+Each program is refused for the right reason, and the output also holds a line that is wrong (run on `0.10.19`):
+
+| the program | what it says beside the right error |
+|---|---|
+| `InlineArray<int32>#(CAP * 2) a = [1; 8];`, `CAP` declared in another file and not imported | "this fill literal repeats 8 time(s) but `InlineArray<int32>#(1)` holds 1" |
+| `foreach (ref string w in c) { w = s; }`, which wants `give` or `copy` | "`s` is given away inside this loop" |
+| `import { std::collections::ConstView };`, a name that is gone | "foreach over a non-collection", and others where the name is used |
+| a function whose parameter is not `const` given to a `fnptr` whose is | "a copy of a `int32_t*`", for an `UnsafePtr<int32>` |
+| `foreach (const ref Name n in s)` over a `Set` | "an operand that is itself an `RefIterator<const T>`" |
+
+**To build.** The first three are one rule: a name or a size that was already refused answers nothing further, as an unknown type does. The
+fourth prints the kama type, and the fifth picks its article.
+
+**Size:** S.
+
 <a id="s2-view-reseated-by-contract"></a>
 
 ### A view re-aimed through a contract is not held to what it outlives (KR-842)
