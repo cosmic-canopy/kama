@@ -24,6 +24,9 @@
 #     where the run keeps only what its build made (KR-433). Run from a shell a snap browser takes no signal from
 #     (VS Code's terminal on Ubuntu), this is what holds the service manager delivering the signal the kernel refused;
 #     CI's runners are unconfined, and never need it;
+#   - a page `kama build` wrote runs as it is (`kama run app.html`, KR-768): the same lines, args and status, its shell's
+#     hooks, isolation and input, a debug and a release one, and its folder the same bytes after; an option of a build, a
+#     second operand, and a page the runner's script cannot reach (`SINGLE_FILE`, a module) are refused by name;
 #   - a run ended by a signal ends its browser, and on POSIX exits 143 and removes its directory;
 #   - a browser that never asks for the page ends the run within 60 s, by name, with status 2;
 #   - the refusals: a `$KAMA_BROWSER` that names nothing, and `--headless` on a run that is not a browser's.
@@ -129,6 +132,24 @@ expect_lines() {
     left "$1" lines
 }
 expect_lines "the browser kama picks"
+
+# The page `kama build` wrote, run as it is: nothing is compiled, and nothing in its folder is written.
+mkdir "$tmp/built"
+folder() { find "$tmp/built" -type f -exec cksum {} + | sort; }
+page() {   # page NAME [BUILD-OPTIONS…]: builds NAME's page into $tmp/built
+    n=$1; shift
+    "$KAMA" build "$tmp/$n/kama.json" --target WASM "$@" -o "$tmp/built/$n.html" >"$tmp/$n.err" 2>&1 \
+        || { sed 's/^/  /' "$tmp/$n.err" >&2; fail "$n's page did not build"; }
+    folder >"$tmp/built.was"
+}
+open() {   # open NAME [ARGS…]: runs that page, as `run` runs a project
+    n=$1; shift
+    st=0
+    $TO "$krun" run "$tmp/built/$n.html" --headless -- "$@" >"$tmp/$n.out" 2>"$tmp/$n.err" || st=$?
+    folder | cmp -s - "$tmp/built.was" || fail "running $n's built page changed the folder it is in"
+}
+page lines; open lines "x y" "a&b=c"
+expect_lines "a page already built"
 
 # `--scale` and `--window`, each said to the browser its own way (a Chromium flag; Firefox's pref and size options): the
 # page sees the device scale exactly, and a window 200x100 larger gives the page exactly 200x100 more, whatever frame
@@ -509,6 +530,8 @@ for b in firefox; do
     ( KAMA_BROWSER=$b; export KAMA_BROWSER
       run lines "x y" "a&b=c"
       expect_lines "$b"
+      open lines "x y" "a&b=c"
+      expect_lines "$b, a page already built"
       expect_scale "$b"
       mp=asks; expect_scale "$b, a program that can ask"; mp=measure
       steady "$b"
@@ -590,6 +613,18 @@ grep -qx "shell: 1 line(s), status 4, isolated=true, webdriver=false" "$tmp/shar
     || { sed 's/^/  /' "$tmp/shared.err" >&2; fail "a build sharing its memory through emSettings was not served isolated (status $st)"; }
 left "the emSettings-shared run" shared
 
+# A built page too: its shell's hooks beside the runner's, threads or none, and input for the program that can ask.
+page plain --release; open plain
+grep -qx "shell: 1 line(s), status 5, isolated=false, webdriver=false" "$tmp/plain.err" && [ "$st" = 5 ] \
+    || { sed 's/^/  /' "$tmp/plain.err" >&2; fail "a built page with a shell of its own ran to status $st, or lost its hooks"; }
+left "a built page with a shell of its own" plain
+page threads --release; open threads
+grep -qx "shell: 1 line(s), status 6, isolated=true, webdriver=false" "$tmp/threads.err" \
+    || { sed 's/^/  /' "$tmp/threads.err" >&2; fail "a built page with threads was not served cross-origin isolated (status $st)"; }
+left "a built page with threads" threads
+page input; open input
+expect_input "a page already built"
+
 # An abort: emscripten's line, then a native abort's status.
 cat > "$tmp/trap.kama" <<'EOF'
 fn uint8 main() {
@@ -668,4 +703,20 @@ proj fraction ', "browser": { "firefoxPrefs": { "layout.css.devPixelsPerPx": 1.5
 st=0; "$KAMA" run "$tmp/fraction/kama.json" --target WASM 2>"$tmp/r7.err" >/dev/null || st=$?
 [ "$st" != 0 ] && grep -q 'as "1.5"' "$tmp/r7.err" || fail "a manifest pref of 1.5 was not refused naming its string spelling (status $st)"
 
-echo "check-wasm-run: OK (lines, args, status, --scale, --window, what the project and command line tell the browser and the input a program asks for, through $browsers; $webgpu; audio with no gesture; a shellFile keeps its hooks; isolation only for shared memory; abort 134; nothing left; SIGTERM; a page never asked for; refusals)"
+# A page already built: what belongs to its build, a second operand, and a page that gives the runner's script no place.
+built() {   # built WANT WHAT OPERANDS-AND-OPTIONS…: refused, with WANT in the message
+    want=$1; what=$2; shift 2
+    st=0; $TO "$KAMA" run "$@" --headless 2>"$tmp/r8.err" >/dev/null || st=$?
+    [ "$st" = 2 ] && grep -q -- "$want" "$tmp/r8.err" \
+        || { sed 's/^/  /' "$tmp/r8.err" >&2; fail "$what was not refused by name (status $st)"; }
+}
+built 'so --release has nothing to act on' "--release on a page already built" "$tmp/built/lines.html" --release
+built 'does not exist' "a page that is not there" "$tmp/built/none.html"
+built 'runs alone' "a page beside a project" "$tmp/built/lines.html" "$tmp/lines/kama.json"
+cp "$tmp/native.kama" "$tmp/single.kama"; proj single ', "emSettings": { "SINGLE_FILE": 1 }'; page single
+built 'does not load a single.js' "a SINGLE_FILE page" "$tmp/built/single.html"
+cp "$tmp/native.kama" "$tmp/module.kama"; proj module ', "emSettings": { "MODULARIZE": 1 }'; page module
+built 'was built as a module' "a module's page" "$tmp/built/module.html"
+[ -z "$(ls -A "$tmp/runs")" ] || fail "a refused page left a run directory behind"
+
+echo "check-wasm-run: OK (lines, args, status, a page already built, --scale, --window, what the project and command line tell the browser and the input a program asks for, through $browsers; $webgpu; audio with no gesture; a shellFile keeps its hooks; isolation only for shared memory; abort 134; nothing left; SIGTERM; a page never asked for; refusals)"

@@ -1,5 +1,5 @@
 // kama run's side of a browser run (KR-377), linked with `--pre-js` into a `kama run` build only, never into a
-// `kama build`. It reports the program to the runner that served the page (src/webrun/runner.mjs): each line the
+// `kama build`, whose page is given it as the runner serves it (KR-768). It reports the program to the runner that served the page (src/webrun/runner.mjs): each line the
 // program prints, then how it ended. The report needs no automation protocol, so any browser that runs the page runs
 // the program; this is emrun's shape (emscripten's src/emrun_postjs.js). It also tells std::app::runner's glue that a
 // runner is there to ask for input (KR-378), which a deployed page never has.

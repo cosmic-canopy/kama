@@ -1513,6 +1513,18 @@ program here and an Android app on a device:
    (an unzipped Chrome for Testing can) would otherwise leave the run waiting in silence. A last line printed without a
    newline arrives with one, since the page hands over whole lines.
 
+**A page already built runs as it is.** `kama run out/app.html` opens the page `kama build --target WASM` wrote, compiles
+nothing, and then does what 3 to 5 say: the page that ships is the one you try. Nothing in its folder is written. The
+runner adds its script to the page's JavaScript as it serves it, where Emscripten's `emrun` has the page linked for it
+(`--emrun`), so what you ship never holds it.
+- It takes `--headless`, `--scale`, `--window`, the browser's own options (below) and `-- <args>`. An option of a build,
+  `--release` say, is refused by name.
+- It reads no `kama.json`, so a project's `browser` settings do not reach it: say them on the command line.
+- With no `shellFile` the page is Emscripten's own, whose textarea is the cost named in 2: 3,000 lines took 25 to 30 s in
+  headless Edge.
+- Two pages are refused by name, since the script has no way in and the run would wait for ever: one built with `SINGLE_FILE`,
+  which has no JavaScript file of its own, and one built as a module (`MODULARIZE`, `EXPORT_ES6`).
+
 `-- <args>` reach the program's `args()`, through the page's URL. Ctrl-C ends the browser and exits 130, and a signal
 that ends `kama run` ends the browser with it, saying so if the browser had not yet asked for the page. Where the system
 refuses the signal that ends the browser, as Ubuntu refuses one from VS Code's terminal to a snap, the user's service

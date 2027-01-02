@@ -18105,14 +18105,12 @@ build one can step through. SPEC's `usize` paragraph says "kama traps signed ove
 
 <a id="s9-unchanged-build"></a>
 
-### A package's C is compiled again in every project, and a built web page cannot be run (KR-768)
+### A package's C is compiled again in every project (KR-768)
 
-What is left of a row that also had a build of nothing changed do everything again. That shipped in `0.10.23`
-([targets.md, *`.kama-cache/`*](targets.md#kama-cache--rebuilds-skip-what-did-not-change)). Measured on the Windows box:
+What is left of a row with three parts. Two shipped: a build of nothing changed ends at once (`0.10.29`,
+[targets.md, *`.kama-cache/`*](targets.md#kama-cache--rebuilds-skip-what-did-not-change)), and `kama run out/app.html` runs the
+page a build wrote (`0.10.33`, [targets.md, *`kama run` in a browser*](targets.md#kama-run-in-a-browser)). Measured on the Windows box:
 
-- **A web page cannot be run again without a build.** `kama run --target WASM` links the page into a directory of its own each
-  time, since the page carries a script that reports to the runner (4.0 s for a one-file program, 2.5 again), and no form of `run`
-  opens a page `kama build` wrote: `kama run out/app.html` reads it as kama source.
 - **A package's C is compiled once per program per project.** One package with a 1.6 MB C object, in two projects that each
   build two programs: compiled four times, about 0.55 s each, since `.kama-cache/<binary>/` belongs to one output.
 - **Every check starts from a floor**, 68 ms for a file that imports nothing (83 before `0.9.1519`, which reads only the
@@ -18128,9 +18126,9 @@ compiles it once per workspace, in `target/`. ninja shares none.
 
 - *A package's C object can be shared.* Compiled in two projects, the release objects are the same bytes, and the debug ones
   differ only by the project's folder in the debug information; with `-fdebug-compilation-dir=.` they are the same too.
-- *A built page can report.* The runner put its script (`src/webrun/pre.js`) into the page as it served it, ahead of
-  the program's own, for a page `kama build` had written, debug and release: right output, arguments and exit status, in 1.2 to
-  1.3 s. It cannot reach a page whose own shell replaces `Module`, nor one built as a module (`-sMODULARIZE`).
+- *A built page has costs the run's own has not*, measured 2027-01-01 on `0.10.33`, headless Edge: 3,000 lines took 25 to 30 s in
+  the page the build wrote, whose textarea takes each, and 2.7 s in kama's bare one, the build included. And a program built as a
+  module (`MODULARIZE`) is heard when the script is linked into it, and cannot be reached from outside.
 
 **Decisions, ruled 2026-12-30.** The maintainer's condition on all of it: **a cache may miss, and never answers
 "unchanged" when it is not so.** Where a check costs a little and a guess costs nothing, the check is taken. The numbers are the
@@ -18145,14 +18143,12 @@ time, since a Mac's `/usr/bin/clang` stays the same file when Xcode is updated.
    - *What clears it:* what 5 days did not use, looked for at most once a day (Go's numbers), and `rm -r` is always safe.
    - A package's C reads no header of the project's (`0.9.1518`), so its object is as right in another project. One that takes a header
      from the program (`programHeaders`) has the hash of that file in its key.
-3. **`kama run` of a page already built: yes, the page as it is.** `kama run out/app.html` opens the page `kama build` wrote, with nothing
-   compiled, prints what the program prints and ends with its exit status. The runner adds its script as it serves the page, and the file is
-   never touched, so no user is shipped a test's code. Cargo hands its runner the executable it built, and Vite's dev server and
-   `wasm-bindgen`'s test runner add their script as they serve. Emscripten's `emrun` wants it in the page (`--emrun` at the link), and without
-   it has neither the output nor the status. `kama run --target WASM` then runs the page the build wrote, the one that ships, where today it runs a
-   private copy. A page the script cannot reach is refused by name, not left to time out.
+3. **`kama run` of a page already built: yes, the page as it is.** Shipped as `kama run out/app.html`. The ruling goes on: `kama run
+   kama.json --target WASM` then runs the page the build wrote, the one that ships, where today it runs a private copy. **That half waits for
+   the maintainer's word**, since the two costs above were not known when it was ruled. Recommended: leave a project's run as it is, since
+   its output is the terminal's, and try the page that ships with `kama run out/app.html`.
 
-**Order:** 3, then 2. **Size:** S and M. **Left out of 1, and measured before either is taken up:** a build of a web page and a debug
+**Size:** M (2). **Left out of 1, and measured before either is taken up:** a build of a web page and a debug
 build of several files in one compiler command (`zig cc`) keep no stamp, and `kama run` of a program nothing changed in still links it.
 Web objects stay KR-782. Analysis kept between builds is a further step, put off on 2026-12-27: the whole-program walks (heap use,
 locks, re-entry) need facts from every body, so a cache would have to hold those too.
@@ -18187,7 +18183,7 @@ on 16 cores takes 250 s in one command, and 26 s as one `emcc` each, ten at a ti
 flags, compile each file with the clang it stands on, keep the objects, and leave the link to `emcc`. **To settle first:**
 where that clang is found (`emcc` can print its configuration), and what `--cflags` answers for `-pthread` and
 `--use-port=emdawnwebgpu`, whose headers a port must have fetched. An object's key names the compiler's version already. A build of
-nothing changed, which ends at once on native (`0.10.23`), could then do so here too: each file would say what it read. **Size:** M.
+nothing changed, which ends at once on native (`0.10.29`), could then do so here too: each file would say what it read. **Size:** M.
 
 <a id="s9-fnptr-indirect"></a>
 

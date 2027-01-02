@@ -4,7 +4,7 @@
 //   node runner.mjs <page.html> <browser> [...] --tests=<dir>       `kama test`'s, a page after another (below)
 //
 // and, when the project or the command line tells the browser anything or the program can ask for input,
-// `browser.json` beside this file.
+// `browser.json` beside this file. `--built`: the page is one `kama build` wrote, in a folder of the user's (below).
 //
 // The driver writes this file into the run's directory (it is embedded in the compiler), finds node and the browser,
 // and passes the status this process exits with through as `kama run`'s. Only node's own modules are used, so
@@ -30,10 +30,10 @@ const option = name => { const o = opts.find(a => a === name || a.startsWith(nam
 const headless = option('--headless') !== undefined;
 const scale = option('--scale');                                   // the page's devicePixelRatio, e.g. "1.5"
 const [width, height] = (option('--window') || '').split('x');      // the window's size, the driver checked as WxH
-// The run's directory, which this runner removes as it ends: the page under `page/`, this file, the pre-js, and the
-// browser's profile.
+// The run's directory, which this runner removes as it ends: this file, the pre-js, the browser's profile, and the page
+// under `page/`, but for one already built, whose folder is the user's.
 const pageDir = path.dirname(path.resolve(page));
-const runDir = path.dirname(pageDir);
+const runDir = path.dirname(path.resolve(process.argv[1]));
 const testsDir = option('--tests');
 const command = testsDir ? 'kama test: ' : 'kama run: ';
 // What the program's project or command line tells the browser beyond the flags below (`browser` in kama.json,
@@ -193,6 +193,17 @@ const types = {
   '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.ttf': 'font/ttf', '.woff2': 'font/woff2',
 };
 
+// A page `kama build` wrote (`kama run out/app.html`, KR-768) has no report in it, since no user is to be sent one, so the
+// pre-js goes into its JavaScript as it is served, ahead of the program's own: `Module` is made the way the glue makes it,
+// which then finds it made. The file is not touched.
+const builtJs = option('--built') !== undefined ? path.basename(page).replace(/\.html$/, '.js') : null;
+function reporting(js) {
+  const strict = /^\s*(['"])use strict\1;?/.exec(js);   // still the script's first statement
+  const at = strict ? strict[0].length : 0;
+  return js.slice(0, at) + "\nvar Module = typeof Module != 'undefined' ? Module : {};\n"
+    + fs.readFileSync(path.join(runDir, 'pre.js'), 'utf8') + '\n' + js.slice(at);
+}
+
 const server = http.createServer((req, res) => {
   const prefix = '/' + token + '/';
   if (req.headers.host !== host || !req.url.startsWith(prefix)) { res.statusCode = 403; return res.end(); }
@@ -239,6 +250,7 @@ const server = http.createServer((req, res) => {
   if (!file.startsWith(pageDir + path.sep)) { res.statusCode = 404; return res.end(); }
   fs.readFile(file, (e, buf) => {
     if (e) { res.statusCode = 404; return res.end(); }
+    if (rel === builtJs) buf = reporting(buf.toString('utf8'));
     res.setHeader('content-type', types[path.extname(file).toLowerCase()] || 'application/octet-stream');
     res.setHeader('cache-control', 'no-store');
     if (isolate) {

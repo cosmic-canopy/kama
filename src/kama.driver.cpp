@@ -14889,7 +14889,7 @@ void usage(FILE* out = stderr)
         "                              still works from a terminal. Windows only in effect; a target's\n"
         "                              `subsystem` key in kama.json says the same thing per-project.\n"
         "                  (pass multiple .kama files to build a multi-file program; --dev also resolves dev-dependencies)\n"
-        "  kama run       <kama.json>|<file> [--release|--debug] [--dev] [--define NAME]... [-- <program args>]\n"
+        "  kama run       <kama.json>|<file>|<page.html> [--release|--debug] [--dev] [--define NAME]... [-- <program args>]\n"
         "                  (build the project's \"entry\" — or a loose .kama file — and run it here; an Android app built\n"
         "                   with --target <triple>, one per ABI, runs on the device adb picks, or --device <serial>'s;\n"
         "                   --target WASM runs the page in a browser, $KAMA_BROWSER or the first of Chrome, Edge,\n"
@@ -19032,6 +19032,151 @@ static int runIosApp(const IosRunTarget& t, const std::string& app, const std::s
     return atoi(text.c_str());
 }
 
+// ---- A wasm build's page in a browser (KR-377): what `kama run --target WASM`, `kama test` and `kama run <page.html>` share
+
+// A browser run's device scale (the page's devicePixelRatio) and window size: what a test of a canvas's pixels sets,
+// since a high-DPI bug hides at a scale of 1, which a headless browser opens at. The runner says each the way the
+// browser takes it (src/webrun/runner.mjs).
+static bool browserViewOk(const std::string& scale, const std::string& window)
+{
+    if (!scale.empty()) {
+        char* end = nullptr;
+        const double s = strtod(scale.c_str(), &end);
+        if (!end || *end || !(s >= 0.25 && s <= 8)) {
+            fprintf(stderr, "kama: --scale takes a device scale from 0.25 to 8, such as 1.5 (got '%s')\n", scale.c_str());
+            return false;
+        }
+    }
+    if (!window.empty()) {
+        unsigned w = 0, h = 0; char x = 0, extra = 0;
+        if (sscanf(window.c_str(), "%u%c%u%c", &w, &x, &h, &extra) != 3 || x != 'x' || w < 1 || h < 1 || w > 16384 || h > 16384) {
+            fprintf(stderr, "kama: --window takes the window's size as WIDTHxHEIGHT, such as 1280x1024 (got '%s')\n", window.c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
+// Where a browser run's directory goes. A snap browser's (KR-535) goes in the snap's own `~/snap/<snap>/common`, which the
+// snap reads and writes whatever its plugs, since the profile in it is the browser's to open and the snap's /tmp is not the
+// host's.
+static std::string browserRunBase(const std::string& browser)
+{
+#if defined(__linux__)
+    const std::string snap = browserSnap(browser);
+    if (!snap.empty()) if (const char* home = getenv("HOME")) if (*home) return std::string(home) + "/snap/" + snap + "/common";
+#else
+    (void)browser;
+#endif
+    return tempDir();
+}
+
+static bool writeRunFile(const std::string& path, const std::string& body)
+{
+    FILE* f = fopen(osp(path).c_str(), "wb");
+    bool ok = f && fwrite(body.data(), 1, body.size(), f) == body.size();
+    if (f && fclose(f) != 0) ok = false;
+    return ok;
+}
+
+// What the browser is told beyond the runner's own flags, as a file in the run's directory, so an argument or a pref holding
+// a quote never meets a shell's quoting. `input` attaches the browser's automation protocol for a program that can ask for
+// input (KR-378), and for no other: attaching makes the page's `navigator.webdriver` true.
+static bool writeBrowserSettings(const std::string& runDir, const BrowserRun& settings, bool input)
+{
+    if (settings.empty() && !input) return true;
+    std::string j = std::string("{\n  \"input\": ") + (input ? "true" : "false") + ",\n  \"chromiumArgs\": [";
+    for (size_t k = 0; k < settings.chromiumArgs.size(); ++k) j += (k ? ", " : "") + jsString(settings.chromiumArgs[k]);
+    j += "],\n  \"firefoxArgs\": [";
+    for (size_t k = 0; k < settings.firefoxArgs.size(); ++k) j += (k ? ", " : "") + jsString(settings.firefoxArgs[k]);
+    j += "],\n  \"firefoxPrefs\": [";
+    for (size_t k = 0; k < settings.firefoxPrefs.size(); ++k)
+        j += (k ? ", " : "") + std::string("[") + jsString(settings.firefoxPrefs[k].first) + ", " + settings.firefoxPrefs[k].second + "]";
+    return writeRunFile(runDir + "/browser.json", j + "]\n}\n");
+}
+
+// Start the runner of a `kama run`, whose status is the run's. It ends the browser and removes the run's directory however
+// the run ends, so a signal that ends the run must reach it: on POSIX kama becomes the runner (exec), and on Windows, where
+// no parent's end ends its children, kama holds them in a job that ends with it.
+static int startBrowserRun(std::vector<std::string> av, const std::vector<std::string>& progArgs)
+{
+    av.push_back("--");
+    av.insert(av.end(), progArgs.begin(), progArgs.end());
+#ifdef _WIN32
+    std::ostringstream run;
+    for (size_t i = 0; i < av.size(); ++i) run << (i ? " \"" : "\"") << av[i] << "\"";
+    kama_win_end_children_with_me();
+    SetConsoleCtrlHandler(onRunCtrl, 1);   // Ctrl-C is the runner's to answer (130); kama waits for it
+    int prc = runCmd(run.str());
+    SetConsoleCtrlHandler(onRunCtrl, 0);
+    return prc;
+#else
+    std::vector<char*> cav;
+    for (std::string& s : av) cav.push_back(&s[0]);
+    cav.push_back(nullptr);
+    fflush(stdout); fflush(stderr);
+    execv(av[0].c_str(), cav.data());
+    fprintf(stderr, "kama run: cannot start %s: %s\n", av[0].c_str(), strerror(errno));
+    return 2;
+#endif
+}
+
+// `kama run out/app.html` (KR-768): the page a `kama build --target WASM` wrote, as it is. Nothing is compiled, and nothing
+// in its folder is written: the runner adds its script to the page's JavaScript as it serves it. No kama.json is read, so
+// what the browser is told is the command line's alone. A page the script cannot reach would print nothing here and never
+// end, so it is refused by name.
+static int runBuiltPage(const std::string& page, int argc, char** argv, bool headless, const std::string& scale,
+                        const std::string& window, const BrowserRun& settings, const std::vector<std::string>& progArgs)
+{
+    static const std::set<std::string> valued = { "--scale", "--window", "--chromium-arg", "--firefox-arg", "--firefox-pref" };
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--") break;
+        if (valued.count(a)) { ++i; continue; }
+        if (a.empty() || a[0] != '-' || a == "--headless") continue;
+        fprintf(stderr, "kama run: %s is a page already built, so %s has nothing to act on — give it to the `kama build` that writes "
+                        "the page\n", page.c_str(), a.c_str());
+        return 2;
+    }
+    if (!browserViewOk(scale, window)) return 2;
+    if (!fileExists(page)) { fprintf(stderr, "kama: %s does not exist\n", page.c_str()); return 2; }
+    const std::string js = stripExtension(page) + ".js", name = baseName(js);
+    std::string quoted;   // as emcc writes it in the page: Python's `quote`
+    for (unsigned char c : name) {
+        char hex[4];
+        snprintf(hex, sizeof hex, "%%%02X", c);
+        quoted += isalnum(c) || strchr("_.-~", c) ? std::string(1, (char)c) : std::string(hex);
+    }
+    const std::string html = readFileText(page);
+    if (!fileExists(js) || (html.find(name) == std::string::npos && html.find(quoted) == std::string::npos)) {
+        fprintf(stderr, "kama run: %s does not load a %s beside it, where a page `kama build --target WASM` writes keeps its program "
+                        "(a `SINGLE_FILE` build keeps it in the page). kama adds its script there to hear the program, so it cannot run "
+                        "this page\n", page.c_str(), name.c_str());
+        return 2;
+    }
+    const std::string glue = readFileText(js);
+    if (glue.find("typeof Module !=") == std::string::npos && glue.find("typeof Module!=") == std::string::npos) {
+        fprintf(stderr, "kama run: %s was built as a module (`MODULARIZE` or `EXPORT_ES6` in its `emSettings`), whose page starts the "
+                        "program itself, so kama cannot hear what it prints or how it ends. Open the page from a web server of your own\n",
+                js.c_str());
+        return 2;
+    }
+    std::string node, browser, why;
+    if (!findNode(node, why) || !findBrowser(browser, why)) { fprintf(stderr, "kama run: %s\n", why.c_str()); return 2; }
+    const std::string runDir = browserRunBase(browser) + "/kama-run-" + std::to_string((long)getpid());
+    if (!makeDirs(runDir) || !writeRunFile(runDir + "/runner.mjs", embeddedBody(KAMA_WEBRUN_RUNNER))
+        || !writeRunFile(runDir + "/pre.js", embeddedBody(KAMA_WEBRUN_PRE))
+        || !writeBrowserSettings(runDir, settings, glue.find("__kama_input") != std::string::npos)) {
+        fprintf(stderr, "kama run: cannot write the run's files into %s\n", runDir.c_str());
+        return 1;
+    }
+    std::vector<std::string> av = { node, runDir + "/runner.mjs", page, browser, "--built" };
+    if (headless) av.push_back("--headless");
+    if (!scale.empty())  av.push_back("--scale=" + scale);
+    if (!window.empty()) av.push_back("--window=" + window);
+    return startBrowserRun(av, progArgs);
+}
+
 static int kamaMain(int argc, char** argv)
 {
 #ifdef _WIN32
@@ -19631,6 +19776,15 @@ static int kamaMain(int argc, char** argv)
         usage(); return 2;
     }
 
+    // A page already built is opened, and nothing is compiled (KR-768).
+    if (runMode)
+        for (const std::string& a : inputs)
+            if (a.size() > 5 && a.compare(a.size() - 5, 5, ".html") == 0) {
+                if (inputs.size() == 1) return runBuiltPage(a, argc, argv, headless, runScale, runWindow, runBrowser, progArgs);
+                fprintf(stderr, "kama run: %s is a page already built, and runs alone — name it and nothing else\n", a.c_str());
+                return 2;
+            }
+
     // ---- classify the operands (§2g.32) -------------------------------------------------------------
     // Naming the file is what matters, not qualifying it: `kama build kama.json` and `kama build
     // ./libs/core/kama.json` are the same gesture, so this matches on the BASENAME and no `./` is ever
@@ -19920,35 +20074,17 @@ static int kamaMain(int argc, char** argv)
         return 2;
     }
     if (headless && !(runMode && wasm)) {
-        fprintf(stderr, "kama: --headless opens a wasm build's page with no browser window, under `kama run --target WASM`; "
-                        "this is not that\n");
+        fprintf(stderr, "kama: --headless opens a wasm build's page with no browser window, under `kama run --target WASM` or "
+                        "`kama run <page.html>`; this is not that\n");
         return 2;
     }
-    // A browser run's device scale (the page's devicePixelRatio) and window size: what a test of a canvas's pixels sets,
-    // since a high-DPI bug hides at a scale of 1, which a headless browser opens at. The runner says each the way the
-    // browser takes it (src/webrun/runner.mjs).
     if ((!runScale.empty() || !runWindow.empty() || !runBrowserFlag.empty()) && !(startMode && wasm)) {
         fprintf(stderr, "kama: %s sets the browser a wasm build's page opens in, under `kama run` or `kama test` with `--target WASM`; "
                         "this is not that\n",
                 !runScale.empty() ? "--scale" : !runWindow.empty() ? "--window" : runBrowserFlag.c_str());
         return 2;
     }
-    if (!runScale.empty()) {
-        char* end = nullptr;
-        const double s = strtod(runScale.c_str(), &end);
-        if (!end || *end || !(s >= 0.25 && s <= 8)) {
-            fprintf(stderr, "kama: --scale takes a device scale from 0.25 to 8, such as 1.5 (got '%s')\n", runScale.c_str());
-            return 2;
-        }
-    }
-    if (!runWindow.empty()) {
-        unsigned w = 0, h = 0; char x = 0, extra = 0;
-        if (sscanf(runWindow.c_str(), "%u%c%u%c", &w, &x, &h, &extra) != 3 || x != 'x' || w < 1 || h < 1 || w > 16384 || h > 16384) {
-            fprintf(stderr, "kama: --window takes the window's size as WIDTHxHEIGHT, such as 1280x1024 (got '%s')\n",
-                    runWindow.c_str());
-            return 2;
-        }
-    }
+    if (!browserViewOk(runScale, runWindow)) return 2;
     std::string webRunNode, webRunBrowser;
     if (startMode && wasm && !testList) {
         std::string why;
@@ -21333,28 +21469,16 @@ static int kamaMain(int argc, char** argv)
         const bool runShares = startMode && !deviceApp && !noCache && !projectOutDir.empty();
         const bool runTemp = startMode && !deviceApp && !runShares;
         std::string runOut;
-        // A snap browser's (KR-535) goes in the snap's own `~/snap/<snap>/common`, which the snap reads and writes whatever
-        // its plugs, since the profile in it is the browser's to open and the snap's /tmp is not the host's.
-        std::string runBase = tempDir();
-#if defined(__linux__)
-        const std::string snap = startMode && wasm ? browserSnap(webRunBrowser) : "";
-        if (!snap.empty()) if (const char* home = getenv("HOME")) if (*home) runBase = std::string(home) + "/snap/" + snap + "/common";
-#endif
+        std::string runBase = startMode && wasm ? browserRunBase(webRunBrowser) : tempDir();
         // A test's directory is spelled in full: the tests run in another one.
         if (testMode) runBase = absolutePath(runBase);
         if (startMode && !deviceApp) runDir = runBase + "/kama-" + subcommand + "-" + std::to_string((long)getpid());
         if (startMode && wasm) {
             runOut = runDir + "/page/" + runStem + ".html";
-            auto write = [](const std::string& path, const char* body) {
-                FILE* f = fopen(osp(path).c_str(), "wb");
-                bool ok = f && fwrite(body, 1, strlen(body), f) == strlen(body);
-                if (f && fclose(f) != 0) ok = false;
-                return ok;
-            };
-            if (!makeDirs(runDir + "/page") || !write(runDir + "/runner.mjs", embeddedBody(KAMA_WEBRUN_RUNNER))
-                || !write(runDir + "/pre.js", embeddedBody(KAMA_WEBRUN_PRE))
-                || !write(runDir + "/page.html", embeddedBody(KAMA_WEBRUN_PAGE))
-                || (testMode && !write(runDir + "/test.js", embeddedBody(KAMA_WEBRUN_TEST)))) {
+            if (!makeDirs(runDir + "/page") || !writeRunFile(runDir + "/runner.mjs", embeddedBody(KAMA_WEBRUN_RUNNER))
+                || !writeRunFile(runDir + "/pre.js", embeddedBody(KAMA_WEBRUN_PRE))
+                || !writeRunFile(runDir + "/page.html", embeddedBody(KAMA_WEBRUN_PAGE))
+                || (testMode && !writeRunFile(runDir + "/test.js", embeddedBody(KAMA_WEBRUN_TEST)))) {
                 fprintf(stderr, "kama %s: cannot write the run's files into %s\n", subcommand.c_str(), runDir.c_str());
                 return 1;
             }
@@ -23554,9 +23678,7 @@ static int kamaMain(int argc, char** argv)
         if (runMode && androidApp) return runAndroidApp(adbCmd, deviceSdk, outPath, g_app.id, needsAppRunner);
         if (runMode && iosApp) return runIosApp(iosRun, outPath, outBase, g_app.id, progArgs);
         // A wasm build runs in a browser (KR-377): the runner serves the page, opens it, prints what the program prints
-        // and exits with its status, which is passed through. It ends the browser and removes the run's directory
-        // however the run ends, so a signal that ends the run must reach it: on POSIX kama becomes the runner (exec),
-        // and on Windows, where no parent's end ends its children, kama holds them in a job that ends with it.
+        // and exits with its status, which is passed through (startBrowserRun).
         std::vector<std::string> av;
         if (startMode && wasm) {
             // The runner's command line: the page and the browser, the run's options, then the program's arguments.
@@ -23564,51 +23686,14 @@ static int kamaMain(int argc, char** argv)
             if (headless || testMode) av.push_back("--headless");
             if (!runScale.empty())  av.push_back("--scale=" + runScale);
             if (!runWindow.empty()) av.push_back("--window=" + runWindow);
-            // What the browser is told beyond the runner's own flags: the manifest's `browser`, then the command line's,
-            // as a file in the run's directory, so an argument or a pref holding a quote never meets a shell's quoting.
-            // `input` attaches the browser's automation protocol for a program that can ask for input (KR-378), and for
-            // no other: attaching makes the page's `navigator.webdriver` true.
-            BrowserRun settings = g_browserRun;
+            BrowserRun settings = g_browserRun;   // the manifest's `browser`, then the command line's
             settings.append(runBrowser);
-            if (!settings.empty() || needsAppRunner) {
-                std::string j = std::string("{\n  \"input\": ") + (needsAppRunner ? "true" : "false") + ",\n  \"chromiumArgs\": [";
-                for (size_t k = 0; k < settings.chromiumArgs.size(); ++k) j += (k ? ", " : "") + jsString(settings.chromiumArgs[k]);
-                j += "],\n  \"firefoxArgs\": [";
-                for (size_t k = 0; k < settings.firefoxArgs.size(); ++k) j += (k ? ", " : "") + jsString(settings.firefoxArgs[k]);
-                j += "],\n  \"firefoxPrefs\": [";
-                for (size_t k = 0; k < settings.firefoxPrefs.size(); ++k)
-                    j += (k ? ", " : "") + std::string("[") + jsString(settings.firefoxPrefs[k].first) + ", "
-                         + settings.firefoxPrefs[k].second + "]";
-                j += "]\n}\n";
-                FILE* f = fopen(osp(runDir + "/browser.json").c_str(), "wb");
-                const bool ok = f && fwrite(j.data(), 1, j.size(), f) == j.size();
-                if (!f || fclose(f) != 0 || !ok) {
-                    fprintf(stderr, "kama %s: cannot write the browser's settings into %s\n", subcommand.c_str(), runDir.c_str());
-                    return 1;
-                }
+            if (!writeBrowserSettings(runDir, settings, needsAppRunner)) {
+                fprintf(stderr, "kama %s: cannot write the browser's settings into %s\n", subcommand.c_str(), runDir.c_str());
+                return 1;
             }
         }
-        if (runMode && wasm) {
-            av.push_back("--");
-            av.insert(av.end(), progArgs.begin(), progArgs.end());
-#ifdef _WIN32
-            std::ostringstream run;
-            for (size_t i = 0; i < av.size(); ++i) run << (i ? " \"" : "\"") << av[i] << "\"";
-            kama_win_end_children_with_me();
-            SetConsoleCtrlHandler(onRunCtrl, 1);   // Ctrl-C is the runner's to answer (130); kama waits for it
-            int prc = runCmd(run.str());
-            SetConsoleCtrlHandler(onRunCtrl, 0);
-            return prc;
-#else
-            std::vector<char*> cav;
-            for (std::string& s : av) cav.push_back(&s[0]);
-            cav.push_back(nullptr);
-            fflush(stdout); fflush(stderr);
-            execv(webRunNode.c_str(), cav.data());
-            fprintf(stderr, "kama run: cannot start %s: %s\n", webRunNode.c_str(), strerror(errno));
-            return 2;
-#endif
-        }
+        if (runMode && wasm) return startBrowserRun(av, progArgs);
         if (startMode) {
             // std::asset reads the project's own `assets` (ruled 2026-11-08): the binary is a temporary file with none. Its
             // directories (KR-432) are a list as PATH spells one, `;` between them on Windows and `:` elsewhere.

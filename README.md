@@ -143,6 +143,7 @@ kama build hello.kama --release
 # Build the project entry (from kama.json "entry") and run it in one step:
 kama run kama.json            # `kama run <file>` also works
 kama run kama.json --target wasm --headless   # ...in a browser (the window shows without --headless)
+kama run hello.html           # a page `kama build` wrote, as it is
 
 # Type-check without invoking a C compiler (what an editor or CI wants):
 kama check kama.json
