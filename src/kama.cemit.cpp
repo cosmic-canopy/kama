@@ -39961,7 +39961,7 @@ std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpressio
         if (!readOnly) recordDerefWrite(dchain, line);
         // `encode(v: sharedRoot)`: a `Shared`/`Owned<T>` whose pointee `T` implements the contract
         // — deref to the pointee (`T*`) and wrap THAT as the fat pointer, not the handle struct.
-        return "(" + iface + "){ (void*)" + derefCoercionC(dchain, "&(" + val + ")", true, e) + ", &"
+        return "(" + iface + "){ (void*)" + derefCoercionC(dchain, readOnly ? receiverAddr(e, dchain[0], val) : "&(" + val + ")", true, e) + ", &"
            + kamaMember(dt, "as_" + iface) + " }";
     } else if (!c.empty() && isClass(c)) {
         // `this` already IS the object pointer (`self`), so wrap it without taking its
@@ -45138,7 +45138,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 // `deref()` answers a READ-ONLY place, `T const*`, and a `const ref T` parameter lowers to a plain
                 // `T*` (`const fn` is ABI-neutral): the cast states the ABI, as at every other read-only place.
                 std::string roAt;
-                const std::string place = derefCoercionC(dchain, "&(" + val + ")", !p.isConst, argExpr, &roAt);
+                const std::string handle = p.isConst ? receiverAddr(argExpr, dchain[0], val) : "&(" + val + ")";
+                const std::string place = derefCoercionC(dchain, handle, !p.isConst, argExpr, &roAt);
                 if (!p.isConst) recordDerefWrite(dchain, srcLine);
                 if (!roAt.empty() && _diagAttempts == argSaid) {
                     // A handle whose `derefMut()` a `when` clause took away (a `Shared` of an immutable type, a read-only
@@ -55383,7 +55384,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
             adoptFrameEntryNow(_scopes.back().locals.back(), depth);   // an owner through the arms (KR-502, see below)
             place = subjOwner;
         }
-        std::string handlePtr = subjPlaceCall ? "(" + handleCls + "*)&(" + place + ")" : "&(" + place + ")";
+        std::string handlePtr = subjPlaceCall ? "(" + handleCls + "*)&(" + place + ")" : receiverAddr(m->subject, handleCls, place);
         if (subjPlaceCall) {   // the call runs once: its place is held, so the borrow below names the same handle
             const std::string hp = "kama_mhp" + std::to_string(_tempCounter++);
             indent(depth); *_out << handleCls << "* " << hp << " = " << handlePtr << ";\n";
@@ -70786,7 +70787,8 @@ std::string CEmitter::emitFieldPlace(MemberAccessNode* ma, bool covered)
                 if (dref) {
                     // The handle is reached as a place: an `InlineArray` element's by-value `__get` has no address (KR-649),
                     // nor has a handle a call hands back, which the statement holds: `mk().k` reached clang through 0.10.12.
-                    std::string p = "&(" + indexReceiverPlace(ma->expression, cls, ma->line, field) + ")";
+                    // ...and cast where it is read-only, as a method's receiver is (KR-557).
+                    std::string p = receiverAddr(ma->expression, cls, indexReceiverPlace(ma->expression, cls, ma->line, field));
                     if (!derefChainC(chain, p)) return "0";
                     return p + "->" + bp + kMember(*fo, field);
                 }

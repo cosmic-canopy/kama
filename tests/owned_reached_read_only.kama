@@ -1,0 +1,56 @@
+// What an `Owned` holds, read where the handle is read-only: in an element of a list, and in a `const fn`. A field, a
+// `const ref` argument, a `const` contract, a method, a `match` and a loop each call the handle's accessor, and a place that
+// is read-only is a `T const*` in C, so each casts it. Through 0.10.35 three did not (a field, an argument, a `match`), and
+// clang refused the C of a program `kama check` had passed: `this.many[0].k` in a `const fn` (0.9.1523), and from 0.10.31
+// `d[0].h.k`. Returns 42.
+import { std::memory::Owned, std::collections::DynamicArray };
+type enum E { Num(isize n), Name(string s), None }
+type contract Sz for value, resource { const fn isize size(); }
+type resource P implements Sz {
+    isize k; DynamicArray<isize> xs; string name;
+    public ctor of(isize k) { this.k = k; this.xs = DynamicArray.empty(); this.xs.add(item: k); this.xs.add(item: 1); this.name = "p${k}"; }
+    public const fn isize size() { return this.k; }
+    public fn isize grow() { this.k = this.k + 1; return this.k; }
+    friend M[k, xs, name]; friend main[k, xs, name]; friend lent[k, xs];
+}
+fn isize lent(const ref P p) { return p.k + p.xs[0]; }
+fn isize asContract(const Sz s) { return s.size(); }
+fn isize written(ref P p) { return p.grow(); }
+fn isize count(const ref DynamicArray<isize> l) { return l.length(); }
+type resource M {
+    Owned<P> h; DynamicArray<Owned<P>> many; Owned<E> e; DynamicArray<Owned<E>> es;
+    public ctor make(isize k) {
+        Owned<P> a = new P.of(k: k); this.h = give a;
+        this.many = DynamicArray.empty(); Owned<P> b = new P.of(k: k + 1); this.many.add(item: give b);
+        Owned<E> e = new E::Num(n: k); this.e = give e;
+        this.es = DynamicArray.empty(); Owned<E> f = new E::Name(s: "abc"); this.es.add(item: give f);
+    }
+    // k = 10: 10 + 10, 11 + 11, 22, 11, 11, 2, 10, 3, 12
+    public const fn isize inside() {
+        isize t = this.h.k + this.h.xs[0] + this.many[0].k + this.many[0].xs[0];
+        t = t + lent(p: this.many[0]) + asContract(s: this.many[0]) + this.many[0].size() + count(l: this.many[0].xs);
+        t = t + match (this.e) { case Num(n: n): n; case _: 0; };
+        t = t + match (this.es[0]) { case Name(s: s): s.length(); case _: 0; };
+        foreach (isize x in this.many[0].xs) { t = t + x; }
+        return t;
+    }
+    friend main[h, many, e, es];
+}
+fn uint8 main() {
+    DynamicArray<M> d = DynamicArray.empty(); d.add(item: M.make(k: 10));
+    if (d[0].inside() != 113) { return 1; }
+    if (d[0].h.k != 10 || d[0].h.xs[0] != 10 || d[0].h.xs.length() != 2 || d[0].h.name != "p10") { return 2; }
+    if (lent(p: d[0].h) != 20 || asContract(s: d[0].h) != 10 || d[0].h.size() != 10 || count(l: d[0].h.xs) != 2) { return 3; }
+    if (d[0].many[0].k != 11 || lent(p: d[0].many[0]) != 22 || asContract(s: d[0].many[0]) != 11) { return 4; }
+    isize t = match (d[0].e) { case Num(n: n): n; case _: 0; };
+    t = t + match (d[0].es[0]) { case Name(s: s): s.length(); case _: 0; };
+    foreach (isize x in d[0].h.xs) { t = t + x; }
+    if (t != 24) { return 5; }
+    foreach (const ref M m in d) { if (m.inside() != 113 || m.h.k != 10 || asContract(s: m.many[0]) != 11) { return 6; } }
+    d[0].h.k = 20; d[0].h.xs.add(item: 3);   // and written through the same places
+    if (d[0].h.grow() != 21 || written(p: ref d[0].h) != 22 || written(p: ref d[0].many[0]) != 12 || d[0].h.xs[2] != 3) { return 7; }
+    DynamicArray<DynamicArray<Owned<P>>> g = DynamicArray.empty(); g.add(item: DynamicArray.empty());
+    Owned<P> x = new P.of(k: 5); g[0].add(item: give x);
+    if (g[0][0].k != 5 || g[0][0].size() != 5 || lent(p: g[0][0]) != 10 || g[0][0].grow() != 6) { return 8; }
+    return 42;
+}
