@@ -3401,6 +3401,10 @@ private:
                    // A contract local declared here -> the places it borrows, `const` or not, and the line it was bound
                    // on: a move of one leaves the local moved, so a later use of it is refused (KR-622).
                    std::map<std::string, std::vector<std::pair<std::vector<std::string>, int>>> contractHeld;
+                   // ...and which of those a loop binds it to further down than the text emitted so far, counted from the
+                   // loop's top because its next pass runs that binding first (bindContractsAhead); a place leaves when
+                   // the binding itself is met.
+                   std::map<std::string, std::set<std::vector<std::string>>> contractAhead;
                    // A `borrow` whose host makes a view that closes its window (KR-226): the region its body is in the
                    // emitted C, between `/*kama:lw+N*/` and `/*kama:lw-N*/`. 0 for any other scope.
                    int lockRegion = 0;
@@ -3744,7 +3748,11 @@ private:
     void noteContractMoved(const std::vector<std::string>& place, const std::string& what, int line);
     const std::vector<std::pair<std::vector<std::string>, int>>* contractHeldOf(const std::string& name) const;
     void endContractsOf(const std::string& name, const std::string& what, int line);
-    bool boundLaterInLoop(const std::string& nm, int at, const std::vector<std::string>& place);
+    void bindContractsAhead(const StatementNode* loop);
+    void bindContractsAgain(const std::vector<Scope::ContractRebind>& rebinds);
+    std::string aheadNote(SharedExpression through, const std::vector<std::string>& p) const;
+    std::string aheadNote(const std::string& local, const std::vector<std::string>& p) const;
+    bool _bindingAhead = false;   // bindContractsAhead at work: what is bound is a binding the loop makes further down
     // A contract local a move left pointing at nothing, or a write that ended what it was bound from -> what, and the line
     // (checkNotMoved says so).
     struct ContractGone { std::string what; int line; bool written; };
@@ -6535,7 +6543,8 @@ private:
     // judged elsewhere: a store's own place, which the `give` leaves to be filled again (`this.d = keep(v: give
     // this.d)`), or a consumed receiver, which KR-261 refuses moving in its own call.
     // `depth`: `_scopes.size()` when it was held, so a loop whose scope is at or past it is inside the construct.
-    struct HeldPlace { std::vector<std::string> place; std::string what; bool refill = false; size_t depth = 0; };
+    struct HeldPlace { std::vector<std::string> place; std::string what; bool refill = false; size_t depth = 0;
+                       std::string via; };   // `via`: the contract local that borrows it, when it is held as one's (heldOf)
     std::vector<HeldPlace> _heldInFlight;
     // A statement or a `match` arm every path of which jumps (`return`, `panic`, `break`, `continue`) may leave the
     // constructs that hold places around it, so a move of one of those in it waits (`held`: how many were held when it
@@ -6692,8 +6701,7 @@ private:
     bool typeReachesRawPtr(SharedIdentifier t, const std::set<std::string>& typeParams, std::set<std::string>& seen);
     bool viewByRefTypeArg(FunctionDeclarationNode* tmpl, const std::map<std::string, SharedIdentifier>& bind, int line);
     int bindingScope(const std::string& name) const;                         // the `_scopes` index a binding lives in
-    int contractObjectDepth(SharedExpression e, const std::string& iface, int depth = 0);   // where a contract value's object lives
-    bool reboundInLoop(const std::string& nm);   // written by a loop around this point, inside its own block
+    int contractObjectDepth(SharedExpression e, const std::string& iface, std::set<std::string>* met = nullptr);   // where a contract value's object lives
     bool checkContractObject(const std::string& name, SharedExpression rhs, bool isStore, int line);   // true: a temporary, refused
     bool typeReachesContract(const std::string& t, const std::string& itf, std::set<std::string>& seen);   // KR-686
     std::string unlentObject(SharedExpression e, const std::string& itf = "");   // why `e`'s object is not one the caller lent this call, else ""
@@ -6722,6 +6730,11 @@ private:
     bool _replayingContract = false;              // settleContractFlow binding again: nothing new is recorded
     void judgeContractReseat(const std::vector<ParamSig>& params, SharedArgumentList args, SharedExpression receiver,
                              const std::string& callee, int line);   // what a `ref` contract argument may be pointed at
+    // Each object a call lends that it may point its `ref` contract argument `c` (parameter `p`) at; true stops the walk.
+    using ReseatLend = std::function<bool(const std::string& c, const ParamSig& p, const SharedExpression& lend, bool view,
+                                          const std::string& seenAs)>;
+    void reseatLends(const std::vector<ParamSig>& params, SharedArgumentList args, SharedExpression receiver,
+                     const ReseatLend& fn);
     SharedIdentifier mintReturnTypeNode(SharedExpression host, std::map<std::string, SharedIdentifier>& localTys);
     SharedIdentifier forwardedReturnNode(std::string cls, const std::string& method);   // through a box, Deref<T>, a contract
     bool rejectFrozenWrite(SharedExpression target, int line, bool reader = false);
@@ -6745,9 +6758,12 @@ private:
     // A store of `v` into the place `to`, for a question about views: `whole` false where a method of `to` was handed `v`.
     using ViewStore = std::function<void(const SharedExpression& to, const SharedExpression& v, bool whole)>;
     void widenViewStorage(const SharedExpression& to, const SharedExpression& v, bool whole);
+    // A binding of a contract variable the walk meets (with `writesOnly`), for what a loop's next pass finds it bound to:
+    // its declaration (`declared`), a store `c = from`, and each object a call handed `ref c` may point it at (reseatLends).
+    using ContractBind = std::function<void(const std::string& name, const SharedExpression& from, int line, bool declared)>;
     void forEachPlaceUse(SharedStatement s, const std::function<void(const std::vector<std::string>&, int)>& fn,
                          bool writesOnly = false, SharedExpression alsoExpr = nullptr, const ASTNode* after = nullptr,
-                         const ViewStore* onStore = nullptr);
+                         const ViewStore* onStore = nullptr, const ContractBind* onBind = nullptr);
     int usedInLoop(const std::string& nm, int at);
     int useLine(const std::string& nm, const StatementNode* s, const SharedExpression& e);
     bool testReadsRebound(const std::string& nm, const StatementNode* loop, const SharedExpression& test);

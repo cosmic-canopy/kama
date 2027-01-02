@@ -1,0 +1,56 @@
+// A contract local bound to an element writes what the element is in, as the element written by name does: `k.grow()`
+// with `Counter k = arr[0]` is a write of `arr`'s element. Through 0.10.18 that write had no place, so each function
+// below built and read the array `k.grow()` freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View };
+
+type contract Counter for resource { fn int32 grow(); fn View<int32> see(); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public fn View<int32> see() { return this.d.viewMut(); }
+    public fn int32 grow() { const int32 was = this.d[0]; this.d = DynamicArray.empty(); this.d.add(item: was + 1); return 0; }
+}
+fn int32 both(View<int32> v, int32 k) { return v[0] * 2 + k; }
+
+fn int32 onALine(ref InlineArray<Leaf>#(2) arr) {
+    Counter k = arr[0];
+    return both(v: arr[0].see(), k: k.grow());   // ERROR
+}
+fn int32 aCompound(ref InlineArray<Leaf>#(2) arr) {
+    Counter k = arr[0];
+    arr[0].see()[0] += k.grow();   // ERROR
+    return 0;
+}
+fn int32 twoOfOneElement(ref InlineArray<Leaf>#(2) arr) {
+    Counter k = arr[0];
+    Counter j = arr[0];
+    return both(v: j.see(), k: k.grow());   // ERROR
+}
+fn int32 ofALocalArray() {
+    InlineArray<Leaf>#(2) arr = [Leaf.make(v: 1), Leaf.make(v: 2)];
+    Counter k = arr[0];
+    return both(v: arr[0].see(), k: k.grow());   // ERROR
+}
+fn int32 ofAView(View<Leaf> w) {
+    Counter k = w[0];
+    return both(v: w[0].see(), k: k.grow());   // ERROR
+}
+fn int32 inALoop(ref InlineArray<Leaf>#(2) arr, ref Leaf h) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        foreach (ref Leaf x in arr) { r += both(v: x.see(), k: k.grow()); }   // ERROR: the second pass writes `arr[0]` through `k`
+        k = arr[0];
+    }
+    return r;
+}
+
+fn uint8 main() {
+    Leaf h = Leaf.make(v: 1);
+    InlineArray<Leaf>#(2) arr = [Leaf.make(v: 1), Leaf.make(v: 2)];
+    DynamicArray<Leaf> xs = DynamicArray.empty(); xs.add(item: Leaf.make(v: 1));
+    int32 r = 0;
+    borrow xs.viewMut() as w { r = ofAView(w: w); }
+    return cast<uint8>(r + onALine(arr: ref arr) + aCompound(arr: ref arr) + twoOfOneElement(arr: ref arr) + ofALocalArray()
+                       + inALoop(arr: ref arr, h: ref h));
+}

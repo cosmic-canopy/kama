@@ -1,0 +1,156 @@
+// A contract local bound again inside a loop stands, from the loop's top, for every object the loop binds it to (its next
+// pass runs that binding first), and a call in the loop is judged with all of them. These are the loops that rule leaves
+// alone: what the local may come to point at is not what the call writes, or the write is done before the view is made.
+import { std::collections::DynamicArray, std::collections::View, std::memory::swap };
+
+type contract Counter for resource { const fn int32 get(int32 k); fn int32 grow(); fn View<int32> see(); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public fn View<int32> see() { return this.d.viewMut(); }
+    public const fn int32 get(int32 k) { return this.d[0] * k; }
+    public fn int32 grow() { const int32 was = this.d[0]; this.d = DynamicArray.empty(); this.d.add(item: was + 1); return 0; }
+}
+type contract Sink for resource { fn void put(int32 v); }
+type resource Tally implements Sink { int32 t; public ctor make() { this.t = 0; } public fn void put(int32 v) { this.t += v; } public const fn int32 total() { return this.t; } }
+fn int32 both(View<int32> v, int32 k) { return v[0] + k; }
+fn void seat(ref Counter sh, ref Leaf other) { sh = other; }
+fn void send(ref Leaf x, ref Sink s) { s.put(v: x.get(k: 1)); }
+
+// A cursor: read through it, then point it at the next object.
+fn int32 cursor(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) { r += k.get(k: 1); k = g; }
+    return r;   // 1 + 2
+}
+// The call writes `g`, and the loop binds `k` to `z`: the view is never of what is written.
+fn int32 boundToAnother(ref Leaf h, ref Leaf g, ref Leaf z) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) { r += both(v: k.see(), k: g.grow()); k = z; }
+    return r;   // 1 + 4
+}
+// ...through a local of the loop's own, and through a call handed `ref k`.
+fn int32 boundToAnotherByALocal(ref Leaf h, ref Leaf g, ref Leaf z) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) { r += both(v: k.see(), k: g.grow()); Counter m = z; k = m; }
+    return r;   // 1 + 4
+}
+fn int32 boundToAnotherByACall(ref Leaf h, ref Leaf g, ref Leaf z) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) { r += both(v: k.see(), k: g.grow()); seat(sh: ref k, other: ref z); }
+    return r;   // 1 + 4
+}
+// The write computed into a local first, as the refusal advises: the view is made after it.
+fn int32 writtenFirst(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) { const int32 t = g.grow(); r += both(v: k.see(), k: t); k = g; }
+    return r;   // 1 + 4
+}
+// The local declared inside the loop is a new one on each pass.
+fn int32 declaredInside(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    for (int32 i = 0; i < 2; i += 1) { Counter k = h; r += both(v: k.see(), k: g.grow()); k = g; }
+    return r;   // 1 + 1
+}
+// Bound in the loop and used after it, with another object written there.
+fn int32 usedAfter(ref Leaf h, ref Leaf g, ref Leaf z) {
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) { k = g; }
+    return both(v: k.see(), k: z.grow());   // 2
+}
+// A contract local stored into one that outlives it, in a loop that binds it again further down, is judged by where each
+// object it may come to point at lives. Through 0.10.18 this was refused wherever they lived.
+fn int32 storedOn(ref Leaf h, ref Leaf g) {
+    Counter c = h;
+    { Counter s = h; for (int32 i = 0; i < 2; i += 1) { c = s; s = g; } }
+    return c.get(k: 1);   // g's
+}
+// A contract variable handed `ref` to a call that is lent nothing it could be pointed at.
+fn int32 lentNothing(ref DynamicArray<Leaf> xs) {
+    Tally t = Tally.make();
+    Sink s = t;
+    foreach (ref Leaf x in xs) { send(x: ref x, s: ref s); s.put(v: 1); }
+    return t.total();   // 3 + 3 + 2
+}
+// Two contract variables swapped on each pass, by std's generic `swap`; a generic helper and a method of an object the loop
+// declares point one elsewhere. Nothing is written through either, so every pass is sound.
+fn void seatAny<T: Counter>(ref Counter sh, ref T other) { sh = other; }
+type resource Seater { int32 n; public ctor make() { this.n = 0; } public fn void seat(ref Counter sh, ref Leaf other) { sh = other; } }
+fn int32 swapped(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter front = h; Counter back = g;
+    for (int32 i = 0; i < 3; i += 1) { r += front.get(k: 1); swap(a: ref front, b: ref back); }
+    return r;   // h, g, h
+}
+fn int32 seatedElsewhere(ref Leaf h, ref Leaf g, ref Leaf z) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r += both(v: k.see(), k: g.grow());
+        if (i == 0) { seatAny(sh: ref k, other: ref z); } else { Seater s = Seater.make(); s.seat(sh: ref k, other: ref z); }
+    }
+    return r;   // h, z
+}
+// Contract locals bound from each other stand for what either does, and each is asked once: a temporary and back in a
+// loop, a round of three in a nested block, and three swaps in a row. Through 0.10.18 the round of three was refused as
+// storing an object of that block, and the three swaps took the compiler half a minute.
+fn int32 roundAndBack(ref Leaf x, ref Leaf y) {
+    Counter a = x; Counter c = y;
+    for (int32 i = 0; i < 3; i += 1) {
+        Counter t = a; a = t; c = a;
+        { Counter m1 = a; a = m1; } { Counter m2 = a; a = m2; } { Counter m3 = a; a = m3; }
+    }
+    return a.get(k: 1) + c.get(k: 1);   // x twice
+}
+fn int32 roundOfThree(ref Leaf x, ref Leaf y) {
+    Counter a = x; Counter c = y;
+    { Counter t = a; Counter u = t; a = u; c = a; }
+    return a.get(k: 1) + c.get(k: 1);   // x twice
+}
+fn int32 swappedThrice(ref Leaf x, ref Leaf y) {
+    Counter a = x; Counter c = y;
+    swap(a: ref a, b: ref c); swap(a: ref a, b: ref c); swap(a: ref a, b: ref c);
+    return a.get(k: 10) + c.get(k: 1);   // y, then x
+}
+// Two sibling blocks each declare an `m`: `k = m` stands for what its own `m` was bound to, not the other's.
+fn int32 siblingsOfOneName(ref Leaf h, ref Leaf g, ref Leaf z) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r += both(v: k.see(), k: g.grow());
+        { Counter m = g; r += m.get(k: 0); }
+        { Counter m = z; k = m; }
+    }
+    return r;   // h, z
+}
+
+fn uint8 main() {
+    Leaf h = Leaf.make(v: 1); Leaf g = Leaf.make(v: 2); Leaf z = Leaf.make(v: 4);
+    int32 r = cursor(h: ref h, g: ref g);                              // 3
+    r += boundToAnother(h: ref h, g: ref g, z: ref z);                 // 5   g: 4
+    r += boundToAnotherByALocal(h: ref h, g: ref g, z: ref z);         // 5   g: 6
+    r += boundToAnotherByACall(h: ref h, g: ref g, z: ref z);          // 5   g: 8
+    Leaf a = Leaf.make(v: 1); Leaf b = Leaf.make(v: 2);
+    r += writtenFirst(h: ref a, g: ref b);                             // 1 + 4 = 5   b: 4
+    Leaf c = Leaf.make(v: 1); Leaf e = Leaf.make(v: 2);
+    r += declaredInside(h: ref c, g: ref e);                           // 2
+    Leaf p = Leaf.make(v: 1); Leaf q = Leaf.make(v: 2);
+    r += usedAfter(h: ref p, g: ref q, z: ref z);                      // 2
+    DynamicArray<Leaf> xs = DynamicArray.empty(); xs.add(item: Leaf.make(v: 3)); xs.add(item: Leaf.make(v: 3));
+    r += lentNothing(xs: ref xs);                                      // 8
+    Leaf s1 = Leaf.make(v: 1); Leaf s2 = Leaf.make(v: 5);
+    r += storedOn(h: ref s1, g: ref s2);                               // 5
+    Leaf t1 = Leaf.make(v: 1); Leaf t2 = Leaf.make(v: 2); Leaf t3 = Leaf.make(v: 4);
+    if (swapped(h: ref t1, g: ref t2) != 4) { return 1; }                      // 1 + 2 + 1
+    if (seatedElsewhere(h: ref t1, g: ref t2, z: ref t3) != 5) { return 2; }   // 1 + 4      t2: 4
+    if (roundAndBack(x: ref t1, y: ref t3) != 2) { return 3; }
+    if (roundOfThree(x: ref t1, y: ref t3) != 2) { return 5; }
+    if (swappedThrice(x: ref t1, y: ref t3) != 41) { return 6; }               // 4 * 10 + 1
+    if (siblingsOfOneName(h: ref t1, g: ref t2, z: ref t3) != 5) { return 4; } // 1 + 4      t2: 6
+    return cast<uint8>(r + 2);                                         // 40 + 2
+}

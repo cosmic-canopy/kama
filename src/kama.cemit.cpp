@@ -12182,12 +12182,31 @@ bool CEmitter::spawnArgReads(IsolateNode* iso, const ArgumentNode* a)
 // A nested `spawn`'s `ref` argument is skipped: what a second child borrows is judged by the children's disjointness rule.
 void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const std::vector<std::string>&, int)>& fn_,
                               bool writesOnly, SharedExpression alsoExpr, const ASTNode* after,
-                              const ViewStore* onStore)
+                              const ViewStore* onStore, const ContractBind* onBind)
 {
     std::function<void(SharedExpression, int)> E;
     std::function<void(SharedStatement)> S;
     bool armed = after == nullptr;   // with `after`, only what follows that statement, in source order, is reported
     auto fn = [&](const std::vector<std::string>& p, int ln) { if (armed) fn_(p, ln); };
+    // A scan that runs ahead of the text (onBind) meets a local before anything has declared it. Typed here as its
+    // declaration types it, for the walk alone, a call on it or through it resolves as it will: `Seater s = …;
+    // s.seat(sh: ref k, other: ref g)`, and a `fnptr` the loop declares.
+    std::vector<SavedLocalType> typed;
+    auto declares = [&](const SharedIdentifier& name, const SharedIdentifier& type) {
+        if (!onBind || !name || !name->value || !type) return;
+        const std::string ty = cType(type);
+        typed.push_back(saveLocalBinding(*name->value));
+        _localTypes[*name->value] = (isClass(ty) || isInterface(ty) || isSigType(ty)) ? ty : "";
+        _localCTypes[*name->value] = ty;
+        _localTypeNodes[*name->value] = type;
+    };
+    // A call handed `ref c`, `c` a contract variable, may point it at what it is lent (onBind).
+    auto reseats = [&](const std::vector<ParamSig>& sig, SharedArgumentList args, SharedExpression recv, int ln) {
+        reseatLends(sig, args, recv, [&](const std::string& c, const ParamSig&, const SharedExpression& lend, bool, const std::string&) {
+            (*onBind)(c, lend, ln, false);
+            return false;
+        });
+    };
     // The expression about to be visited as a place something writes, which a `[]` on its spine reads as its writable
     // `operator[]` (KR-579): the same contexts markIndexWrite is called in while emitting.
     const ASTNode* placeUse = nullptr;
@@ -12197,8 +12216,15 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
     auto wrote = [&](SharedExpression t, int ln) {
         std::vector<std::string> p = placePath(t);
         // A contract local writes the object it borrows (`Grower k = h; k.grow()` writes `h`).
+        // Bound to an element, it writes what the element is in, as `arr[0].grow()` does: through 0.10.18 that had no
+        // path here, so `Counter k = arr[0]; both(v: arr[0].see(), n: k.grow())` built and read the freed array.
         if (const std::vector<SharedExpression>* cp = writesOnly ? contractLocalPlaces(t) : nullptr)
-            for (auto& x : *cp) { std::vector<std::string> q = placePath(x); if (!q.empty()) fn(q, ln); }
+            for (auto& x : *cp) {
+                std::vector<std::vector<std::string>> qs;
+                const std::vector<std::string> q = placePath(x);
+                if (!q.empty()) qs.push_back(q); else elemPlaces(x, qs);
+                for (auto& e : qs) fn(e, ln);
+            }
         if (!p.empty()) { fn(p, ln); return; }
         if (_writeScanSkipsScalars && exprIsScalarPlace(t)) return;   // a number's write moves nothing
         std::vector<std::vector<std::string>> ps;
@@ -12245,6 +12271,11 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
             std::vector<ParamSig> sig;
             bool recvWrites = false;
             const bool known = writesOnly && callSignature(inv, sig, &recvWrites);
+            if (onBind && armed && known) {
+                auto* rma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+                if (rma && recvWrites) reseats(sig, inv->args, rma->expression, ln);
+                reseats(sig, inv->args, nullptr, ln);
+            }
             if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
                 // For the compound and argument rules, a box's write is told apart: a method of the object it holds,
                 // reached by auto-deref, writes that object in place (`*`), and a method of the box's own reseats it
@@ -12314,6 +12345,9 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
         } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
             if (writesOnly) wrote(as->unaryExpression, ln);
             if (onStore && armed) (*onStore)(as->unaryExpression, as->expression, true);
+            if (onBind && armed && as->token == EQ)
+                if (auto* to = dynamic_cast<IdentifierNode*>(as->unaryExpression.get()))
+                    if (to->value && (!to->qualifier || to->qualifier->empty())) (*onBind)(*to->value, as->expression, ln, false);
             placeUse = as->unaryExpression.get();
             E(as->unaryExpression, ln);
             if (as->token == EQ && isInterface(lvalueCType(as->unaryExpression))) placeUse = as->expression.get();   // borrowed for writing (KR-534)
@@ -12371,6 +12405,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
                 if (_classes.count(cls))
                     if (MethodInfo* mi = findMethod(&_classes[cls], *oc->ctorName->value, nullptr)) ctorSig = &mi->params;
             }
+            if (onBind && armed && ctorSig) reseats(*ctorSig, oc->args, nullptr, ln);
             if (oc->args) for (auto& a : *oc->args) if (a) {
                 if (writesOnly && argWrites(a.get(), ctorSig)) { wrote(a->expression, ln); placeUse = a->expression.get(); }
                 E(a->expression, ln);
@@ -12405,9 +12440,19 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
         } else if (auto* d = dynamic_cast<LocalVariableDeclaration*>(n)) {
             // A contract local borrows its initializer for writing (KR-534): through the writable `[]` (KR-579).
             const bool borrows = d->type && isInterface(cType(d->type));
-            if (d->variables) for (auto& v : *d->variables) if (v) { if (borrows) placeUse = v->initializer.get(); E(v->initializer, ln); }
+            if (d->variables) for (auto& v : *d->variables) if (v) {
+                if (borrows && onBind && armed && v->name && v->name->value) (*onBind)(*v->name->value, v->initializer, ln, true);
+                if (borrows) placeUse = v->initializer.get();
+                E(v->initializer, ln);
+                declares(v->name, d->type);
+            }
         } else if (auto* cd = dynamic_cast<ConstLocalVariableDeclaration*>(n)) {
-            if (cd->variables) for (auto& v : *cd->variables) if (v) E(v->initializer, ln);
+            const bool borrows = onBind && armed && cd->type && isInterface(cType(cd->type));
+            if (cd->variables) for (auto& v : *cd->variables) if (v) {
+                if (borrows && v->name && v->name->value) (*onBind)(*v->name->value, v->initializer, ln, true);
+                E(v->initializer, ln);
+                declares(v->name, cd->type);
+            }
         } else if (auto* r = dynamic_cast<ReturnNode*>(n)) { E(r->expression, ln);
         } else if (auto* av = dynamic_cast<ArmValueNode*>(n)) { E(av->value, ln);
         } else if (auto* f = dynamic_cast<IfNode*>(n)) { E(f->booleanExpression, ln); S(f->ifStatement); S(f->elseStatement);
@@ -12420,7 +12465,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
             S(fr->body);
         } else if (auto* fe = dynamic_cast<ForEachNode*>(n)) {
             if (fe->isRef && !fe->isConstRef) placeUse = fe->expression.get();
-            E(fe->expression, ln); S(fe->body);
+            E(fe->expression, ln); declares(fe->name, fe->type); S(fe->body);
         } else if (auto* pf = dynamic_cast<ParallelForNode*>(n)) {
             if (!parforReads(pf)) placeUse = pf->expression.get();   // every worker writes its slice (KR-579)
             E(pf->expression, ln); E(pf->chunks, ln); E(pf->stack, ln); S(pf->body);
@@ -12434,6 +12479,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
     };
     S(s);
     if (alsoExpr) E(alsoExpr, alsoExpr->line);
+    restoreLocalBindings(typed);
 }
 
 // A window's mint, called on the receiver at `recvC`. A program's own is a body like any other, so what its receiver is in
@@ -16230,6 +16276,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
 
     if (auto* w = nodeCast<WhileNode*>(n)) {
         line(n->line);
+        bindContractsAhead(w);
         // F5: the condition is a span, checked before each pass. The literal `true` calls nothing, and C must still read it
         // as a constant to see a loop with no way out: clang's -Wreturn-type takes a statement expression as one that may
         // be false, and refuses a function whose only exits are the loop's `return`s.
@@ -16281,6 +16328,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // could not hoist: a value built there was never dropped, and the others were refused.
         _nextLoopExitsNormally = !alwaysTrue(d->booleanExpression);   // for settleLoopExit
         _nextLoopNode = d;
+        bindContractsAhead(d);
         std::ostream* const out = _out;
         std::ostringstream body, mark;
         _out = &body;
@@ -16364,6 +16412,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             head = openLandSpan();
             init = emitForClause(f->initializerStatements);
         }
+        bindContractsAhead(f);
         const int d = ownInit ? depth + 1 : depth;
         const bool tail = ownInit || forClauseOwns(f->iteratorStatements);
         size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
@@ -16619,6 +16668,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // list.add(…) }` over a `DynamicArray<string>` moved the buffer `kama_fe` pointed into: a use-after-free.
         freezeLoopHost(sc, fe->expression, nm, fe->line, !(fe->isRef && !fe->isConstRef));
         _scopes.push_back(sc);
+        bindContractsAhead(fe);
         registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
                         fe->isConstRef ? "const ref" : fe->isRef ? "ref" : fe->isConst ? "const" : "");
         recordTypeParamRef(fe->type.get());                 // ...and its declared type, when it is a `T` (KR-134)
@@ -30205,6 +30255,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     freezeLoopHost(sc, fe->expression, nm, fe->line,
                    !((fe->isRef && !fe->isConstRef) || inPlace || (mintMi && !mintMi->isConst)), inPlace);
     _scopes.push_back(sc);
+    bindContractsAhead(fe);
     registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
                     fe->isConstRef ? "const ref" : fe->isRef ? "ref" : fe->isConst ? "const" : "");
     recordTypeParamRef(fe->type.get());                 // ...and its declared type, when it is a `T` (KR-134)
@@ -31960,7 +32011,7 @@ void CEmitter::heldOf(const std::vector<std::string>& p, const std::string& what
             if (pa.alias == p[0]) out.push_back({ pa.subject, what, false, _scopes.size() });
     // A contract local is the objects it borrows: `c.get(k: eatL(x: give l))` takes what the call runs on (KR-622).
     if (const auto* held = contractHeldOf(p[0]))
-        for (auto& h : *held) out.push_back({ h.first, what, false, _scopes.size() });
+        for (auto& h : *held) out.push_back({ h.first, what, false, _scopes.size(), p[0] });
 }
 
 // The places the contract local `name` borrows, `const` or not, as KR-622 records them (an element as its container, a
@@ -32066,32 +32117,6 @@ CEmitter::HeldScope::HeldScope(CEmitter& m, const SharedExpression& e, const std
     for (auto& p : ps) m.heldOf(p, what, !own.empty() && p == own, m._heldInFlight);
 }
 
-// The contract local `nm`, held at scope `at`, is bound to something in `place` anywhere in a loop between there and here,
-// the loop whose test this is included.
-bool CEmitter::boundLaterInLoop(const std::string& nm, int at, const std::vector<std::string>& place)
-{
-    bool hit = false;
-    const ViewStore stored = [&](const SharedExpression& to, const SharedExpression& v, bool whole) {
-        auto* id = dynamic_cast<IdentifierNode*>(to.get());
-        if (hit || !whole || !id || !id->value || *id->value != nm) return;
-        std::vector<SharedExpression> from;
-        contractBorrowPlaces(v, from);
-        for (auto& f : from) {
-            std::vector<std::vector<std::string>> paths;
-            const std::vector<std::string> path = placePath(f);
-            if (!path.empty()) paths.push_back(path); else elemPlaces(f, paths);
-            for (auto& q : paths) hit = hit || placesConflict(q, place);
-        }
-    };
-    for (int k = at; k < (int)_scopes.size() && !hit; ++k)
-        for (const StatementNode* loop : { k > at && _scopes[k].isLoopBoundary ? dynamic_cast<const StatementNode*>(_scopes[k].loopNode) : nullptr,
-                                           _scopes[k].loopHeadNode })
-            if (loop)
-                forEachPlaceUse(SharedStatement(SharedStatement(), const_cast<StatementNode*>(loop)), [](const std::vector<std::string>&, int) {},
-                                /*writesOnly=*/true, nullptr, nullptr, &stored);
-    return hit;
-}
-
 // A move of `place` (said as `what`) takes the object a contract local that borrows it points at: the local reads as moved
 // from here, as a payload binding does once its subject is written, and the move tracker's branch merge decides every
 // later use (KR-622). Through 0.9.1298 `const Counter c = l; eatL(x: give l); c.get(k: 1)` built and called into the
@@ -32104,18 +32129,22 @@ void CEmitter::noteContractMoved(const std::vector<std::string>& place, const st
     for (int i = (int)_scopes.size() - 1; i >= 0; --i)
         for (auto& kv : _scopes[i].contractHeld) {
             int bound = 0;
-            for (auto& h : kv.second) if (placesConflict(h.first, place)) { bound = h.second; break; }
-            if (!bound) {
-                // Bound to it later in a loop they are both in, it borrows it when the next pass moves it: through 0.10.15
-                // `if (i == 1) { eatL(x: give m); c.get(…); m = …; } c = m;` read what the move took, and so did a use after
-                // a loop whose test moves what its body binds `c` to. Its uses in the loop are judged in the order they run.
-                if (!boundLaterInLoop(kv.first, i, place)) continue;
-                _moveState[kv.first] = MoveState::Moved;
-                _contractGone[kv.first] = { what, line, false };
-                continue;
-            }
+            bool ahead = true;
+            auto ah = _scopes[i].contractAhead.find(kv.first);
+            for (auto& h : kv.second)
+                if (placesConflict(h.first, place)) {
+                    bound = h.second;
+                    ahead = ah != _scopes[i].contractAhead.end() && ah->second.count(h.first);
+                    if (!ahead) break;
+                }
+            if (!bound) continue;
             _moveState[kv.first] = MoveState::Moved;
-                _contractGone[kv.first] = { what, line, false };
+            _contractGone[kv.first] = { what, line, false };
+            // Bound to it only further down a loop they are both in (bindContractsAhead), it borrows it when the next pass
+            // moves it: through 0.10.15 `if (i == 1) { eatL(x: give m); c.get(…); m = …; } c = m;` read what the move
+            // took, and so did a use after a loop whose test moves what its body binds `c` to. Its uses in the loop are
+            // judged in the order they run.
+            if (ahead) continue;
             if (const int uLine = usedInLoop(kv.first, i))
                 unsupported(("cannot `give` `" + what + "` here — the contract local `" + kv.first + "` (line "
                              + std::to_string(bound) + ") borrows it and is used in this loop (line "
@@ -32185,7 +32214,7 @@ void CEmitter::markMoved(const std::string& cVar)
             const std::string mc = moveSrc ? exprClass(moveSrc) : std::string();
             const bool copies = mc.empty() || (notCopyableReason(mc, seen).empty() && !isBindableClass(mc));
             const DeferredHold dh{ i, h.depth, "cannot move `" + cVar + "` here: " + h.what + " uses it after this runs, so "
-                                               "it would use what the move took — "
+                                               "it would use what the move took" + aheadNote(h.via, place) + " — "
                                                + std::string(copies ? "move a `copy` of it, or move it after" : "move it after") };
             if (i >= waits) { d.holds.assign(1, dh); now = true; }   // one mistake, one diagnostic: this one
             else d.holds.push_back(dh);
@@ -39614,12 +39643,35 @@ void CEmitter::holdContractLocal(const std::string& name, SharedExpression from,
         hold(p);
     }
     auto& held = _scopes[si].contractHeld[name];
-    if (replace) held.clear();
-    for (auto& g : got)   // bound again by a loop's next pass (settleContractFlow), only what it did not hold yet
-        if (!_replayingContract
-            || std::none_of(held.begin(), held.end(), [&](const std::pair<std::vector<std::string>, int>& h) {
-                   return h.first == g.first; }))
-            held.push_back(g);
+    std::set<std::vector<std::string>>& ahead = _scopes[si].contractAhead[name];
+    if (replace) { held.clear(); ahead.clear(); }
+    // A binding made in a loop `name` was declared outside of, its test or update included, is one the loop's top counted
+    // (bindContractsAhead): `loopAt` is the outermost such loop's scope, or where it will open.
+    int loopAt = -1;
+    if (rebind && !_replayingContract)
+        for (int k = si; k < (int)_scopes.size() && loopAt < 0; ++k)
+            loopAt = k > si && _scopes[k].isLoopBoundary ? k : _scopes[k].loopHeadNode ? (int)_scopes.size() : -1;
+    for (auto& g : got) {
+        const bool has = std::any_of(held.begin(), held.end(), [&](const std::pair<std::vector<std::string>, int>& h) {
+            return h.first == g.first; });
+        if (_bindingAhead) { if (!has) { held.push_back(g); ahead.insert(g.first); } continue; }
+        ahead.erase(g.first);
+        // Not counted there, what runs before this on the next pass was judged without it: refused, not left to read
+        // what the loop may have freed. Only a place that outlives the loop is one the next pass can find it bound to.
+        // Counted is a held place this one lies in: `this.a` held says nothing of `this`, whose other fields the next pass
+        // would reach through it.
+        if (loopAt >= 0 && findScopeBinding(g.first[0]) < loopAt
+            && std::none_of(held.begin(), held.end(), [&](const std::pair<std::vector<std::string>, int>& h) {
+                   return h.first.size() <= g.first.size() && std::equal(h.first.begin(), h.first.end(), g.first.begin()); })) {
+            unsupported(("cannot bind `" + name + "` to `" + unparseExpr(from) + "` here — this loop's next pass reaches what "
+                         "comes before this with `" + name + "` bound to `" + placeText(g.first) + "`, and kama could not "
+                         "tell that from the loop's top, so it judged none of it that way. Declare `" + name
+                         + "` inside the loop, or bind it to a place the loop does not reach through a binding of its "
+                           "own").c_str(), line);
+            loopAt = -1;   // said once
+        }
+        if (!_replayingContract || !has) held.push_back(g);   // bound again by a loop's next pass (settleContractFlow), only what it did not hold yet
+    }
     // A binding a loop makes is made again on its next pass, after every other binding the pass made (KR-686).
     if (rebind && !_replayingContract)
         if (Scope::ContractFlow* f = contractFlowAt((int)_scopes.size())) f->rebinds.push_back({ name, from, line });
@@ -39671,7 +39723,9 @@ void CEmitter::bindContractLocal(const std::string& name, SharedExpression from,
             if (w != _scopes[i].contractWidened.end()) { _scopes[si].contractWidened.emplace(name, w->second); return; }
         }
     };
-    widened(from);
+    // Counted from a loop's top (bindContractsAhead), a copy is left out: it is made in the loop's own block, and the
+    // binding is refused where it is written.
+    if (!_bindingAhead) widened(from);
 }
 
 std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpression e, std::string val, bool hoisted,
@@ -45048,7 +45102,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                                           : ". A `Shared` may hold what " + argNamed(p.name) + " " + (view ? "views" : "is in")
                                             + ", so it is held from where it is written until the call, and any write "
                                             "there traps while it is held")
-                                 + ". Compute " + argNamed(by) + " into a local first").c_str(), srcLine);
+                                 + aheadNote(ax, hit) + ". Compute " + argNamed(by) + " into a local first").c_str(), srcLine);
                     said = true;
                     break;
                 }
@@ -46626,7 +46680,14 @@ bool CEmitter::callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, boo
     }
     const std::string k = resolveFunc(*inv->identifier->value, inv->identifier->qualifier);
     auto fit = _funcs.find(k);
-    if (fit != _funcs.end()) { ps = fit->second.params; return true; }
+    if (fit != _funcs.end()) {
+        // A generic function's, as this call instantiates it: the template's own types a `ref T` as `T`, which is no
+        // contract and no class, so a scan read `swap(a: ref front, b: ref back)` over two contract variables as
+        // pointing neither anywhere.
+        auto gi = _generics.count(k) ? _genericInsts.find(callInstOf(inv)) : _genericInsts.end();
+        ps = gi != _genericInsts.end() ? instParamSigs(gi->second) : fit->second.params;
+        return true;
+    }
     if (MethodInfo* sm = staticMethodCalled(inv)) { ps = sm->params; return true; }
     auto git = _generics.find(k);
     if (git != _generics.end() && git->second) { ps = paramSigsOf(git->second->parameters); return true; }
@@ -47266,29 +47327,13 @@ int CEmitter::bindingScope(const std::string& nm) const
     return _paramNames.count(nm) ? 0 : kViewCaller;
 }
 
-// Is the local `nm` written (rebound, or handed `ref`) by a loop around this point, inside the block that declares it?
-bool CEmitter::reboundInLoop(const std::string& nm)
-{
-    const int si = findScopeDeclaring(nm);
-    for (int k = std::max(si + 1, 0); k < (int)_scopes.size(); ++k) {
-        if (!_scopes[k].isLoopBoundary || !_scopes[k].loopNode) continue;
-        auto* loop = dynamic_cast<StatementNode*>(const_cast<ASTNode*>(_scopes[k].loopNode));
-        if (!loop) continue;
-        bool hit = false;
-        forEachPlaceUse(SharedStatement(SharedStatement(), loop), [&](const std::vector<std::string>& w, int) {
-            if (!w.empty() && w[0] == nm) hit = true; }, /*writesOnly=*/true);
-        if (hit) return true;
-    }
-    return false;
-}
-
 // Where the object a CONTRACT value borrows lives: the `_scopes` index whose end it dies at, `kViewCaller` for what
 // outlives the call, or `kViewUnbounded` for an object whose storage can MOVE while it is borrowed. A contract value
 // is a pointer to its object, so mutating a local through its own methods is harmless — the local never moves — but
 // an element lives in its container's storage, which moves when the container grows, and a value behind a handle
 // is freed when the handle is reseated. Through 0.9.720 a contract local was checked for none of this: `Formattable
 // fo = arr[0]` read a freed buffer after `arr` grew (ASan: heap-use-after-free).
-int CEmitter::contractObjectDepth(SharedExpression e, const std::string& iface, int depth)
+int CEmitter::contractObjectDepth(SharedExpression e, const std::string& iface, std::set<std::string>* met)
 {
     ASTNode* n = e.get();
     if (!n) return kViewUnbounded;
@@ -47317,25 +47362,34 @@ int CEmitter::contractObjectDepth(SharedExpression e, const std::string& iface, 
         // (a widened scalar, a constant) is of the block it was bound in, and a local that names no object it borrows
         // answers with its own block, as before.
         // A contract variable it was bound from stands for what that one does, which its places leave out. Rebound in a
-        // loop around this point (inside its own block), it may point on the next pass at what that rebind lends, which
-        // runs first there: then it answers with its own block, as before, so `{ Leaf l = …; Counter s = a; for (…)
-        // { c = s; s = l; } } c.get(…)` is refused rather than read the dead `l`.
-        if (isInterface(c) && depth < 16 && !reboundInLoop(*id->value)) {
+        // loop around this point, it may point on the next pass at what that rebind lends, which runs first there, and
+        // which it stands for from the loop's top (bindContractsAhead): `{ Leaf l = …; Counter s = a; for (…) { c = s;
+        // s = l; } } c.get(…)` is refused rather than read the dead `l`. Through 0.10.18 it answered with its own block
+        // there, and the same loop over an `l` that outlives `c` was refused as well.
+        // Each variable is asked once (`met`): two bound from each other (`Counter t = a; a = t;`, a `swap`) borrow what
+        // either does, and one met again adds nothing. Through 0.10.18 the walk went round them sixteen deep, down every
+        // branch (three swaps of two contract variables took the compiler twenty seconds), and then answered with the
+        // block of whichever local it stopped on.
+        if (isInterface(c)) {
+            std::set<std::string> first;
+            std::set<std::string>& seen = met ? *met : first;
+            if (!seen.insert(*id->value).second) return kViewCaller;
             const std::vector<SharedExpression>* ps = contractLocalPlaces(e);
-            bool widened = false, any = false;
-            int worst = kViewCaller;
+            bool widened = false;
+            std::vector<SharedExpression> from;
             for (auto& sc : _scopes) {
                 if (sc.contractWidened.count(*id->value)) widened = true;
                 auto fs = sc.contractFroms.find(*id->value);
                 if (fs != sc.contractFroms.end())
                     for (auto& x : fs->second)
-                        if (isInterface(receiverClass(x)) && dynamic_cast<IdentifierNode*>(x.get())) {
-                            worst = std::max(worst, contractObjectDepth(x, iface, depth + 1));
-                            any = true;
-                        }
+                        if (isInterface(receiverClass(x)) && dynamic_cast<IdentifierNode*>(x.get())) from.push_back(x);
             }
-            if (ps) for (auto& x : *ps) { worst = std::max(worst, contractObjectDepth(x, iface, depth + 1)); any = true; }
-            if (ps && any && !widened) return worst;
+            if (ps && !widened && (!from.empty() || !ps->empty())) {
+                int worst = kViewCaller;
+                for (auto& x : from) worst = std::max(worst, contractObjectDepth(x, iface, &seen));
+                for (auto& x : *ps) worst = std::max(worst, contractObjectDepth(x, iface, &seen));
+                return worst;
+            }
         }
         return bindingScope(*id->value);
     }
@@ -47437,7 +47491,15 @@ std::string CEmitter::unlentObject(SharedExpression e, const std::string& itf)
         if (!ps) return param ? "" : "`" + r + "` is a contract local of this function, whose object it cannot name";
         for (auto& x : *ps) {
             const std::string why = unlentObject(x, rt);
-            if (!why.empty()) return "`" + r + "` borrows `" + unparseExpr(x) + "`, and " + why;
+            if (why.empty()) continue;
+            // ...by a binding a loop makes further down, which its next pass runs first (bindContractsAhead)
+            const std::vector<std::string> xp = placePath(x);
+            bool ahead = false;
+            for (int i = (int)_scopes.size() - 1; i >= 0 && !ahead && !xp.empty(); --i) {
+                auto ah = _scopes[i].contractAhead.find(r);
+                ahead = ah != _scopes[i].contractAhead.end() && ah->second.count(xp);
+            }
+            return std::string(ahead ? "on the loop's next pass " : "") + "`" + r + "` borrows `" + unparseExpr(x) + "`, and " + why;
         }
         return "";
     }
@@ -47526,40 +47588,45 @@ void CEmitter::lowerContractFlow(Scope::ContractFlow& f, int dying)
     f.rebinds = std::move(rebinds);
 }
 
-// A loop's record once a pass is over. When a next pass is reached, each binding is made again, as that pass makes it,
-// until none binds anything new (`s = t; t = u;` reaches `s` on the second round), and each store is judged again with
+// Each binding made again, as a loop's next pass makes it, until none binds anything new (`s = t; t = u;` reaches `s` on
+// the second round).
+void CEmitter::bindContractsAgain(const std::vector<Scope::ContractRebind>& rebinds)
+{
+    auto bound = [&]() {
+        size_t n = 0;
+        for (auto& b : rebinds) {
+            int si = findScopeDeclaring(b.name);
+            Scope& sc = _scopes[si < 0 ? 0 : si];
+            auto pl = sc.contractPlaces.find(b.name);
+            if (pl != sc.contractPlaces.end()) n += pl->second.size();
+            auto he = sc.contractHeld.find(b.name);
+            if (he != sc.contractHeld.end()) n += he->second.size();
+            n += sc.contractWidened.count(b.name);
+        }
+        return n;
+    };
+    const bool was = _replayingContract;
+    _replayingContract = true;
+    for (size_t round = 0; round <= rebinds.size() && !rebinds.empty(); ++round) {
+        const size_t before = bound();
+        for (auto& b : rebinds) {
+            bindContractLocal(b.name, b.from, /*rebind=*/true);
+            holdContractLocal(b.name, b.from, /*rebind=*/true, b.line, /*replace=*/false, /*mayNotRun=*/true);
+        }
+        if (bound() == before) break;
+    }
+    _replayingContract = was;
+}
+
+// A loop's record once a pass is over. When a next pass is reached, each binding is made again (bindContractsAgain), and
+// each store is judged again with
 // all of them: through 0.9.1313 `while (k < 2) { p = t; t = u; … }` stored into `p`, on the second pass, the local `t`
 // was rebound to, and `while (k < 2) { s = t; t = u; … } p = s;` the same through `s`. What is judged clean, and every
 // binding, goes to the loop around this one (`outer`), whose next pass runs this one anew.
 void CEmitter::settleContractFlow(Scope::ContractFlow f, bool nextPass, Scope::ContractFlow* outer)
 {
     if (f.empty()) return;
-    if (nextPass && !f.rebinds.empty()) {
-        auto bound = [&]() {
-            size_t n = 0;
-            for (auto& b : f.rebinds) {
-                int si = findScopeDeclaring(b.name);
-                Scope& sc = _scopes[si < 0 ? 0 : si];
-                auto pl = sc.contractPlaces.find(b.name);
-                if (pl != sc.contractPlaces.end()) n += pl->second.size();
-                auto he = sc.contractHeld.find(b.name);
-                if (he != sc.contractHeld.end()) n += he->second.size();
-                n += sc.contractWidened.count(b.name);
-            }
-            return n;
-        };
-        const bool was = _replayingContract;
-        _replayingContract = true;
-        for (size_t round = 0; round <= f.rebinds.size(); ++round) {
-            const size_t before = bound();
-            for (auto& b : f.rebinds) {
-                bindContractLocal(b.name, b.from, /*rebind=*/true);
-                holdContractLocal(b.name, b.from, /*rebind=*/true, b.line, /*replace=*/false, /*mayNotRun=*/true);
-            }
-            if (bound() == before) break;
-        }
-        _replayingContract = was;
-    }
+    if (nextPass) bindContractsAgain(f.rebinds);
     for (auto& r : f.rejudge) {
         const std::string why = nextPass ? unlentObject(r.x, r.itf) : std::string();
         if (!why.empty()) r.say(why);
@@ -47626,10 +47693,10 @@ bool CEmitter::typeReachesContract(const std::string& t0, const std::string& itf
 // with `inner` in a nested block, a temporary there, and `h.seat(sh: ref c)` with `h` in one built, and `c` read a dead
 // object after. A composite view's method is judged the same way for the views it may store (judgeReceiverArgs). Judged
 // per argument here, and for the receiver at the method call, which alone sees it.
-void CEmitter::judgeContractReseat(const std::vector<ParamSig>& params, SharedArgumentList args, SharedExpression receiver,
-                                   const std::string& callee, int line)
+void CEmitter::reseatLends(const std::vector<ParamSig>& params, SharedArgumentList args, SharedExpression receiver,
+                           const ReseatLend& fn)
 {
-    if (!args || _probingTemplate) return;
+    if (!args) return;
     auto paramOf = [&](const ArgumentNode& a) -> const ParamSig* {
         if (!a.name || !a.name->value) return nullptr;
         for (auto& p : params) if (p.name == *a.name->value) return &p;
@@ -47640,16 +47707,37 @@ void CEmitter::judgeContractReseat(const std::vector<ParamSig>& params, SharedAr
         if (!p || !p->byRef || p->isConst || !isInterface(p->className)) continue;
         auto* cid = dynamic_cast<IdentifierNode*>(a->expression.get());
         if (!cid || !cid->value || (cid->qualifier && !cid->qualifier->empty())) continue;
-        const std::string& c = *cid->value;
-        const int cd = bindingScope(c);
-        const bool cParam = _refParams.count(c) || _outParams.count(c);
-        // `seen` is the type the callee sees `lend` as: a contract parameter's own, whose members are all it reaches,
+        // `seenAs` is the type the callee sees `lend` as: a contract parameter's own, whose members are all it reaches,
         // and which a scalar a `type adapter` gives it is widened to in this call's frame.
-        auto judge = [&](SharedExpression lend, bool view, const std::string& seenAs) {
+        auto lent = [&](const SharedExpression& lend, bool view, const std::string& seenAs) {
             std::set<std::string> seen;
+            return typeReachesContract(seenAs.empty() ? exprClass(lend) : seenAs, p->className, seen)   // else nothing in it is a `C`
+                   && fn(*cid->value, *p, lend, view, seenAs);
+        };
+        if (receiver) { if (lent(receiver, false, "")) return; continue; }
+        for (auto& b : *args) {
+            const ParamSig* q = b && b != a && b->expression ? paramOf(*b) : nullptr;
+            // A `const` argument is read-only all the way down, and `c` is a writable contract variable, so nothing
+            // reached through one can be stored into it.
+            if (!q || q->isConst) continue;
+            const bool view = isViewCType(q->className);
+            const bool itf = isInterface(q->className);
+            if (!view && !itf && !(q->byRef && _classes.count(q->className))) continue;
+            if (lent(b->expression, view, itf ? q->className : "")) return;
+        }
+    }
+}
+
+void CEmitter::judgeContractReseat(const std::vector<ParamSig>& params, SharedArgumentList args, SharedExpression receiver,
+                                   const std::string& callee, int line)
+{
+    if (_probingTemplate) return;
+    reseatLends(params, args, receiver, [&](const std::string& c, const ParamSig& sig, const SharedExpression& lend, bool view,
+                                            const std::string& seenAs) {
+            const ParamSig* p = &sig;
+            const int cd = bindingScope(c);
+            const bool cParam = _refParams.count(c) || _outParams.count(c);
             const std::string itf = seenAs.empty() ? p->className : seenAs;
-            if (!typeReachesContract(seenAs.empty() ? exprClass(lend) : seenAs, p->className, seen))
-                return false;   // nothing in it is a `C`
             const int d = view ? viewDepthOf(lend) : contractObjectDepth(lend, itf);
             std::string why;
             auto refuse = [this, c, callee, line, shown = unparseExpr(lend), pn = p->name,
@@ -47691,19 +47779,107 @@ void CEmitter::judgeContractReseat(const std::vector<ParamSig>& params, SharedAr
             }
             refuse(why);
             return true;
+        });
+}
+
+// A loop's next pass runs a binding made further down its body before a use further up, so from the loop's top a contract
+// variable declared outside it stands for every object the loop may bind it to: a store `k = g`, and what a call handed
+// `ref k` may point it at. Bound here, ahead of the first pass, so that every rule that asks what a contract local
+// borrows gets the loop's answer (KR-844): through 0.10.18 `Counter k = h; for (…) { r = both(v: k.see(), k: g.grow());
+// k = g; }` judged the call by `h` alone, and the second pass read the array `g.grow()` had freed; a write through `k`
+// ahead of the binding, a copy of it (`Counter d = k`) and a compound store through it went the same way. A contract
+// local the loop itself declares is new on each pass, so `k = m` counts what the loop binds `m` to. The bindings a `for`
+// makes in its initializer run once, before this.
+void CEmitter::bindContractsAhead(const StatementNode* loop)
+{
+    if (!loop || _scopes.empty()) return;
+    if (std::none_of(_localCTypes.begin(), _localCTypes.end(), [&](const std::pair<const std::string, std::string>& lt) {
+            return isInterface(lt.second); })) return;   // no contract variable to bind: most loops
+    // One binding the loop makes: of `name` (its declaration `own`, when the loop declares it) to `from`, whose root is
+    // the loop's declaration `of` when it is one. Two sibling blocks may each declare an `m`, and `k = m` in one stands
+    // for what that one's `m` was bound to: followed by name, it stood for the other's too.
+    struct Met { std::string name; int own; SharedExpression from; int of; int line; };
+    std::vector<Met> binds;
+    std::map<std::string, int> own;   // the contract locals the loop declares: the declaration of each name in force
+    int declarations = 0;
+    const ContractBind met = [&](const std::string& n, const SharedExpression& from, int ln, bool declared) {
+        if (declared) own[n] = ++declarations;
+        auto mine = own.find(n);
+        const int to = mine == own.end() ? 0 : mine->second;
+        std::function<void(SharedExpression)> each = [&](SharedExpression x) {
+            if (!x) return;
+            if (auto* h = dynamic_cast<HandoffNode*>(x.get())) { each(h->value); return; }
+            if (auto* t = dynamic_cast<TernaryExpressionNode*>(x.get())) { each(t->LHS); each(t->RHS); return; }
+            auto root = own.find(contractFlowRoot(x));
+            binds.push_back({ n, to, x, root == own.end() ? 0 : root->second, ln });
         };
-        if (receiver) { if (judge(receiver, false, "")) return; continue; }
-        for (auto& b : *args) {
-            const ParamSig* q = b && b != a && b->expression ? paramOf(*b) : nullptr;
-            // A `const` argument is read-only all the way down, and `c` is a writable contract variable, so nothing
-            // reached through one can be stored into it.
-            if (!q || q->isConst) continue;
-            const bool view = isViewCType(q->className);
-            const bool itf = isInterface(q->className);
-            if (!view && !itf && !(q->byRef && _classes.count(q->className))) continue;
-            if (judge(b->expression, view, itf ? q->className : "")) return;
+        each(from);
+    };
+    auto scan = [&](SharedStatement st, SharedExpression test) {
+        forEachPlaceUse(st, [](const std::vector<std::string>&, int) {}, /*writesOnly=*/true, test, nullptr, nullptr, &met);
+    };
+    if (auto* w = dynamic_cast<const WhileNode*>(loop)) scan(w->whileStatement, w->booleanExpression);
+    else if (auto* d = dynamic_cast<const DoWhileNode*>(loop)) scan(d->doWhileStatement, d->booleanExpression);
+    else if (auto* f = dynamic_cast<const ForNode*>(loop)) {
+        scan(f->body, f->booleanExpression);
+        if (f->iteratorStatements) for (auto& st : *f->iteratorStatements) scan(st, nullptr);
+    } else if (auto* fe = dynamic_cast<const ForEachNode*>(loop)) scan(fe->body, nullptr);
+    if (binds.empty()) return;
+    // What a binding stands for, once a local of the loop's own is followed to what the loop binds it to.
+    std::function<void(const Met&, std::vector<SharedExpression>&, std::set<int>&)> sources =
+        [&](const Met& b, std::vector<SharedExpression>& out, std::set<int>& seen) {
+            if (!b.of) { out.push_back(b.from); return; }
+            if (!seen.insert(b.of).second) return;
+            for (auto& c : binds) if (c.own == b.of) sources(c, out, seen);
+        };
+    std::vector<Scope::ContractRebind> made;
+    for (auto& b : binds) {
+        auto lt = b.own ? _localCTypes.end() : _localCTypes.find(b.name);
+        if (lt == _localCTypes.end() || !isInterface(lt->second)) continue;   // a contract variable bound now
+        std::vector<SharedExpression> from;
+        std::set<int> seen;
+        sources(b, from, seen);
+        for (auto& x : from) made.push_back({ b.name, x, b.line });
+    }
+    const bool was = _bindingAhead;
+    _bindingAhead = true;
+    bindContractsAgain(made);
+    _bindingAhead = was;
+}
+
+// Ends a refusal that names the place `p`, where a contract local reaches it only by a binding a loop makes further down:
+// the reader sees `Counter k = h` above a call that never touches `h`.
+std::string CEmitter::aheadNote(SharedExpression through, const std::vector<std::string>& p) const
+{
+    // The local a view, a receiver or a store's target is reached through: `k` in `k.see()`.
+    for (;;) {
+        if (auto* inv = dynamic_cast<InvocationNode*>(through.get())) { through = inv->expression; continue; }
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(through.get())) { through = ma->expression; continue; }
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(through.get())) {
+            through = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+            continue;
+        }
+        break;
+    }
+    auto* id = dynamic_cast<IdentifierNode*>(through.get());
+    return id && id->value ? aheadNote(*id->value, p) : std::string();
+}
+
+std::string CEmitter::aheadNote(const std::string& k, const std::vector<std::string>& p) const
+{
+    for (int i = (int)_scopes.size() - 1; i >= 0 && !k.empty(); --i) {
+        auto ah = _scopes[i].contractAhead.find(k);
+        if (ah == _scopes[i].contractAhead.end()) continue;
+        for (auto& q : ah->second) {
+            if (!placesConflict(q, p)) continue;
+            int at = 0;
+            auto he = _scopes[i].contractHeld.find(k);
+            if (he != _scopes[i].contractHeld.end()) for (auto& h : he->second) if (h.first == q) at = h.second;
+            return ". This loop binds `" + k + "` to `" + placeText(q) + "` further down (line " + std::to_string(at)
+                   + "), so `" + k + "` is judged as bound to it from the loop's top, where the next pass arrives with it";
         }
     }
+    return "";
 }
 
 // The window rule and the store rule (KR-225 decision 6) for a contract local, keyed on its OBJECT: a declaration's
@@ -49153,7 +49329,7 @@ bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
                  + std::to_string(hitLine) + "), which `" + unparseExpr(target) + "` is in, and the "
                  "place it writes is reached first: " + (frees ? std::string("it would point at storage the right side moved or freed")
                  : "a `Shared` may hold what it is in, so it is held from there until it is written, and any write "
-                   "there traps while it is held") + ". Compute the right side into a local first").c_str(), v->line);
+                   "there traps while it is held") + aheadNote(target, hit) + ". Compute the right side into a local first").c_str(), v->line);
     return true;
 }
 
@@ -73103,7 +73279,7 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
                               + (frees ? "`this` would point at storage " + argNamed(by) + " moved or freed"
                                        : std::string("a `Shared` may hold what it is in, so it is held from there until "
                                                      "the call, and any write there traps while it is held"))
-                              + ". Compute " + argNamed(by) + " into a local first";
+                              + aheadNote(receiver, hit) + ". Compute " + argNamed(by) + " into a local first";
                 recvMoved.at = call;
                 recvMoved.mark = _diagAttempts;
                 break;
@@ -73148,7 +73324,7 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
                           + (frees ? "it would read storage " + argNamed(by) + " moved or freed"
                                    : std::string("a `Shared` may hold what it views, so it is held from there until "
                                                  "the call, and any write there traps while it is held"))
-                          + ". Compute " + argNamed(by) + " into a local first";
+                          + aheadNote(receiver, hit) + ". Compute " + argNamed(by) + " into a local first";
             recvMoved.at = call;
             recvMoved.mark = _diagAttempts;
             break;

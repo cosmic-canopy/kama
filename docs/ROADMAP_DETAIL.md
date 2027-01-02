@@ -7946,6 +7946,18 @@ or the loop's test takes (both `0.10.17`). What is left refuses programs that ar
   as `c` borrowing what the other path gave away. The merge above answers it.
 - **Into a `ref` contract parameter** (`v02`): `while (k < 2) { t = q; p = t; … }`, with `t` bound before the loop to the function's own
   `m`, is refused as storing `m`; the same rebind by a statement of the local's own block builds.
+- **A binding in a loop that no next pass arrives with** (found with `0.10.19`): a loop's bindings are counted from its top
+  (`bindContractsAhead`), whatever path they are on, so three sound loops are refused as the view of `g` a next pass would take:
+  `while (true) { r = both(v: k.see(), k: g.grow()); k = g; break; }`, where the body leaves on every path after the binding;
+  `for (…) { r = both(v: k.see(), k: g.grow()); if (i == 1) { k = g; break; } }`, and the same with a `return`; and
+  `for (…) { r = both(v: k.see(), k: g.grow()); k = g; r += k.get(k: 1); k = h; }`, where the local is bound back before the pass
+  ends. The count is to leave out a binding whose block leaves the loop on every path with no `continue` inside it, and one a
+  later statement of the loop's own block binds over with no `continue` before it. The check at the binding itself (the "cannot
+  bind" refusal) has to follow: it asks whether a held place covers the new one, and a place held only by a binding that was left
+  out must not count there, nor for a local bound from the one that holds it.
+- **A binding the loop's top cannot see** (`0.10.19`): a call on a `match` payload binding that is handed `ref k` is refused where
+  it is written, whatever the loop does with `k`, since the top's scan types only the locals and `foreach` bindings the loop
+  declares. Typing payload bindings and `borrow` aliases there would count it instead.
 
 **Size:** M.
 
@@ -8077,28 +8089,6 @@ alias stands inside `rv`'s roots, not at them, since the variant names no exact 
 elements handed to a call ends `o`, and a later `match (o)` is refused, where it views `rv`'s own slots, which an element
 replaced in place leaves put. The fix above, `o` standing for what each variant stored into it was made from, lifts it.
 **Size:** M.
-
-<a id="s2-contract-local-loop-store"></a>
-
-### A contract local rebound later in a loop is judged by what it borrowed before (KR-701)
-
-Found by the review of `0.9.1315`–`0.9.1316` (2026-12-22, probes `d09c`, `d09e`, `d17`, `d18`, `d22`–`d25`). It
-predates them: `0.9.1314` reads the freed buffer too.
-
-```kama fragment
-Seer k = h;
-for (int32 i = 0; i < 2; i++) { r = r + useV(v: k.see(), k: g.grow()); k = g; }   // ASan on the second pass
-```
-
-What a contract local borrows (`contractPlaces`) is set by each bind as the emitter meets it, so a use before a bind
-later in the same loop body is judged by the places before that bind, while on the next pass it runs after it. A view
-local is judged by every view stored into it, a store later in an enclosing loop included (`viewLocalHost` scans the
-loop for stores). **Fix:** at a use of a contract local inside a loop, add the places of every bind of it later in that
-loop's body (a plain `k = g`, a `ref k` argument, a `seat`-style call that may point it elsewhere), as the view rule
-does. `0.9.1320` answers the depth of a contract local rebound in a loop around the store with the local's own block
-(`reboundInLoop`), so `for (…) { c = s; s = l; }` is refused however `l` lives; with the replay, that fallback goes and
-the depth is the deepest of every bind's. Each probe becomes an xfail case, and a rebind to a place the use does not
-meet stays legal. **Size:** S.
 
 <a id="s2-payload-enum-member-contract"></a>
 
@@ -9626,6 +9616,26 @@ plain count, 5.5 ns with an atomic one, and 2.1 ns where a mark is read first an
 
 **Size:** M.
 
+<a id="s2-contract-param-alias"></a>
+
+### A contract local bound from a contract parameter borrows nothing (KR-851)
+
+`fn int32 f(Counter j) { Counter k = j; return both(v: k.see(), n: j.grow()); }` builds, and `both` reads the array `j.grow()` freed
+(ASan, `0.10.18`). So does `k = j` at the bottom of a loop, read on the next pass, and both with `ref Counter j`. Written `j.see()`,
+the call is refused as it should be: `k` is the same object under a second name, and nothing says so.
+
+**Why.** A contract variable passed on hands over what it borrows, not its own name (`holdContractLocal`, `bindContractLocal`), which
+is right for a local, whose own name is no object. A parameter was bound by the caller, so nothing is recorded for it and nothing is
+handed over: `k` is held to no place at all.
+
+**To build.** A contract parameter's own name is a place, and a local bound from it holds that place beside whatever the function bound
+the parameter to since. Tried on `0.10.19` and taken out: the four programs are refused, and `p = t;` after `Counter t = p;`, with `p`
+a `ref Counter` parameter, makes `p` hold `p`, so the walks that follow a held place to what it stands for (`storageOfPlace`,
+`unlentObject`) never return. Each needs to ask a name once, as `contractObjectDepth` now does. A parameter bound again on one path
+stands for both objects, so leaving its own name out when it is bound from itself is not enough.
+
+**Size:** S.
+
 <a id="s2-view-reseated-by-contract"></a>
 
 ### A view re-aimed through a contract is not held to what it outlives (KR-842)
@@ -9652,25 +9662,6 @@ builds where they own nothing. The two are apart, as two fields of one object ar
 
 **Why.** A binding that aliases its subject is judged as the subject whole. The write rule tells the payloads of one case apart since `0.10.8`
 (the case and field in `payloadSubjects`' `#p` step). **Fix:** the argument rule asks the same places. **Size:** S.
-
-<a id="s2-loop-contract-view-argument"></a>
-
-### In a loop, a view taken through a contract local is judged by its first object alone (KR-844)
-
-**Found 2026-12-31** by replaying the reviews' programs on the merged compiler; it is older (the same on `0.9.1419`). Run on `0.10.18` under ASan, in safe code:
-
-```kama fragment
-Counter k = h;                                                    // h and g are two Leafs; see() views a Leaf's list, grow() replaces it
-for (int32 i = 0; i < 2; i += 1) { r = both(v: k.see(), k: g.grow()); k = g; }     // second pass: heap-use-after-free
-```
-
-| the program | answer |
-|---|---|
-| `Counter k = g; both(v: k.see(), k: g.grow())`, and after `k = h; k = g;`, or `if (c) { k = g; }` | refused: "the argument `k` writes `g`, which `k.see()` views" |
-| the same call in a loop whose body binds `k = g` after it | builds, and the second pass reads freed memory |
-
-**Fix.** What a contract local borrows is asked as the text has bound it so far. In a loop's body it is also what the body binds it to further
-down, which `boundLaterInLoop` answers for a move since `0.10.17`; the view-argument rule is to ask it too. **Size:** S.
 
 <a id="s2-literal-type-name"></a>
 ### A message prints nothing for a type taken from a bare literal (KR-804)

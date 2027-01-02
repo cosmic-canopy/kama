@@ -1,8 +1,8 @@
 // KR-699: a contract local of a nested block is stored as what it may point at, so one that may point at an object of
 // that block is refused where it is stored into a variable that outlives the block: bound to it, pointed at it by a
-// rebind or by a call handed `ref s`, or bound from a local that was. A local rebound in a loop around the store may
-// point on the next pass at what that rebind lends, so it is stored as of its own block (KR-701 tracks the replay that
-// would tell the passes apart).
+// rebind or by a call handed `ref s`, or bound from a local that was. A local rebound in a loop around the store points
+// on the next pass at what that rebind lends, which runs first there, so it is stored as every object the loop binds it
+// to anywhere in its body.
 import { std::collections::DynamicArray };
 type contract Counter for resource, intrinsic { const fn int32 get(int32 k); }
 type resource Leaf implements Counter {

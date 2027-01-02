@@ -1,0 +1,36 @@
+// A contract local bound to an element writes what the element is in. These are the calls that leaves alone: the view is
+// of another object, or the write is done before the view is made.
+import { std::collections::DynamicArray, std::collections::View };
+
+type contract Counter for resource { fn int32 grow(); fn View<int32> see(); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public fn View<int32> see() { return this.d.viewMut(); }
+    public fn int32 grow() { const int32 was = this.d[0]; this.d = DynamicArray.empty(); this.d.add(item: was + 1); return 0; }
+}
+fn int32 both(View<int32> v, int32 k) { return v[0] * 2 + k; }
+
+fn int32 ofAnother(ref InlineArray<Leaf>#(2) arr, ref Leaf h) {
+    Counter k = arr[0];
+    return both(v: h.see(), k: k.grow());   // 2 * h
+}
+fn int32 ofAnotherArray(ref InlineArray<Leaf>#(2) arr, ref InlineArray<Leaf>#(2) brr) {
+    Counter k = arr[0];
+    return both(v: brr[0].see(), k: k.grow());   // 2 * brr[0]
+}
+fn int32 writtenFirst(ref InlineArray<Leaf>#(2) arr) {
+    Counter k = arr[0];
+    const int32 t = k.grow();
+    return both(v: arr[0].see(), k: t);   // 2 * (arr[0] + 1)
+}
+
+fn uint8 main() {
+    Leaf h = Leaf.make(v: 5);
+    InlineArray<Leaf>#(2) arr = [Leaf.make(v: 1), Leaf.make(v: 2)];
+    InlineArray<Leaf>#(2) brr = [Leaf.make(v: 7), Leaf.make(v: 2)];
+    int32 r = ofAnother(arr: ref arr, h: ref h);          // 10   arr[0]: 2
+    r += ofAnotherArray(arr: ref arr, brr: ref brr);      // 14   arr[0]: 3
+    r += writtenFirst(arr: ref arr);                      // 8    arr[0]: 4
+    return cast<uint8>(r + 10);                           // 32 + 10
+}

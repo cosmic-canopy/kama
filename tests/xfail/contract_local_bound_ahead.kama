@@ -1,0 +1,220 @@
+// A loop's next pass runs a binding made further down its body before a use further up, so a contract local declared
+// outside the loop stands, from the loop's top, for every object the loop may bind it to. Through 0.10.18 each function
+// below built, judged its call by the object `k` was declared over alone, and read freed memory on a later pass (ASan
+// heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View, std::memory::swap };
+
+type contract Counter for resource { const fn int32 get(int32 k); fn int32 grow(); fn View<int32> see(); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 21); }
+    public fn View<int32> see() { return this.d.viewMut(); }
+    public const fn int32 get(int32 k) { return this.d[0] * k; }
+    public fn int32 grow() { this.d = DynamicArray.empty(); this.d.add(item: 7); return 0; }
+    public fn void seatInto(ref Counter sh) { sh = this; }
+}
+fn int32 both(View<int32> v, int32 k) { return v[0] * 2 + k; }
+fn void seat(ref Counter sh, ref Leaf other) { sh = other; }
+fn void seatFrom(ref Counter sh, Counter other) { sh = other; }
+fn int32 eat(Leaf x) { return 1; }
+
+fn int32 inFor(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = both(v: k.see(), k: g.grow());   // ERROR: the second pass views `g`
+        k = g;
+    }
+    return r;
+}
+fn int32 inWhile(ref Leaf h, ref Leaf g) {
+    int32 r = 0; int32 i = 0;
+    Counter k = h;
+    while (i < 2) {
+        r = both(v: k.see(), k: g.grow());   // ERROR
+        if (i == 0) { k = g; }
+        i += 1;
+    }
+    return r;
+}
+fn int32 inDo(ref Leaf h, ref Leaf g) {
+    int32 r = 0; int32 i = 0;
+    Counter k = h;
+    do {
+        r = both(v: k.see(), k: g.grow());   // ERROR
+        k = g;
+        i += 1;
+    } while (i < 2);
+    return r;
+}
+fn int32 inTheTest(ref Leaf h, ref Leaf g) {
+    int32 i = 0;
+    Counter k = h;
+    while (both(v: k.see(), k: g.grow()) < 1000 && i < 2) { k = g; i += 1; }   // ERROR
+    return i;
+}
+fn int32 inForeach(ref Leaf h, ref Leaf g, const ref DynamicArray<int32> xs) {
+    int32 r = 0;
+    Counter k = h;
+    foreach (int32 x in xs) {
+        r = both(v: k.see(), k: g.grow()) + x;   // ERROR
+        k = g;
+    }
+    return r;
+}
+fn int32 inAnInnerLoop(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = both(v: k.see(), k: g.grow());   // ERROR
+        for (int32 j = 0; j < 1; j += 1) { seat(sh: ref k, other: ref g); }
+    }
+    return r;
+}
+fn int32 byARefArgument(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = both(v: k.see(), k: g.grow());   // ERROR
+        seat(sh: ref k, other: ref g);
+    }
+    return r;
+}
+fn int32 byTheReceiver(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = both(v: k.see(), k: g.grow());   // ERROR
+        g.seatInto(sh: ref k);
+    }
+    return r;
+}
+fn int32 throughALocalOfTheLoop(ref Leaf h, ref Leaf g, ref Leaf z) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = both(v: k.see(), k: g.grow());   // ERROR
+        Counter m = z;
+        if (i == 0) { m = g; }
+        const Counter n = m;
+        seatFrom(sh: ref k, other: m);
+    }
+    return r;
+}
+fn int32 throughASecondLocal(ref Leaf h, ref Leaf g, ref Leaf z) {
+    int32 r = 0;
+    Counter k = h;
+    Counter m = z;
+    for (int32 i = 0; i < 3; i += 1) {
+        r = both(v: k.see(), k: g.grow());   // ERROR: the third pass views `g`
+        k = m;
+        m = g;
+    }
+    return r;
+}
+fn int32 theWriter(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = both(v: g.see(), k: k.grow());   // ERROR: the second pass writes `g` through `k`
+        k = g;
+    }
+    return r;
+}
+fn int32 aRefParameter(ref Counter k, ref Leaf g) {
+    int32 r = 0;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = both(v: k.see(), k: g.grow());   // ERROR
+        k = g;
+    }
+    return r;
+}
+fn int32 passedOn(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        Counter d = k;
+        r = both(v: d.see(), k: g.grow());   // ERROR
+        k = g;
+    }
+    return r;
+}
+fn int32 aCompoundStore(ref Leaf h, ref Leaf g) {
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        k.see()[0] += g.grow();   // ERROR
+        k = g;
+    }
+    return 0;
+}
+fn int32 aMoveInFlight(ref Leaf h) {
+    int32 r = 0;
+    Leaf g = Leaf.make();
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = k.get(k: eat(x: give g));   // ERROR: the second pass calls `get` on what the move took
+        g = Leaf.make();
+        k = g;
+    }
+    return r;
+}
+type resource Box {
+    Leaf a; Leaf b;
+    public ctor make() { this.a = Leaf.make(); this.b = Leaf.make(); }
+    public fn int32 run() {
+        int32 r = 0;
+        Counter k = this.a;
+        for (int32 i = 0; i < 2; i += 1) {
+            r = both(v: k.see(), k: this.b.grow());   // ERROR
+            k = this.b;
+        }
+        return r;
+    }
+}
+// A binding the loop's top reads off a signature it must work out first: a generic function's, as the call instantiates
+// it (std's `swap` is one), and a method of an object the loop itself declares.
+fn void seatAny<T: Counter>(ref Counter sh, ref T other) { sh = other; }
+type resource Seater { int32 n; public ctor make() { this.n = 0; } public fn void seat(ref Counter sh, ref Leaf other) { sh = other; } }
+fn int32 byAGenericCall(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = both(v: k.see(), k: g.grow());   // ERROR
+        seatAny(sh: ref k, other: ref g);
+    }
+    return r;
+}
+fn int32 bySwap(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter k = h; Counter j = g;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = both(v: k.see(), k: g.grow());   // ERROR
+        swap(a: ref k, b: ref j);
+    }
+    return r;
+}
+fn int32 byAnObjectOfTheLoop(ref Leaf h, ref Leaf g) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = both(v: k.see(), k: g.grow());   // ERROR
+        Seater s = Seater.make();
+        s.seat(sh: ref k, other: ref g);
+    }
+    return r;
+}
+
+fn uint8 main() {
+    Leaf h = Leaf.make(); Leaf g = Leaf.make(); Leaf z = Leaf.make();
+    DynamicArray<int32> xs = DynamicArray.empty(); xs.add(item: 1); xs.add(item: 2);
+    Box b = Box.make();
+    Counter c = h;
+    return cast<uint8>(inFor(h: ref h, g: ref g) + inWhile(h: ref h, g: ref g) + inDo(h: ref h, g: ref g)
+                       + inTheTest(h: ref h, g: ref g) + inForeach(h: ref h, g: ref g, xs: xs)
+                       + inAnInnerLoop(h: ref h, g: ref g) + byARefArgument(h: ref h, g: ref g)
+                       + byTheReceiver(h: ref h, g: ref g) + throughALocalOfTheLoop(h: ref h, g: ref g, z: ref z)
+                       + throughASecondLocal(h: ref h, g: ref g, z: ref z) + theWriter(h: ref h, g: ref g)
+                       + aRefParameter(k: ref c, g: ref g) + passedOn(h: ref h, g: ref g)
+                       + aCompoundStore(h: ref h, g: ref g) + aMoveInFlight(h: ref h) + b.run()
+                       + byAGenericCall(h: ref h, g: ref g) + bySwap(h: ref h, g: ref g) + byAnObjectOfTheLoop(h: ref h, g: ref g));
+}

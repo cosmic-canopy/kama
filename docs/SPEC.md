@@ -8575,6 +8575,16 @@ A contract local also goes with the `match` payload or the view it was bound fro
 the payload, or one that may free what the view covers, ends both, and the local may be bound again after it. <!-- test: contract_local_after_write -->
 A binding later in a loop's body is what the local borrows on the next pass, so a move there, or in the loop's test, <!-- xfail: contract_local_next_pass -->
 leaves it moved until it is bound again. <!-- test: contract_local_loop_rebind -->
+Every rule that asks what the local borrows counts it so: from a loop's top the local stands for each object the loop <!-- xfail: contract_local_bound_ahead -->
+binds it to, in its test, its update or its body, by a store, by a call handed `ref c`, or through a contract local <!-- xfail: contract_local_bound_ahead -->
+of the loop's own. So `for (…) { r = both(v: k.see(), k: g.grow()); k = g; }` is refused as the same call is with `k` <!-- xfail: contract_local_bound_ahead -->
+bound to `g` above it, and so are a write through the local, a copy of it, and a move while its call is in flight; <!-- xfail: contract_local_bound_ahead -->
+the refusal names the binding. A loop that binds it to an object the call does not write, or that writes first and <!-- test: contract_local_loop_bindings -->
+views after, is left alone. <!-- test: contract_local_loop_bindings -->
+A binding the loop's top could not count, by a call on a `match` payload binding that is handed `ref c`, say, is refused <!-- xfail: contract_local_bound_unseen -->
+where it is written: declare the local inside the loop. <!-- xfail: contract_local_bound_unseen -->
+A local bound to an element writes what the element is in, as the element itself does: with `Counter k = arr[0]`, <!-- xfail: contract_local_element_write -->
+`both(v: arr[0].see(), k: k.grow())` is refused, and one that views another object is not. <!-- test: contract_local_element_apart -->
 A widened scalar (`Formattable f = 5`) is a copy, not a <!-- test: contract_param_temporary, iface_arg_inline_ctor -->
 borrow. Rust and C++ would keep the temporary alive to the end of the block, a hidden owner; kama writes the owner
 down. Mutating a local through <!-- xfail: contract_local_over_element, contract_static -->
@@ -8590,6 +8600,7 @@ the local's is refused, as a view store from a nested window is (rule 4 of *The 
 enum member, a `comptime` value) written there, which a contract value borrows through a copy made where it is written. <!-- xfail: contract_ref_param_lent_caller -->
 A contract local of a nested block is no object of that block: it points at what it borrows, so it may be stored <!-- test: contract_local_nested_store -->
 wherever that may (`{ Counter s = t; c = s; }`), and is refused wherever any object it may point at would be. <!-- xfail: contract_local_nested_store_dead -->
+One a loop binds again further down is stored as every object the loop binds it to. <!-- test: contract_local_loop_bindings -->
 A `ref` contract parameter is its caller's variable, so the callee may point it only at an object the caller lent: <!-- test: contract_ref_param_lent_ok -->
 a contract, `ref` or view parameter, or `this` in a method that borrows it, never a by-value parameter, a <!-- xfail: contract_ref_param_lent_callee -->
 constructor's `this`, a `give fn`'s or a payload-less enum's, which is a copy, nor a local of its own, whether stored,

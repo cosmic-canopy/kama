@@ -1,0 +1,57 @@
+// From a loop's top a contract local stands for every object the loop binds it to further down. A binding the top could
+// not count, one made through a `match` payload binding here, is refused where it is written: the pass after it reaches
+// the call above with `k` bound to what that call writes, and that call was judged without it. Through 0.10.18 both
+// functions built and read freed memory on the second pass (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View };
+
+type contract Counter for resource { fn int32 grow(); fn View<int32> see(); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 21); }
+    public fn View<int32> see() { return this.d.viewMut(); }
+    public fn int32 grow() { this.d = DynamicArray.empty(); this.d.add(item: 7); return 0; }
+}
+fn int32 both(View<int32> v, int32 k) { return v[0] * 2 + k; }
+type resource Seater {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void seat(ref Counter sh, ref Leaf other) { sh = other; }
+    public fn void seatBox(ref Counter sh, ref Box other) { sh = other; }
+}
+fn int32 unseen(ref Leaf h, ref Leaf g, ref Optional<Seater> o) {
+    int32 r = 0;
+    Counter k = h;
+    for (int32 i = 0; i < 2; i += 1) {
+        r = both(v: k.see(), k: g.grow());
+        match (o) {
+            case Some(value: s): { s.seat(sh: ref k, other: ref g); }   // ERROR
+            case None: { }
+        };
+    }
+    return r;
+}
+// Bound to a part of an object already, and then to the whole of it: the part says nothing of the rest.
+type resource Box implements Counter {
+    Leaf a; Leaf b;
+    public ctor make() { this.a = Leaf.make(); this.b = Leaf.make(); }
+    public fn View<int32> see() { return this.b.see(); }
+    public fn int32 grow() { return this.b.grow(); }
+    public fn int32 run(ref Optional<Seater> o) {
+        int32 r = 0;
+        Counter k = this.a;
+        for (int32 i = 0; i < 2; i += 1) {
+            r = both(v: k.see(), k: this.b.grow());
+            match (o) {
+                case Some(value: s): { s.seatBox(sh: ref k, other: ref this); }   // ERROR
+                case None: { }
+            };
+        }
+        return r;
+    }
+}
+
+fn uint8 main() {
+    Leaf h = Leaf.make(); Leaf g = Leaf.make(); Box b = Box.make();
+    Optional<Seater> o = Optional::Some(value: Seater.make());
+    return cast<uint8>(unseen(h: ref h, g: ref g, o: ref o) + b.run(o: ref o));
+}
