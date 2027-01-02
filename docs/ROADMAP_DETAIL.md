@@ -8058,32 +8058,41 @@ nothing. Both holds now widen to every element, since a view a call made is ende
 
 ### A read window over what a writable one hands out is not refused through another handle (KR-772)
 
-Found 2026-12-27 on the Mac, while windows were taught to hold every object on their path. It predates that: `0.9.1370` reads
-the freed row too.
+Found 2026-12-27 on the Mac. **Measured again 2027-01-02 on `0.10.26`,** with `other` a second handle to `this`, `rows` a list
+whose elements own storage and `nums` a list of numbers, each inside `borrow this.<list>.viewMut() as v`:
 
-```kama fragment
-type resource Box { DynamicArray<Row> rows; }          // a Row owns a list; `set` replaces it
-fn int32 nest(Shared<Box> other) {                     // a method of Box, `other` a second handle to `this`
-    borrow this.rows.viewMut() as v {
-        borrow other.rows[0].view() as r { v[0].set(v: 7); return r[1]; }   // ASan: `set` freed what `r` reads
-    }
-}
-```
+| inside the writable window `v` | over `rows` | over `nums` |
+|---|---|---|
+| `borrow other.<list>.view() as r { …write through v…; r[1] }` | panics at the write | runs, `r[1]` has changed |
+| `Box::inner(o: other, v: v)`, which opens that window over its `const ref Box o` | **reads freed memory (ASan)** | runs, `r[1]` has changed |
+| `f(a: other.<list>, v: v)`, the list itself lent | panics at the write | runs, `a[1]` has changed |
+| `foreach` over `other.<list>`, writing through `v` | panics at the write | runs |
+| a window over another list of the same object | runs, rightly | runs, rightly |
 
-A window holds its storage against mutation, so opening a *read* window checks nothing: a read is no conflict. But `v` may
-change what it was handed for as long as it is open, and its writes are its own work, so no later check meets `r`. The other
-order traps: opening a writable window is checked as a mutation, and it meets `r`. In one method, by one name, the compile-time
-rule refuses the pair.
+The other order, the read window first, panics as `v` opens, over numbers too. By one name the compiler refuses every row but the
+last two: two `borrow`s of one list, and a `const ref` argument beside a view that writes what it covers, numbers or not. Over
+numbers a `foreach` builds.
 
-**Fix (recommended):** opening a read window checks it against every live access that was opened to write and whose handed-out
-part covers it, and traps there, as `RefCell::borrow` panics while a `borrow_mut` is live. **What it costs:** a program that
-opens such a window and writes nothing through `v` meanwhile is sound today and would trap. To decide before code: whether that
-break is taken whole, or only where `v`'s elements own something (over numbers nothing is freed, so there is no memory error).
-A call's `const ref` argument beside a live writable window is the same question and wants the same answer.
+**Why.** A window holds its storage against mutation, so opening a *read* checks nothing, and a write through `v` is `v`'s own
+work. Where the writer can see `r` its write is checked; `inner` cannot know that its `v` is in its `o`.
 
 A call handed the names of both windows is the pair again, `borrow h.num() as q { borrow o.at() as p { two(a: ref q, b: p); } }`:
 each name is a place the window already holds, so the call compares neither, and where `two` lends `a` to a child on another
-thread while it reads `b` the two race (TSan). Handed `o.at()` itself, without the inner window, the call traps. **Size:** M.
+thread while it reads `b` the two race (TSan). Handed `o.at()` itself, without the inner window, the call traps.
+
+**Decision: does a read that lasts, opened under a live writable window over the same storage, trap in every case, or only where
+the elements own something?**
+
+1. *In every case* (recommended): a `borrow` and a call's `const ref` or view argument trap as they open, over numbers too; a
+   `foreach` over elements that own nothing stays. Two handles then get the answer one name gets, and the two orders agree. It is
+   what Rust's `RefCell` and Swift's exclusivity check do. **Cost:** a program that reads numbers through one handle while it
+   writes them through another runs today and would panic; the message names both lines. Breaking, so it comes before 1.0.
+2. *Only where the elements own something:* closes the memory error and breaks nothing else. A read-only view of numbers may then
+   change while it is open, which kama refuses by one name, and the two orders keep their two answers.
+
+**To build (1):** a read access that opens is compared with the live writable ones whose handed-out part covers it, where the
+trap stands today for the other order. What it costs at run time is measured before it lands: a check outside every open span is
+two compares. **Size:** M.
 
 <a id="s2-generated-body-holds"></a>
 
