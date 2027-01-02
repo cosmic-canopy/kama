@@ -195,7 +195,7 @@ type resource SliceReader implements Reader, Sendable {
 // continues where it stopped, as Rust's `BufWriter` does. Up to 0.9.673 a failed drain forgot what it had sent,
 // so every retry resent the buffer from byte 0 and a sink that takes a little and then blocks never saw the end,
 // and a `write` answering `Err` had already buffered its bytes.
-type resource BufWriter<W: Writer> implements Writer {
+type resource BufWriter<W: Writer> implements Writer, Sendable when [W: Sendable] {
     W inner;
     DynamicArray<uint8> buf;
     isize sent;   // bytes at the front of `buf` the sink already took: what a drain resumes after
@@ -261,11 +261,11 @@ type resource BufWriter<W: Writer> implements Writer {
 // What a `BufReader` hands back when it is done (KR-261): its source, and the bytes it read ahead that no caller took.
 // An HTTP server upgrading a connection hands both on — the request's tail is the first WebSocket frame — so they are
 // kept, where Rust's `into_inner` drops them ("any leftover data in the internal buffer is lost").
-type enum BufParts<R> { Parts(R inner, DynamicArray<uint8> unread); }
+type enum BufParts<R> implements Sendable when [R: Sendable] { Parts(R inner, DynamicArray<uint8> unread); }
 
 // A buffering `Reader` wrapper: reads the inner source in fixed chunks and serves callers out of the buffer,
 // so many small reads cost few downstream reads. Owns its inner `R` by value (same reason as BufWriter).
-type resource BufReader<R: Reader> implements Reader {
+type resource BufReader<R: Reader> implements Reader, Sendable when [R: Sendable] {
     R inner;
     FixedArray<uint8> buf;
     isize pos;    // next unread byte in buf
@@ -406,7 +406,7 @@ unsafe fn Result<string, IoError> bytesToString(const ref DynamicArray<uint8> by
 // which callers `unwrap`), of Go's `Scanner` (hence `Err()`), and of Python's file iterator (which
 // raises). kama's answer is to keep the failure reachable AFTER the loop and to say so here; a caller who
 // must not miss one uses `BufReader.readLine()`, whose `Result` cannot be ignored.
-type resource Lines<R: Reader> implements Iterator<string> {
+type resource Lines<R: Reader> implements Iterator<string>, Sendable when [R: Sendable] {
     BufReader<R> inner;
     Optional<IoError> failure;
 

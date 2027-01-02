@@ -15,7 +15,7 @@ export { SqlValue, SqlParam, SqlQuery, SqlQueryParts, sql };
 // types (arrays, JSON, UUID, timestamps) defines its own contract for them.
 @generate(Equatable)
 @nonExhaustive
-type enum SqlValue implements SqlParam {
+type enum SqlValue implements SqlParam, Sendable {
     Null,
     Bool(bool value),
     Int(int64 value),
@@ -68,7 +68,7 @@ type adapter <Optional> implements SqlParam when [T: SqlParam] {
 
 // A parameterized query: `text` carries `?` placeholders (from the literal template); the hole VALUES live in
 // `params`, handed to a driver out-of-band.
-type resource SqlQuery {
+type resource SqlQuery implements Sendable {
     string text;
     DynamicArray<SqlValue> params;
     public ctor of(string text, DynamicArray<SqlValue> params) {
@@ -82,7 +82,7 @@ type resource SqlQuery {
 }
 
 // A `SqlQuery` taken apart: its text and its values, owned (`intoParts`).
-type enum SqlQueryParts { Parts(string text, DynamicArray<SqlValue> params); }
+type enum SqlQueryParts implements Sendable { Parts(string text, DynamicArray<SqlValue> params); }
 
 fn SqlQuery sql(Template<SqlParam> t) {
     Formatter f = Formatter.make();

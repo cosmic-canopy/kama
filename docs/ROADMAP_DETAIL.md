@@ -10956,21 +10956,6 @@ walk above also takes each `ref`/`const ref` argument of a place call as a root,
 
 ## 4. Reflection + serialization — remaining follow-ups (1.x)
 
-<a id="s4-owned-sendable"></a>
-
-### A parsed document and a hash in progress cannot go to another isolate (KR-841)
-
-**Measured 2027-01-01 on `0.9.1524`.** A `Sendable` type may not hold a `JsonValue`, a `Sha1`, a `Sha256` or a `Sha512`: "its field is not
-Sendable", because none of them declares it. Each owns everything it holds. A `JsonValue` is numbers, strings, a `DynamicArray` and an
-`OrderedMap` of itself, both of which are `Sendable` when what they hold is; a digest is a value of two arrays and two numbers.
-
-**Why it matters.** A program that parses on one isolate and uses the document on another keeps the text and parses it again at every
-read, and whoever hashes what arrives in pieces cannot move to another isolate half way.
-
-**Fix (recommended):** declare `implements Sendable` on the four. Tried in a copy of std: a type that holds all four is then accepted, and
-`kama check lib/kama.json` passes. What is left is a fixture that sends each through a channel, SPEC's list of what is `Sendable`, and a
-look at std's other exported values for more of the kind. **Size:** S.
-
 <a id="s4-json-comments"></a>
 
 ### A JSON reader that takes comments, for hand-written files (KR-339)

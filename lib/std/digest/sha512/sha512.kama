@@ -41,7 +41,7 @@ comptime InlineArray<uint64>#(80) K = [
     0x4cc5d4becb3e42b6ui64, 0x597f299cfc657e2aui64, 0x5fcb6fab3ad6faecui64, 0x6c44198c4a475817ui64
 ];
 
-type value Sha512 implements BlockDigest {
+type value Sha512 implements BlockDigest, Sendable {
     InlineArray<uint64>#(8)  h;
     InlineArray<uint8>#(128) block;
     isize  filled;

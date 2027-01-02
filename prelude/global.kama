@@ -638,7 +638,7 @@ type resource DeError implements Error, Copyable<This>(bare: give), Sendable {
 // A positional reader can only ever report the latter — it counts fields, it does not know their ids — and
 // the two cannot share a case: with ids `(5, 1)` the number 1 means slot 0 read as an id and slot 1 read as a
 // rank, so a single switch over both would need two meanings for one label.
-type enum FieldKey { Name(string name), Id(uint32 id), Position(uint32 rank) }
+type enum FieldKey implements Sendable { Name(string name), Id(uint32 id), Position(uint32 rank) }
 // What a SELF-DESCRIBING reader finds next, before it is read (`Deserializer.peekKind`): the shape of an untyped value
 // (KR-110), which a typed read never asks because its type already says. JSON's six kinds, which every self-describing
 // format kama reads can name.

@@ -14,7 +14,7 @@ import {
 export { F64Quat };
 
 @generate(of, Blittable, Serializable, Deserializable)
-type value F64Quat {
+type value F64Quat implements Sendable {
     @field public float64 x;
     @field public float64 y;
     @field public float64 z;

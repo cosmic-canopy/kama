@@ -108,7 +108,7 @@ comptime InlineArray<uint16>#(512) FIXED_DIST = fixedTable(literal: false);
 // One canonical Huffman code (RFC 1951 §3.2.2), built from the code length of each symbol: `count[n]` symbols have a
 // code of n bits, `symbol` lists them ordered by length and then by value, and `fast` answers every code of at most
 // FAST bits in one lookup on the next FAST bits of the stream, as `symbol << 4 | length`, or 0 for a longer code.
-type value Huffman {
+type value Huffman implements Sendable {
     public InlineArray<uint16>#(16) count;
     public InlineArray<uint16>#(288) symbol;
     public InlineArray<uint16>#(512) fast;
@@ -156,7 +156,7 @@ type value Huffman {
 // stage, so the next read repeats it.
 type enum Stage { Header, StoredLength, Stored, Table, CodeLengths, Lengths, Codes, Length, Distance, DistanceExtra, Copy, Done }
 
-type resource DeflateReader<R: Reader> implements Reader {
+type resource DeflateReader<R: Reader> implements Reader, Sendable when [R: Sendable] {
     // zlib and gzip are a deflate body between a header and a trailer on the same source, and a stream that fails in
     // either fails as a body does (KR-5).
     friend std::compress::zlib::ZlibReader[src, failure, preset];
@@ -726,7 +726,7 @@ fn DynamicArray<uint32> atLeastTwo(const ref DynamicArray<uint32> f) {
     return g;
 }
 
-type resource DeflateWriter<W: Writer> implements Writer {
+type resource DeflateWriter<W: Writer> implements Writer, Sendable when [W: Sendable] {
     // A wrapper's header and trailer go out through this writer's own buffer, so one `drain` covers everything and finishing
     // again is as simple as it is here (zlib's one `pending` buffer; KR-5).
     friend std::compress::zlib::ZlibWriter[encoded, finalWritten, endBlocks, drain, intoSink];

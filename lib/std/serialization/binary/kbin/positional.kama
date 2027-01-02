@@ -62,7 +62,7 @@ extern fn float64 kama_f64_from_bits(uint64 b);
 
 // Writes POS straight into an owned `W: Writer` sink. Owns its sink by value (kama forbids stored borrows).
 // A failed byte write LATCHES the sticky `err`/`code`; the generated `serialize` surfaces it once at the end.
-type resource KbinPositionalSerializer<W: Writer> implements Serializer {
+type resource KbinPositionalSerializer<W: Writer> implements Serializer, Sendable when [W: Sendable] {
     W sink;
     FixedArray<uint8> scratch;   // size-1 staging for a single-byte `sink.write`
     bool err;
@@ -160,7 +160,7 @@ type resource KbinPositionalSerializer<W: Writer> implements Serializer {
 // The reader. Unlike every other `Deserializer` in the tree it keeps PER-OBJECT STATE: with no delimiters,
 // the only thing that can end a field loop is the count the derive passed to `beginObject`. `depth` indexes
 // a small stack of remaining-field counters, so nested objects each bound their own loop.
-type resource KbinPositionalDeserializer implements Deserializer {
+type resource KbinPositionalDeserializer implements Deserializer, Sendable {
     DynamicArray<uint8> buf;
     isize pos;
     isize len;

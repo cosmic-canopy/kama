@@ -42,7 +42,7 @@ extern fn string kama_string_from_raw(UnsafePtr<const uint8> src, isize start, i
 // in-memory `StringWriter` behind `serializeJsonBuffer -> string`. Owns its sink by value (kama forbids stored borrows,
 // so a serializer owns `W` exactly as a collection owns its allocator). A byte write that fails LATCHES the
 // sticky `err`/`code`; the generated `serialize` surfaces it once at the end (mirror of JsonDeserializer).
-type resource JsonSerializer<W: Writer> implements Serializer {
+type resource JsonSerializer<W: Writer> implements Serializer, Sendable when [W: Sendable] {
     W sink;
     FixedArray<uint8> scratch;   // size-1 staging for a single-byte `sink.write` (View can't wrap a stack local)
     bool needComma;
@@ -274,7 +274,7 @@ extern fn int32 kama_parse_f32_ck(const ref string s, out float32 v);
 // A JSON reader: a recursive-descent parser over an owned source string, implementing Deserializer. It uses
 // a STICKY error flag — a malformed token sets `err` and returns a default, and the caller checks `failed()`
 // once at the end — so the generated `deserialize` needs no per-read error branching.
-type resource JsonDeserializer implements Deserializer {
+type resource JsonDeserializer implements Deserializer, Sendable {
     string src;
     isize pos;
     isize len;
@@ -816,7 +816,7 @@ type resource JsonNumber implements Copyable<This>(bare: give), Sendable {
     }
 }
 
-type enum JsonValue implements Serializable, Deserializable<This>, JsonReadable<JsonValueReader> {
+type enum JsonValue implements Serializable, Deserializable<This>, JsonReadable<JsonValueReader>, Sendable {
     Null, Bool(bool value), Number(JsonNumber value), String(string value),
     Array(DynamicArray<JsonValue> items), Object(OrderedMap<string, JsonValue> members);
 

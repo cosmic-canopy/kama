@@ -27,7 +27,7 @@ import { FixedBacking };
 export { Fixed };
 
 type value Fixed<B: FixedBacking<B>> comptime(int32 F)
-    implements Equatable<This>, Comparable<This>, Arithmetic<This>, Castable<This> {
+    implements Equatable<This>, Comparable<This>, Arithmetic<This>, Castable<This>, Sendable when [B: Sendable] {
     comptime assert(cond: F > 0 && F < cast<int32>(sizeof(B)) * 8,
                     msg: "a Q-format's fractional bits must fit its backing and leave the sign bit");
 

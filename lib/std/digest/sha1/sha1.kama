@@ -23,7 +23,7 @@ comptime isize BLOCKBYTES  = 64;
 
 fn uint32 rotl(uint32 x, uint32 n) { return (x << n) | (x >> (32ui32 - n)); }
 
-type value Sha1 implements BlockDigest {
+type value Sha1 implements BlockDigest, Sendable {
     InlineArray<uint32>#(5)  h;
     InlineArray<uint8>#(64)  block;
     isize  filled;    // bytes waiting in `block`

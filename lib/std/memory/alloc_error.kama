@@ -6,7 +6,7 @@ export { AllocError };
 //   - `TooLarge`: the request's bytes do not fit an `isize`, so no allocator was asked. A collection checks this before
 //     it multiplies a count by its element's size: unchecked, `2^61` `int64`s wrapped to a 0-byte block (KR-422).
 // A collection's infallible growth traps on either with `message()`, which is why each names the trap's cause first.
-type enum AllocError implements Error {
+type enum AllocError implements Error, Sendable {
     NoRoom,
     TooLarge;
 

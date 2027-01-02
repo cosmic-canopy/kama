@@ -34,7 +34,7 @@ type resource FormField implements Copyable<This>(bare: give), Sendable {
 }
 
 @nonExhaustive
-type enum DecodeError implements Error {
+type enum DecodeError implements Error, Sendable {
     InvalidEscape(isize at), InvalidCharacter(isize at), InvalidUtf8(isize at);
 
     public const fn string message() {

@@ -20,7 +20,7 @@ export { encode, decode, DecodeError };
 extern fn string kama_string_from_raw(UnsafePtr<const uint8> src, isize start, isize len);
 
 @nonExhaustive
-type enum DecodeError implements Error {
+type enum DecodeError implements Error, Sendable {
     InvalidCharacter(isize at), InvalidLength;
 
     public const fn string message() {

@@ -58,7 +58,7 @@ comptime int32 JOB_WAKE_ALL = 3;         // a group that can use this many worke
 
 // Why `setJobThreads` did not size the pool.
 @nonExhaustive
-type enum JobThreadsError implements Error {
+type enum JobThreadsError implements Error, Sendable {
     Started, BelowOne;
     public const fn string message() {
         return match (this) {

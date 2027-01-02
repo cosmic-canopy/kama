@@ -26,7 +26,7 @@ extern fn int32 kama_app_runner_reason(int32 h, UnsafePtr<uint8> buf, usize n);
 extern fn void kama_app_runner_drop(int32 h);
 
 // A pointer, as the browser sees one: the mouse, the pen, or a touch, named by its id so two may be down at once.
-type enum Pointer { Mouse, Pen, Touch(int32 id) }
+type enum Pointer implements Sendable { Mouse, Pen, Touch(int32 id) }
 
 // A pointer's button, numbered as the W3C's `PointerEvent.button`. A touch presses only `Left`, its contact.
 type enum Button { Left, Middle, Right, Back, Forward }
@@ -35,7 +35,7 @@ type enum Button { Left, Middle, Right, Back, Forward }
 // maps its canvas to them. A key is its W3C `KeyboardEvent.code` (`"KeyA"`, `"ShiftLeft"`) on a US layout, and an
 // unknown one refuses the whole request by that name before any step is made. A key held or a button pressed stays so
 // across requests until a step lets it go, and the run's end lets everything go.
-type enum Step {
+type enum Step implements Sendable {
     Move(Pointer pointer, float64 x, float64 y),
     Press(Pointer pointer, Button button),       // where the pointer is
     Release(Pointer pointer, Button button),
@@ -48,9 +48,9 @@ type enum Step {
 
 // Where a request is. `Done` once the browser has made its last step and the page has drawn a frame since, so what it
 // changed is on the page; `Refused` with the reason, a step's or the browser's (Firefox makes no pen).
-type enum RequestStatus { Pending, Done, Refused(string reason) }
+type enum RequestStatus implements Sendable { Pending, Done, Refused(string reason) }
 
-type enum RunnerError implements Error {
+type enum RunnerError implements Error, Sendable {
     NoRunner;
 
     public const fn string message() {

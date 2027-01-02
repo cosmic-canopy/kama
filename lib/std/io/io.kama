@@ -298,7 +298,7 @@ unsafe fn IoErrorKind kindOf(int32 e) {
 // the caller finishes again later, so it needs the adapter, not only what it wrapped. A caller that will not retry
 // matches the error away, and the adapter drops, abandoning its stream (a drop abandons; a finish completes).
 // `BufWriter.intoInner` returns it; Rust's `IntoInnerError<W>`, where flate2's `finish` drops the stream instead.
-type enum Unfinished<T> implements Error {
+type enum Unfinished<T> implements Error, Sendable when [T: Sendable] {
     Pending(T adapter, IoError error);
     public const fn string message() { return "the adapter's finish did not complete, and it comes back with the error that stopped it"; }
 }

@@ -62,7 +62,7 @@ type enum Lifecycle : int32 {
 //                 `waker()`'s `wake()` (a channel's `wakeOnSend` included), or input (whoever delivers an event wakes
 //                 the loop: the window package natively, std::app on Android). The first tick runs at once.
 @nonExhaustive
-type enum Pace { EveryRefresh, AtMost(float32 hz), OnDemand; }
+type enum Pace implements Sendable { EveryRefresh, AtMost(float32 hz), OnDemand; }
 
 // The program the loop runs.
 type contract App for value, resource {

@@ -6,7 +6,7 @@ export { CapacityFull };
 // KR-403). One variant: an error that carries a value is an enum, so `match` takes it apart; std's channels return
 // `Undelivered<T>` in the same shape. An add of a run copied from a view has no item to return, and reports
 // `CapacityFull<Unit>`, as arrayvec's `try_extend_from_slice` reports `CapacityError<()>`.
-type enum CapacityFull<T> implements Error {
+type enum CapacityFull<T> implements Error, Sendable when [T: Sendable] {
     Item(T item);
     public const fn string message() { return "the collection is at its capacity, so the item was not added"; }
 }

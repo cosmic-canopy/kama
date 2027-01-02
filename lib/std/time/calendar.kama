@@ -14,7 +14,7 @@ comptime int64 MIN_DAYS = -719528i64;       // 0000-01-01
 comptime int64 MAX_DAYS = 2932896i64;       // 9999-12-31
 
 @nonExhaustive
-type enum TimeError implements Error {
+type enum TimeError implements Error, Sendable {
     InvalidCharacter(isize at), OutOfRange;
 
     public const fn string message() {
@@ -26,7 +26,7 @@ type enum TimeError implements Error {
 }
 
 // ISO 8601 order: the week starts on Monday.
-type enum Weekday implements Equatable<This> {
+type enum Weekday implements Equatable<This>, Sendable {
     Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday;
 
     // 1 for Monday through 7 for Sunday, as ISO 8601 numbers them.

@@ -25,7 +25,7 @@ type contract BlockDigest for value {
 // folded into the inner and outer states at construction, and a copy of an `Hmac` MACs another message under the same
 // key without re-keying (which is how `pbkdf2` below runs thousands of rounds). ⚠️ Comparing a received tag with
 // `==` leaks, through timing, how many leading bytes matched: check it with `constantTimeEquals`, below.
-type value Hmac<H: BlockDigest> {
+type value Hmac<H: BlockDigest> implements Sendable when [H: Sendable] {
     H inner;
     H outer;
 

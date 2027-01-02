@@ -72,7 +72,7 @@ type resource UrlParts implements Copyable<This>(bare: give), Sendable {
 }
 
 @nonExhaustive
-type enum UrlError implements Error {
+type enum UrlError implements Error, Sendable {
     InvalidCharacter(isize at), InvalidEscape(isize at), InvalidHost(isize at), InvalidPort(isize at),
     MissingScheme, MissingHost, NotABase;
 

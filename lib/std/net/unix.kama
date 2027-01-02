@@ -548,7 +548,7 @@ type resource UnixStreamPair implements Sendable {
 }
 
 // A `UnixStreamPair` taken apart: its two ends, owned (`split`).
-type enum UnixStreamEnds { Ends(UnixStream first, UnixStream second); }
+type enum UnixStreamEnds implements Sendable { Ends(UnixStream first, UnixStream second); }
 
 type resource UnixListener implements Sendable {
     isize fd = -1;
@@ -925,4 +925,4 @@ type resource UnixDatagramPair implements Sendable {
 
 // A `UnixDatagramPair` taken apart: its two ends, owned (`split`).
 @compileFor(!WIN32)
-type enum UnixDatagramEnds { Ends(UnixDatagram first, UnixDatagram second); }
+type enum UnixDatagramEnds implements Sendable { Ends(UnixDatagram first, UnixDatagram second); }

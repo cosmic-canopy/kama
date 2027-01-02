@@ -13,7 +13,7 @@ import {
 export { {{P}}Quat };
 
 @generate(of, Blittable, Serializable, Deserializable)
-type value {{P}}Quat {
+type value {{P}}Quat implements Sendable {
     @field public {{T}} x;
     @field public {{T}} y;
     @field public {{T}} z;

@@ -17,7 +17,7 @@ export { Adler32, adler32 };
 comptime isize RUN = 5552;
 comptime uint32 MOD = 65521ui32;
 
-type value Adler32 {
+type value Adler32 implements Sendable {
     uint32 a;
     uint32 b;
 

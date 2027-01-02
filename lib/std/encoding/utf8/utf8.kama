@@ -31,7 +31,7 @@ extern fn isize  kama_utf8_bad_offset(UnsafePtr<const uint8> src, isize start, i
 extern fn string kama_string_adopt(UnsafePtr<uint8> data, isize len, isize cap);
 
 @nonExhaustive
-type enum Utf8Error implements Error {
+type enum Utf8Error implements Error, Sendable {
     // The byte offset where the first ill-formed sequence BEGINS — Rust's `Utf8Error::valid_up_to`.
     // A caller reporting a bad file wants to say where, not just that.
     Invalid(isize at);
@@ -69,7 +69,7 @@ unsafe fn Result<string, Utf8Error> decode(View<const uint8> bytes) {
 
 // Bytes that are not UTF-8, handed back as they came with where they stop being text: `adopt`'s error (KR-273; Rust's
 // `FromUtf8Error`). A caller that falls back to `decodeLossy`, or reports the offset, loses nothing.
-type resource Utf8BytesError implements Error {
+type resource Utf8BytesError implements Error, Sendable {
     DynamicArray<uint8> bytes;
     Utf8Error cause;
     ctor make(DynamicArray<uint8> bytes, Utf8Error cause) { this.bytes = give bytes; this.cause = cause; }

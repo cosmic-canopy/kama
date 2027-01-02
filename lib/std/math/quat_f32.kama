@@ -14,7 +14,7 @@ import {
 export { F32Quat };
 
 @generate(of, Blittable, Serializable, Deserializable)
-type value F32Quat {
+type value F32Quat implements Sendable {
     @field public float32 x;
     @field public float32 y;
     @field public float32 z;

@@ -26,7 +26,7 @@ export { ZlibReader, ZlibWriter };
 
 type enum Stage { Header, Body, Trailer, Done }
 
-type resource ZlibReader<R: Reader> implements Reader {
+type resource ZlibReader<R: Reader> implements Reader, Sendable when [R: Sendable] {
     DeflateReader<R> body;
     Adler32 sum;
     Stage stage;
@@ -170,7 +170,7 @@ fn uint8 flagsFor(DeflateLevel level, bool dictionary) {
     return cast<uint8>(r == 0ui32 ? f : f + 31ui32 - r);
 }
 
-type resource ZlibWriter<W: Writer> implements Writer {
+type resource ZlibWriter<W: Writer> implements Writer, Sendable when [W: Sendable] {
     DeflateWriter<W> body;
     Adler32 sum;
 

@@ -38,7 +38,7 @@ comptime InlineArray<uint32>#(64) K = [
     0x90befffaui32, 0xa4506cebui32, 0xbef9a3f7ui32, 0xc67178f2ui32
 ];
 
-type value Sha256 implements BlockDigest {
+type value Sha256 implements BlockDigest, Sendable {
     InlineArray<uint32>#(8)  h;
     InlineArray<uint8>#(64)  block;
     isize  filled;

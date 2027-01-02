@@ -64,7 +64,7 @@ extern fn float64 kama_f64_from_bits(uint64 b);
 // Serializes KBIN straight into an owned `W: Writer` sink (a file, socket, buffered writer, or the in-memory
 // `StringWriter` behind `serializeKbinNamedBuffer`). Owns its sink by value (kama forbids stored borrows). A failed byte write
 // LATCHES the sticky `err`/`code`; the generated `serialize` surfaces it once at the end.
-type resource KbinNamedSerializer<W: Writer> implements Serializer {
+type resource KbinNamedSerializer<W: Writer> implements Serializer, Sendable when [W: Sendable] {
     W sink;
     FixedArray<uint8> scratch;   // size-1 staging for a single-byte `sink.write` (View can't wrap a stack local)
     bool err;
@@ -161,7 +161,7 @@ type resource KbinNamedSerializer<W: Writer> implements Serializer {
 
 // A KBIN reader over an owned byte buffer, implementing Deserializer with a STICKY error flag (a malformed
 // token sets `err` and returns a default; the caller checks `failed()` once).
-type resource KbinNamedDeserializer implements Deserializer {
+type resource KbinNamedDeserializer implements Deserializer, Sendable {
     DynamicArray<uint8> buf;
     isize pos;
     isize len;

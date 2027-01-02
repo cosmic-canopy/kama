@@ -1,0 +1,61 @@
+// KR-841: a std type that owns all it holds says so, and may go to another isolate. Through 0.10.44 none of these did: a
+// parsed document, a hash half way, a vector, a buffered reader or an error with a payload was refused as a channel's
+// element, a `spawn`'s argument and a field of a `Sendable` type. One of each crosses here; `crosses` holds the rest.
+import {
+    std::archive::tar::TarExtractError, std::archive::tar::TarHeader, std::archive::tar::TarReader, std::archive::tar::TarWriter,
+    std::collections::CapacityFull, std::collections::DynamicArray, std::collections::View,
+    std::compress::deflate::DeflateReader, std::compress::deflate::DeflateWriter, std::compress::gzip::GzipHeader, std::compress::gzip::GzipReader, std::compress::gzip::GzipWriter,
+    std::compress::zlib::ZlibReader, std::compress::zlib::ZlibWriter,
+    std::concurrent::Channel, std::concurrent::Isolate, std::concurrent::Receiver, std::concurrent::Sender, std::concurrent::SendError,
+    std::concurrent::Undelivered,
+    std::digest::Hmac, std::digest::crc32::Crc32, std::digest::sha256::Sha256, std::digest::sha512::Sha512,
+    std::encoding::utf8::Utf8BytesError, std::fmt::ParseError, std::fmt::SqlQuery, std::fmt::SqlValue, std::fs::TempDir,
+    std::io::BufParts, std::io::BufReader, std::io::BufWriter, std::io::Lines, std::io::SliceReader, std::io::StringWriter, std::io::Unfinished,
+    std::math::F32Mat4, std::math::F32Quat, std::math::F32Vec3, std::math::I64Vec2, std::memory::Owned,
+    std::num::Fixed, std::num::WideU64,
+    std::serialization::binary::kbin::KbinNamedSerializer, std::serialization::binary::kbin::KbinNumberedSerializer,
+    std::serialization::binary::kbin::KbinPositionalSerializer, std::serialization::text::json::deserializeJsonBuffer, std::serialization::text::json::JsonDeserializer,
+    std::serialization::text::json::JsonSerializer, std::serialization::text::json::JsonValue,
+    std::time::TimeError, std::url::UrlError, std::uuid::UuidError,
+};
+
+type resource Job implements Sendable {
+    JsonValue doc; Sha256 sum; F32Vec3 at;
+    public ctor make(JsonValue doc, Sha256 sum, F32Vec3 at) { this.doc = give doc; this.sum = sum; this.at = at; }
+    public fn int32 finish() {
+        this.sum.update(bytes: "c".bytes());
+        InlineArray<uint8>#(32) d = this.sum.finish();      // of "abc", begun on the other isolate: ba 78 16 bf …
+        int64 n = match (this.doc.get(key: "n")) { case Some(value: v): match (v.asInt64()) { case Some(value: i): i; case None: 0; }; case None: 0; };
+        return (d[0] == 0xBA && d[1] == 0x78 && n == 37) ? cast<int32>(this.at.x + this.at.y + this.at.z) + cast<int32>(n) - 1 : 1;
+    }
+}
+
+fn void worker(Receiver<Job> rx, Sender<int32> back) {
+    match (rx.recv()) { case Some(value: j): { _ = back.send(item: j.finish()); } case None: {} };
+}
+
+fn int32 crosses<T: Sendable>() { return 1; }
+
+fn uint8 main() {
+    int32 n = crosses::<F32Mat4>() + crosses::<F32Quat>() + crosses::<I64Vec2>() + crosses::<WideU64>() + crosses::<Fixed<int32>#(16)>()
+            + crosses::<Hmac<Sha256>>() + crosses::<Sha512>() + crosses::<Crc32>() + crosses::<SqlQuery>() + crosses::<SqlValue>()
+            + crosses::<BufReader<SliceReader>>() + crosses::<BufWriter<StringWriter>>() + crosses::<GzipReader<SliceReader>>()
+            + crosses::<GzipWriter<StringWriter>>() + crosses::<GzipHeader>() + crosses::<TarHeader>() + crosses::<TarReader<SliceReader>>()
+            + crosses::<JsonSerializer<StringWriter>>() + crosses::<JsonDeserializer>() + crosses::<FieldKey>() + crosses::<TempDir>()
+            + crosses::<TarExtractError>() + crosses::<Utf8BytesError>() + crosses::<ParseError>() + crosses::<TimeError>()
+            + crosses::<UrlError>() + crosses::<UuidError>() + crosses::<SendError<int32>>() + crosses::<CapacityFull<string>>()
+            + crosses::<Undelivered<string>>() + crosses::<Unfinished<StringWriter>>() + crosses::<BufParts<SliceReader>>() + crosses::<Lines<SliceReader>>()
+            + crosses::<DeflateReader<SliceReader>>() + crosses::<DeflateWriter<StringWriter>>() + crosses::<ZlibReader<SliceReader>>()
+            + crosses::<ZlibWriter<StringWriter>>() + crosses::<TarWriter<StringWriter>>() + crosses::<KbinNamedSerializer<StringWriter>>()
+            + crosses::<KbinNumberedSerializer<StringWriter>>() + crosses::<KbinPositionalSerializer<StringWriter>>();
+    if (n != 41) { return 2; }
+    Channel<Job> jobs = Channel.bounded(capacity: 1); Channel<int32> done = Channel.bounded(capacity: 1);
+    Sender<Job> tx = jobs.sender(); Receiver<int32> rx = done.receiver();
+    Isolate h = spawn worker(rx: jobs.receiver(), back: done.sender());
+    JsonValue doc = match (deserializeJsonBuffer::<JsonValue>(src: "{\"n\": 37}", strict: true)) { case Ok(value: v): give v; case Err(error: _): JsonValue::Null; };
+    Sha256 sum = Sha256.make(); sum.update(bytes: "ab".bytes());
+    _ = tx.send(item: Job.make(doc: give doc, sum: sum, at: F32Vec3.of(x: 1, y: 2, z: 3)));
+    int32 got = match (rx.recv()) { case Some(value: g): g; case None: 0; };
+    give h.join();
+    return cast<uint8>(got);   // 6 + 37 - 1
+}

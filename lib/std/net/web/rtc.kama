@@ -35,7 +35,7 @@ type enum RtcDelivery { Unreliable, Reliable }
 // One ICE server: STUN finds this peer's public address, TURN relays when no direct path exists (both peers behind
 // symmetric NATs). With NONE the peers find each other only on one machine or one LAN — that is an explicit choice,
 // an empty list, and no server is built in: which third party sees a connection's addresses is the program's to say.
-type resource IceServer {
+type resource IceServer implements Sendable {
     string url;
     string username;
     string credential;

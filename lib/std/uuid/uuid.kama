@@ -43,7 +43,7 @@ export { Uuid, UuidError };
 comptime isize TEXTLEN = 36;
 
 @nonExhaustive
-type enum UuidError implements Error {
+type enum UuidError implements Error, Sendable {
     InvalidLength, InvalidCharacter(isize at);
 
     public const fn string message() {

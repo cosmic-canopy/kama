@@ -14,7 +14,7 @@ import {
 export { F32Mat2, F32Mat3, F32Mat4 };
 
 @generate(of, Blittable)
-type value F32Mat2 {
+type value F32Mat2 implements Sendable {
     public InlineArray<F32Vec2>#(2) cols;
     public ctor fromCols(F32Vec2 c0, F32Vec2 c1) { InlineArray<F32Vec2>#(2) cs = [c0, c1]; return F32Mat2.of(cols: cs); }
     public ctor fromF64Mat2(F64Mat2 m) {
@@ -46,7 +46,7 @@ type value F32Mat2 {
 }
 
 @generate(of, Blittable)
-type value F32Mat3 {
+type value F32Mat3 implements Sendable {
     public InlineArray<F32Vec3>#(3) cols;
     public ctor fromCols(F32Vec3 c0, F32Vec3 c1, F32Vec3 c2) {
         InlineArray<F32Vec3>#(3) cs = [c0, c1, c2];
@@ -99,7 +99,7 @@ type value F32Mat3 {
 }
 
 @generate(of, Blittable)
-type value F32Mat4 {
+type value F32Mat4 implements Sendable {
     public InlineArray<F32Vec4>#(4) cols;
 
     public ctor fromCols(F32Vec4 c0, F32Vec4 c1, F32Vec4 c2, F32Vec4 c3) {

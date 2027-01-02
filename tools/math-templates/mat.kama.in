@@ -13,7 +13,7 @@ import {
 export { {{P}}Mat2, {{P}}Mat3, {{P}}Mat4 };
 
 @generate(of, Blittable)
-type value {{P}}Mat2 {
+type value {{P}}Mat2 implements Sendable {
     public InlineArray<{{P}}Vec2>#(2) cols;
     public ctor fromCols({{P}}Vec2 c0, {{P}}Vec2 c1) { InlineArray<{{P}}Vec2>#(2) cs = [c0, c1]; return {{P}}Mat2.of(cols: cs); }
 {{#each}}
@@ -47,7 +47,7 @@ type value {{P}}Mat2 {
 }
 
 @generate(of, Blittable)
-type value {{P}}Mat3 {
+type value {{P}}Mat3 implements Sendable {
     public InlineArray<{{P}}Vec3>#(3) cols;
     public ctor fromCols({{P}}Vec3 c0, {{P}}Vec3 c1, {{P}}Vec3 c2) {
         InlineArray<{{P}}Vec3>#(3) cs = [c0, c1, c2];
@@ -102,7 +102,7 @@ type value {{P}}Mat3 {
 }
 
 @generate(of, Blittable)
-type value {{P}}Mat4 {
+type value {{P}}Mat4 implements Sendable {
     public InlineArray<{{P}}Vec4>#(4) cols;
 
     public ctor fromCols({{P}}Vec4 c0, {{P}}Vec4 c1, {{P}}Vec4 c2, {{P}}Vec4 c3) {

@@ -23,7 +23,7 @@ import {
 export { I64Vec2, I64Vec3, I64Vec4 };
 
 @generate(of, Blittable, Serializable, Deserializable)
-type value I64Vec2 implements Equatable<This>, Additive<This> {
+type value I64Vec2 implements Equatable<This>, Additive<This>, Sendable {
     @field public int64 x;
     @field public int64 y;
     public default ctor zero() { return I64Vec2.of(x: 0, y: 0); }
@@ -52,7 +52,7 @@ type value I64Vec2 implements Equatable<This>, Additive<This> {
 }
 
 @generate(of, Blittable, Serializable, Deserializable)
-type value I64Vec3 implements Equatable<This>, Additive<This> {
+type value I64Vec3 implements Equatable<This>, Additive<This>, Sendable {
     @field public int64 x;
     @field public int64 y;
     @field public int64 z;
@@ -98,7 +98,7 @@ type value I64Vec3 implements Equatable<This>, Additive<This> {
 }
 
 @generate(of, Blittable, Serializable, Deserializable)
-type value I64Vec4 implements Equatable<This>, Additive<This> {
+type value I64Vec4 implements Equatable<This>, Additive<This>, Sendable {
     @field public int64 x;
     @field public int64 y;
     @field public int64 z;

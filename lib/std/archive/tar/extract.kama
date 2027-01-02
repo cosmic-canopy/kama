@@ -40,7 +40,7 @@ export { extractInto, TarExtractError, TarRefusal };
 
 // Why an entry was refused.
 @nonExhaustive
-type enum TarRefusal implements Error {
+type enum TarRefusal implements Error, Sendable {
     DestinationInUse,
     BadName,
     NotUtf8,
@@ -69,7 +69,7 @@ type enum TarRefusal implements Error {
 }
 
 // What stopped an extraction, and the entry it stopped at: a rule it refused by, or an error from the source or the filesystem.
-type enum TarExtractError implements Error {
+type enum TarExtractError implements Error, Sendable {
     Refused(DynamicArray<uint8> entry, TarRefusal rule),
     Failed(DynamicArray<uint8> entry, IoError error);
 

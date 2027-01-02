@@ -38,7 +38,7 @@ type enum GzipMembers { All, One }
 // says which it got, so the caller decides. They are also a stranger's bytes: a name may hold a path, so never open it unchecked.
 // `extra` is FEXTRA's subfields, as a BGZF reader wants them. `mtime` is seconds since the Unix epoch, 0 for none. `os` is the
 // RFC's byte, 255 for unknown.
-type resource GzipHeader {
+type resource GzipHeader implements Sendable {
     friend GzipReader[make];
 
     DynamicArray<uint8> nameBytes;
@@ -77,7 +77,7 @@ comptime isize FIELD_MAX = 65535;
 // call repeats it.
 type enum Stage { Fixed, ExtraLength, Extra, Name, Comment, HeaderCrc, Body, Trailer, Done }
 
-type resource GzipReader<R: Reader> implements Reader {
+type resource GzipReader<R: Reader> implements Reader, Sendable when [R: Sendable] {
     DeflateReader<R> body;
     GzipMembers members;
     uint64 left;                     // of `limit`, what the finished members did not use
@@ -332,7 +332,7 @@ type resource GzipReader<R: Reader> implements Reader {
     }
 }
 
-type resource GzipWriter<W: Writer> implements Writer {
+type resource GzipWriter<W: Writer> implements Writer, Sendable when [W: Sendable] {
     DeflateWriter<W> body;
     Crc32 sum;
     uint64 size;

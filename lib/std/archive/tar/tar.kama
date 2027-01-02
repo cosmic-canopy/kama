@@ -43,7 +43,7 @@ type enum TarEndMarker { Required, NotRequired }
 // What an entry is, carrying what only that kind has. `Other` is a type flag this does not know, which POSIX reads as a regular file:
 // its body is readable, and a `TarWriter` refuses it. It is `@nonExhaustive` so that a later kama can give one of those a name.
 @nonExhaustive
-type enum TarKind {
+type enum TarKind implements Sendable {
     File(uint64 size),
     Directory,
     Symlink(DynamicArray<uint8> target),
@@ -56,11 +56,11 @@ type enum TarKind {
 
 // Who an entry belongs to. `None` is uid 0, gid 0 and no names, which is what `kama publish` writes, since what those fields hold is a
 // person's account.
-type enum TarOwner { None, Named(int64 uid, int64 gid, DynamicArray<uint8> uname, DynamicArray<uint8> gname) }
+type enum TarOwner implements Sendable { None, Named(int64 uid, int64 gid, DynamicArray<uint8> uname, DynamicArray<uint8> gname) }
 
 // An entry's header. `mode` is the archive's own bits, setuid and sticky among them, which `std::fs::Permissions` cannot hold.
 // `mtime` is `None` only when read: see the head of this file.
-type resource TarHeader {
+type resource TarHeader implements Sendable {
     friend TarReader[fromArchive];
 
     DynamicArray<uint8> pathBytes;
@@ -210,7 +210,7 @@ fn int64 pickNumber(Optional<int64> entry, Optional<int64> shared, int64 own) {
 }
 
 // What pax records and GNU long names say about the next entry (`x`, `L`, `K`) or every entry after (`g`).
-type resource Overrides {
+type resource Overrides implements Sendable {
     friend TarReader[...];
 
     Optional<DynamicArray<uint8>> path;
@@ -242,7 +242,7 @@ type enum Stage { Header, SecondZero, Extension, Done }
 // Where a pax record's parse is. A record is `<length> <key>=<value>\n`, the length counting all of it.
 type enum Record { Length, Key, Value }
 
-type resource TarReader<R: Reader> implements Reader {
+type resource TarReader<R: Reader> implements Reader, Sendable when [R: Sendable] {
     R source;
     TarEndMarker endMarker;
     Stage stage;
@@ -759,7 +759,7 @@ fn DynamicArray<uint8> paxTimeOf(Timestamp at) {
 comptime uint64 FITS_7 = 2097152ui64;       // 8^7, the first number seven octal digits cannot hold
 comptime uint64 FITS_11 = 8589934592ui64;   // 8^11
 
-type resource TarWriter<W: Writer> implements Writer {
+type resource TarWriter<W: Writer> implements Writer, Sendable when [W: Sendable] {
     W sink;
     DynamicArray<uint8> pending;     // headers and padding the sink has not taken
     isize sent;

@@ -123,7 +123,7 @@ extern fn int32  kama_entropy_u64(out uint64 v);   // a TempDir's name, from the
 type enum OpenMode { Read, Write, Append, ReadWrite, CreateNew }
 
 // Where `File.seek` moves the cursor (KR-168): from the start, or from where it is or from the end, by a signed step.
-type enum SeekFrom { Start(uint64 offset), Current(int64 offset), End(int64 offset) }
+type enum SeekFrom implements Sendable { Start(uint64 offset), Current(int64 offset), End(int64 offset) }
 
 // The nine permission bits a file carries — read, write and execute, for its owner, its group and everyone
 // else — in the Unix model on every platform (KR-92). On Windows they are written and read back as an access
@@ -1191,7 +1191,7 @@ unsafe fn Result<Unit, IoError> removeDirAll(const ref string path) {
 // do: a drop has no one to tell. `remove()` consumes it, removes the tree now, and says what went wrong. Go's
 // `os.MkdirTemp`, Java and .NET leave the removal to a `defer` or a `finally` the caller must remember. The removal is
 // `removeDirAll`'s, which unlinks a link inside the tree and never follows it.
-type resource TempDir {
+type resource TempDir implements Sendable {
     string dir = "";   // "" once removed, so the drop has nothing to do
     ctor at(string dir) { this.dir = give dir; }
 

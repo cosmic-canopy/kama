@@ -52,7 +52,7 @@ extern fn float32 kama_f32_from_bits(uint32 b);
 extern fn uint64 kama_f64_bits(float64 v);
 extern fn float64 kama_f64_from_bits(uint64 b);
 
-type resource KbinNumberedSerializer<W: Writer> implements Serializer {
+type resource KbinNumberedSerializer<W: Writer> implements Serializer, Sendable when [W: Sendable] {
     W sink;
     FixedArray<uint8> scratch;
     bool err;
@@ -201,7 +201,7 @@ type resource KbinNumberedSerializer<W: Writer> implements Serializer {
     public const fn bool keyedMaps() { return false; }   // every map is its pair array (KR-136)
 }
 
-type resource KbinNumberedDeserializer implements Deserializer {
+type resource KbinNumberedDeserializer implements Deserializer, Sendable {
     DynamicArray<uint8> buf;
     isize pos;
     isize len;

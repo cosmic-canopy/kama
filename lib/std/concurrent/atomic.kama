@@ -89,7 +89,7 @@ extern fn void   kama_atomic_notify    (UnsafePtr cell, int32 all);   // wakes t
 // Why `waitUntil` has no value: its deadline passed while the cell still held the value it waited on. Non-exhaustive,
 // so a cancelled fiber's wait can answer here too once fibers can be cancelled (KR-296).
 @nonExhaustive
-type enum WaitError implements Error {
+type enum WaitError implements Error, Sendable {
     TimedOut;
 
     public const fn string message() {

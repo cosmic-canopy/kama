@@ -23,7 +23,7 @@ import {
 export { U32Vec2, U32Vec3, U32Vec4 };
 
 @generate(of, Blittable, Serializable, Deserializable)
-type value U32Vec2 implements Equatable<This>, Additive<This> {
+type value U32Vec2 implements Equatable<This>, Additive<This>, Sendable {
     @field public uint32 x;
     @field public uint32 y;
     public default ctor zero() { return U32Vec2.of(x: 0, y: 0); }
@@ -51,7 +51,7 @@ type value U32Vec2 implements Equatable<This>, Additive<This> {
 }
 
 @generate(of, Blittable, Serializable, Deserializable)
-type value U32Vec3 implements Equatable<This>, Additive<This> {
+type value U32Vec3 implements Equatable<This>, Additive<This>, Sendable {
     @field public uint32 x;
     @field public uint32 y;
     @field public uint32 z;
@@ -96,7 +96,7 @@ type value U32Vec3 implements Equatable<This>, Additive<This> {
 }
 
 @generate(of, Blittable, Serializable, Deserializable)
-type value U32Vec4 implements Equatable<This>, Additive<This> {
+type value U32Vec4 implements Equatable<This>, Additive<This>, Sendable {
     @field public uint32 x;
     @field public uint32 y;
     @field public uint32 z;

@@ -23,7 +23,7 @@ export { ParseError, Parseable, ParseableRadix };
 // `" 7"` and `"7x"` are both `InvalidDigit`. Trim first if you want otherwise.
 
 @nonExhaustive
-type enum ParseError implements Error {
+type enum ParseError implements Error, Sendable {
     Empty, InvalidDigit, OutOfRange;
 
     public const fn string message() {

@@ -100,7 +100,7 @@ export { Crc32, crc32 };
     return c;
 }
 
-type value Crc32 {
+type value Crc32 implements Sendable {
     uint32 state;
 
     public ctor make() { this.state = 0xFFFFFFFFui32; }

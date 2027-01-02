@@ -10,14 +10,14 @@ export { WideU64, WideI64, mulWideU64, mulHighU64, mulWideI64 };
 
 // The unsigned product `a * b` as `hi * 2^64 + lo`.
 @generate(of)
-type value WideU64 {
+type value WideU64 implements Sendable {
     public uint64 hi;
     public uint64 lo;
 }
 
 // The signed product `a * b` in two's complement: `hi` carries the sign, `lo` the low 64 bits unchanged.
 @generate(of)
-type value WideI64 {
+type value WideI64 implements Sendable {
     public int64  hi;
     public uint64 lo;
 }

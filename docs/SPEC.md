@@ -10633,6 +10633,11 @@ the object may change under another isolate, and only a handle of an `immutable`
 `Owned<C>`, or share a concrete `immutable` type.
 A `view` and a bare `contract` value need no rule here: neither can be a field at all, so neither ever
 crosses inside a value. <!-- xfail: view_field, iface_field -->
+**A std type that owns all it holds is Sendable**: a `JsonValue`, a hash half way (`Sha256`, `Crc32`, `Hmac<H>`), every vector, <!-- test: std_values_sendable -->
+matrix and quaternion, an error with a payload, a `SqlQuery`, and, where what they wrap is, `BufReader<R>`, `GzipWriter<W>`, <!-- test: std_values_sendable -->
+`TarReader<R>`, `JsonSerializer<W>` and the rest of their kind. What is not: two halves of one socket, a `MemoryStream`, a browser's
+connection, a `Fiber`, an `Arena` and its allocator, an `Asset`, the three standard streams, which each isolate makes for itself,
+and an `Unserialized<W>`, whose boxed error is only known by its contract.
 **The stdlib's I/O vocabulary is Sendable**, because a descriptor, a socket and a process handle are process-wide <!-- test: net_stream_to_isolate -->
 rather than bound to a thread, and each owning type is move-only: `File`, `TcpStream`, `TcpListener`,
 `UnixStream`, `UnixStreamPair`, `UnixListener`, `UnixDatagram`, `UnixDatagramPair`, `UdpSocket`, `Poller`, `Process`, `Command`, `Output`,

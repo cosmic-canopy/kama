@@ -124,7 +124,7 @@ type resource Waker implements Sendable, Copyable<This>(bare: give) {
 // an enum, so `match` takes it apart; `CapacityFull<T>`, `Unfinished<T>` and `Unserialized<W>` have the same shape.
 // `send` returns `Result<Unit, Undelivered<T>>`, kama's one fallibility convention, so a `send` whose outcome is
 // thrown away is refused: `_ = tx.send(item: …);` says it is meant.
-type enum Undelivered<T> implements Error {
+type enum Undelivered<T> implements Error, Sendable when [T: Sendable] {
     Item(T item);
     public const fn string message() { return "every receiver of the channel is gone, so the item was not delivered"; }
 }
@@ -133,7 +133,7 @@ type enum Undelivered<T> implements Error {
 // way: `Full` — no room (`trySend`), or none before the deadline (`sendTimeout`), while a receiver is live — or
 // `Closed`, every receiver gone, which wins over `Full` since the item could never be delivered. `RecvError`'s two
 // answers from the sending end; `send`, which waits for room, can only fail the second way, so it keeps `Undelivered`.
-type enum SendError<T> implements Error {
+type enum SendError<T> implements Error, Sendable when [T: Sendable] {
     Full(T item), Closed(T item);
     public const fn string message() {
         return match (this) {
@@ -147,7 +147,7 @@ type enum SendError<T> implements Error {
 // (`tryRecv`) or none arrived before the deadline (`recvTimeout`) while a sender is still live — or `Closed`, every
 // sender gone and the queue drained, which is `recv`'s `None`. Two answers, because "not yet" and "never" want
 // different code: a pool waiting for a returned connection retries on one and gives up on the other.
-type enum RecvError implements Error {
+type enum RecvError implements Error, Sendable {
     Empty, Closed;
     public const fn string message() {
         return match (this) {
