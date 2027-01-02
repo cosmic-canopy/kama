@@ -10143,6 +10143,8 @@ it takes from a sibling, so a file is compiled when something imports from it an
 happens to share: a method, a local or a label spelled like a sibling's function, a private type spelled like an
 exported one. That matters most for a file that reads a C header the program has no SDK for. A use of a sibling's
 name with no import is refused, and the refusal names the file, compiled or not. <!-- xfail: mod_sibling_left_out, mod_sibling_unimported_uses -->
+A file of std or of a fetched package that nothing needs is not parsed either, so a syntax error in it is no error of the
+program's. A project's own files are parsed whether or not they are reached (`tools/check-closure-pruning.sh`).
 
 Anything the resolver does not fully understand loads the **whole** module, so the diagnostics are
 unchanged: a bare `import a::b;` (nothing pins a file — and a type reached only through inference is never

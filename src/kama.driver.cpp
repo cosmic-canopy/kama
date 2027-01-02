@@ -2136,9 +2136,10 @@ static std::string moduleKeyOf(const SharedCompilationUnit& u, const std::string
 // is not being compiled (CEmitter::resolveFriends). Keyed by `ModuleId::full()`; rebuilt per program by
 // loadProgramUnits, which is what `kama check --each` running N programs in one process needs.
 // It says which file, and whether that file offers the name, so a use written with no import is refused as it is when the
-// file is loaded for another reason.
-struct LeftOutName { std::string file; bool offered; };
-static std::map<std::string, std::map<std::string, LeftOutName>> g_namesLeftOut;
+// file is loaded for another reason. Asked one name at a time (nameLeftOut), since answering for all of them parses every file.
+struct ModuleIndex;
+struct LeftOutOfModule { std::shared_ptr<ModuleIndex> index; std::vector<bool> here; };   // `here`: which of its files are loaded
+static std::map<std::string, LeftOutOfModule> g_leftOut;
 // What a module declares in the files a `file @compileFor(...)` gate keeps out of this build, each with its gate as written
 // (KR-341). An import of one is told which gate, rather than that the module "does not export" a name it plainly does.
 static std::map<std::string, std::map<std::string, std::string>> g_namesGatedOut;
@@ -2169,26 +2170,8 @@ static bool requiresHosted(const std::string& gate)
 // edge of the BFS in loadProgramUnits. Through 0.9.1404 it followed every identifier in the file instead, from when a
 // sibling needed no import: a method, a local or a label spelled like a sibling's function pulled that file in, with all it
 // imports and the C headers it reads. A name written with no import is refused, by the file that declares it, loaded or
-// not (CEmitter::reportDeclaredElsewhere, g_namesLeftOut).
+// not (CEmitter::reportDeclaredElsewhere, nameLeftOut).
 bool pruneTraceOn(int level = 1);   // defined below
-
-struct ModuleIndex {
-    std::vector<std::string>                    files;   // as resolved — the SPELLING parseFile was handed
-    std::vector<SharedCompilationUnit>          units;   // parallel to files
-    std::map<std::string, std::vector<size_t>>  byName;  // top-level name -> the files declaring it
-    std::map<std::string, std::vector<size_t>>  offered; // ...and the ones that offer it (offeredNames)
-    bool complete    = false;  // false if a file failed to parse: fall back, let the load path report it
-    // The files an import of `n` means: those that offer it, or, when none does, every one that declares it, so that the
-    // refusal can say whose it is. A sibling's private declaration of a name another file exports is not meant.
-    const std::vector<size_t>& meant(const std::string& n) const
-    {
-        static const std::vector<size_t> none;
-        auto o = offered.find(n);
-        if (o != offered.end()) return o->second;
-        auto d = byName.find(n);
-        return d == byName.end() ? none : d->second;
-    }
-};
 
 // The names a file declares that something outside it can reach: its `export { … };`, and an `expose fn`, which C calls by name.
 static std::set<std::string> offeredNames(const CompilationUnit& u)
@@ -2198,31 +2181,147 @@ static std::set<std::string> offeredNames(const CompilationUnit& u)
     return r;
 }
 
+// What a file's text says it offers, read off its first lines: only its gate and its imports may stand before its
+// `export { … };`. False where that cannot be told from the text alone, and the file is then parsed: an `expose fn`, which is
+// offered without being listed, and the declarations no import can name, which have to be kept (harvestUnitFacts).
+static bool offeredByText(const std::string& t, std::set<std::string>& out)
+{
+    for (const char* w : { "expose", "kama_isolate.h", "kama_sched.h" }) if (t.find(w) != std::string::npos) return false;
+    for (size_t p = t.find("adapter"); p != std::string::npos; p = t.find("adapter", p + 1)) {   // `type adapter`, not the word in a comment
+        size_t b = p; while (b > 0 && (t[b - 1] == ' ' || t[b - 1] == '\t')) --b;
+        if (b == 0 || t[b - 1] == '\n' || t[b - 1] == '/' || (b < p && b >= 4 && t.compare(b - 4, 4, "type") == 0)) return false;
+    }
+    auto inWord = [](char c) { return isalnum((unsigned char)c) || c == '_'; };
+    size_t i = 0;
+    auto token = [&]() -> std::string {   // the next one: a word, or one character, or "" at the end
+        for (;;) {
+            while (i < t.size() && isspace((unsigned char)t[i])) ++i;
+            if      (t.compare(i, 2, "//") == 0) i = std::min(t.find('\n', i), t.size());
+            else if (t.compare(i, 2, "/*") == 0) { const size_t e = t.find("*/", i + 2); i = e == std::string::npos ? t.size() : e + 2; }
+            else break;
+        }
+        const size_t b = i;
+        while (i < t.size() && inWord(t[i])) ++i;
+        if (i == b && i < t.size()) ++i;
+        return t.substr(b, i - b);
+    };
+    std::string w = token();
+    while (w == "file" || w == "import") {
+        while (w != ";") if ((w = token()).empty()) return false;
+        w = token();
+    }
+    if (w != "export") return w == "@" || (!w.empty() && inWord(w[0]));   // its first declaration: it offers nothing
+    if (token() != "{") return false;
+    for (;;) {
+        w = token();
+        if (w == "}") return token() == ";";
+        if (w.empty() || !inWord(w[0])) return false;
+        out.insert(w);
+        if ((w = token()) == "}") return token() == ";";
+        if (w != ",") return false;
+    }
+}
+
+static bool readOffered(const std::string& file, std::string& text, std::set<std::string>& said);   // both, timed: below
+
+// Whether `n` stands in `t` as a word. A file that declares a name has it somewhere.
+static bool hasWord(const std::string& t, const std::string& n)
+{
+    auto inWord = [&](size_t i) { return i < t.size() && (isalnum((unsigned char)t[i]) || t[i] == '_'); };
+    for (size_t p = t.find(n); p != std::string::npos; p = t.find(n, p + 1))
+        if ((p == 0 || !inWord(p - 1)) && !inWord(p + n.size())) return true;
+    return false;
+}
+
+// A module's files, and what each declares. An author's own are all parsed when it is made, so a syntax error in one is said
+// whether or not the program reaches it. Std's and a fetched package's are read, and parsed when a name asked for may be
+// theirs: through 0.10.40 they were all parsed too, and a program that imports `View` parsed 28 files to keep 5 (KR-862).
+struct ModuleIndex {
+    std::vector<std::string>                 files;    // as resolved — the SPELLING parseFile was handed
+    std::vector<SharedCompilationUnit>       units;    // parallel to files: null for one that is not parsed, or did not parse
+    std::vector<bool>                        parsed;   // ...and which of the two
+    std::vector<std::string>                 text;     // of a file that is not parsed yet
+    std::vector<std::set<std::string>>       said;     // ...and what that text says it offers
+    std::map<std::string, std::set<size_t>>  byName;   // top-level name -> the parsed files declaring it
+    std::map<std::string, std::set<size_t>>  offered;  // ...and the ones that offer it (offeredNames)
+    bool complete = true;  // false if a file failed to parse: fall back, let the load path report it
+
+    const SharedCompilationUnit& unit(size_t i)
+    {
+        if (parsed[i]) return units[i];
+        parsed[i] = true; text[i].clear(); said[i].clear();
+        units[i] = parseFile(files[i]);
+        if (!units[i]) complete = false;
+        else {
+            for (auto& n : units[i]->topLevelNames) byName[n].insert(i);
+            for (auto& n : offeredNames(*units[i])) offered[n].insert(i);
+        }
+        return units[i];
+    }
+    // The files an import of `n` means, parsed: those that offer it, or, when none does, every one that declares it, so that
+    // the refusal can say whose it is. A sibling's private declaration of a name another file exports is not meant.
+    const std::set<size_t>& meant(const std::string& n)
+    {
+        static const std::set<size_t> none;
+        for (size_t i = 0; i < files.size(); ++i) if (!parsed[i] && said[i].count(n)) unit(i);
+        auto o = offered.find(n);
+        if (o != offered.end()) return o->second;
+        for (size_t i = 0; i < files.size(); ++i) if (!parsed[i] && hasWord(text[i], n)) unit(i);
+        auto d = byName.find(n);
+        return d == byName.end() ? none : d->second;
+    }
+};
+
+// Is `name` declared by `module`, and only in files this build left out? Says which, and whether that file offers it.
+static bool nameLeftOut(const std::string& module, const std::string& name, std::string* file, bool* offered)
+{
+    auto it = g_leftOut.find(module);
+    if (it == g_leftOut.end()) return false;
+    ModuleIndex& ix = *it->second.index;
+    const std::vector<bool>& here = it->second.here;
+    // A loaded file is parsed already, unless it is one the compiler embeds, whose copy on disk nothing has read.
+    for (size_t i = 0; i < here.size(); ++i) if (here[i] && !ix.parsed[i] && hasWord(ix.text[i], name)) ix.unit(i);
+    auto d = ix.byName.find(name);
+    if (d != ix.byName.end()) for (size_t i : d->second) if (here[i]) return false;
+    size_t in = 0;
+    while (in < ix.files.size() && !ix.said[in].count(name)) ++in;   // one that says it offers it need not be parsed to be named
+    bool offers = in < ix.files.size();
+    if (!offers) {
+        const std::set<size_t>& m = ix.meant(name);
+        if (m.empty()) return false;
+        in = *m.begin(); offers = ix.offered.count(name) > 0;
+    }
+    if (file) *file = ix.files[in];
+    if (offered) *offered = offers;
+    return true;
+}
+
 // Index cache for ONE loadProgramUnits call, keyed by the joined file list. Deliberately not process-wide:
 // a static would go stale in `kama lsp` when a file changes on disk (the parse cache validates mtime/size,
 // a file-list key cannot), and the win does not need it. Within a call it earns its keep — per-symbol
 // `provided` re-enters the same module for a different symbol, and this is what keeps that from re-parsing.
-typedef std::map<std::string, ModuleIndex> ModuleIndexCache;
+typedef std::map<std::string, std::shared_ptr<ModuleIndex>> ModuleIndexCache;
 
-const ModuleIndex& moduleIndexFor(const std::vector<std::string>& files, ModuleIndexCache& cache)
+std::shared_ptr<ModuleIndex> moduleIndexFor(const std::vector<std::string>& files, ModuleIndexCache& cache)
 {
     std::string key;
     for (auto& f : files) { key += f; key += '\n'; }
     auto it = cache.find(key);
     if (it != cache.end()) return it->second;
 
-    ModuleIndex ix;
-    ix.files = files;
-    ix.complete = true;
-    for (size_t i = 0; i < files.size(); ++i) {
+    auto ix = std::make_shared<ModuleIndex>();
+    const size_t n = files.size();
+    ix->files = files;
+    ix->units.resize(n); ix->parsed.resize(n); ix->text.resize(n); ix->said.resize(n);
+    const bool own = files.empty() || fileOwners()(files[0]) == CEmitter::FileOwner::Author;   // a module is one package's
+    for (size_t i = 0; i < n; ++i) {
+        if (!own) {
+            if (readOffered(files[i], ix->text[i], ix->said[i])) continue;
+        }
         // Parsed in resolution order, and STOPPING at the first failure — the load path below re-reads
         // these same units rather than calling parseFile again, so a broken file is reported exactly
         // once, and the files after it stay unparsed exactly as they are today.
-        SharedCompilationUnit u = parseFile(files[i]);
-        ix.units.push_back(u);
-        if (!u) { ix.complete = false; break; }
-        for (auto& n : u->topLevelNames) ix.byName[n].push_back(i);
-        for (auto& n : offeredNames(*u)) ix.offered[n].push_back(i);
+        if (!ix->unit(i)) break;
     }
     return cache.emplace(key, std::move(ix)).first->second;
 }
@@ -2246,7 +2345,7 @@ std::vector<std::string> closureOfModule(const std::vector<std::string>& files,
     if (symbols.empty())  return bail("bare import");
     if (files.size() < 2) return bail("single file");
 
-    const ModuleIndex& ix = moduleIndexFor(files, cache);
+    ModuleIndex& ix = *moduleIndexFor(files, cache);
     if (!ix.complete)    return bail("parse failed");
     // There used to be a `mixed namespaces` bail here, on the premise that the reference closure needs
     // every file in `files` to share one scope — true, and it was a real hazard while a package's `source`
@@ -2268,8 +2367,10 @@ std::vector<std::string> closureOfModule(const std::vector<std::string>& files,
     for (auto& s : symbols) {
         // The index did not find a symbol this import names. Either it is genuinely undeclared, or it was
         // dropped by `@compileFor` — both want the full module, so the existing tailored diagnostic fires.
-        if (ix.meant(s).empty()) return bail("unknown symbol");
-        for (size_t i : ix.meant(s)) add(i, "imported: " + s);
+        const std::set<size_t>& in = ix.meant(s);
+        if (!ix.complete) return bail("parse failed");
+        if (in.empty())   return bail("unknown symbol");
+        for (size_t i : in) add(i, "imported: " + s);
     }
     for (size_t i = 0; i < ix.units.size(); ++i)
         if (ix.units[i] && ix.units[i]->unprunable)
@@ -2288,6 +2389,7 @@ std::vector<std::string> closureOfModule(const std::vector<std::string>& files,
             }
         }
     }
+    if (!ix.complete) return bail("parse failed");
 
     std::vector<std::string> out;
     for (size_t i = 0; i < ix.files.size(); ++i) if (keep[i]) out.push_back(ix.files[i]);
@@ -2321,11 +2423,9 @@ static SharedImportDeclaration jobPoolImport(const std::string& file, int line)
 // (up to 0.9.1027, whenever an import's closure bailed on that parse error and the loader read every file).
 SharedCompilationUnit indexedUnit(ModuleIndexCache& cache, const std::string& file)
 {
-    for (auto& kv : cache) {
-        const ModuleIndex& ix = kv.second;
-        for (size_t i = 0; i < ix.units.size() && i < ix.files.size(); ++i)
-            if (ix.files[i] == file) return ix.units[i];
-    }
+    for (auto& kv : cache)
+        for (size_t i = 0; i < kv.second->files.size(); ++i)
+            if (kv.second->files[i] == file) return kv.second->unit(i);
     return parseFile(file);
 }
 
@@ -2731,7 +2831,7 @@ bool loadProgramUnits(const std::vector<std::string>& cliInputs, const char* arg
         g_foreignOperand = std::any_of(cliInputs.begin(), cliInputs.end(),
                                        [&](const std::string& f) { return ownerOf(f) != CEmitter::FileOwner::Author; });
     }
-    g_namesLeftOut.clear();
+    g_leftOut.clear();
     g_namesGatedOut.clear();
     g_reachedPackages.clear();
     std::string stdlibDir = resolveStdlibDir(argv0);
@@ -3059,10 +3159,10 @@ bool loadProgramUnits(const std::vector<std::string>& cliInputs, const char* arg
         // An import made for a reached package's `expose fn`s (below) asks for every one its module's active files
         // declare; a module whose `expose` is only in a gated-out file or a comment asks for none and loads nothing.
         if (exposeImports.count(imp.get())) {
-            const ModuleIndex& ix = moduleIndexFor(files, moduleIndex);
+            const ModuleIndex& ix = *moduleIndexFor(files, moduleIndex);
             if (!ix.complete) return false;   // its parse error is said
             for (size_t k = 0; k < ix.units.size(); ++k)
-                switch (fileGateOf(ix.units[k], ix.files[k])) {
+                if (ix.units[k]) switch (fileGateOf(ix.units[k], ix.files[k])) {   // one that is not parsed has no `expose` in it
                     case FileGate::Malformed: return false;
                     case FileGate::Inactive:  break;
                     case FileGate::Active:
@@ -3128,15 +3228,11 @@ bool loadProgramUnits(const std::vector<std::string>& cliInputs, const char* arg
         }
         // What the module declares in the files left out so far.
         if (!loadedMk.empty()) {
-            auto& left = g_namesLeftOut[loadedMk];
-            left.clear();
+            g_leftOut.erase(loadedMk);
             if (!providedWhole.count(loadedMk)) {
-                const ModuleIndex& ix = moduleIndexFor(files, moduleIndex);
-                std::vector<bool> here(ix.files.size());   // once a file, not once a name: a path is resolved by opening it
-                for (size_t k = 0; k < here.size(); ++k) here[k] = seen.count(absolutePath(ix.files[k])) > 0;
-                for (auto& kv : ix.byName)
-                    if (std::none_of(kv.second.begin(), kv.second.end(), [&](size_t k) { return here[k]; }))
-                        left[kv.first] = { ix.files[ix.meant(kv.first)[0]], ix.offered.count(kv.first) > 0 };
+                LeftOutOfModule left{ moduleIndexFor(files, moduleIndex), std::vector<bool>(files.size()) };
+                for (size_t k = 0; k < files.size(); ++k) left.here[k] = seen.count(absolutePath(files[k])) > 0;
+                g_leftOut.emplace(loadedMk, std::move(left));
             }
         }
         // ...but only when EVERY file is: an import whose closure is one gated file of a module that has active ones
@@ -3247,6 +3343,14 @@ std::map<std::string, CachedUnit> g_parseCacheMap;   // "<configuration>\n<spell
 static std::string configKeyOfParse(const std::string& inputFile);   // beside the build-flag globals it reads
 
 // Parse one kama file into a CompilationUnit. Returns nullptr on failure.
+static bool readOffered(const std::string& file, std::string& text, std::set<std::string>& said)
+{
+    Stopwatch sw(&timing().closureParse);
+    bool opened = false;
+    text = readInput(file, &opened);
+    return opened && offeredByText(text, said);
+}
+
 SharedCompilationUnit parseFile(const std::string& inputFile)
 {
     // parseFile is reached only for on-disk files — the import closure and lspImportSymbols; the live
@@ -4546,15 +4650,7 @@ static void configureEmitter(CEmitter& e, bool foreignWhole = false)
         if (!kamaModuleImportsOnlyAllows(importer, imported, spelled)) return ModuleReach::NotInImportsOnly;
         return ModuleReach::Ok;
     });
-    e.setLeftOutOfBuild([](const std::string& module, const std::string& name, std::string* file, bool* offered) -> bool {
-        auto it = g_namesLeftOut.find(module);
-        if (it == g_namesLeftOut.end()) return false;
-        auto n = it->second.find(name);
-        if (n == it->second.end()) return false;
-        if (file) *file = n->second.file;
-        if (offered) *offered = n->second.offered;
-        return true;
-    });
+    e.setLeftOutOfBuild(nameLeftOut);
     e.setGatedOutOfBuild([](const std::string& module, const std::string& name) -> std::string {
         auto it = g_namesGatedOut.find(module);
         if (it == g_namesGatedOut.end()) return std::string();

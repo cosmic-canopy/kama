@@ -264,5 +264,66 @@ else
     head -4 "$tmp/tagged.log" >&2
 fi
 
+# --- 10. a file an import does not need is not parsed -----------------------------------------------
+# Std's files and a fetched package's are read for what they offer, and parsed when a name asked for may be theirs (KR-862).
+# Through 0.10.40 every file of the module was parsed to find that out: 31 for `View`, of which 7 were kept.
+cat >"$tmp/one.kama" <<'EOF'
+import { std::collections::View };
+fn int32 first(View<const int32> v) { return v[0]; }
+fn uint8 main() { return 0; }
+EOF
+n_parsed=$(KAMA_TIMING=1 "$KAMA" check "$tmp/one.kama" 2>&1 | sed -n 's/.*closure-units=\([0-9]*\).*/\1/p')
+if [ -n "$n_parsed" ] && [ "$n_parsed" -ge 3 ] && [ "$n_parsed" -le 14 ]; then
+    ok "an import of \`View\` parses $n_parsed files"
+else
+    bad "an import of \`View\` parses '$n_parsed' files, expected 3..14"
+fi
+# So a syntax error in a file of a fetched package that the program does not reach is not this program's. One it reaches is,
+# and so is one in a file of its own, reached or not.
+W=$(kama_native_path "$tmp")
+mkdir -p "$tmp/lib/src" "$tmp/app/src" "$tmp/own/src"
+echo '{ "name": "lib", "version": "1.0.0", "kind": "library", "entry": "src/good.kama", "source": "src",
+  "modules": { ".": { "visibility": "public" } } }' >"$tmp/lib/kama.json"
+cat >"$tmp/lib/src/good.kama" <<'EOF'
+/* export { Bad }; */
+// export { Hidden };
+import { helper };
+export { good, };
+fn int32 good() { return helper() + 1; }
+EOF
+printf 'export { helper };\nfn int32 helper() { return 41; }\n' >"$tmp/lib/src/helper.kama"
+printf 'export { other };\nfn int32 other() { return 1; }\ntype value Hidden { public int32 n = 0; }\n' >"$tmp/lib/src/other.kama"
+printf 'export { Bad };\ntype value Bad { public int32 n = ; }\n' >"$tmp/lib/src/bad.kama"
+( cd "$tmp" && tar -czf lib.tgz lib )
+cat >"$tmp/app/kama.json" <<EOF
+{ "name": "app", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
+  "dependencies": { "lib": { "url": "file:///${W#/}/lib.tgz" } }, "modules": { ".": { "visibility": "internal" } } }
+EOF
+ask() {   # <import> <body of main>: checks a program of the two, its words in ask.log
+    printf 'import { %s };\nfn uint8 main() { %s }\n' "$1" "$2" >"$tmp/app/src/main.kama"
+    ( cd "$tmp/app" && KAMA_STORE="$W/store" "$KAMA" check kama.json ) >"$tmp/ask.log" 2>&1
+}
+echo 'fn uint8 main() { return 0; }' >"$tmp/app/src/main.kama"
+( cd "$tmp/app" && KAMA_STORE="$W/store" "$KAMA" pkg install kama.json ) >"$tmp/ask.log" 2>&1 \
+    || { bad "the package did not install"; head -4 "$tmp/ask.log" >&2; }
+if ask 'lib::good' 'return cast<uint8>(good());'; then
+    ok "a fetched package's broken file is no error where nothing reaches it"
+else
+    bad "a fetched package's broken file stopped a program that does not reach it"; head -4 "$tmp/ask.log" >&2
+fi
+if ask 'lib::Bad' 'return 0;'; then bad "an import from a broken file was accepted"
+elif [ "$(grep -c 'bad.kama:2:.*syntax error' "$tmp/ask.log")" = 1 ]; then ok "...and is said once where an import names it"
+else bad "an import from a broken file does not say its syntax error once"; head -4 "$tmp/ask.log" >&2; fi
+if ask 'lib::Hidden' 'return 0;'; then bad "a name its file does not offer was imported"
+elif grep -q 'Hidden' "$tmp/ask.log"; then ok "a name no file offers is looked for in those that could declare it"
+else bad "the refusal of a private name does not name it"; head -4 "$tmp/ask.log" >&2; fi
+cp "$tmp"/lib/src/*.kama "$tmp/own/src/"
+echo '{ "name": "own", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
+  "modules": { ".": { "visibility": "internal" } } }' >"$tmp/own/kama.json"
+printf 'import { good };\nfn uint8 main() { return cast<uint8>(good()); }\n' >"$tmp/own/src/main.kama"
+if "$KAMA" check "$tmp/own/kama.json" >"$tmp/own.log" 2>&1; then bad "a syntax error in a project's own file was not said"
+elif grep -q 'bad.kama:2:' "$tmp/own.log"; then ok "a syntax error in a project's own file is said, reached or not"
+else bad "a project's own broken file: another error was said"; head -4 "$tmp/own.log" >&2; fi
+
 [ "$fail" = 0 ] && { echo "check-closure-pruning: PASS"; exit 0; }
 echo "check-closure-pruning: FAIL" >&2; exit 1

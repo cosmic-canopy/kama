@@ -11742,39 +11742,10 @@ renderer's record then holds `InlineArray<float32>#(16)` for a matrix and copies
 
 **What it costs:** the derive names `std::collections::View`, so `std::math` imports it, and a check of a small program that uses a vector goes
 from 106 ms to 167; its C grows from 373 KB to 409. `View` is most of that wherever it is imported: a program that only imports it takes 106 ms,
-one that imports nothing 52. `view.kama` imports `DynamicArray` and uses it in comments alone, which is 9 ms of the 55. The other 45 are
-not `View`'s: they are the parse of every file beside it (KR-862).
+one that imports nothing 52. `view.kama` imports `DynamicArray` and uses it in comments alone, which is 9 ms of the 55. The other 45 were
+not `View`'s but the parse of every file beside it, most of which `0.10.41` no longer parses: there, importing `View` costs 21 ms (62 against 40).
 
-**Recommended:** KR-862 first, since most programs import from `std::collections`, and the needless import out of `view.kama`; then declare
-`Blittable` on all 26 in the templates. **Size:** S.
-
-<a id="s5-import-parse"></a>
-
-### An import parses every file of the module it names (KR-862)
-
-Found 2027-01-01 while looking for what `View` costs (`0.10.37`, the Windows box; `KAMA_TIMING=1`, three runs each, `KAMA_PRUNE_TRACE=2`):
-
-| a check of a program that imports | parsed | of these kept | parsing them | whole check |
-|---|---|---|---|---|
-| nothing | 2 files | 2 | 0.5 ms | 45 ms |
-| `std::collections::View` | 31 | 7 | 42 to 49 | 95 to 103 |
-| `std::math::F32Vec3` | 13 | 9 | 20 to 22 | 94 to 101 |
-
-An import names a module, and the compiler loads the files of it that the import needs (`closureOfModule` in `src/kama.driver.cpp`). To
-learn which, `moduleIndexFor` parses every file of the module: 20 in `std::collections` and 8 in `std::memory`, 411 KB with `std::ptr`'s,
-where the five kept are 46. A build pays it too, where it is small beside the C compiler. The language server parses a file once per change.
-
-**What the index is read for:** the names each file offers (`export { … }`, an `expose fn`), the siblings it imports, whether it must always
-be kept (`unprunable`), its `file @compileFor` gate, and, for a file that is left out, the names it declares (`g_namesLeftOut`: a `friend`
-grant into it, and the message for a name used without an import).
-
-**Recommended:** read a file's `export` list and its imports from its tokens, parse the files the closure reaches, and parse the rest only when
-one of the other questions is asked. A file the quick reading is not sure of is parsed, as now. One thing changes and has to be decided: a
-syntax error in a file the program does not reach is an error today. Kept so for a project's own files, which are all parsed by a check of
-the project in any case, the quick reading is for `std` and for fetched packages alone. A table of std's names made when the compiler is built
-was the other way, and is not worth it: the files would still be read and hashed to know they are the ones the table came from.
-
-**Size:** S.
+**Recommended:** the needless import out of `view.kama`, then `Blittable` on all 26 in the templates, and the two checks measured again. **Size:** S.
 
 <a id="s5-repro-math-cr"></a>
 
