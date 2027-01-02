@@ -739,6 +739,17 @@ bool CEmitter::ctEvalExpr(SharedExpression e, CTEnv& env, CTValue& out)
             }
             return ctStructOperator(b->token, lv, &rv, e->line, out);
         }
+        // An enum with payloads and a function have `==` and `!=`. Through 0.10.21 they were compared as the integer neither
+        // holds, so `Some(1) == None` and two different functions were equal in a constant and not at run time.
+        if (lv.isVariant || rv.isVariant || lv.isFnRef || rv.isFnRef) {
+            if (b->token != EQEQ && b->token != NOTEQ)
+                return ctFail("an enum with payloads and a function compare by `==` and `!=` alone at compile time", e);
+            bool eq = false;
+            if (!ctSame(lv, rv, e->line, eq)) return false;
+            out = CTValue{}; out.kind = CTValue::Bool; out.width = 1; out.isSigned = false;
+            out.i = (eq == (b->token == EQEQ)) ? 1 : 0;
+            return true;
+        }
         bool flt = (lv.kind == CTValue::Float || rv.kind == CTValue::Float);
         auto mkInt = [&](int64_t r) { out = CTValue{}; out.width = 64; out.isSigned = true; out.i = r; };
         auto mkBool = [&](bool r) { out = CTValue{}; out.kind = CTValue::Bool; out.width = 1; out.isSigned = false; out.i = r ? 1 : 0; };
@@ -1919,7 +1930,7 @@ bool CEmitter::ctCallArgs(InvocationNode* inv, CTEnv& env, std::vector<CTValue>&
         if (!a) return false;
         const std::string nm = a->name && a->name->value ? *a->name->value : std::string();
         std::string d = destOf ? destOf(nm) : std::string();
-        if (!_genericTypeInstOf.count(d)) d = _variantTargetType;
+        if (!_genericTypeInstOf.count(d) && !isSigType(d)) d = _variantTargetType;   // ...or a `fnptr`, which a function's name needs
         CTValue av; if (!ctEvalTo(a->expression, env, d, av)) return false;
         args.push_back(av);
         names.push_back(nm);
@@ -2458,11 +2469,30 @@ bool CEmitter::ctStructOperator(int token, const CTValue& lv, const CTValue* rv,
     return ctFail((std::string("no `operator") + binaryOperator(token) + "` for these operands at compile time").c_str(), line);
 }
 
+// `==` on any two compile-time values, each by its own rule, as the generated C compares a field or a payload.
+bool CEmitter::ctSame(const CTValue& x, const CTValue& y, int line, bool& eq)
+{
+    if (x.isStruct || x.isVariant) return ctStructEquals(x, y, line, eq);
+    eq = false;
+    if (x.isArray) {
+        if (!y.isArray || x.elems.size() != y.elems.size()) return true;
+        for (size_t i = 0; i < x.elems.size(); ++i) {
+            if (!ctSame(x.elems[i], y.elems[i], line, eq)) return false;
+            if (!eq) return true;
+        }
+        eq = true;
+    } else if (x.isPtr || y.isPtr) eq = x.isPtr && y.isPtr;                // both null
+    else if (x.isFnRef || y.isFnRef) eq = x.isFnRef && y.isFnRef && x.fnC == y.fnC;
+    else if (x.isText || y.isText) eq = x.isText && y.isText && x.text == y.text;
+    else eq = x.kind == CTValue::Float ? ctAsF(x) == ctAsF(y) : ctAsI(x) == ctAsI(y);
+    return true;
+}
+
 // `==` on two values of one type: a hand-written `equals` (Equatable) runs; `@generate(Equatable)` compares
 // memberwise, as the generated C does. A type with neither has no equality, as at run time.
 bool CEmitter::ctStructEquals(const CTValue& a, const CTValue& b, int line, bool& eq)
 {
-    if (!a.isStruct || !b.isStruct || a.structClass != b.structClass)
+    if (a.isStruct != b.isStruct || a.isVariant != b.isVariant || a.structClass != b.structClass)
         return ctFail("`==` compares two values of one type", line);
     ClassInfo& ci = _classes[a.structClass];
     auto mit = ci.methods.find("equals");
@@ -2478,16 +2508,9 @@ bool CEmitter::ctStructEquals(const CTValue& a, const CTValue& b, int line, bool
     if (!ci.genEquatable)
         return ctFail(("`" + demangleForDisplay(ci.name) + "` has no equality — implement `Equatable`, or "
                        "`@generate(Equatable)`").c_str(), line);
-    std::function<bool(const CTValue&, const CTValue&)> same = [&](const CTValue& x, const CTValue& y) -> bool {
-        if (x.isPtr || y.isPtr) return x.isPtr && y.isPtr;   // both null
-        if (x.isStruct || x.isArray) {
-            if (x.elems.size() != y.elems.size()) return false;
-            for (size_t i = 0; i < x.elems.size(); ++i) if (!same(x.elems[i], y.elems[i])) return false;
-            return true;
-        }
-        return x.kind == CTValue::Float ? ctAsF(x) == ctAsF(y) : ctAsI(x) == ctAsI(y);
-    };
-    eq = same(a, b);
+    eq = a.variant == b.variant && a.elems.size() == b.elems.size();
+    for (size_t i = 0; eq && i < a.elems.size(); ++i)
+        if (!ctSame(a.elems[i], b.elems[i], line, eq)) return false;
     return true;
 }
 

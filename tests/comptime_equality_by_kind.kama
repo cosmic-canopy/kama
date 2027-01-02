@@ -1,0 +1,42 @@
+// `==` at compile time is the run-time one: an enum's case and payload, a function, text in a field, an array and a nested
+// type's own `equals`. Through 0.10.21 an enum with payloads and a function were compared as the integer neither holds, so
+// `Some(1) == None` was true in a constant and false at run time.
+fnptr int32 F(int32 a);
+fn int32 one(int32 a) { return a + 1; }
+fn int32 two(int32 a) { return a * 2; }
+
+comptime Optional<int32> A = Optional::Some(value: 1);
+comptime Optional<int32> A2 = Optional::Some(value: 1);
+comptime Optional<int32> B = Optional::Some(value: 2);
+comptime Optional<int32> N = Optional::None;
+comptime assert(cond: A == A2 && A != B && A != N && N == N, msg: "an enum's case and its payload");
+
+comptime F P = one; comptime F P2 = one; comptime F Q = two;
+comptime assert(cond: P == P2 && P != Q, msg: "a function");
+comptime Optional<F> OP = Optional::Some(value: one);
+comptime Optional<F> OQ = Optional::Some(value: two);
+comptime Optional<F> ON = Optional::None;
+comptime assert(cond: OP != OQ && OP != ON && ON == ON, msg: "a nullable callback");
+
+type value Loose implements Equatable<This> {            // equal by the units alone
+    public int32 n;
+    public ctor of(int32 n) { this.n = n; }
+    public const fn bool equals(const ref Loose other) { return this.n % 10 == other.n % 10; }
+}
+@generate(Equatable) type enum E { One(Loose l, int32 k), Two }
+@generate(Equatable) type value V {
+    public Optional<int32> o; public InlineArray<int32>#(2) a; public E e; public F f;
+    public ctor of(Optional<int32> o, int32 x, E e, F f) { this.o = o; this.a = [x, 2]; this.e = e; this.f = f; }
+}
+comptime V V1 = V.of(o: A, x: 1, e: E::One(l: Loose.of(n: 3), k: 1), f: one);
+comptime V V2 = V.of(o: A, x: 1, e: E::One(l: Loose.of(n: 13), k: 1), f: one);
+comptime V V3 = V.of(o: N, x: 1, e: E::One(l: Loose.of(n: 3), k: 1), f: one);
+comptime V V4 = V.of(o: A, x: 9, e: E::One(l: Loose.of(n: 3), k: 1), f: one);
+comptime V V5 = V.of(o: A, x: 1, e: E::Two, f: one);
+comptime V V6 = V.of(o: A, x: 1, e: E::One(l: Loose.of(n: 3), k: 1), f: two);
+comptime assert(cond: V1 == V2 && V1 != V3 && V1 != V4 && V1 != V5 && V1 != V6, msg: "a type's fields, each by its own rule");
+
+fn uint8 main() {
+    bool ok = A == A2 && A != B && A != N && P == P2 && P != Q && OP != OQ && OP != ON;
+    return ok && V1 == V2 && V1 != V3 && V1 != V4 && V1 != V5 && V1 != V6 ? 42 : 1;
+}
