@@ -9551,6 +9551,41 @@ the `match` its target, as the assignment to any other type does. **Size:** S.
 (`holdStoreValue`), reaches the place under `PlaceAfterValue`, and stores through `storeOwner`, which drops the old value last. It
 needs the three, and `_moveState[key] = MoveState::NotMoved` after them, or a constructor's field leaks at its second store.
 
+<a id="s2-null-extern-callback"></a>
+
+### `null` at an `extern fn`'s callback parameter says what `Optional<F>` says (KR-860)
+
+```kama fragment
+extern fn void hook_set(Hook cb);              hook_set(cb: null);             // taken since `0.9.1366`
+extern fn void hook_set(Optional<Hook> cb);    hook_set(cb: Optional::None);   // taken since `0.10.20`
+```
+
+**How there came to be two.** `0.9.1366` refused `null` at every `fnptr` and ruled one exception (2026-12-27): an `extern fn`'s own
+callback parameter, since C reads a null one as "none". The other choice put then was to declare the parameter `UnsafePtr`.
+`Optional<Hook>` was not a choice: it was a tag beside a pointer, 16 bytes, and as an `extern fn`'s parameter it is refused, "kama
+promises no C layout for it" (the released `0.10.0` still says so). `0.10.20` made it one pointer with `None` as null, for a C struct's
+callback field, and an `extern fn`'s parameter and result came with it. The exception was left as it was.
+
+**What the bare form cannot say** is which C functions take a null. Over a C `hook_must` that calls its callback unchecked,
+`extern fn int32 hook_must(Hook cb, int32 x);` and `hook_must(cb: null, x: 5)` build, and the program ends in a SIGSEGV (`0.10.26`; the
+call is in an `unsafe fn`, as every call of an `extern fn` is). With the type saying it, `hook_set(Optional<Hook> cb)` takes `None` and
+`hook_must(Hook cb, …)` refuses it.
+
+**What others do** (rustc 1.97, zig 0.16 and swiftc 6.4, each run 2027-01-02): each refuses a null where the callback parameter is not
+declared optional, and takes it where it is.
+
+**Use.** Across the kama projects on the maintainer's machine 21 `extern fn`s take a callback, and three calls pass `null`, all in
+`tests/fnptr_null_extern.d`.
+
+**To decide.**
+1. *Refuse the bare `null`* (recommended), the message naming `Optional<F>`. One way to write it, and the declaration says which C
+   functions take none. The sacrifice: a source break for a binding that clears a callback with `null`, which `0.10.0` gives no other
+   spelling for, so such a program changes that declaration and its calls when it moves past that release.
+2. *Keep both.* No break. Two spellings stay, and a `null` still reaches a C function that takes none.
+
+**Size:** S. The exception is an arm of the `null` check (`src/kama.cemit.cpp`, beside "An `extern fn`'s own callback is C's");
+`tests/fnptr_null_extern.d` becomes an `xfail` and its passing half joins `fnptr_nullable_c`; SPEC's paragraph "One place takes it" goes.
+
 <a id="s2-contract-local-lent-ref"></a>
 
 ### A contract local lent `ref` beside the object it borrows is two names for one object (KR-857)
@@ -9572,18 +9607,52 @@ tried on `0.10.24` and refuses programs that are sound and in the corpus: `swapT
 `q` (`iface_ref`, `contract_ref_param_lent_ok`, `contract_local_nested_store`), and `swap(a: ref a, b: ref c)` the second time it is
 written (`contract_local_loop_bindings`). Those callees only bind the variable, which frees nothing.
 
+**What kama does with two names already** (each run on `0.10.26`).
+- *By value, the signature decides.* `two(a: k, b: h)` is refused where `two`'s body is `return 1;`, and builds where both parameters
+  are `const Hold`.
+- *Two `Shared` handles, which only the run can tell apart, are checked as it runs*, at the write that would free (SPEC, *Two handles
+  to one value cannot pull its storage out from under each other*). A callee that only binds runs.
+- *A callee that lends a parameter to a child on another thread* (`scope_lend_operand`, `0.9.1374`): its body is read for the lend, and
+  the call traps where the two operands are the same bytes, which again only the run knows.
+- *`out` is no way to say "binds only".* `setTo(sh: out k, other: g)` over a live `k` is refused: an `out` fills a hole.
+- *Bound at the call site with `=`, every one of the refused programs builds*: `s = q;`, and a swap of two contract locals in a loop as
+  `Hold t = front; front = back; back = t;`.
+
+**What others do** (rustc 1.97.1 and swiftc 6.4.2, run 2027-01-02).
+- *Rust, where the compiler can see it: the signature.* `fn swap_to<'a>(sh: &mut &'a mut dyn Hold, other: &'a mut dyn Hold) { *sh =
+  other; }`, called `swap_to(&mut k, &mut h)` with `k` a `&mut` of `h`, is E0499, "cannot borrow `h` as mutable more than once", though
+  the body only binds. With `&dyn Hold` for both it builds: the type says neither name writes.
+- *Rust, where it cannot: the run.* Two `Rc<RefCell<H>>` to one object: the binder runs, and the pair that reads through one while it
+  writes through the other panics, "RefCell already borrowed".
+- *Swift, where the compiler can see it: the signature.* `func bump(_ a: inout Int, _ b: inout Int) { }` with `bump(&x, &x)` is "inout
+  arguments are not allowed to alias each other", the body empty.
+- *Swift, where it cannot: the run.* A class's property, `grow(&b.items, b)`: a callee that leaves `b.items` alone runs, and one that
+  appends to it traps, "Simultaneous accesses to …, but modification requires exclusive access". SE-0176 says which is which: "Local
+  variables, inout parameters, and struct properties can generally enforce the rule statically", and "Class properties and global
+  variables will have to enforce the rule dynamically".
+- Neither reads the callee's body for the compile-time answer. Not read: Ada's manual (its site did not answer), and SPARK's rule, known
+  here only from a summary, which also judges by the formal parameters' modes.
+
+Here the compiler can see it: `k` is bound from `h` in the text. So the answer the two give is the signature's, which is also kama's own
+by value.
+
 **To decide.** What separates `swapTo` from `two` is whether the callee reaches the object through the `ref`.
 
-1. *The callee's body says so* (recommended): a body that calls a non-`const` member through one of the two, while the other is a contract
-   or a `ref` it also reads, is recorded as needing them apart, and each call is judged against the record over the finished graph, as the
-   lending of a parameter to a fiber is now (`_argPlaces`). Sound programs keep building. The sacrifice: a call through a contract
-   member or a `fnptr` has no body to ask and takes the strict answer, and the message points into another function.
-2. *The signature says so*: `ref Hold` is strict, and a callee that only binds takes `out Hold` or returns the new one. The simplest rule
-   to state, and a source break for `swapTo` and for `swap` over contract locals, which has no `out` form.
+1. *The callee's body says so*: a body that reaches the object through one of the two is recorded as needing them apart, and each call
+   is judged against the record over the finished graph, as the lending of a parameter to a fiber is now (`_argPlaces`). Sound programs
+   keep building. The sacrifice: `ref` is then judged one way and by value another; a call through a contract member or a `fnptr` has
+   no body to ask and takes the strict answer; the message points into another function; an edit to a package's body refuses its
+   callers' programs; and a way of reaching the object that the record misses is a hole, where under 2 it is a refusal. If taken, the
+   record is the list of uses that only bind (an assignment, a move, `ref` handed on to such a callee) and every other use is strict,
+   never the reverse. Recommended until the comparison above was run.
+2. *The signature says so* (recommended): `ref k` lends the variable and each object `k` may stand for, as `k` by value does. One rule
+   for both forms, and Rust's and Swift's. The sacrifice: a helper that points a name at an object it may already stand for is refused
+   (`swapTo(sh: ref s, other: q)`), and so is std's `swap` of two contract locals that may write, in a loop or twice; each is written at
+   the call site with `=`. Four fixtures change; the packages were not checked against it.
 3. *The call compares when it runs* and traps, as two elements at computed indices do. It traps on `swapTo(sh: ref s, other: q)` with
-   `s` at `q` already, which is harmless.
+   `s` at `q` already, which is harmless, and it checks as the program runs what the compiler already knows.
 
-**Size:** M for 1, S for 2 or 3.
+**Size:** S for 2 or 3, M for 1.
 
 <a id="s2-match-value-contract"></a>
 
