@@ -18147,6 +18147,32 @@ Shared<Core> c = new Core.make(); c.sum(n: 300000000);
 1.46 times. Whose cost: a method of a type a `Shared` may hold that indexes a field in a hot loop and writes nothing
 through `this`. The same two answers apply, with the clean-on-entry test asked of a reading body too. **Size:** M.
 
+<a id="s9-release-linkage"></a>
+
+### A release build's own functions are internal to its one C file (KR-861)
+
+**Found 2027-01-02**, looking for why C and Blood run `map_kernel` faster than kama (2.37 and 2.38 ms against 2.49). A release folds every module into one
+C file, so that clang may inline across them. A generic's functions are `static inline` there. A plain type's and a module's are written
+`void kF_map_kernel__IntMap__put(…)`, which is external linkage: another file might call them, so clang keeps a copy of each to be called,
+and weighs inlining one as if that copy came free. An internal function with one caller is inlined nearly always, since its copy then goes.
+
+What it costs `map_kernel`: `make` and `put` are calls, so the capacity 262144 is read back from the object, `x % cap` is a division in both loops,
+and each bounds check stays. C has the constant and masks. So does Blood, which checks its bounds and its overflow in the source as kama does. With
+`static` put before each prototype and body of the same C (`0.10.26`, Apple's clang, `-O3`, arm64):
+
+| | `map_kernel` | `collatz` | `fnptr` | `bulk` | `dispatch` | `map`, `alloc`, `fib`, `pi`, `math` |
+|---|---|---|---|---|---|---|
+| instructions, as written | 1,409 | 128 | 121 | 1,267 | 1,033 | |
+| with `static` | 1,012 | 114 | 114 | 1,252 | 1,027 | the same |
+| divisions | 4, then 0 | | | | | |
+
+**To build.** `static` on the prototype of each function, since a later definition takes the linkage its prototype gave. Only in a release *build* of one C file:
+a debug build has a file per module, and `kama transpile` writes C for somebody else to compile. What another file or the toolchain reaches by name
+stays external: an `expose fn`, a function with a C attribute, `kama_main`, and what a runtime header names, which is the root list the unreached-function pass keeps.
+
+**What to measure before it lands.** Inlining puts frames together, and a fiber's stack is small, so: the largest frame and the stack a fiber touches, the
+binary's size, the time a release takes to build, and wasm. **Size:** S.
+
 <a id="s9-packed-le-reads"></a>
 
 ### Safe code reads packed little-endian samples out of bytes at under half C's speed (KR-529)
