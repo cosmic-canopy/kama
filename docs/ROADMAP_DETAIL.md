@@ -9213,6 +9213,19 @@ which is explicit, and the message says to compute the value first. If the arc g
 nothing writes it, the first row could build with nothing moved. It gives none: an index has a writable and a read-only member that the
 place picks between, and a named accessor is two names. **Recommendation:** leave it refused.
 
+**What others do** (run 2027-01-01: rustc 1.97.1, swiftc 6.4.2). Both run the value before they reach the place, so neither has the question:
+
+| | `r.at(0).x = r.at(1).x` | the same with `+=` | `r.at(0).x = r.grow()` |
+|---|---|---|---|
+| Rust, `at` taking `&mut self` | builds, and so does `*r.at(0) = r.at(1).clone()` | builds over an `i32`; refused over a `String` (E0499: there the place is reached first) | builds |
+| Swift, a class with a `_modify` subscript | builds | builds | builds, and stores where the row is once `grow` has run |
+| kama | refused | refused | refused |
+
+kama is alone here because a call runs where it is written (`h.at(k: i())[j()] = f()` calls `i`, `at`, `j`, then `f`), so the place is held
+while the value runs. Rust's order would build the first column by running `f` before `at`, and Rust pays for it with two orders, one for `=`
+and one for `+=` over a type that is no number. The recommendation keeps the written order and the refusal: nothing unsound builds either
+way, and the program names the reading accessor or takes the value into a local first.
+
 **For an arm that is added.** `0.9.1410` to `0.9.1419` rewrote every arm that stores an owner. Such an arm runs its value into a temporary
 (`holdStoreValue`), reaches the place under `PlaceAfterValue`, and stores through `storeOwner`, which drops the old value last. It
 needs the three, and `_moveState[key] = MoveState::NotMoved` after them, or a constructor's field leaks at its second store.
@@ -9553,6 +9566,8 @@ may not live long enough"); with `rows: &[Vec<i32>]` it builds.
    of the type replaces a row, makes adding a method break another one's line.
 2. **A view of a parameter's row kept in a field.** Recommended: the local's rule, with the method's end counted as a read of the
    field, so `this.v = firstOf(v: rv)` stays legal and a later `rv[0] = mk()` in that method is refused.
+   Rust (1.97.1, run 2027-01-01) has this rule: `self.v = first_of(rv)` builds with `rv: &'a mut [Vec<i32>]`, and `rv[0] = vec![5]` after
+   it in that method is refused (E0506, "cannot assign to `rv[_]` because it is borrowed").
 
 **Size:** S?.
 
@@ -9638,6 +9653,8 @@ plain count, 5.5 ns with an atomic one, and 2.1 ns where a mark is read first an
 2. **A type that extends an `immutable` one.** Recommended: it must be `immutable` too, or the declaration is refused. A `Shared` of the base
    crosses to another isolate by the base's promise, and a derived type that is not `immutable` may still change its own fields there. The
    other way round is refused already: an `immutable` type's base is one of its members.
+   Swift (6.4.2, run 2027-01-01) refuses the whole shape: "non-final class 'Base' cannot conform to the 'Sendable' protocol", and a `final`
+   one has no subclass. Rust has no type that extends another. This rule keeps a family of types, all `immutable`.
 
 **Size:** M?.
 
@@ -16276,7 +16293,7 @@ after the start.
 
 **Recommended 2026-12-31:** the environment, `KAMA_JOB_THREADS`, read by the start before `main` alone. It is the one thing all four share, and
 the right number belongs to the machine, which a manifest key fixed at build time cannot know. *The sacrifice:* one program's pool is
-sized from outside it, where no search of its source finds it. A pool resized while it runs answers more, and is its own design.
+sized from outside it, where no search of its source finds it. A pool resized while it runs answers more, and is its own design. Go 1.27.4, run 2027-01-01: with `GOMAXPROCS=3` set, `runtime.GOMAXPROCS(0)` is 3 at `main`'s first line.
 
 <a id="s6-windows-io"></a>
 
