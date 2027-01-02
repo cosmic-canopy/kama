@@ -18138,9 +18138,11 @@ All 41 objects of the last are the same bytes as the second's. Reported beside i
 on 16 cores takes 250 s in one command, and 26 s as one `emcc` each, ten at a time.
 
 **Recommended (not built):** a wasm debug build takes the native path: ask `emcc --cflags` once, with the build's own compile
-flags, compile each file with the clang it stands on, keep the objects, and leave the link to `emcc`. **To settle first:**
-where that clang is found (`emcc` can print its configuration), and what `--cflags` answers for `-pthread` and
-`--use-port=emdawnwebgpu`, whose headers a port must have fetched. An object's key names the compiler's version already. A build of
+flags, compile each file with the clang it stands on, keep the objects, and leave the link to `emcc`. **Settled 2027-01-02** (emcc 7.0.4,
+the Windows box): `em-config LLVM_ROOT` prints the folder that clang is in (0.56 s), and `emcc --cflags` takes 0.43 s. Given
+`-pthread`, `--cflags` adds `-D__EMSCRIPTEN_SHARED_MEMORY__=1` and does not repeat the `-pthread`, so the build's own flags go to
+clang beside the answer. Given `--use-port=emdawnwebgpu`, it adds the port's two `-isystem` folders. That was measured with the port
+already fetched, so what it does on a fresh cache is still to be looked at. An object's key names the compiler's version already. A build of
 nothing changed, which ends at once on native (`0.10.29`), could then do so here too: each file would say what it read. **Size:** M.
 
 <a id="s9-fnptr-indirect"></a>
