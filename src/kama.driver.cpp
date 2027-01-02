@@ -35,6 +35,7 @@
 
 #include <limits.h>
 #include <sys/stat.h>           // stat / S_ISDIR (directory check) — POSIX + mingw-w64 UCRT
+#include <utime.h>              // utime — when a shared object was last used
 #if defined(__APPLE__)
 // sysctlbyname, for the host's macOS version (hostMacosMajor). Declared rather than included: <sys/sysctl.h> brings in
 // Mach's TRUE and FALSE macros, which the parser's token names collide with.
@@ -187,6 +188,14 @@ static std::string readWhole(const std::string& path, bool* opened)
     if (opened && ferror(f)) *opened = false;
     fclose(f);
     return text;
+}
+
+static bool writeWhole(const std::string& path, const std::string& text)
+{
+    FILE* f = fopen(osp(path).c_str(), "wb");
+    if (!f) return false;
+    const bool whole = fwrite(text.data(), 1, text.size(), f) == text.size();
+    return fclose(f) == 0 && whole;
 }
 
 static uint64_t hash64(const std::string& s)
@@ -1124,6 +1133,28 @@ static uint64_t changedAt(const std::string& path)
 struct ObjectStamps {
     // One answer of the compiler's about itself. `ok` is false when nothing it makes may be reused.
     struct Search { std::string head; std::vector<int> folders; bool ok = false; };
+
+    // `head` as it is for any output in any folder: without its first line, the folder the compiler ran in, and the words of the
+    // compiler's answer that say it again or name the file it was asked about, which is in the output's own folder (`began`).
+    static std::string anywhere(const std::string& head)
+    {
+        std::string out;
+        for (size_t at = head.find('\n') + 1; at < head.size(); ) {
+            // clang puts a word that needs it in quotes, with a `\` before one inside.
+            const bool quoted = head[at] == '"';
+            size_t z = at + 1;
+            if (head[at] == ' ' || head[at] == '\n') { out += head[at++]; continue; }
+            while (z < head.size() && head[z] != '\n' && head[z] != (quoted ? '"' : ' ')) z += quoted && head[z] == '\\' ? 2 : 1;
+            if (quoted && z < head.size() && head[z] == '"') ++z;
+            const std::string word = head.substr(at, z - at);
+            at = std::min(z, head.size());
+            auto starts = [&](const char* with) { return word.compare(quoted, strlen(with), with) == 0; };
+            const size_t name = word.find(".began");
+            const bool asked = name != std::string::npos && name > 0 && (word[name - 1] == '/' || word[name - 1] == '\\') && name + 6 + quoted == word.size();
+            if (!asked && !starts("-fdebug-compilation-dir=") && !starts("-fcoverage-compilation-dir=")) out += word;
+        }
+        return out;
+    }
 
     // What the command `ask` (a compile's flags, no input) searches. One entry per distinct command.
     const Search& searchOf(const std::string& driver, const std::string& ask)
@@ -5173,6 +5204,8 @@ static std::vector<CSourceRef> g_csources;
 // nothing the package adds to the C command line (KR-437, KR-443: applyReach); a package that is only C has nothing
 // to reach, and always contributes.
 static std::set<std::string> g_depsWithKama;
+// Each dependency's folder as the build spells it (`.kama/deps/<name>`, or a path dependency's own), by identity.
+static std::map<std::string, std::string> g_packageDirs;
 // KR-52: where `kama build` writes the host header (`<project>.kama.h`), or "" for a command that writes none
 // (`transpile`, `check`). Set by the build around its emit, read by writeHostHeaderIfExposed. This is the build's own
 // copy, in its directory, which its `csources` read; `g_hostHeaderOut` is the one it publishes for a host, beside the
@@ -9322,7 +9355,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
     g_manifestTargets.clear();
     g_rootSettings = BuildSettings();
     g_app = AppSettings();
-    g_csources.clear(); g_depsWithKama.clear(); g_jsLibraries.clear(); g_cincludes.clear(); g_emSettings.clear();
+    g_csources.clear(); g_depsWithKama.clear(); g_packageDirs.clear(); g_jsLibraries.clear(); g_cincludes.clear(); g_emSettings.clear();
     g_packageUses.clear(); g_programHeaders.clear();
     g_depEmSettings.clear(); g_depPermissions.clear(); g_depReproFloat.clear();
     g_embedFiles.clear(); g_preloadFiles.clear(); g_shellFile.clear();
@@ -9985,6 +10018,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& asked, BuildConfigResul
                 // A dependency wrapping a C library ships the shim that binds it, and the consumer
                 // compiles it — which is the whole reason `csources` propagates. Resolved against the
                 // DECLARING manifest, lexically (see the symlink note above).
+                g_packageDirs[n] = dirName(depManifest);
                 for (const SourceEntry& cs : bs.csources)
                     g_csources.push_back({ n, joinPathLexical(dirName(depManifest), cs.path), cs.gate });
                 {
@@ -10946,6 +10980,135 @@ static std::vector<HeaderFolder> headerFolders(const std::vector<std::string>& o
         out.push_back({ "-I", o, givenHeadersDir(o), true });
         for (const CSourceRef& inc : g_cincludes) if (inc.owner == o) out.push_back({ "-I", o, inc.path, false });
     }
+    return out;
+}
+
+// ---- A fetched package's C, compiled once for a user (KR-768) ------------------------------------------
+//
+// `.kama-cache/<binary>/` belongs to one output, so a package's C was compiled again for every program of every project.
+// A package in the store is the same files for all of them, so the objects one build makes of it are kept beside the store's
+// packages too, in `<store>/.objects/<kama's version>/`, and a build whose own cache has none takes them from there.
+//
+// ⚠️ THE RULE is `ObjectStamps`': it may miss, and it never gives an object a clean build would not make. An entry is a stamp and
+// the object it describes in one file, and the stamp is asked again of THIS project's files before the object is taken. Beyond that:
+//   - an entry is named by the hash of all of it and never written again, so one that was cut short or edited is no entry;
+//   - the command it is found by leaves out the output, and the folder debug information is relative to, and nothing else: a flag
+//     that names one project's folder is a miss in every other;
+//   - an object that names its project or its output in its own bytes (coverage counts, split debug information) is not shared.
+// What 5 days did not use goes, looked for at most once a day (Go's numbers). Removing the folder is always safe.
+struct SharedObjects {
+    // Nothing here is an answer the build was made from, so none of it is written down as one.
+    struct Unasked { bool was = g_asked.on; Unasked() { g_asked.on = false; } ~Unasked() { g_asked.on = was; } };
+
+    static std::string root() { return storeDir() + "/.objects"; }
+    static std::string nameOf(const std::string& text)
+    {
+        char hex[17];
+        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)hash64(text));
+        return hex;
+    }
+    static std::string folderOf(const std::string& key) { return root() + "/" + KAMA_VERSION + "/" + nameOf(key); }
+
+    // The object of the compile `key` describes, or "". `told` takes the rest of its stamp, and `files` what it read.
+    static std::string take(const std::string& key, ObjectStamps& made, const std::vector<int>& folders, std::string& told, std::vector<std::string>& files)
+    {
+        const Unasked unasked;
+        const std::string dir = folderOf(key);
+        for (const std::string& name : listDir(dir)) {
+            const std::string entry = readFileText(dir + "/" + name);
+            if (entry.compare(0, key.size(), key) != 0 || name != nameOf(entry)) continue;
+            const size_t end = entry.find("\nend ", key.size()), at = end == std::string::npos ? end : entry.find('\n', end + 1);
+            files.clear();
+            if (at == std::string::npos || !made.holds(entry.substr(0, at + 1), key, folders, files)) continue;
+            struct stat st;
+            if (stat(osp(dir + "/" + name).c_str(), &st) == 0 && time(nullptr) - st.st_mtime > 3600)   // raw: when it was used
+                utime(osp(dir + "/" + name).c_str(), nullptr);
+            sweep();
+            told = entry.substr(key.size(), at + 1 - key.size());
+            return entry.substr(at + 1);
+        }
+        return "";
+    }
+
+    static void give(const std::string& key, const std::string& told, const std::string& object)
+    {
+        const Unasked unasked;
+        const std::string dir = folderOf(key), entry = key + told + object, file = dir + "/" + nameOf(entry);
+        if (!makeDirs(dir)) return;                              // a store that cannot be written to keeps none
+        const std::string part = dir + "/.tmp-" + std::to_string((long)getpid());
+        FILE* f = fopen(osp(part).c_str(), "wb");
+        if (!f) return;
+        const bool whole = fwrite(entry.data(), 1, entry.size(), f) == entry.size();
+        if (fclose(f) != 0 || !whole || rename(osp(part).c_str(), osp(file).c_str()) != 0) remove(osp(part).c_str());
+        sweep();
+    }
+
+    static void sweep()
+    {
+        const std::string mark = root() + "/.swept";
+        const time_t now = time(nullptr), day = 24 * 60 * 60;
+        struct stat st;
+        if (stat(osp(mark).c_str(), &st) == 0 && st.st_mtime <= now && now - st.st_mtime < day) return;   // raw: when it was last done
+        FILE* f = fopen(osp(mark).c_str(), "wb");
+        if (!f) return;
+        fputs("when kama last looked for objects nobody uses\n", f);
+        fclose(f);
+        for (const std::string& v : listDir(root())) {
+            const std::string version = root() + "/" + v;
+            for (const std::string& k : listDir(version)) {
+                const std::string dir = version + "/" + k;
+                for (const std::string& e : listDir(dir))
+                    if (stat(osp(dir + "/" + e).c_str(), &st) == 0 && now - st.st_mtime > 5 * day) remove(osp(dir + "/" + e).c_str());   // raw: when it was used
+                removeDirIfEmpty(dir);
+            }
+            removeDirIfEmpty(version);
+        }
+    }
+
+    // Every spelling a compiler may have of the folder it runs in: it asks the system, or takes `PWD`.
+    static std::vector<std::string> here()
+    {
+        std::vector<std::string> out = { realPathOf(".") };
+        char buf[32768];
+        const char* pwd = getenv("PWD");
+        for (const char* p : { (const char*)getcwd(buf, sizeof buf), pwd })
+            if (p && *p && std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+        return out;
+    }
+
+    // Whether `object` names one of `names`, in either slash and any case.
+    static bool namesAny(std::string object, const std::vector<std::string>& names)
+    {
+        auto plain = [](std::string& s) { for (char& c : s) c = c == '\\' ? '/' : (char)tolower((unsigned char)c); };
+        plain(object);
+        for (std::string n : names) { plain(n); if (object.find(n) != std::string::npos) return true; }
+        return false;
+    }
+};
+
+// What the C of a fetched package is compiled with so that its object says where the package is, the same in every project,
+// and not where this project is (KR-768). `maps` is "" for any other C: a project's own, std's, and that of a package being edited, as a
+// path dependency is or one it depends on.
+struct FetchedC { std::string maps, here, packages; };
+static FetchedC fetchedC(const std::string& owner, CcFamily family)
+{
+    FetchedC out;
+    if (owner.empty() || owner == "std" || owner == "android" || family == CcFamily::Unknown || storeDir().empty()) return out;
+    const std::string store = absolutePath(storeDir()) + "/";
+    auto map = [](const std::string& from, const std::string& to) { return shellArg("-fdebug-prefix-map=" + from + "=" + to) + " "; };
+    std::string root;
+    for (const std::string& o : headerOwners(owner)) {
+        if (o == "std" || o == "android") continue;
+        const std::string dir = g_packageDirs[o], real = absolutePath(dir);
+        if (dir.empty() || real.compare(0, store.size(), store) != 0) return FetchedC();
+        if (root.empty()) root = real;
+        out.maps += map(dir + "/", real + "/");
+        out.packages += "package " + real + "\n";
+    }
+    // The folder it is compiled in is the package's. gcc has no flag for that folder alone, so what is inside it is put back: the
+    // last map that fits a path is the one gcc takes.
+    if (family == CcFamily::Clang) out.here = "-fdebug-compilation-dir " + shellArg(root) + " ";
+    else for (const std::string& h : SharedObjects::here()) out.here += map(h, root) + map(h + "/", h + "/");
     return out;
 }
 
@@ -19081,14 +19244,6 @@ static std::string browserRunBase(const std::string& browser)
     return tempDir();
 }
 
-static bool writeRunFile(const std::string& path, const std::string& body)
-{
-    FILE* f = fopen(osp(path).c_str(), "wb");
-    bool ok = f && fwrite(body.data(), 1, body.size(), f) == body.size();
-    if (f && fclose(f) != 0) ok = false;
-    return ok;
-}
-
 // What the browser is told beyond the runner's own flags, as a file in the run's directory, so an argument or a pref holding
 // a quote never meets a shell's quoting. `input` attaches the browser's automation protocol for a program that can ask for
 // input (KR-378), and for no other: attaching makes the page's `navigator.webdriver` true.
@@ -19102,7 +19257,7 @@ static bool writeBrowserSettings(const std::string& runDir, const BrowserRun& se
     j += "],\n  \"firefoxPrefs\": [";
     for (size_t k = 0; k < settings.firefoxPrefs.size(); ++k)
         j += (k ? ", " : "") + std::string("[") + jsString(settings.firefoxPrefs[k].first) + ", " + settings.firefoxPrefs[k].second + "]";
-    return writeRunFile(runDir + "/browser.json", j + "]\n}\n");
+    return writeWhole(runDir + "/browser.json", j + "]\n}\n");
 }
 
 // Start the runner of a `kama run`, whose status is the run's. It ends the browser and removes the run's directory however
@@ -19174,8 +19329,8 @@ static int runBuiltPage(const std::string& page, int argc, char** argv, bool hea
     std::string node, browser, why;
     if (!findNode(node, why) || !findBrowser(browser, why)) { fprintf(stderr, "kama run: %s\n", why.c_str()); return 2; }
     const std::string runDir = browserRunBase(browser) + "/kama-run-" + std::to_string((long)getpid());
-    if (!makeDirs(runDir) || !writeRunFile(runDir + "/runner.mjs", embeddedBody(KAMA_WEBRUN_RUNNER))
-        || !writeRunFile(runDir + "/pre.js", embeddedBody(KAMA_WEBRUN_PRE))
+    if (!makeDirs(runDir) || !writeWhole(runDir + "/runner.mjs", embeddedBody(KAMA_WEBRUN_RUNNER))
+        || !writeWhole(runDir + "/pre.js", embeddedBody(KAMA_WEBRUN_PRE))
         || !writeBrowserSettings(runDir, settings, glue.find("__kama_input") != std::string::npos)) {
         fprintf(stderr, "kama run: cannot write the run's files into %s\n", runDir.c_str());
         return 1;
@@ -21485,10 +21640,10 @@ static int kamaMain(int argc, char** argv)
         if (startMode && !deviceApp) runDir = runBase + "/kama-" + subcommand + "-" + std::to_string((long)getpid());
         if (startMode && wasm) {
             runOut = runDir + "/page/" + runStem + ".html";
-            if (!makeDirs(runDir + "/page") || !writeRunFile(runDir + "/runner.mjs", embeddedBody(KAMA_WEBRUN_RUNNER))
-                || !writeRunFile(runDir + "/pre.js", embeddedBody(KAMA_WEBRUN_PRE))
-                || !writeRunFile(runDir + "/page.html", embeddedBody(KAMA_WEBRUN_PAGE))
-                || (testMode && !writeRunFile(runDir + "/test.js", embeddedBody(KAMA_WEBRUN_TEST)))) {
+            if (!makeDirs(runDir + "/page") || !writeWhole(runDir + "/runner.mjs", embeddedBody(KAMA_WEBRUN_RUNNER))
+                || !writeWhole(runDir + "/pre.js", embeddedBody(KAMA_WEBRUN_PRE))
+                || !writeWhole(runDir + "/page.html", embeddedBody(KAMA_WEBRUN_PAGE))
+                || (testMode && !writeWhole(runDir + "/test.js", embeddedBody(KAMA_WEBRUN_TEST)))) {
                 fprintf(stderr, "kama %s: cannot write the run's files into %s\n", subcommand.c_str(), runDir.c_str());
                 return 1;
             }
@@ -23269,7 +23424,7 @@ static int kamaMain(int argc, char** argv)
         };
         auto compileEach = [&](const std::vector<const CcInput*>& inputs, int jobs,
                                std::vector<std::string>& objs) {
-            std::vector<std::string> cmds, mine, stamps, deps, heads, owners;
+            std::vector<std::string> cmds, mine, stamps, deps, heads, owners, shared;
             std::vector<std::vector<int>> searched;
             std::vector<ObjectStamps::Read> reads;
             if (useCache) {
@@ -23294,13 +23449,19 @@ static int kamaMain(int argc, char** argv)
                 const std::string obj = toolPath(objPath);   // the object AND cmd's two redirections (see toolPath)
                 const std::string theirs = in->lang == CLang::Kama || in->lang == CLang::Swift ? std::string()
                                                                                               : foldersOf(in->owner).text + kamaFolders;
+                // A fetched package's C is the same object in any project, but for the folder it was compiled in, which its debug
+                // information would hold, and the name of its output, which an MSVC object's does, in a record of its own and in the compile's command.
+                const FetchedC fetched = in->lang == CLang::Kama || in->lang == CLang::Swift || isZig(compiler) ? FetchedC()
+                                       : fetchedC(in->owner, ccFamily(in->lang == CLang::Cxx || in->lang == CLang::ObjCxx ? cxxDriver : compiler));
+                const std::string inStore = fetched.maps.empty() ? std::string() : fetched.maps
+                    + (g_target.isMsvc() ? "-gno-codeview-command-line -Xclang " + shellArg("-object-file-name=" + baseName(in->obj).substr(6)) + " " : std::string());
                 const std::string cmdStr = in->lang == CLang::Swift
                     ? swiftCommand(*in) + (useCache ? "-emit-dependencies " : "") + "-o \"" + obj + "\""
                       + " >\"" + obj + ".out\" 2>\"" + obj + ".err\""
                     : fitCommand((in->lang == CLang::Kama ? prefixFor(baseAt(in->level), in->lang, nullptr)
                                                           : prefixFor(baseAt(in->level), in->lang, &theirs)) + dashC
                                + (useCache ? "-MD -MF \"" + toolPath(dep) + "\" " : "")
-                               + in->tok + "-o \"" + obj + "\""
+                               + in->tok + inStore + fetched.here + "-o \"" + obj + "\""
                                + " >\"" + obj + ".out\" 2>\"" + obj + ".err\"", { in->lang == CLang::Kama || in->lang == CLang::Swift ? &incList : &foldersOf(in->owner) }, genFiles);
                 // A HIT is the previous build's stamp still describing this one (`ObjectStamps`). A miss takes the stamp
                 // away first: a compile that ends without its own (interrupted, or refused below) would leave the last
@@ -23311,6 +23472,21 @@ static int kamaMain(int argc, char** argv)
                 std::vector<std::string> had;
                 if (!verifying && !head.empty() && fileExists(objPath) && made.holds(readFileText(stamp), head, folders, had)) { made.took(read, had); continue; }
                 if (useCache) remove(osp(stamp).c_str());
+                // ...and failing that, another build's of the same package for this user (`SharedObjects`).
+                std::string key;
+                if (!verifying && !head.empty() && !inStore.empty()) {
+                    key = "kama-shared 1\n" + fetched.packages + ObjectStamps::anywhere(made.searchOf(read.driver, read.ask).head) + "cmd "
+                        + prefixFor(baseAt(in->level), in->lang, &theirs) + dashC + in->tok + inStore + "\nfiles\n";
+                    std::string told;
+                    const std::string object = SharedObjects::take(key, made, folders, told, had);
+                    if (!object.empty() && writeWhole(objPath, object)) {
+                        if (timingOn(1)) fprintf(stderr, "kama-timing: shared: %s\n", baseName(objPath).c_str());
+                        writeWhole(stamp, head + told);
+                        made.took(read, had);
+                        continue;
+                    }
+                }
+                shared.push_back(key);
                 if (read.driver.empty()) made.untold = true;   // Swift's, which names no folders
                 reads.push_back(read);
                 heads.push_back(head);
@@ -23349,7 +23525,14 @@ static int kamaMain(int argc, char** argv)
                         for (const std::string& name : made.askedInVain(files, searched[i])) noteProjectHeader(owners[i], name, "asks whether there is a");
                     const std::string text = made.stampMade(heads[i], files, searched[i]);
                     if (text.empty()) made.untold = true; else made.took(reads[i], files);
-                    if (FILE* f = text.empty() ? nullptr : fopen(osp(stamps[i]).c_str(), "wb")) { fwrite(text.data(), 1, text.size(), f); fclose(f); }
+                    if (!text.empty()) writeWhole(stamps[i], text);
+                    if (!text.empty() && !shared[i].empty()) {
+                        const std::string object = readWhole(mine[i], nullptr);
+                        std::vector<std::string> names = SharedObjects::here();
+                        names.push_back(baseName(stripExtension(mine[i])));   // `csrc__<package>__add.c`, as its output is named
+                        if (!object.empty() && !SharedObjects::namesAny(object, names))
+                            SharedObjects::give(shared[i], text.substr(heads[i].size()), object);
+                    }
                 }
             }
             return r;

@@ -1138,7 +1138,8 @@ depend on never drags *its* dev-dependencies into your build.
   `.kama/local.lock`, which nobody commits.
 - Fetched packages live in a **content-addressed store** (`~/.kama/store`, overridable with
   `$KAMA_STORE`), keyed by the hash of their unpacked contents and shared across projects.
-  `.kama/deps/<name>` links into the store.
+  `.kama/deps/<name>` links into the store. What a build compiled of a fetched package's C is kept there too, for your other
+  projects ([targets.md](targets.md#kama-cache--rebuilds-skip-what-did-not-change)).
 - Integrity is verified on fetch: git deps pin the commit and the tree hash; url and registry
   deps verify the tarball's sha256 (trust-on-first-use when no `integrity` is given, hard-fail on
   mismatch thereafter). A registry dep records the base it resolved from, but the lock pins the

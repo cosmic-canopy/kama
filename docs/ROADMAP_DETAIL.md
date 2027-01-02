@@ -18105,53 +18105,32 @@ build one can step through. SPEC's `usize` paragraph says "kama traps signed ove
 
 <a id="s9-unchanged-build"></a>
 
-### A package's C is compiled again in every project (KR-768)
+### Does a project's web run open the page its build wrote? (KR-768)
 
-What is left of a row with three parts. Two shipped: a build of nothing changed ends at once (`0.10.29`,
-[targets.md, *`.kama-cache/`*](targets.md#kama-cache--rebuilds-skip-what-did-not-change)), and `kama run out/app.html` runs the
-page a build wrote (`0.10.33`, [targets.md, *`kama run` in a browser*](targets.md#kama-run-in-a-browser)). Measured on the Windows box:
+What is left of a row of three parts, ruled 2026-12-30. All three shipped: a build of nothing changed ends at once (`0.10.29`), `kama run
+out/app.html` runs the page a build wrote (`0.10.33`), and a fetched package's C is compiled once for a user (`0.10.37`). They are
+described in [targets.md, *`.kama-cache/`*](targets.md#kama-cache--rebuilds-skip-what-did-not-change) and [*`kama run` in a
+browser*](targets.md#kama-run-in-a-browser).
 
-- **A package's C is compiled once per program per project.** One package with a 1.6 MB C object, in two projects that each
-  build two programs: compiled four times, about 0.55 s each, since `.kama-cache/<binary>/` belongs to one output.
-- **Every check starts from a floor**, 68 ms for a file that imports nothing (83 before `0.9.1519`, which reads only the
-  functions of kama's own headers that a program reaches: 105 of 1,081 for `fib`). About 10 of it parses the prelude and 9 reads and splits those
-  headers, 1.6 MB. Tables of them made when the compiler is built would spare about 5, since the files are still read to know they are the ones
-  the tables came from, so there are none.
+**The open half of decision 3.** As ruled, `kama run kama.json --target WASM` would then run the page the build wrote, the one that ships,
+where today it runs a private copy in kama's own page. Two costs were not known when it was ruled, measured 2027-01-01 on `0.10.33`,
+headless Edge:
 
-**What the others do** with a dependency's C, read from their sources and docs: Go 1.27 keeps one cache per user, where what 5 days did
-not use goes, looked for at most once a day. Zig 0.14 has a global cache per user beside a local one. Cargo 0.86 (Rust 1.85)
-compiles it once per workspace, in `target/`. ninja shares none.
+- 3,000 lines took 25 to 30 s in the page the build wrote, whose textarea takes each, and 2.7 s in kama's bare one, the build included.
+- A program built as a module (`MODULARIZE`) is heard when the script is linked into it, and cannot be reached from outside.
 
-**What was measured for the answer:**
+**Recommended:** leave a project's run as it is, since its output is the terminal's, and try the page that ships with `kama run
+out/app.html`. **Decision for the maintainer:** that, or the switch as it was ruled.
 
-- *A package's C object can be shared.* Compiled in two projects, the release objects are the same bytes, and the debug ones
-  differ only by the project's folder in the debug information; with `-fdebug-compilation-dir=.` they are the same too.
-- *A built page has costs the run's own has not*, measured 2027-01-01 on `0.10.33`, headless Edge: 3,000 lines took 25 to 30 s in
-  the page the build wrote, whose textarea takes each, and 2.7 s in kama's bare one, the build included. And a program built as a
-  module (`MODULARIZE`) is heard when the script is linked into it, and cannot be reached from outside.
+**Left out of the three, and measured before any is taken up:**
 
-**Decisions, ruled 2026-12-30.** The maintainer's condition on all of it: **a cache may miss, and never answers
-"unchanged" when it is not so.** Where a check costs a little and a guess costs nothing, the check is taken. The numbers are the
-ones they were ruled under; 1 is the one that shipped, whose stamp asks the C compiler who it is where the ruling took its file's
-time, since a Mac's `/usr/bin/clang` stays the same file when Xcode is updated.
-
-2. **A package's C, compiled once for the user: yes, for a fetched package, at the same version of the package AND of kama.** Projects on one
-   machine run different kamas, so the cache has a folder for each, beside the package store (`~/.kama/`), and no kama reads another's.
-   - *The key:* kama as in 1, the package's version and the hash of its content (the store has it) with its dependencies', the command
-     with the project's folder taken out, and the C compiler as in 1.
-   - A path dependency stays the project's, since it is being edited.
-   - *What clears it:* what 5 days did not use, looked for at most once a day (Go's numbers), and `rm -r` is always safe.
-   - A package's C reads no header of the project's (`0.9.1518`), so its object is as right in another project. One that takes a header
-     from the program (`programHeaders`) has the hash of that file in its key.
-3. **`kama run` of a page already built: yes, the page as it is.** Shipped as `kama run out/app.html`. The ruling goes on: `kama run
-   kama.json --target WASM` then runs the page the build wrote, the one that ships, where today it runs a private copy. **That half waits for
-   the maintainer's word**, since the two costs above were not known when it was ruled. Recommended: leave a project's run as it is, since
-   its output is the terminal's, and try the page that ships with `kama run out/app.html`.
-
-**Size:** M (2). **Left out of 1, and measured before either is taken up:** a build of a web page and a debug
-build of several files in one compiler command (`zig cc`) keep no stamp, and `kama run` of a program nothing changed in still links it.
-Web objects stay KR-782. Analysis kept between builds is a further step, put off on 2026-12-27: the whole-program walks (heap use,
-locks, re-entry) need facts from every body, so a cache would have to hold those too.
+- A build of a web page and a debug build of several files in one compiler command (`zig cc`) keep no stamp, and `kama run` of a program
+  nothing changed in still links it. Web objects stay KR-782.
+- Every check starts from a floor, 68 ms on the Windows box for a file that imports nothing. About 10 of it parses the prelude and 9 reads
+  and splits kama's own headers, 1.6 MB. Tables of them made when the compiler is built would spare about 5, since the files are still
+  read to know they are the ones the tables came from, so there are none.
+- Analysis kept between builds is a further step, put off on 2026-12-27: the whole-program walks (heap use, locks, re-entry) need facts from
+  every body, so a cache would have to hold those too.
 
 <a id="s9-web-objects"></a>
 

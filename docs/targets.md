@@ -2141,8 +2141,24 @@ an object is made every time when an assembler `.incbin` reads a file into it, w
 `__has_include` asks for, or when a flag turns on clang's modules or a profile, and once more after a header
 it read was edited while it compiled. Not seen, as in Go: a system *library* that changes.
 
-Two shapes have no per-unit objects to cache, and get nothing from it: a **`--release`** build (the program
-folds into one unity translation unit) and any build pinned to `-j 1`. A **`zig cc`** toolchain brings its
+**A fetched package's C is compiled once for you, not once for every project.** Its objects are also kept beside the package store, in
+`~/.kama/store/.objects/<kama's version>/`, and a build whose own cache has none of a package's takes them from there, debug and release
+alike. All of the above is asked again first, of this project's files, and the object's own bytes are checked against the hash it
+was kept under, so what is taken is the object this build would have compiled (`tools/check-shared-objects.sh`).
+`KAMA_TIMING=1` names each one (`kama-timing: shared: …`).
+
+- Only a package in the store: a path dependency, a [local override](packages.md#local-overrides--kamalocaljson) and a package that
+  depends on one are being edited, and stay the project's. So does an object that names its project or its output in its own bytes, as
+  a coverage build's does, and a web page's C.
+- The package's version, its dependencies', the flags and the C compiler are all part of what an object is found by. A
+  `cflags` entry of the project reaches every package's C, so a project with flags of its own has objects of its own.
+- What 5 days did not use is removed, looked for at most once a day, as Go's cache does. Removing `.objects` is always safe.
+- The debug information of such an object names the package's files in the store, `~/.kama/store/<package>-<hash>/…`, and not
+  `.kama/deps/<package>/…`, as Cargo's and Go's name theirs. A debugger opens them there; one that matches a breakpoint by its path (LLDB)
+  wants it set in that file.
+
+Two shapes have no per-unit objects to cache, and get nothing from it: the program's own C in a **`--release`** build (it
+folds into one unity translation unit; `csources` are kept) and any build pinned to `-j 1`. A **`zig cc`** toolchain brings its
 own content-addressed cache, which is why kama clamps it to one invocation and stays out of its way.
 
 ## Environment variables
@@ -2166,7 +2182,7 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
 | `KAMA_IO_URING` | the built program, Linux | `0` runs the fiber scheduler on epoll instead of io_uring. Read when an isolate's scheduler is made. The ring is the default wherever the kernel allows it (6.1 or later, and not refused by a container's seccomp, SELinux or `kernel.io_uring_disabled`), and epoll runs everywhere else, Android always. Neither changes what a program does. Set it for a server whose clients are mostly on its own host at thousands of connections a core: loopback charges the server for its client's receive of every reply, which costs more under the ring, so epoll serves 14% more at 5,000 a core and 2.4% fewer at 500 ([benchmarks/servers.md](benchmarks/servers.md#at-10000-connections-on-loopback-the-clients-receive-charged-to-the-server)). A process on the ring holds an `anon_inode:[io_uring]` descriptor |
 | `KAMA_VERSION` | the `kama` selector, `install.sh` | run (or install) this toolchain version, `vX.Y.Z` ([packages.md](packages.md#toolchain-versions)) |
 | `KAMA_NO_SELECT` | the `kama` selector | run the binary you invoked, ignoring every pin |
-| `KAMA_STORE` | `kama pkg` | the shared package store (default `~/.kama/store`) |
+| `KAMA_STORE` | `kama pkg`, `kama build` | the shared package store (default `~/.kama/store`), which also keeps the objects of its packages' C ([§ `.kama-cache/`](#kama-cache--rebuilds-skip-what-did-not-change)) |
 | `KAMA_HOME` / `KAMA_NO_STD` | `install.sh` | install prefix (default `~/.kama`); skip the bundled stdlib |
 | `KAMA_LSP_MAX_FILES` | `kama lsp` | the cap on a guessed, manifest-less project ([editors.md](editors.md)) |
 | `KAMA_TIMING` | every analysis | `1` prints one `kama-timing:` line per analysis to stderr, and why a `kama build` was not up to date; `2` adds one per unit |
