@@ -512,6 +512,7 @@ const_generic_read_view	const_generic_read_view.kama:14:64
 const_give	const_give.kama:7:4
 const_give_fn_fresh	const_give_fn_fresh.kama:6:33 const_give_fn_fresh.kama:7:79
 const_handle_bind_plain	const_handle_bind_plain.kama:10:36 const_handle_bind_plain.kama:11:36
+const_handle_immutable_generic_spelled	const_handle_immutable_generic_spelled.kama:6:37
 const_handle_immutable_spelled	const_handle_immutable_spelled.kama:7:27
 const_handle_not_nested	const_handle_not_nested.kama:13:4 const_handle_not_nested.kama:8:64
 const_handle_read_through	const_handle_read_through.kama:17:32 const_handle_read_through.kama:18:26 const_handle_read_through.kama:19:39 const_handle_read_through.kama:22:35 const_handle_read_through.kama:23:54 const_handle_read_through.kama:24:44 const_handle_read_through.kama:25:66 const_handle_read_through.kama:26:33
@@ -2344,6 +2345,7 @@ shared_fn_this_ctor	shared_fn_this_ctor.kama:5:38
 shared_fn_this_dtor	shared_fn_this_dtor.kama:6:14
 shared_fn_this_plain	shared_fn_this_plain.kama:7:29
 shared_fn_unbound_ref	shared_fn_unbound_ref.kama:10:4
+shared_fnptr_replace	shared_fnptr_replace.kama:8:45
 shared_hold_impure_arg	shared_hold_impure_arg.kama:13:95
 shared_hold_park	shared_hold_park.kama:10:0
 shared_hold_park_fnptr	shared_hold_park_fnptr.kama:15:0

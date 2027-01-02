@@ -4270,7 +4270,10 @@ std::string CEmitter::constArgRefusal(const SharedIdentifier& holder, size_t i, 
         return "`const` is a type argument only for what a pointer or a handle points at (`UnsafePtr<const T>`, "
                "`Shared<const T>`), so `" + head + "<const " + kamaTypeText(a->genericArg) + ">` names no type: whether "
                "a value is written is said by the binding that holds it, `const " + head + "<…> x`";
-    if (params && holder->genericArgs) {
+    // ...where the program wrote the type out. A generic's `Shared<const T>` is right for every `T` it may meet, and over an
+    // immutable one it is the `Shared<T>` dropConstArgs makes it. Through 0.10.24 it was refused here as well, where nothing
+    // says so: its value was left out of the C, and a constructor's `this.h = h;` built a null handle.
+    if (params && holder->genericArgs && !deepSubstType(a)->constViaParam) {
         std::vector<SharedIdentifier> plain;
         for (auto& g : *holder->genericArgs) plain.push_back(absolutizeType(deepSubstType(isConstTypeArg(g) ? g->genericArg : g)));
         if (i < plain.size() && i < params->size() && readOnlyByClause(tmpl, i, *params, plain))
@@ -4356,12 +4359,17 @@ bool CEmitter::readOnlyByClause(const std::string& tmpl, size_t i, const std::ve
                                 const std::vector<SharedIdentifier>& concrete)
 {
     if (!handleParam(tmpl, i) || i >= params.size() || i >= concrete.size() || _sendableContract.empty()) return false;
-    // Only of an argument whose nature is known: a primitive or an enum, immutable or not by what it is, or a class whose
-    // record exists. `Immutable` answers yes for what has no record, which is right for a scalar and wrong for an
-    // instance still queued while signatures are read (`Box<int32>`): its handle read as already read-only there.
+    // Only of an argument whose nature is known: a primitive, an enum or a `fnptr`, immutable by what it is, a class whose
+    // record exists, or a generic its own declaration calls `immutable`. `Immutable` answers yes for what has no record,
+    // which is right for a scalar and wrong for an instance still queued while signatures are read (`Box<int32>`): its
+    // handle read as already read-only there. Through 0.10.24 a `fnptr` was left out, so two isolates that shared a
+    // `Shared<Op>` each replaced the function it holds.
     if (!concrete[i]) return false;
     const std::string ct = cType(concrete[i]);
-    if (!concrete[i]->builtInVal && !_enums.count(ct) && !_classes.count(ct)) return false;
+    if (!concrete[i]->builtInVal && !_enums.count(ct) && !_classes.count(ct) && !isSigType(ct)) {
+        auto g = concrete[i]->genericArg ? _genericTypes.find(resolveUserName(*concrete[i]->value, concrete[i]->qualifier)) : _genericTypes.end();
+        if (g == _genericTypes.end() || !g->second.isImmutableQualified) return false;
+    }
     auto tt = _genericTypes.find(tmpl);
     if (tt == _genericTypes.end() || !tt->second.baseTypesDecl() || !tt->second.baseTypesDecl()->interfaces) return false;
     NsCtx saved = _nsCtx;
@@ -4410,6 +4418,18 @@ bool CEmitter::namesRefusedType(const SharedIdentifier& t)
     } else if (refused(t->genericArg, 0)) return true;
     if (t->qualifierGenericArgs) for (auto& a : *t->qualifierGenericArgs) if (a && (isConstTypeArg(a) || namesRefusedType(a))) return true;
     return false;
+}
+
+// A statement or a call left out of the C because its type was refused, which is right only where the refusal was reported. Where
+// nothing was, the program would build without the statement: a generic's `this.h = h;` did through 0.10.24, `h` a
+// `Shared<const T>` at an immutable `T`, and the object it built held a null handle.
+bool CEmitter::leftOutAsRefused(const SharedIdentifier& t, int line)
+{
+    if (!namesRefusedType(t)) return false;
+    if (_diagnostics.empty() && !_probingTemplate)
+        unsupported(("a value of type `" + kamaTypeText(t) + "` cannot be lowered: the type was refused and nothing said so. This is "
+                     "a COMPILER bug, not a mistake in this file; please report it with the snippet").c_str(), line);
+    return true;
 }
 
 // The `#(…)` values a spelling writes that are NAMES (`#(K)`, `#(geo::CAP)`) — a literal or an expression
@@ -16793,7 +16813,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (nodeCast<ThisAccessNode*>(as->unaryExpression.get())) { rejectThisAssign(as->expression, n->line); return; }
         if (rejectThisHandleWrite(as->unaryExpression, n->line)) return;   // a `shared fn`'s handle (KR-395)
         // A place whose type names a refused import, which said why (KR-530): the value is indexed, not lowered.
-        if (namesRefusedType(receiverTypeNode(as->unaryExpression))) { indexOnly([&] { emitExpression(as->expression); }); return; }
+        if (leftOutAsRefused(receiverTypeNode(as->unaryExpression), n->line)) { indexOnly([&] { emitExpression(as->expression); }); return; }
         // The kind rule in ASSIGNMENT position — the SIXTH hand-off, and the one the spine missed. It
         // wired the five that hand a value into a *declared* destination (initializer, return, `match`
         // arm, argument, variant payload) and left the plainest one open: `int32 x = 0; x = "oops";`
@@ -22118,6 +22138,15 @@ std::string CEmitter::mangleTypeArg(const std::string& tmpl, size_t i, SharedIde
         if (t != _typeSubst.end() && t->second) b = t->second;
     }
     if (isConstTypeArg(b) && handleParam(tmpl, i)) {
+        // ...and where the handle's own clause makes the argument read-only already, there is no such form, as dropConstArgs
+        // registers it: `Shared<const T>`, `T` an immutable `Leaf`, is `Shared<Leaf>`. Through 0.10.24 it was named with the
+        // mark, a class nobody made, so an enum's payload of it was never destroyed and its methods were not found.
+        auto tp = _genericTypeParams.find(tmpl);
+        if (tp != _genericTypeParams.end() && i < tp->second.size()) {
+            std::vector<SharedIdentifier> at(tp->second.size());
+            at[i] = absolutizeType(deepSubstType(b->genericArg));
+            if (readOnlyByClause(tmpl, i, tp->second, at)) return mangleElem(at[i]);
+        }
         const FormQuery q(_formMemo);
         std::string name;   // the deep form's own, where it is an instance: naming it again walks every level under it twice
         const SharedIdentifier deep = deepConstArg(b, &name);
@@ -27915,6 +27944,9 @@ std::vector<std::string> CEmitter::buildOpaqueParams(const std::string& template
             // is declared `for resource`, so the kind intersection below would read it as "resource, so
             // assume move-only" — the exact opposite of what the bound says. Read it directly.
             if (preludeLeaf(contract) == "Copyable") _classes[names[i]].copyable = true;
+            // `Immutable` is derived from the qualifier, so a parameter bound by it has the qualifier. Through 0.10.24 it had
+            // not, and no generic type bound by it compiled: its own `T` failed the bound.
+            if (preludeLeaf(contract) == "Immutable") _classes[names[i]].isImmutableQualified = true;
             // `T: Comparable<T>` — a GENERIC contract. Mint its instance over the (now bound) arguments,
             // so its method signatures are substituted rather than still spelling the contract's own `T`.
             if (b->genericArg && _genericContracts.count(contract)) {
@@ -37167,9 +37199,11 @@ bool CEmitter::deeplyImmutable(const std::string& cls) const
 // immutable value; a named user type is immutable iff its class is `deeplyImmutable`. Everything else — a raw
 // `UnsafePtr`, an `Owned`/`Shared`/`Weak`, a mutable collection, a `contract` box — is NOT (a mutable alias exists).
 // Resolves `type` under the caller's current `_typeSubst`/`_nsCtx` (set by computeDeeplyImmutable per class).
-bool CEmitter::fieldTypeDeeplyImmutable(const SharedIdentifier& type) const
+bool CEmitter::fieldTypeDeeplyImmutable(const SharedIdentifier& spelled) const
 {
-    if (!type) return false;
+    if (!spelled) return false;
+    // A generic's field is judged as its argument: `T v;` of a `Box<int32>` is a number, which the name `T` does not say.
+    const SharedIdentifier type = const_cast<CEmitter*>(this)->deepSubstType(spelled);
     // Primitive leaves: INT8..CHAR (1..14) EXCEPT void (13). `string` (12) is deeply immutable.
     if (type->builtInVal >= IDENTIFIER_INT8_VAL && type->builtInVal <= IDENTIFIER_CHAR_VAL
         && type->builtInVal != IDENTIFIER_VOID_VAL)
@@ -74035,7 +74069,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         // Its declaration was refused, or its import (KR-389), and said why.
         if (!who.empty() && (_refusedBindings.count(who) || _nsCtx.refusedImports.count(who))) return "0";
         if (_refusedBindings.count(rootBinding(receiver))) return "0";    // `q[0].length()`, `q` refused
-        if (namesRefusedType(receiverTypeNode(receiver))) return "0";   // `DynamicArray<Command>` (KR-530)
+        if (leftOutAsRefused(receiverTypeNode(receiver), call->line)) return "0";   // `DynamicArray<Command>` (KR-530)
         // A generic enum's bare member (`Slot::Empty.isEmpty()`) names no instance — say THAT, as a read of it does.
         if (auto* rid = dynamic_cast<IdentifierNode*>(receiver.get()))
             if (rid->value && rid->qualifier && !rid->qualifier->empty()) {

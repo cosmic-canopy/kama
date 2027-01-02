@@ -1,0 +1,1 @@
+`const` says nothing in `Shared<const Box<T>>`

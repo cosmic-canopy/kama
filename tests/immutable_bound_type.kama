@@ -1,0 +1,20 @@
+// `T: Immutable` on a generic TYPE, and an immutable generic whose field is its parameter. Through 0.10.24 the first was
+// refused whatever it was bound to (its own `T` failed the bound), so only a function or a `when` could ask it, and the second
+// was refused at a number (`a mutable member of type int32_t`).
+import { std::concurrent::Isolate, std::memory::Shared };
+type resource Lent<T: Immutable> implements Sendable {
+    Shared<T> h;
+    public ctor make(Shared<T> h) { this.h = h; }
+    public const fn Shared<T> out() { return copy this.h; }
+}
+type resource Outer<T: Immutable> implements Sendable { Lent<T> i; public ctor make(Shared<T> h) { this.i = Lent::<T>.make(h: h); } public const fn Shared<T> out() { return this.i.out(); } }
+type immutable resource Box<T> implements Sendable when [T: Sendable] { T v; public ctor make(T v) { this.v = give v; } public const fn int32 n() { return 14; } }
+
+fn void churn(Outer<Box<int32>> p) { for (int32 i = 0; i < 1000; i += 1) { Shared<Box<int32>> q = p.out(); if (q.n() != 14) { panic(msg: "lost"); } } }
+fn uint8 main() {
+    Shared<Box<int32>> b = new Box::<int32>.make(v: 7);
+    Outer<Box<int32>> x = Outer::<Box<int32>>.make(h: b); Outer<Box<int32>> y = Outer::<Box<int32>>.make(h: b);
+    scope { spawn churn(p: give x); spawn churn(p: give y); }
+    Box<string> s = Box.make(v: "a name long enough to live on the heap");
+    return cast<uint8>(b.n() * 2 + s.n());
+}

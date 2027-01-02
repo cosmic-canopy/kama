@@ -2431,8 +2431,9 @@ const int*`. This is C's `T*` to `const T*`, C++'s `shared_ptr<T>` to `shared_pt
 **`Owned<const T>` is allowed.** What is the owner's is not a write through it: destroying the object, and replacing the
 handle in a slot, which drops the old object. So a `DynamicArray<Owned<const Pane>>` grows over objects nobody writes, <!-- test: owned_const_list -->
 from `give` and from `new`, and a slot is replaced. `const` on what a `Shared` or a `Weak` points at says nothing when
-that is immutable, since such a handle never replaces it (*Immutable sharing*), and is refused there: `Shared<Leaf>` <!-- xfail: const_handle_immutable_spelled -->
-is the type.
+that is immutable, since such a handle never replaces it (*Immutable sharing*), and is refused there: `Shared<Leaf>` <!-- xfail: const_handle_immutable_spelled, const_handle_immutable_generic_spelled -->
+is the type. A generic's own `Shared<const T>` is written for every `T` it may meet, so over an immutable one it is <!-- test: const_handle_immutable_generic -->
+that `T`'s own `Shared<T>`.
 
 **Over a contract too.** `Shared<const Src>` reaches `Src`'s `const fn`s and nothing else, and has no `derefMut()`. It <!-- xfail: const_contract_handle_write -->
 is made, narrowed to, copied, downgraded and upgraded as any handle is, by `Shared.from(owned:)` too, and never <!-- test: const_contract_handle_ok -->
@@ -11304,6 +11305,7 @@ through `this`, a `ref` parameter, a list's element or a handle. The place that 
 one. Through `0.9.1463` only the fields' types were judged, and `n.v = 4;` built.
 Its methods only read, so each is written `const fn`, as a reading method is on every type, and a plain `fn` there is <!-- xfail: immutable_plain_fn, immutable_plain_fn_adapter -->
 refused, an adapter's included. A constructor, a `static fn`, an operator and a `give fn` need no marker.
+A generic may be `immutable`, and each instance is verified over its arguments; `T: Immutable` bounds a parameter to a type that is. <!-- test: immutable_bound_type -->
 **A primitive means every primitive**, the platform-varying `isize`/`usize` included — they are scalars <!-- test: immutable_size_types -->
 with no interior mutability, so they are as shareable as `int64`. That half went unenforced and was
 wrongly rejected until `0.9.144`: the compiler's own list said "a primitive" while its check read an
@@ -11329,7 +11331,7 @@ one is `immutable` itself**, and is refused otherwise. <!-- xfail: immutable_bas
 
 **What a shared immutable value points at is never replaced.** Every isolate holding a `Shared<Leaf>` reads one
 object, so nothing may put another value in its place: over an immutable `T`, `Shared` and `Weak` have no `derefMut()`
-and do not implement `DerefMut<T>`, and `b.derefMut() = Leaf.make(x: 9)` is refused through any copy, in a `const fn` <!-- xfail: shared_immutable_replace, shared_immutable_constfn_replace, shared_immutable_isolate_replace -->
+and do not implement `DerefMut<T>`, and `b.derefMut() = Leaf.make(x: 9)` is refused through any copy, in a `const fn` <!-- xfail: shared_immutable_replace, shared_immutable_constfn_replace, shared_immutable_isolate_replace, shared_fnptr_replace -->
 and in any isolate. A `ref` parameter is the other way to put a value in a place, and the handle lends its object to
 none: `set(d: ref b)` over `fn void set(ref Leaf d)` is refused where `b` is a local, a parameter, a field or an element, <!-- xfail: shared_immutable_ref_lend -->
 and through a generic's `T`; a `const ref` parameter borrows it as before. The rule is read off the handle's own clause, `Sendable when [T: Immutable]` on its `@handleFor`

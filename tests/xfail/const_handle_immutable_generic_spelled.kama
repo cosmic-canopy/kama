@@ -1,0 +1,7 @@
+// `Box` is immutable at every `T`, so `const` says nothing in `Shared<const Box<T>>`, as it says nothing in the same spelling of
+// a type with no parameter. Judged where the generic is written. Through 0.10.24 nothing was said here, and a `Keep<int32>` was
+// built without its field. Must fail.
+import { std::memory::Shared };
+type immutable value Box<T> { T t; public ctor make(T t) { this.t = t; } }
+type resource Keep<T> { Shared<const Box<T>> h; public ctor make(Shared<Box<T>> h) { this.h = h; } }   // ERROR
+fn uint8 main() { Shared<Box<int32>> p = new Box::<int32>.make(t: 1); Keep<int32> k = Keep::<int32>.make(h: p); return 0; }

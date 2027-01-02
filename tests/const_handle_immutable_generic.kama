@@ -1,0 +1,44 @@
+// A generic writes `Shared<const T>` for every `T` it may meet, and over an immutable one that is `Shared<T>`: nothing is
+// written through either. Through 0.10.24 the spelling was refused where it was read for an instance and nothing said so, and
+// the type was named as one nobody had made: a constructor's `this.h = h;` was left out of the C and built a null handle, an
+// enum's payload was never destroyed, and a `match` on it answered 0. Each position below reads the object back, and the last
+// handle gone frees it. `Paint` and `Box` are declared after everything that names them.
+import { std::memory::Shared, std::memory::Weak, std::collections::DynamicArray };
+
+type enum Ev<T> { One(Shared<const T> h), Seen(Weak<const T> w), None }
+type resource Keep<T> {
+    Shared<const T> h; Weak<const T> w; DynamicArray<Shared<const T>> many;
+    public ctor make(Shared<T> h) { this.h = h; this.w = h.downgrade(); this.many = DynamicArray.empty(); this.many.add(item: h); this.many.add(item: h); }
+    public ctor narrow(Shared<const T> h) { Shared<const T> q = copy h; this.h = copy h; this.w = q.downgrade(); this.many = DynamicArray.empty(); this.many.add(item: q); }
+    public fn void put(Shared<T> h) { this.h = h; }
+    public const fn Shared<const T> out() { return copy this.h; }
+    public const fn int32 held() { return cast<int32>(this.many.length()) + (this.w.tryUpgrade().isSome() ? 10 : 0); }
+}
+fn int32 take(Ev<Paint> e) { return match (e) { case One(h: h): h.get(); case Seen(w: w): (w.tryUpgrade().isSome() ? 100 : 0); case None: 0; }; }
+fn int32 boxed(Ev<Box<int32>> e) { return match (e) { case One(h: h): h.got(); case Seen(w: w): 0; case None: 0; }; }
+
+fn int32 paints(Shared<Paint> p) {
+    Keep<Paint> k = Keep::<Paint>.make(h: p); Keep<Paint> n = Keep::<Paint>.narrow(h: p);
+    n.put(h: p);
+    return take(e: Ev::One(h: p)) + take(e: Ev::Seen(w: p.downgrade())) + k.out().get() + n.out().get() + k.held() + n.held();   // 1+100+1+1+12+11
+}
+fn int32 numbers(Shared<int32> p) { Keep<int32> k = Keep::<int32>.make(h: p); Shared<int32> back = k.out(); return k.held(); }   // 12
+fn int32 boxes(Shared<Box<int32>> p) { Keep<Box<int32>> k = Keep::<Box<int32>>.make(h: p); return boxed(e: Ev::One(h: p)) + k.out().got(); }   // 10
+// ...and over a type that may change it is the read-only handle it always was.
+type resource Pane { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 get() { return this.v; } public fn void set(int32 v) { this.v = v; } }
+fn int32 panes(Shared<Pane> p) { Keep<Pane> k = Keep::<Pane>.make(h: p); p.set(v: 3); return k.out().get(); }   // 3
+
+fn uint8 main() {
+    Shared<Paint> p = new Paint.make(v: 1); Weak<Paint> pw = p.downgrade();
+    if (paints(p: give p) != 126) { return 1; }
+    if (pw.tryUpgrade().isSome()) { return 2; }
+    int32 one = 1; Shared<int32> n = new copy one; Weak<int32> nw = n.downgrade();
+    if (numbers(p: give n) != 12) { return 3; }
+    if (nw.tryUpgrade().isSome()) { return 4; }
+    Shared<Box<int32>> b = new Box::<int32>.make(t: 5); Weak<Box<int32>> bw = b.downgrade();
+    if (boxes(p: give b) != 10) { return 5; }
+    if (bw.tryUpgrade().isSome()) { return 6; }
+    return panes(p: new Pane.make(v: 1)) == 3 ? 42 : 7;
+}
+type immutable resource Paint { int32 v; string s; public ctor make(int32 v) { this.v = v; this.s = "a name long enough to live on the heap ${v}"; } public const fn int32 get() { return this.v; } }
+type immutable value Box<T> { T t; int32 n; public ctor make(T t) { this.t = t; this.n = 5; } public const fn int32 got() { return this.n; } }

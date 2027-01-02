@@ -1,0 +1,1 @@
+`std::memory::Shared<Op>` has no method `derefMut` — it is declared `when [T: nonconst]`, and `Op` (for `T`) is immutable

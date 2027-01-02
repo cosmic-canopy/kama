@@ -1,0 +1,9 @@
+// A `Shared` of a `fnptr` crosses isolates, since a function has no inside to change, so nothing may put another function in its
+// place, as for a number or an enum. Through 0.10.24 it had a `derefMut()`, and two isolates replaced the function each was about
+// to call (a data race). Must fail.
+import { std::concurrent::Isolate, std::memory::Shared };
+fnptr int32 Op(int32 a);
+fn int32 twice(int32 a) { return a * 2; }
+fn int32 thrice(int32 a) { return a * 3; }
+fn void churn(Shared<Op> p) { Op a = thrice; p.derefMut() = a; }   // ERROR
+fn uint8 main() { Op f = twice; Shared<Op> p = new copy f; scope { spawn churn(p: copy p); spawn churn(p: copy p); } return 0; }

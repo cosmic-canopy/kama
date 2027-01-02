@@ -5230,6 +5230,7 @@ private:
     bool rejectConstWiden(const std::string& dst, const std::string& src, const char* what, int line);
     static bool holdsReadOnlyBeyond(const std::string& src, const std::string& dst);
     bool namesRefusedType(const SharedIdentifier& t);   // `DynamicArray<Command>` with `Command`'s import refused (KR-530), `DynamicArray<const int32>` (R1)
+    bool leftOutAsRefused(const SharedIdentifier& t, int line);   // ...and its statement left out, where that was reported
     static void forEachConstArgName(const SharedIdentifier& t, const std::function<void(const SharedIdentifier&)>& f);
     bool constArgReaches(const SharedIdentifier& k, const char* what, const std::string& refFile);
     bool reportUnreachedIn(const SharedExpression& e, const char* what, int line);     // a constant or a type
