@@ -5068,7 +5068,7 @@ Wasm 4,831 and one failed, `check-test-wasm` (KR-795, this machine's). All 146 g
   - *A row dropped too early.* The arc deletes as shipped the section on a store through a raw pointer, and origin had added two lines to it. One, `q[0] = copy h;` over a raw pointer, was still wrong, and wider than written: a marked `copy` stored bitwise for every owner but a `string` or a built-in collection, so a `Shared` took no
     count, a `DynamicArray` shared its buffer, and an `Owned` or a move-only resource was duplicated. It takes the rule a list's element has (**`0.9.1501`**, `raw_slot_copy`).
   - *An arm of the arc's that origin's order did not reach.* Origin made a plain `=` run its value before it reaches its place, in every arm there was. The arc has one more, the untracked store through a local pointer, which wrote `slot = value` in one C assignment: `q[0] = moved(p: ref q, …)` stored through the old pointer under gcc,
-    and a value that builds an object did so under clang too (**`0.9.1502`**, `raw_slot_store_order`: 42 on origin's compiler, 1 on the arc's before it). Origin's note in KR-821's section is what led to it.
+    and a value that builds an object did so under clang too (**`0.9.1502`**, `raw_slot_store_order`: 42 on origin's compiler, 1 on the arc's before it). Origin's note for a store arm that is added, now in KR-849's section, is what led to it.
   - The five things that section asked for are run and hold, and the read through an `Owned` field of a list's element closed by typing.
   - *The packages, on `0.9.1502`:* the renderer's port needed two lines more, both for origin's rules (*What is next*'s step 3, and an import of `std::memory::replace` in its tests), and checks clean; the other eleven are as they were. The same eight packages pass all their own tests, debug and release (2,129 cases in the renderer's).
 - **The whole gate on `0.9.1502`,** in three trees at once: native and the recovery frames 4,963 programs each, none failed. Sanitizers 4,964, none failed. Wasm 4,799 and one failed, `check-test-wasm` (KR-795). All 146 guards, the compiler under the address sanitizer among them.
@@ -9179,58 +9179,6 @@ the brief owes what a language with a transitive `const` does for a constructor 
 2. Whether the second check is made of every constructor of a type a `Copyable` type holds, or only of one a copy
 constructor calls. **Size:** M?
 
-<a id="s2-store-order-const"></a>
-
-### What a plain `=` and a handle's copy take from `const`: one question left (KR-821)
-
-**For the Linux box, once KR-532's arc is on `dev`, and before the release.** Written 2026-12-30 by the Mac; every row run on `0.9.1419`,
-under ASan. SPEC § *Functions* has the rule ("A plain `=` runs its indexes and its value in the order written"): a place a call hands back is reached before the value written after it, so a value that
-may move that place is refused, and one that shares its object through a second `Shared` traps. "May move" is a call on the same object
-that is no `const fn`, as it always was for `+=`; a plain `=` follows it since `0.9.1417`.
-
-`r` is a `Rows` with `fn ref Row at(isize k)`, `const fn const ref Row peek(isize k)` and `const fn int32 sum()`. `h` holds a `Shared<Rows>`:
-`far` hands back a place in it, `const fn Shared<Rows> handle()` the handle, and `sneak` is
-`const fn int32 sneak() { return this.handle().grow(); }`.
-
-| the store | today |
-|---|---|
-| `r.at(k: 0) = r.at(k: 1)`, with `copy` too; `r.at(k: 0).x = r.at(k: 1).x`; `m.getRefMut(key: "a") = m.getRefMut(key: "a") + 1` | refused, as `r.at(k: 0).x += r.at(k: 1).x` is |
-| `r.at(k: 0) = r.peek(k: 1)`; `r.at(k: 0).x = r.sum()`; `m.getRefMut(key: "a") = m.getRef(key: "a") + 1` | builds |
-| `h.far(k: 0).x = h.handle().sum()` | builds |
-| `h.far(k: 0).x = h.handle().grow()` | builds, and traps: "a `Shared` value is mutated while a borrow into it is live" |
-| `h.far(k: 0).x = h.sneak()`, and with `+=` | builds, and traps the same way: `sneak` is a `const fn` that writes, through what it was handed back, which the arc closes |
-
-**Run with the arc in, on `0.9.1501`:**
-1. The table. Every row that built still builds, and each of the others is refused where it is written: `handle` hands out a `Shared<const Rows>`, or loses its `const`, so `h.handle().grow()` and the `grow` in `sneak` are calls of a writing method through a
-   read-only handle. The trap is left for a second `Shared` made elsewhere.
-2. `addr(of: this)` in a `const fn` is an `UnsafePtr<const Rows>`, so `slip` is refused at its first line, before either store.
-3. The seven fixtures are in the gate, plain and under the sanitizers.
-4. The read through an `Owned` field of a list's element closed by typing, as was guessed (`tests/owned_field_of_element`).
-5. KR-815 did not: the generic is still accepted with no bound, and its row stands.
-
-**To rule:** should the right side of the first row read through a `const` accessor on its own? Today the program names it (`peek`, `getRef`),
-which is explicit, and the message says to compute the value first. If the arc gives an accessor one spelling whose result is `const` where
-nothing writes it, the first row could build with nothing moved. It gives none: an index has a writable and a read-only member that the
-place picks between, and a named accessor is two names. **Recommendation:** leave it refused.
-
-**What others do** (run 2027-01-01: rustc 1.97.1, swiftc 6.4.2). Both run the value before they reach the place, so neither has the question:
-
-| | `r.at(0).x = r.at(1).x` | the same with `+=` | `r.at(0).x = r.grow()` |
-|---|---|---|---|
-| Rust, `at` taking `&mut self` | builds, and so does `*r.at(0) = r.at(1).clone()` | builds over an `i32`; refused over a `String` (E0499: there the place is reached first) | builds |
-| Swift, a class with a `_modify` subscript | builds | builds | builds, and stores where the row is once `grow` has run |
-| kama | refused | refused | refused |
-
-kama is alone here because a call runs where it is written (`h.at(k: i())[j()] = f()` calls `i`, `at`, `j`, then `f`), so the place is held
-while the value runs. Rust's order would build the first column by running `f` before `at`, and Rust pays for it with two orders, one for `=`
-and one for `+=` over a type that is no number. The recommendation keeps the written order and the refusal: nothing unsound builds either
-way, and the program names the reading accessor or takes the value into a local first.
-
-**For an arm that is added.** `0.9.1410` to `0.9.1419` rewrote every arm that stores an owner. Such an arm runs its value into a temporary
-(`holdStoreValue`), reaches the place under `PlaceAfterValue`, and stores through `storeOwner`, which drops the old value last. It
-needs the three, and `_moveState[key] = MoveState::NotMoved` after them, or a constructor's field leaks at its second store.
-**Size:** S.
-
 <a id="s2-recover-ref-helper"></a>
 ### A helper lent a cell's object by `ref` is one step, however many writes it makes (KR-822)
 
@@ -9558,7 +9506,7 @@ A local would be ended by the write (SPEC: a view a call made is ended by a writ
 **What Rust does** (1.97.1, run): `self.cur = first_of(self.rows)` with `rows: &mut [Vec<i32>]` is refused at the store ("lifetime
 may not live long enough"); with `rows: &[Vec<i32>]` it builds.
 
-**Decisions wanted.**
+**Ruled 2027-01-01, both as recommended** (the maintainer: "I'll accept your recs"). The decisions as they were put:
 
 1. **A field of `this` may not be given a view a call made from a writable view of owners that `this` keeps.** Recommended: refuse
    the store, as the direct form already is. *The sacrifice:* a type that aims `cur` and never replaces a row is refused too; it
@@ -9568,6 +9516,11 @@ may not live long enough"); with `rows: &[Vec<i32>]` it builds.
    field, so `this.v = firstOf(v: rv)` stays legal and a later `rv[0] = mk()` in that method is refused.
    Rust (1.97.1, run 2027-01-01) has this rule: `self.v = first_of(rv)` builds with `rv: &'a mut [Vec<i32>]`, and `rv[0] = vec![5]` after
    it in that method is refused (E0506, "cannot assign to `rv[_]` because it is borrowed").
+
+**To build.** Every row of the table under ASan first: each row this refuses reads freed memory today. Then the store of a field of `this`
+asks where the call's view argument came from, as the direct form's refusal already asks of `this.rows[0].viewMut()`; its message names
+the two ways out (a `View<const …>` of the rows, or the index kept and the view taken at the read). One `xfail` for each refused row, and
+the `View<const …>` row as a fixture that passes. The parameter's row after it, by the local's rule.
 
 **Size:** S?.
 
@@ -9603,6 +9556,10 @@ The first two say "`give`/`copy` mark a value being handed off — … — not a
 element as a hand-off. The third says "a value-producing `match` must appear in a typed position". **Fix:** the literal's element registers a
 `?:` as the other hand-offs do (`noteHandoffValue`) and its repeat reads a marker as its element does; the assignment to a contract handle gives
 the `match` its target, as the assignment to any other type does. **Size:** S.
+
+**For a store arm that is added or changed.** `0.9.1410` to `0.9.1419` rewrote every arm that stores an owner. Such an arm runs its value into a temporary
+(`holdStoreValue`), reaches the place under `PlaceAfterValue`, and stores through `storeOwner`, which drops the old value last. It
+needs the three, and `_moveState[key] = MoveState::NotMoved` after them, or a constructor's field leaks at its second store.
 
 <a id="s2-shared-immutable-widened"></a>
 ### A `Shared` of an immutable type is counted without atomics once it is widened (KR-850)
@@ -9641,7 +9598,7 @@ the object, not by the handle.
 **Measured 2026-12-31** on the M4 (C at `-O2`, one thread, the best of five runs, other work running): a copy and its drop cost 2.4 ns with a
 plain count, 5.5 ns with an atomic one, and 2.1 ns where a mark is read first and the count is plain. x86 is not measured.
 
-**Decisions wanted.**
+**Ruled 2027-01-01, both as recommended** (the maintainer asked first whether each was the production answer and how the peers compare). The decisions as they were put:
 
 1. **Where the kind of count is kept.** Recommended: in the object's control block, as a mark set when `new` makes an object of an
    `immutable` type. A handle whose own type settles it (`Shared<Paint>`, `Shared<Coat>`) asks nothing, as now; one over a contract or a base
@@ -9656,7 +9613,18 @@ plain count, 5.5 ns with an atomic one, and 2.1 ns where a mark is read first an
    Swift (6.4.2, run 2027-01-01) refuses the whole shape: "non-final class 'Base' cannot conform to the 'Sendable' protocol", and a `final`
    one has no subclass. Rust has no type that extends another. This rule keeps a family of types, all `immutable`.
 
-**Size:** M?.
+**To build,** in this order:
+1. *The mark:* the top bit of `kama_weak` (`include/kama_ctrl.h`). Every site that makes a block calls `kama_ctrl_init`, so it is set there, from
+   whether the object's type is `immutable`; each weak operation reads the count without the bit.
+2. *The handles that ask it.* A handle over a contract writes `kama_strong++` and `kama_weak++` itself, at six places in `src/kama.cemit.cpp`; a
+   handle over a base passes its own type's constant. Both go through `kama_ctrl_retain_strong` and its neighbours with the mark as `atomic`, and
+   for the whole path (`release_strong`, `finish_strong`, `try_upgrade`), not the increment alone: the atomic drop marks the block as dropping,
+   and the plain one does not. A `Shared<Paint>` as itself keeps its constant, `__kama_ctrl_atomic()`.
+3. *The declaration rule:* a type that extends an `immutable` one and is not `immutable` is refused where it is declared. An `xfail`.
+4. *Fixtures* for the table's four rows, run under ThreadSanitizer as well as ASan: the first three are races, which ASan alone may not show.
+5. *Measure again* on the real runtime, interleaved, on the M4; and on x86 where a box is at hand, which the ruling does not wait for.
+
+**Size:** M.
 
 <a id="s2-view-reseated-by-contract"></a>
 
@@ -9766,7 +9734,7 @@ struct with no way to be built.
 | Swift, `_Nonnull` in the header | never null | refused: "missing arguments" | no such call |
 | Swift, a header that says nothing | an optional that unwraps itself | `nil` | a trap, and the same where it is read into a plain function value |
 
-**Recommended: Rust's, which SPEC already has the words for** ("`Optional<Comparator>` models one that may be absent").
+**Ruled 2027-01-01, as recommended: Rust's, which SPEC already has the words for** ("`Optional<Comparator>` models one that may be absent").
 1. A field `F f` of a `type extern value` is never null: a constructor that leaves it out and `@generate(zero)` over it are refused, as a
    `type value`'s are. What C writes there is the binding's to promise, as in Rust.
 2. `Optional<F> f` is C's nullable callback, laid out as the one pointer C has, `None` being null. It is 16 bytes today (measured), so this
@@ -9774,7 +9742,13 @@ struct with no way to be built.
 
 *The sacrifice:* a binding whose callback may be null is respelled, `info.callback = Optional::Some(value: onAdapter)`; 8 structs here have
 such a field, and 4 of them are zeroed. *Instead,* a check where the field is read, Swift's second row: nothing is respelled, and a null
-function stays a value a program meets as a trap. **Size:** M once ruled.
+function stays a value a program meets as a trap.
+
+**To build.** (1) The layout first: an `Optional<F>`, `F` a `fnptr`, is one pointer with `None` as null, in a C struct and anywhere else, and
+`sizeof` and the layout model's `_Static_assert` say so (rustc 1.97.1, run 2027-01-01: `Option<extern "C" fn(i32) -> i32>` is 8 bytes, and a
+zeroed one is `None`). (2) The two refusals, as a `type value` has them: a constructor that leaves a bare `F` field out, and `@generate(zero)`
+over one. (3) The 8 structs here are respelled. (4) SPEC. It breaks source, so it goes in the release that carries the `const` renames.
+**Size:** M.
 
 <a id="s2-quoted-format"></a>
 
@@ -16291,9 +16265,13 @@ read by the pre-`main` start only, which keeps it out of every program that size
 build time and greppable; or a pool that may be resized while it runs, as Go's is, which would also let `setJobThreads` answer
 after the start.
 
-**Recommended 2026-12-31:** the environment, `KAMA_JOB_THREADS`, read by the start before `main` alone. It is the one thing all four share, and
+**Ruled 2027-01-01, as recommended:** the environment, `KAMA_JOB_THREADS`, read by the start before `main` alone. It is the one thing all four share, and
 the right number belongs to the machine, which a manifest key fixed at build time cannot know. *The sacrifice:* one program's pool is
 sized from outside it, where no search of its source finds it. A pool resized while it runs answers more, and is its own design. Go 1.27.4, run 2027-01-01: with `GOMAXPROCS=3` set, `runtime.GOMAXPROCS(0)` is 3 at `main`'s first line.
+
+**To build:** the start before `main` reads the variable, and a program that sizes its own pool never does. What a value that is no number, or
+0, does is read off the four first (run, not recalled). SPEC § *Data parallelism* gets the line, and a fixture runs such a program with the
+variable set and reads the pool's size.
 
 <a id="s6-windows-io"></a>
 
@@ -19300,7 +19278,7 @@ kama), and about 660 `compileFor` entries sit in manifests. The change is mechan
 | Go | `darwin` | `audiowav`, by `-tags` | yes |
 | C# | `DEBUG`, `TRACE` | the same list | yes |
 
-**Recommended, to be ruled:**
+**Ruled 2027-01-01, all four as recommended:**
 1. Every name kama derives and a gate may ask takes the prefix, `OS_`, `ARCH_`, `ABI_`, `CC_`, `DEBUG` and `RELEASE` with the rest: C's way,
    one rule and no exception. A project's build type extends `KAMA_RELEASE`.
 2. The names typed at the command line that are not flags (`--target WASM`) stay: a project that declares a built-in target's name
@@ -19308,7 +19286,19 @@ kama), and about 660 `compileFor` entries sit in manifests. The change is mechan
 3. The old spelling is an error that names the new one, and `kama fmt` rewrites nothing: the change is a rename a script does in one pass.
 4. In the same release as KR-532's renames (`ConstView<T>`, `UnsafeConstPtr<T>`), so a project moves once.
 
-*The sacrifice:* every gate is five characters longer, and every project changes on the day it takes that release. **Size:** M.
+*The sacrifice:* every gate is five characters longer, and every project changes on the day it takes that release.
+
+**To build.** `derivedTargetFlags` (`src/kama.driver.cpp`) makes the names and `kamaIsTargetFact` (`src/kama.cemit.cpp`) knows them: eight bare
+ones (`HOSTED`, `SIMD128`, `CHILD_PROCESSES`, `FILE_WATCH`, `LOCKED_MEMORY`, `CPU_TIME`, `DARWIN`, `WIN32`), the `ARCH_`, `OS_`, `ABI_` and `CC_`
+families, the layout families, and `DEBUG` and `RELEASE`.
+1. List every name a gate may ask, from those two and the build types, and write the list into SPEC.
+2. The compiler takes the new spelling alone, and the old one is an error that names the new one: an `xfail` with its `.msg`.
+3. One script renames the gates and the manifests' `compileFor` entries here (517 gates, counted 2026-12-28), `seed/` and `agents/` with them,
+   since both are inside the binary. It is kept in `tools/`, so a project built on kama runs the same pass.
+4. **Last, on a tree every machine has pushed into:** it changes a line in most of std, so a stack still out conflicts with it.
+
+Still to settle as the list is made: `BUILD_TYPE` and `OUTPUT` with their values are names a manifest writes and no gate asks; by decision 2
+they stay. **Size:** M.
 
 <a id="s10-test-command"></a>
 

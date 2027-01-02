@@ -2517,7 +2517,8 @@ Two things on the way to a place run where they are written, ahead of the value:
 - **A call that hands the place back**, and what follows it on the way, a program's `operator[]` included:
   `h.at(k: i())[j()] = f()` calls `i`, `at`, `j`, the `operator[]` of what `at` hands back, then `f`. The place is
   reached by then, so it is judged and held as a compound's is: `h.at(k: 0).x = h.grow()` is refused, and so is <!-- xfail: store_value_moves_collection -->
-  `h.at(k: 0) = h.at(k: 1)` where `at` is no `const fn` (read through one that is, or into a local first);
+  `h.at(k: 0) = h.at(k: 1)` where `at` is no `const fn` (read through one that is, or into a local first). Rust and
+  Swift run the value ahead of the place and build that line; here a call runs where it is written, so it stays refused.
   `a.at(k: 0).x = b.grow()` traps where `b` shares `a`'s object. <!-- test: trap/store_place_call_shared -->
 - **A program's `operator[]` handed an index that owns, borrows or views something**, as any call takes its argument:
   `k[copy key] = f()` calls it before `f`. Off those two paths a program's `operator[]` runs after the value.
