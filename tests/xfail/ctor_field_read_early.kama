@@ -1,0 +1,42 @@
+// A field whose type has no default holds nothing a constructor made until this one assigns it, so it is not read before
+// that. Through 0.10.20 a handle's own field was refused and these were not: the first two went through the null handle
+// inside, and the third read zeros no `Pair` was built with.
+import { std::memory::Shared };
+
+type resource Load {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 get() { return this.n; }
+}
+type resource Inner {
+    Shared<Load> s;
+    public ctor make() { Shared<Load> t = new Load.make(n: 4); this.s = give t; }
+    public const fn int32 get() { return this.s.get(); }
+}
+type value Pair { public int32 a; public int32 b; public ctor make(int32 a, int32 b) { this.a = a; this.b = b; } }
+
+type resource Nested {
+    Inner i;
+    int32 v;
+    public ctor make() { this.v = this.i.get(); this.i = Inner.make(); }                                            // ERROR
+    public const fn int32 get() { return this.v; }
+}
+type resource Row {
+    InlineArray<Shared<Load>>#(2) xs;
+    int32 v;
+    public ctor make() {
+        this.v = this.xs[0].get();                                                                                  // ERROR
+        Shared<Load> t = new Load.make(n: 4);
+        Shared<Load> u = copy t;
+        this.xs = [give t, give u];
+    }
+    public const fn int32 get() { return this.v; }
+}
+type value Plain { public Pair p; public int32 v; public ctor make() { this.v = this.p.a; this.p = Pair.make(a: 1, b: 2); } }   // ERROR
+
+fn uint8 main() {
+    Nested n = Nested.make();
+    Row r = Row.make();
+    Plain p = Plain.make();
+    return cast<uint8>(n.get() + r.get() + p.v);
+}

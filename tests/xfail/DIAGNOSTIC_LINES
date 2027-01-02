@@ -786,6 +786,7 @@ ctor_declares_own_type	ctor_declares_own_type.kama:9:32
 ctor_fallible_bare_return	ctor_fallible_bare_return.kama:8:21
 ctor_fallible_missing_owning_ptr	ctor_fallible_missing_owning_ptr.kama:14:0
 ctor_fallible_not_result	ctor_fallible_not_result.kama:6:4
+ctor_field_read_early	ctor_field_read_early.kama:21:0 ctor_field_read_early.kama:28:0 ctor_field_read_early.kama:35:0
 ctor_fnptr_read_early	ctor_fnptr_read_early.kama:5:0 ctor_fnptr_read_early.kama:6:0
 ctor_give_this_arg	ctor_give_this_arg.kama:8:18
 ctor_give_this_fallible	ctor_give_this_fallible.kama:9:15
@@ -793,7 +794,9 @@ ctor_give_this_local	ctor_give_this_local.kama:9:8
 ctor_impure_first_object	ctor_impure_first_object.kama:18:17 ctor_impure_first_object.kama:19:17 ctor_impure_first_object.kama:22:21
 ctor_match_arm_incomplete	ctor_match_arm_incomplete.kama:12:0
 ctor_match_join_incomplete	ctor_match_join_incomplete.kama:8:0
+ctor_method_before_field	ctor_method_before_field.kama:14:0 ctor_method_before_field.kama:28:0 ctor_method_before_field.kama:38:0
 ctor_missing_owning_ptr	ctor_missing_owning_ptr.kama:8:0
+ctor_this_before_field	ctor_this_before_field.kama:15:0 ctor_this_before_field.kama:24:0
 ctor_turbofish_argcount	ctor_turbofish_argcount.kama:11:0
 ctor_turbofish_on_ctor	ctor_turbofish_on_ctor.kama:12:20
 ctor_unassigned_field	ctor_unassigned_field.kama:8:0

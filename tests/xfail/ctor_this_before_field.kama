@@ -1,0 +1,33 @@
+// `this` handed on whole while a field with no default is unassigned: an argument, or a contract handle bound to it.
+// Through 0.10.20 both built, and what `this` was handed to read a null handle.
+import { std::memory::Shared };
+
+type resource Load {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 get() { return this.n; }
+}
+type contract Seen for resource { fn int32 see(); }
+
+type resource Arg {
+    Shared<Load> s;
+    int32 v;
+    public ctor make() { this.v = peek(a: this); Shared<Load> t = new Load.make(n: 4); this.s = give t; }          // ERROR
+    public const fn int32 get() { return this.v; }
+    public const fn int32 load() { return this.s.get(); }
+}
+fn int32 peek(const ref Arg a) { return a.load(); }
+
+type resource Handle implements Seen {
+    Shared<Load> s;
+    int32 v;
+    public ctor make() { Seen c = this; this.v = c.see(); Shared<Load> t = new Load.make(n: 4); this.s = give t; }  // ERROR
+    public fn int32 see() { return this.s.get(); }
+    public const fn int32 get() { return this.v; }
+}
+
+fn uint8 main() {
+    Arg a = Arg.make();
+    Handle h = Handle.make();
+    return cast<uint8>(a.get() + h.get());
+}

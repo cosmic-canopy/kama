@@ -52467,17 +52467,21 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
     // Tracked under the key "this.f", exactly as a declared local's fields are under "r.f" — which is
     // what that shape was before the value stopped needing a declaration.
     // A function is as never-null as a handle (KR-817): through 0.10.19 `this.n = this.f(a: 3); this.f = g;` called zero.
-    std::set<std::string> fnFields;
+    // So is every field whose type has no default: it is filled ahead of the body with nothing a constructor made, and a
+    // `resource` that keeps a handle was read through it (`this.v = this.inner.get();` above the line that builds `inner`).
+    std::map<std::string, std::string> ctorHoles;            // "this.f" -> why it has no value yet
     if (_inNamedCtorBody && _currentClass) {
         for (auto& f : _currentClass->fields) {
+            if (f.initializer) continue;                     // it has run
             std::string at;
             const std::string ct = cType(f.type);
-            // A type with a default is filled ahead of the body; a C struct's field starts as C's zero whatever its type.
-            const bool fn = !f.initializer && (_currentClass->isExternStruct || !isDefaultFillable(ct)) && zeroNullsFn(ct, at);
-            if (heapOwnerTarget(ct).empty() && !fn) continue;
+            const bool owner = !heapOwnerTarget(ct).empty();
+            // A C struct's field starts as C's zero whatever its type, which is a value of all but a function.
+            if (!owner && (_currentClass->isExternStruct ? !zeroNullsFn(ct, at) : isDefaultFillable(ct))) continue;
             resFields["this"].insert(f.name);
             unassigned.insert("this." + f.name);
-            if (fn) fnFields.insert("this." + f.name);
+            ctorHoles["this." + f.name] = owner ? "`Owned`/`Shared` are never-null" : zeroNullsFn(ct, at) ? "a `fnptr` is never-null"
+                                          : "`" + typeArgDisplay(f.type) + "` has no `default`";
         }
     }
 
@@ -52521,8 +52525,19 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             unsupported(("'" + key + "' is used before it is assigned — a `slot` declares storage with no "
                          "value in it yet").c_str(), line);
         else
-            unsupported(("'" + key + "' is used before it is assigned (" + (fnFields.count(key) ? "a `fnptr` is" : "`Owned`/`Shared` are")
-                         + " never-null)").c_str(), line);
+            unsupported(("'" + key + "' is used before it is assigned ("
+                         + (ctorHoles.count(key) ? ctorHoles[key] : "`Owned`/`Shared` are never-null") + ")").c_str(), line);
+    };
+    // `this` as a whole value, in the constructor that is building it: a method called on it, or whatever it is handed to,
+    // may read any field, so none may still be a hole.
+    auto flagWhole = [&](const std::string& how, int line) {
+        if (inUnsafe) return;
+        for (auto& h : ctorHoles) {
+            if (!unassigned.count(h.first)) continue;
+            unsupported((how + " before '" + h.first + "' is assigned, and may read it (" + h.second
+                         + ") — assign it first").c_str(), line);
+            return;
+        }
     };
     // Every `out` parameter must be filled on the path reaching this point (a return, or falling off the
     // end). Reported per-parameter so a two-`out` function names the one actually missing.
@@ -52685,6 +52700,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             return;
         }
         auto rec = [&](SharedExpression x){ scan(x); };
+        if (nodeCast<ThisAccessNode*>(n)) { flagWhole("`this` is used", e->line); return; }
         if (auto* oc = nodeCast<ObjectCreationNode*>(n)) {
             if (oc->args) for (auto& a : *oc->args) if (a) rec(a->expression);
             if (oc->value) rec(oc->value);   // `new give v` (KR-470)
@@ -52774,6 +52790,11 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             // field read freely here, and `slot Pt p; int32 y = p.y;` returned the field's default.
             std::string sb = unfilledSlotBase(e.get());
             if (!sb.empty()) { flag(sb, e->line); return; }
+            if (nodeCast<ThisAccessNode*>(ma->expression.get()) && ma->identifier && ma->identifier->value) {
+                const std::string& m = *ma->identifier->value;    // a field that holds a value, `this.base`, or a method
+                if (_currentClass && m != "base" && !findFieldOwner(_currentClass, m)) flagWhole("`" + m + "` is called on `this`", e->line);
+                return;
+            }
             rec(ma->expression);
         } else if (auto* is = nodeCast<InterpolatedStringNode*>(n)) {   // `"${x}"` reads each hole
             for (auto& h : is->holes) rec(h);
@@ -52965,9 +52986,11 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
                                     return unwrap(a->expression.get());
                     return e;
                 };
-                if (auto* rid = nodeCast<IdentifierNode*>(unwrap(ret->expression.get())))
+                ExpressionNode* handed = unwrap(ret->expression.get());
+                if (auto* rid = nodeCast<IdentifierNode*>(handed))
                     ctorHandoff = rid->value && (!rid->qualifier || rid->qualifier->empty())
                                && slotDecls.count(*rid->value) > 0;
+                ctorHandoff = ctorHandoff || nodeCast<ThisAccessNode*>(handed);   // the value built: checkNamedCtorComplete judges it
             }
             if (!ctorHandoff) scan(ret->expression);
             verifyOutsAssigned(ret->line);

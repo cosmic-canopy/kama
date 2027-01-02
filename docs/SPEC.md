@@ -7416,6 +7416,14 @@ by what that branch assigned. A ctor whose every path returns — a trailing `if
 `return` — never falls off its end, so it owes `this` nothing: a fallible ctor that returns only an `Err` or a
 delegated `Ok` is complete as written.
 
+**Until a field is assigned it holds nothing a constructor made**, so a field whose type has no default is not read <!-- xfail: ctor_field_read_early -->
+before the line that assigns it, and while one is left `this` is not used whole: no method is called on it, through <!-- xfail: ctor_method_before_field -->
+`this` or `base`, and it is neither passed nor bound to a handle, since what receives it may read any field. Assign <!-- xfail: ctor_this_before_field -->
+those fields first and `this` is an ordinary value from there on; what one of them is computed from goes in a <!-- test: ctor_this_after_fields -->
+`static fn` or a local. This is Swift's first phase of initialization. A field that has a default, a number among them,
+holds its value from the start and holds nothing up. A base constructor's virtual call reaches the base's own method,
+so it never finds the derived fields unset. <!-- test: ctor_this_after_fields -->
+
 Two escape hatches, both **explicit and at the declaration** rather than hidden in codegen:
 
 - a **field initializer** — `UnsafePtr<T> data = null;`, `int32 len = 0;` — states that field's default once, and

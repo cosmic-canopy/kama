@@ -1,0 +1,78 @@
+// A constructor uses `this` whole once every field whose type has no default is assigned: a method on it, an argument, a
+// contract handle. A field that has a default holds a value from the start, so it holds nothing up, and nor does a number.
+import { std::memory::Shared, std::collections::DynamicArray };
+
+type resource Load {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 get() { return this.n; }
+}
+type contract Seen for resource { fn int32 see(); }
+
+// Everything is set, then the methods run.
+type resource Own implements Seen {
+    Shared<Load> s;
+    int32 v;
+    public ctor make() {
+        Shared<Load> t = new Load.make(n: 4);
+        this.s = give t;
+        this.v = this.twice();                       // 8: `v` is a number, 0 until now
+        this.v += peek(o: this);                     // 12
+        Seen c = this;
+        this.v += c.see();                           // 16
+    }
+    const fn int32 twice() { return this.s.get() * 2 + this.v; }
+    public const fn int32 load() { return this.s.get(); }
+    public fn int32 see() { return this.s.get(); }
+    public const fn int32 get() { return this.v; }
+}
+fn int32 peek(const ref Own o) { return o.load(); }
+
+// Both branches assign it, so it is assigned after them.
+type resource Either {
+    Shared<Load> s;
+    int32 v;
+    public ctor make(bool big) {
+        if (big) { Shared<Load> t = new Load.make(n: 6); this.s = give t; }
+        else { Shared<Load> t = new Load.make(n: 3); this.s = give t; }
+        this.v = this.read();
+    }
+    const fn int32 read() { return this.s.get(); }
+    public const fn int32 get() { return this.v; }
+}
+
+// The collection is empty, the count 0 and the handle set before the first statement. Through 0.10.20 a handle the field
+// itself built was refused as not assigned.
+type resource Filled {
+    DynamicArray<int32> xs;
+    int32 count = 0;
+    Shared<Load> s = new Load.make(n: 5);
+    public ctor make() { this.put(n: this.s.get()); this.put(n: 6); }
+    fn void put(int32 n) { this.xs.add(item: n); this.count += n; }
+    public const fn int32 get() { return this.count + cast<int32>(this.xs.length()); }
+}
+
+// A base's constructor reaches the base's own `pick`, since the derived fields are not there yet; a derived one sets its
+// field, then asks the base for what its own override answers.
+type virtual(maxDepth: 1) resource Root {
+    int32 v;
+    int32 first;
+    public ctor make() { this.v = 1; this.first = this.pick(); }
+    protected virtual fn int32 pick() { return 7; }
+    protected fn void fill() { this.v = this.pick(); }
+    public const fn int32 get() { return this.first + this.v; }
+}
+type final resource Leaf extends Root {
+    Shared<Load> s;
+    public ctor make() { this.base = Base.make(); Shared<Load> t = new Load.make(n: 1); this.s = give t; base.fill(); }
+    protected override fn int32 pick() { return this.s.get(); }
+}
+
+fn uint8 main() {
+    Own o = Own.make();                              // 16
+    Either a = Either.make(big: true);               // 6
+    Either b = Either.make(big: false);              // 3
+    Filled f = Filled.make();                        // 13
+    Leaf l = Leaf.make();                            // 7 + 1
+    return cast<uint8>(o.get() + a.get() + b.get() + f.get() + l.get());   // 46
+}

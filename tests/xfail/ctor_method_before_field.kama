@@ -1,0 +1,50 @@
+// A method called on `this` may read any field, so a constructor calls none while a field with no default is still
+// unassigned. Through 0.10.20 each of these built, and the method went through a null handle.
+import { std::memory::Shared };
+
+type resource Load {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public const fn int32 get() { return this.n; }
+}
+
+type resource Own {
+    Shared<Load> s;
+    int32 v;
+    public ctor make() { this.v = this.twice(); Shared<Load> t = new Load.make(n: 4); this.s = give t; }           // ERROR
+    const fn int32 twice() { return this.s.get() * 2; }
+    public const fn int32 get() { return this.v; }
+}
+
+type virtual(maxDepth: 1) resource Root {
+    int32 v;
+    public ctor make() { this.v = 1; }
+    protected virtual fn int32 pick() { return 7; }
+    protected fn void fill() { this.v = this.pick(); }
+    public const fn int32 get() { return this.v; }
+}
+type final resource Leaf extends Root {
+    Shared<Load> s;
+    public ctor make() { this.base = Base.make(); base.fill(); Shared<Load> t = new Load.make(n: 4); this.s = give t; }   // ERROR
+    protected override fn int32 pick() { return this.s.get(); }
+}
+
+type resource Maybe {
+    Shared<Load> s;
+    int32 v;
+    public ctor make(bool early) {
+        Shared<Load> t = new Load.make(n: 4);
+        this.v = 0;
+        if (early) { this.v = this.twice(); this.s = give t; }                                                      // ERROR
+        else { this.s = give t; }
+    }
+    const fn int32 twice() { return this.s.get() * 2; }
+    public const fn int32 get() { return this.v; }
+}
+
+fn uint8 main() {
+    Own o = Own.make();
+    Leaf l = Leaf.make();
+    Maybe m = Maybe.make(early: true);
+    return cast<uint8>(o.get() + l.get() + m.get());
+}
