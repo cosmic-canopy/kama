@@ -328,8 +328,8 @@ static int heldBy(kama_sched* s, int fd) {
     struct epoll_event ev; memset(&ev, 0, sizeof ev); ev.events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET;
     return !(epoll_ctl(((kama__poller*)s->poller)->epfd, EPOLL_CTL_MOD, fd, &ev) != 0 && errno == ENOENT);
 #elif defined(KAMA__SCHED_KQUEUE)
-    struct kevent d, r; EV_SET(&d, (uintptr_t)fd, EVFILT_READ, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
-    return !(kevent(((kama__poller*)s->poller)->kq, &d, 1, &r, 1, NULL) == 1 && (r.flags & EV_ERROR) && r.data == ENOENT);
+    kama__kev d, r; KAMA__KEV_SET(&d, fd, EVFILT_READ, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
+    return !(kama__kevent(((kama__poller*)s->poller)->kq, &d, 1, &r, 1, NULL) == 1 && (r.flags & EV_ERROR) && r.data == ENOENT);
 #else
     (void)s; (void)fd; return 0;                     // the Poller arm holds a socket only while a fiber waits on it
 #endif

@@ -153,8 +153,8 @@ struct kama_sched {
     int watchOn, watchFd;           // kama_sched_watchFd's epoll set, while a watcher waits on it
 #endif
 #elif defined(KAMA__SCHED_KQUEUE)
-    struct kevent ev[KAMA__SCHED_EVENTS];
-    struct kevent* changes;         // the next wait's changelist
+    kama__kev ev[KAMA__SCHED_EVENTS];
+    kama__kev* changes;             // the next wait's changelist
     int32_t nChanges, capChanges;
 #else
     void* events;                   // kama_poll_events_new
@@ -172,7 +172,7 @@ static inline void kama__sched_unref(kama_sched* s) {
     kama__waker_release(s->waker);
     kama_poller_free(s->poller);
 #if defined(KAMA__SCHED_KQUEUE)
-    if (s->changes) kama_free(s->changes, (size_t)s->capChanges * sizeof *s->changes, _Alignof(struct kevent));
+    if (s->changes) kama_free(s->changes, (size_t)s->capChanges * sizeof *s->changes, _Alignof(kama__kev));
 #elif defined(KAMA__SCHED_POLLER)
     kama_poll_events_free(s->events);
 #endif
@@ -650,19 +650,19 @@ static inline void kama__sched_ioReady(kama_sched_io* io, int32_t bits) {
 // Drop every queued change that names `io`.
 static inline void kama__sched_purge(kama_sched* s, kama_sched_io* io) {
     int32_t k = 0;
-    for (int32_t i = 0; i < s->nChanges; i++) if (s->changes[i].udata != (void*)io) s->changes[k++] = s->changes[i];
+    for (int32_t i = 0; i < s->nChanges; i++) if ((void*)(uintptr_t)s->changes[i].udata != (void*)io) s->changes[k++] = s->changes[i];
     s->nChanges = k;
 }
 static inline void kama__sched_change(kama_sched* s, ptrdiff_t fd, int16_t filter, uint16_t flags, void* io) {
     if (s->nChanges == s->capChanges) {
         int32_t nc = s->capChanges ? s->capChanges * 2 : 32;
-        struct kevent* c = (struct kevent*)kama_alloc((size_t)nc * sizeof *c, _Alignof(struct kevent));
+        kama__kev* c = (kama__kev*)kama_alloc((size_t)nc * sizeof *c, _Alignof(kama__kev));
         if (!c) kama_panic(kama_string_lit("fiber scheduler: out of memory", 30));
         if (s->nChanges) kama_copy(c, s->changes, (size_t)s->nChanges * sizeof *c);
-        if (s->changes) kama_free(s->changes, (size_t)s->capChanges * sizeof *c, _Alignof(struct kevent));
+        if (s->changes) kama_free(s->changes, (size_t)s->capChanges * sizeof *c, _Alignof(kama__kev));
         s->changes = c; s->capChanges = nc;
     }
-    EV_SET(&s->changes[s->nChanges], (uintptr_t)fd, filter, flags, 0, 0, io);
+    KAMA__KEV_SET(&s->changes[s->nChanges], fd, filter, flags, 0, 0, io);
     s->nChanges++;
 }
 #endif
@@ -692,8 +692,8 @@ static inline int kama_sched_io_init(kama_sched_io* io, ptrdiff_t fd) {
 #elif defined(KAMA__SCHED_KQUEUE)
     // At once, not on the next wait's changelist: a socket may move to another isolate before that wait, and a
     // change still queued here would then register a record the other isolate has already released.
-    struct kevent ch; EV_SET(&ch, (uintptr_t)fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, io);
-    if (kevent(((kama__poller*)s->poller)->kq, &ch, 1, NULL, 0, NULL) != 0) return -1;
+    kama__kev ch; KAMA__KEV_SET(&ch, fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, io);
+    if (kama__kevent(((kama__poller*)s->poller)->kq, &ch, 1, NULL, 0, NULL) != 0) return -1;
 #endif
     __atomic_add_fetch(&s->refs, 1, __ATOMIC_RELAXED);
     s->ios++;
@@ -719,11 +719,11 @@ static inline void kama_sched_io_fini(kama_sched_io* io) {
     if (!kama__sched_ring(s)) (void)epoll_ctl(((kama__poller*)s->poller)->epfd, EPOLL_CTL_DEL, (int)io->fd, &ev);
 #elif defined(KAMA__SCHED_KQUEUE)
     kama__sched_purge(s, io);                         // a change not yet applied would name freed memory
-    struct kevent del[2];
-    EV_SET(&del[0], (uintptr_t)io->fd, EVFILT_READ, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
-    EV_SET(&del[1], (uintptr_t)io->fd, EVFILT_WRITE, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
-    struct kevent res[2];
-    (void)kevent(((kama__poller*)s->poller)->kq, del, 2, res, 2, NULL);   // ENOENT for one never added: fine
+    kama__kev del[2];
+    KAMA__KEV_SET(&del[0], io->fd, EVFILT_READ, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
+    KAMA__KEV_SET(&del[1], io->fd, EVFILT_WRITE, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
+    kama__kev res[2];
+    (void)kama__kevent(((kama__poller*)s->poller)->kq, del, 2, res, 2, NULL);   // ENOENT for one never added: fine
 #else
     if (io->armed) (void)kama_poller_remove(s->poller, io->fd);
 #endif
@@ -875,10 +875,10 @@ static inline void kama_sched_io_release(kama_sched_io* io) {
     struct epoll_event ev; memset(&ev, 0, sizeof ev);
     if (!kama__sched_ring(s)) (void)epoll_ctl(((kama__poller*)s->poller)->epfd, EPOLL_CTL_DEL, (int)io->fd, &ev);
 #elif defined(KAMA__SCHED_KQUEUE)
-    struct kevent del[2], res[2];
-    EV_SET(&del[0], (uintptr_t)io->fd, EVFILT_READ, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
-    EV_SET(&del[1], (uintptr_t)io->fd, EVFILT_WRITE, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
-    (void)kevent(((kama__poller*)s->poller)->kq, del, 2, res, 2, NULL);
+    kama__kev del[2], res[2];
+    KAMA__KEV_SET(&del[0], io->fd, EVFILT_READ, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
+    KAMA__KEV_SET(&del[1], io->fd, EVFILT_WRITE, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
+    (void)kama__kevent(((kama__poller*)s->poller)->kq, del, 2, res, 2, NULL);
 #endif
     // The Poller arm holds a socket only while one of its own fibers waits on it, and none can: the socket is here.
     kama_sched_io* head = __atomic_load_n(&s->freed, __ATOMIC_ACQUIRE);
@@ -948,12 +948,12 @@ static inline void kama__sched_wait(kama_sched* s, int64_t timeoutNs) {
     kama__poller* p = (kama__poller*)s->poller;
     struct timespec ts; struct timespec* pts = NULL;
     if (timeoutNs >= 0) { ts.tv_sec = (time_t)(timeoutNs / 1000000000); ts.tv_nsec = (long)(timeoutNs % 1000000000); pts = &ts; }
-    int n = kevent(p->kq, s->changes, s->nChanges, s->ev, KAMA__SCHED_EVENTS, pts);
+    int n = kama__kevent(p->kq, s->changes, s->nChanges, s->ev, KAMA__SCHED_EVENTS, pts);
     s->nChanges = 0;                                  // applied, whatever the wait then returned
     for (int i = 0; i < n; i++) {
-        const struct kevent* k = &s->ev[i];
+        const kama__kev* k = &s->ev[i];
         if (k->filter == EVFILT_USER) { kama__waker_seen((kama__waker*)s->waker); continue; }
-        kama_sched_io* io = (kama_sched_io*)k->udata;
+        kama_sched_io* io = (kama_sched_io*)(uintptr_t)k->udata;
         if (!io) continue;
         // A child's exit (EVFILT_PROC, kama__proc_park) wakes its waiter as a read would.
         int32_t bits = k->filter == EVFILT_READ || k->filter == EVFILT_PROC ? 1 : k->filter == EVFILT_WRITE ? 2 : 0;
@@ -1060,7 +1060,7 @@ static inline void kama__sched_turn(kama_sched* s) {
     kama_fiber* f = kama__sched_pop(s);
     if (f) {
         // With nothing registered no poll can report anything, and a remote wake needs none, since this turn already drained
-        // that queue. The OS's wait is the costliest thing a turn can do (`kevent` about 10 µs on an M4, KR-264), so fibers
+        // that queue. The OS's wait is the costliest thing a turn can do (`kevent` about 10 µs on an M4, KR-264, until `kama__kevent`), so fibers
         // that only talk to each other never pay for it.
         if (++s->ticks >= KAMA_SCHED_POLL_EVERY) { s->ticks = 0; if (s->ios) kama__sched_wait(s, 0); }
         kama__sched_prefetchNext(s);
@@ -1288,16 +1288,16 @@ static inline int kama__proc_park(int pid) {
     kama_sched* s = kama_sched_current();
     kama_sched_io rec; memset(&rec, 0, sizeof rec);
     rec.fd = pid; rec.s = s;
-    struct kevent ch; EV_SET(&ch, (uintptr_t)pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, &rec);
-    if (kevent(((kama__poller*)s->poller)->kq, &ch, 1, NULL, 0, NULL) != 0) return errno == ESRCH ? 0 : -1;
+    kama__kev ch; KAMA__KEV_SET(&ch, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, &rec);
+    if (kama__kevent(((kama__poller*)s->poller)->kq, &ch, 1, NULL, 0, NULL) != 0) return errno == ESRCH ? 0 : -1;
     __atomic_add_fetch(&s->refs, 1, __ATOMIC_RELAXED);
     s->ios++;
     // An exit before the add may not report: look without reaping, and wait only for one still to come.
     siginfo_t si; memset(&si, 0, sizeof si);
     if (waitid(P_PID, (id_t)pid, &si, WEXITED | WNOHANG | WNOWAIT) != 0 || si.si_pid == 0) (void)kama_sched_io_wait(&rec, 1, 0);
     kama__sched_purge(s, &rec);
-    struct kevent del, res; EV_SET(&del, (uintptr_t)pid, EVFILT_PROC, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
-    (void)kevent(((kama__poller*)s->poller)->kq, &del, 1, &res, 1, NULL);   // ENOENT once it fired: fine
+    kama__kev del, res; KAMA__KEV_SET(&del, pid, EVFILT_PROC, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
+    (void)kama__kevent(((kama__poller*)s->poller)->kq, &del, 1, &res, 1, NULL);   // ENOENT once it fired: fine
     s->ios--;
     kama__sched_unref(s);
     kama__park_leave();                               // the isolate's landing (KR-502): the fiber ends here

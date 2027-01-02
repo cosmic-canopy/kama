@@ -533,6 +533,12 @@ cadence, its event interval of 61. `tests/fiber_sched.d` check 48 holds the cade
 `0.9.909`: a token round 100 fibers, one of them parked on an hour's `recvTimeout`, went from 68 to 35 ns a hop, the same
 as with no timer (M4, macOS, 4 interleaved rounds).
 
+*A look at the kernel on Apple's systems (`0.9.1526`):* `kevent` with a zero timeout on an empty queue takes 12.3 µs on an M6
+(macOS 27.3), where the same call with work to report, or a change to make, takes a third of one. So the poll that comes round
+every 61 runs, and each look a fiber's `Poller.wait` takes before it parks, cost 12 µs. `kevent64` with
+`KEVENT_FLAG_IMMEDIATE` and no timeout answers the same in 0.14 µs, and lost no edge in 3.8 million rounds. Every call on a
+`Poller`'s or the scheduler's queue is `kevent64` now, since a queue refuses the other kind with `EINVAL` (`kama__kevent`).
+
 ### Decision 13 — descriptor lifetime
 
 With decision 3, the case that bites Go, "fiber B closes a socket fiber A is parked on, and its number is reused",

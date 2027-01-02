@@ -2929,6 +2929,25 @@ static inline int32_t kama_open_null_write(void) { return (int32_t)_wopen(L"NUL"
 #include <sys/vfs.h>      // statfs: a file system that reports no change (std::fs::Watcher, KR-330)
 #elif defined(__APPLE__) || defined(__FreeBSD__)
 #include <sys/event.h>    // kqueue, kevent, EV_SET (std::net::Poller, KR-230)
+// A kqueue call that waits, looks or changes what is watched. On Apple's systems a look at an empty queue, `kevent` with a zero
+// timeout, takes 12 µs on an M6, where any other call takes a third of one. `kevent64` takes Apple's own flag for "do not
+// wait", and a look is then 0.14 µs (macOS 27.3, 2027-01-01). A queue belongs to the kind of call that used it first, and refuses
+// the other with EINVAL, so every call on a queue of the Poller's or the scheduler's is this one.
+#if defined(__APPLE__)
+typedef struct kevent64_s kama__kev;
+#define KAMA__KEV_SET(k, id, filter, flags, notes, data, ud) \
+    EV_SET64(k, (uint64_t)(id), filter, flags, notes, data, (uint64_t)(uintptr_t)(ud), 0, 0)
+static inline int kama__kevent(int kq, const kama__kev* ch, int nch, kama__kev* out, int nout, const struct timespec* ts) {
+    const int look = ts && ts->tv_sec == 0 && ts->tv_nsec == 0;
+    return kevent64(kq, ch, nch, out, nout, look ? KEVENT_FLAG_IMMEDIATE : 0u, look ? NULL : ts);
+}
+#else
+typedef struct kevent kama__kev;
+#define KAMA__KEV_SET(k, id, filter, flags, notes, data, ud) EV_SET(k, (uintptr_t)(id), filter, flags, notes, data, (void*)(uintptr_t)(ud))
+static inline int kama__kevent(int kq, const kama__kev* ch, int nch, kama__kev* out, int nout, const struct timespec* ts) {
+    return kevent(kq, ch, nch, out, nout, ts);
+}
+#endif
 #endif
 #include <sys/wait.h>     // waitpid, WIFEXITED/WEXITSTATUS/WIFSIGNALED/WTERMSIG, WNOHANG  (std::process)
 #include <signal.h>       // kill, SIGKILL, SIGTERM  (std::process)
@@ -5201,7 +5220,7 @@ static inline void kama_poller_free(void* ph) {
 // kqueue: a registration is a (descriptor, filter) pair, so reading and writing are two, and a wait reports
 // each as its own event. Per descriptor this keeps the token (full 64 bits on every arch, where `udata` is a
 // pointer) and which slot of the current wait's list it took, which merges the two events in O(1).
-typedef struct kevent kama__poll_os_ev;
+typedef kama__kev kama__poll_os_ev;
 typedef struct kama__kq_fd { uint64_t token; uint32_t gen; uint32_t slot; } kama__kq_fd;
 typedef struct kama__poller { int kq; uint32_t gen; kama__kq_fd* fds; size_t nfds; kama__wakers wk; } kama__poller;
 static inline void* kama_poller_create(void) {
@@ -5215,9 +5234,9 @@ static inline void* kama_poller_create(void) {
 }
 // EVFILT_USER names a waker by its own address: a user event's identifier is its own namespace, apart from descriptors.
 static inline int kama__waker_signal(kama__waker* w) {
-    struct kevent k;
-    EV_SET(&k, (uintptr_t)w, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
-    return kevent(w->kq, &k, 1, NULL, 0, NULL) < 0 ? -1 : 0;
+    kama__kev k;
+    KAMA__KEV_SET(&k, (uintptr_t)w, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+    return kama__kevent(w->kq, &k, 1, NULL, 0, NULL) < 0 ? -1 : 0;
 }
 static inline void kama__waker_close(kama__waker* w) { close(w->kq); }
 static inline void* kama_poller_waker(void* ph, uint64_t token) {
@@ -5226,9 +5245,9 @@ static inline void* kama_poller_waker(void* ph, uint64_t token) {
     if (!w) return NULL;
     w->kq = fcntl(p->kq, F_DUPFD_CLOEXEC, 0);        // the waker's own reference to the queue, which outlives p->kq
     if (w->kq < 0) { kama_free(w, sizeof *w, _Alignof(kama__waker)); return NULL; }
-    struct kevent k;
-    EV_SET(&k, (uintptr_t)w, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
-    if (kevent(p->kq, &k, 1, NULL, 0, NULL) < 0 || kama__wakers_push(&p->wk, w) != 0) {
+    kama__kev k;
+    KAMA__KEV_SET(&k, (uintptr_t)w, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+    if (kama__kevent(p->kq, &k, 1, NULL, 0, NULL) < 0 || kama__wakers_push(&p->wk, w) != 0) {
         const int e = errno; close(w->kq); kama_free(w, sizeof *w, _Alignof(kama__waker)); errno = e; return NULL;
     }
     return w;
@@ -5249,10 +5268,10 @@ static inline int kama__kq_reserve(kama__poller* p, size_t fd) {
 // Both filters in one call, each answered on its own (EV_RECEIPT): a filter to drop that was never there is
 // ENOENT, which is not a failure; any other answer is.
 static inline int32_t kama__kq_change(kama__poller* p, ptrdiff_t fd, int32_t interest, int* missing) {
-    struct kevent ch[2], res[2];
-    EV_SET(&ch[0], (uintptr_t)fd, EVFILT_READ,  (interest & 1 ? EV_ADD : EV_DELETE) | EV_RECEIPT, 0, 0, NULL);
-    EV_SET(&ch[1], (uintptr_t)fd, EVFILT_WRITE, (interest & 2 ? EV_ADD : EV_DELETE) | EV_RECEIPT, 0, 0, NULL);
-    int n = kevent(p->kq, ch, 2, res, 2, NULL);
+    kama__kev ch[2], res[2];
+    KAMA__KEV_SET(&ch[0], fd, EVFILT_READ,  (interest & 1 ? EV_ADD : EV_DELETE) | EV_RECEIPT, 0, 0, NULL);
+    KAMA__KEV_SET(&ch[1], fd, EVFILT_WRITE, (interest & 2 ? EV_ADD : EV_DELETE) | EV_RECEIPT, 0, 0, NULL);
+    int n = kama__kevent(p->kq, ch, 2, res, 2, NULL);
     if (n < 0) return -1;
     *missing = 0;
     for (int i = 0; i < n; i++) {
@@ -5282,10 +5301,10 @@ static inline int32_t kama_poller_remove(void* ph, ptrdiff_t fd) {
 }
 static inline int32_t kama_poller_wait(void* ph, void* eh, int32_t timeoutMs) {
     kama__poller* p = (kama__poller*)ph; kama__poll_events* e = (kama__poll_events*)eh;
-    struct kevent* os = (struct kevent*)e->os;
+    kama__kev* os = (kama__kev*)e->os;
     struct timespec ts; struct timespec* pts = NULL;
     if (timeoutMs >= 0) { ts.tv_sec = timeoutMs / 1000; ts.tv_nsec = (long)(timeoutMs % 1000) * 1000000L; pts = &ts; }
-    int n = kevent(p->kq, NULL, 0, os, e->kama_cap, pts);
+    int n = kama__kevent(p->kq, NULL, 0, os, e->kama_cap, pts);
     if (n < 0) return -1;
     if (++p->gen == 0) {                     // the generation wrapped: forget every slot, then start at 1
         for (size_t i = 0; i < p->nfds; i++) p->fds[i].gen = 0;
@@ -6847,9 +6866,9 @@ static inline int32_t kama_watch_kq_open(void) {
 static inline int32_t kama_watch_kq_add(int32_t kq, const char* path, uint32_t notes, uint64_t stamp) {
     const int fd = open(path, O_EVTONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return errno == EMFILE || errno == ENFILE ? -2 : errno == ENOENT || errno == ENOTDIR ? -3 : -1;
-    struct kevent ev;
-    EV_SET(&ev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, notes, 0, (void*)(uintptr_t)stamp);
-    if (kevent(kq, &ev, 1, NULL, 0, NULL) < 0) { const int e = errno; close(fd); errno = e; return -1; }
+    kama__kev ev;
+    KAMA__KEV_SET(&ev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, notes, 0, stamp);
+    if (kama__kevent(kq, &ev, 1, NULL, 0, NULL) < 0) { const int e = errno; close(fd); errno = e; return -1; }
     return fd;
 }
 // Closing a descriptor takes its filter off the kqueue.
@@ -6859,7 +6878,7 @@ static inline void kama_watch_kq_rm(int32_t fd) { close(fd); }
 // simulator), so it waits as `Poller.wait` does: a fiber parks on its registration in the isolate's Poller and looks
 // again with no wait, a thread under a deadline polls it, and a thread with none blocks in the read itself.
 static inline ptrdiff_t kama_watch_kq_read(int32_t kq, void** io, uint64_t by, uint8_t* buf, size_t n) {
-    struct kevent ev[64];
+    kama__kev ev[64];
     const int most = (int)(n / sizeof ev[0]) < 64 ? (int)(n / sizeof ev[0]) : 64;
     const struct timespec none = { 0, 0 };
     for (;;) {
@@ -6870,7 +6889,7 @@ static inline ptrdiff_t kama_watch_kq_read(int32_t kq, void** io, uint64_t by, u
         if (!*io && kama__net_here() && !(*io = kama__net_open(kq))) return -1;
         parks = *io != NULL;
 #endif
-        const int got = kevent(kq, NULL, 0, ev, most, parks || by ? &none : NULL);
+        const int got = kama__kevent(kq, NULL, 0, ev, most, parks || by ? &none : NULL);
         if (got > 0) { memcpy(buf, ev, (size_t)got * sizeof ev[0]); return got; }
         if (got < 0 && errno != EINTR) return -1;
         if (got == 0 && !kama__net_wait(kq, parks ? *io : NULL, 1, by)) return -1;
@@ -6878,9 +6897,9 @@ static inline ptrdiff_t kama_watch_kq_read(int32_t kq, void** io, uint64_t by, u
 }
 // The `i`th event of a read: its descriptor, its notes and its stamp.
 static inline void kama_watch_kq_entry(const uint8_t* buf, int32_t i, int32_t* fd, uint32_t* notes, uint64_t* stamp) {
-    struct kevent e;
+    kama__kev e;
     memcpy(&e, buf + (size_t)i * sizeof e, sizeof e);
-    *fd = (int32_t)e.ident; *notes = (uint32_t)e.fflags; *stamp = (uint64_t)(uintptr_t)e.udata;
+    *fd = (int32_t)e.ident; *notes = (uint32_t)e.fflags; *stamp = (uint64_t)e.udata;
 }
 // A directory's next entry, as kama_dirnext, with its inode and its kind (0 a file, 1 a directory, 2 anything else:
 // a link, a FIFO, a socket, a device), read from the entry itself; a file system that leaves the type out is asked.
