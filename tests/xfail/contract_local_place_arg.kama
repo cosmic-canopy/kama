@@ -1,0 +1,19 @@
+// A place reached through a contract local is in the object the local borrows, so lent `ref` it overlaps that object
+// handed to the same call as a contract. Through 0.10.23 `two` was handed both, grew one and wrote through the other into
+// the array it had freed (ASan heap-use-after-free); `two(a: ref g.arr(), h: g)` was refused already.
+import { std::collections::DynamicArray };
+type contract Hold for resource { fn ref DynamicArray<int32> arr(); fn int32 junk(); }
+type resource G implements Hold {
+    DynamicArray<int32> a;
+    public ctor make() { this.a = DynamicArray.empty(); this.a.add(item: 7); }
+    public fn ref DynamicArray<int32> arr() { return this.a; }
+    public fn int32 junk() { for (int32 i = 0; i < 100; i += 1) { this.a.add(item: i); } return 1; }
+}
+fn int32 two(ref DynamicArray<int32> a, Hold h) { a.add(item: h.junk()); return a[0]; }
+fn uint8 main() {
+    G g = G.make();
+    Hold k = g; Hold m = g;
+    int32 r = two(a: ref k.arr(), h: g);   // ERROR
+    r += two(a: ref k.arr(), h: m);        // ERROR
+    return cast<uint8>(r);
+}

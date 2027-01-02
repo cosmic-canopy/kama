@@ -12226,6 +12226,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
                 if (!q.empty()) qs.push_back(q); else elemPlaces(x, qs);
                 for (auto& e : qs) fn(e, ln);
             }
+        if (writesOnly) for (auto& q : lentTo(t)) fn(q, ln);   // ...and a parameter, or a local bound from one, what it was lent
         if (!p.empty()) { fn(p, ln); return; }
         if (_writeScanSkipsScalars && exprIsScalarPlace(t)) return;   // a number's write moves nothing
         std::vector<std::vector<std::string>> ps;
@@ -12721,6 +12722,9 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
         }
         std::vector<std::vector<std::string>> roots;
         elemPlaces(host, roots);   // `xs[i]` is `xs[…]`: while it has a name, no other index of `xs` may be written
+        // A place reached through a contract variable is in the object that borrows, as a window's below is: through 0.10.23
+        // `borrow k.slot() as c { k.junk(); r = c; }` with `Hold k = g` held the name `k` alone, and `c` read freed memory.
+        for (auto& h : heldBeside(host, roots, roots.size(), false, false)) roots.push_back(h.first);
         const bool lockWin = isLockWindow(host);
         for (auto& r : roots) {
             const Scope::FrozenPlace* outer = frozenConflict(r);
@@ -12948,10 +12952,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             const size_t ownRoots = hostRoots.size();
             // A window through a contract local views the object the local borrows, so a write of that object is a write
             // of what it views (KR-632): through 0.9.1304 `Holder k = h; borrow k.arr().view() as w { h.junk(); }` built.
-            for (size_t i = 0, own = hostRoots.size(); i < own; ++i)
-                if (!hostRoots[i].empty())
-                    if (const auto* held = contractHeldOf(hostRoots[i][0]))
-                        for (auto& h : *held) hostRoots.push_back(h.first);
+            for (auto& h : heldBeside(recvExpr, hostRoots, ownRoots, false, false)) hostRoots.push_back(h.first);
             bool rootRefused = false;
             for (const std::vector<std::string>& hp : hostRoots) {
                 // An ENCLOSING window already froze this storage. Two windows over one buffer are the
@@ -32054,15 +32055,67 @@ void CEmitter::heldOf(const std::vector<std::string>& p, const std::string& what
         for (auto& h : *held) out.push_back({ h.first, what, false, _scopes.size(), p[0] });
 }
 
+// What a contract parameter holds until the body binds it again: the object the caller lent, which has no name here. It is
+// spelled as the parameter's with this at its end, which no program can write (placeText prints the name alone). A name of
+// its own and not the parameter's, since `p = t;` after `Counter t = p;` would make `p` hold `p`, and every walk from a name
+// to what it holds would go round.
+static const char kLentObject = '\x01';
+
 // The places the contract local `name` borrows, `const` or not, as KR-622 records them (an element as its container, a
-// payload binding as its subject), or null for any other name.
+// payload binding as its subject), or null for any other name. A contract parameter borrows what it was lent: through
+// 0.10.23 it held nothing, so `Counter k = j; both(v: k.see(), n: j.grow())` was two objects, and `v` read what `n` freed.
 const std::vector<std::pair<std::vector<std::string>, int>>* CEmitter::contractHeldOf(const std::string& name) const
 {
     for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
         auto it = _scopes[i].contractHeld.find(name);
         if (it != _scopes[i].contractHeld.end()) return &it->second;
     }
-    return nullptr;
+    auto ty = _localTypes.find(name);
+    if (!_paramNames.count(name) || _outParams.count(name) || ty == _localTypes.end() || !isInterface(ty->second)) return nullptr;
+    auto& lent = _contractLent[name];
+    if (lent.empty()) lent.push_back({ { name + kLentObject }, 0 });
+    return &lent;
+}
+
+// The objects lent to this function that the contract variable `e` may stand for: a parameter's own, and what a local was
+// bound from one of them holds.
+std::vector<std::vector<std::string>> CEmitter::lentTo(SharedExpression e) const
+{
+    std::vector<std::vector<std::string>> out;
+    auto* id = dynamic_cast<IdentifierNode*>(e.get());
+    if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return out;
+    if (const auto* held = contractHeldOf(*id->value))
+        for (auto& h : *held) if (!h.first.empty() && h.first[0].back() == kLentObject) out.push_back(h.first);
+    return out;
+}
+
+// What the first `own` of `ps`, the places of `e`, stand in through the contract variable each is reached by: the objects it
+// borrows, each with the variable's name. `k.arr()` and a method called on `k` are in `k`'s object, so beside `g` with `Hold k
+// = g` they are two names for one. A contract argument hands over what it borrows already (contractBorrowPlaces), but for
+// what this function was lent. `ref k` itself lends the variable, which the callee may only bind again (`swap(a: ref a, b:
+// ref c)`): that is KR-857's.
+std::vector<std::pair<std::vector<std::string>, std::string>> CEmitter::heldBeside(SharedExpression e,
+    const std::vector<std::vector<std::string>>& ps, size_t own, bool byRef, bool contractArg) const
+{
+    std::vector<std::pair<std::vector<std::string>, std::string>> out;
+    if (byRef && dynamic_cast<IdentifierNode*>(e.get())) return out;
+    for (size_t i = 0; i < own && i < ps.size(); ++i)
+        if (const auto* held = ps[i].empty() ? nullptr : contractHeldOf(ps[i][0]))
+            for (auto& h : *held)
+                if (!h.first.empty() && (!contractArg || h.first[0].back() == kLentObject)) out.push_back({ h.first, ps[i][0] });
+    return out;
+}
+
+// A write through the contract variable `e` of what this function was lent, whichever name it is written by: a window or a
+// payload taken through another name is over the same object. Through 0.10.23 `Hold k = j; borrow j.arr().view() as w {
+// k.junk(); }`, `j` a parameter, built and read what `junk` freed, and so did `poke(z: k)` there.
+void CEmitter::writeLent(SharedExpression e, int line)
+{
+    for (auto& q : lentTo(e)) {
+        const bool frozen = rejectFrozenPlaces({ q }, e, line, false, std::string());
+        notePlaceWritten(q, line, /*frees=*/!frozen);
+        if (frozen) return;
+    }
 }
 
 CEmitter::HeldLeave::HeldLeave(CEmitter& m, SharedStatement s, const ASTNode* e, bool loopBody) : em(m), on(false)
@@ -39628,7 +39681,7 @@ void CEmitter::judgeContractBorrow(SharedExpression e, const std::string& via, i
     contractBorrowPlaces(e, places, constantInPlace);
     if (places.empty()) return;
     ScopedStr v(_writeVia, via);
-    for (auto& p : places) checkConstWrite(p, line);
+    for (auto& p : places) { checkConstWrite(p, line); writeLent(p, line); }
 }
 
 const std::vector<SharedExpression>* CEmitter::contractLocalPlaces(SharedExpression e)
@@ -39655,8 +39708,12 @@ void CEmitter::holdContractLocal(const std::string& name, SharedExpression from,
     std::vector<SharedExpression> places;
     contractBorrowPlaces(from, places);
     int si = rebind ? findScopeDeclaring(name) : (int)_scopes.size() - 1;
-    replace = replace && si == (int)_scopes.size() - 1;
-    if (si < 0) si = 0;   // a parameter, rebound
+    if (si < 0) {   // a parameter, rebound: beside what it was lent, or in its place by a statement of the body's own block
+        si = 0;
+        replace = replace && (_scopes.size() == 1 || _scopes.back().isFunctionRoot);
+        if (!_scopes[0].contractHeld.count(name))
+            if (const auto* lent = contractHeldOf(name)) _scopes[0].contractHeld.emplace(name, *lent);
+    } else replace = replace && si == (int)_scopes.size() - 1;
     std::vector<std::pair<std::vector<std::string>, int>> got;
     // An element is held as a place in its container (`fa[0]` as `fa[]`), and a payload binding as its subject: a move
     // of either takes what the local points into (`const Counter c = fa[0]; eatA(a: give fa)`, and `c = v` in
@@ -39678,12 +39735,8 @@ void CEmitter::holdContractLocal(const std::string& name, SharedExpression from,
             // A contract value passed on holds what that one holds, `const` or not (`const Counter d = c;`).
             auto* id = static_cast<IdentifierNode*>(p.get());
             if (id->value)
-                for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
-                    auto it = _scopes[i].contractHeld.find(*id->value);
-                    if (it == _scopes[i].contractHeld.end()) continue;
-                    for (auto& h : it->second) got.push_back({ h.first, line });
-                    break;
-                }
+                if (const auto* passed = contractHeldOf(*id->value))
+                    for (auto& h : *passed) got.push_back({ h.first, line });
             continue;
         }
         hold(p);
@@ -42886,7 +42939,8 @@ std::set<int> CEmitter::paramsUnder(SharedExpression place)
     for (auto& q : in) {
         if (q.empty()) continue;
         if (q[0] == "this") { out.insert(kThisParam); continue; }
-        for (size_t i = 0; i < _paramOrder.size(); ++i) if (_paramOrder[i] == q[0]) out.insert((int)i);
+        const std::string root = q[0].back() == kLentObject ? q[0].substr(0, q[0].size() - 1) : q[0];
+        for (size_t i = 0; i < _paramOrder.size(); ++i) if (_paramOrder[i] == root) out.insert((int)i);
     }
     return out;
 }
@@ -42907,7 +42961,8 @@ void CEmitter::noteArgPlace(const std::string& callee, int param, SharedExpressi
             heldTargets(p, ts, false, 0, false);
             noteArgPlace(callee, param, p, call, !ts.empty() || !plain.empty(), line);
         }
-        return;
+        if (lentTo(e).empty()) return;
+        inShared = false;   // ...and what it was lent, a parameter's
     }
     auto note = [&](int root) { _argPlaces.push_back({ factOwner(), callee, param, root, unparseExpr(e), call, diagFile(), line }); };
     if (inShared) note(kInShared);
@@ -44471,6 +44526,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 for (size_t i = 0; i < bs.size(); ++i) {
                     mes.push_back(bs[i]);
                     mine.push_back(RefArg{ bs[i], p.name, p.isConst, pi, b, contractArg, i < own ? "" : via[i - own].from });
+                }
+                for (auto& h : heldBeside(b, bs, own, p.byRef, contractArg)) {
+                    mes.push_back(h.first);
+                    mine.push_back(RefArg{ h.first, p.name, p.isConst, pi, b, contractArg, h.second });
                 }
             }
             std::set<size_t> decided;   // one diagnostic or check per pair of arguments, however many roots each has
@@ -46182,6 +46241,7 @@ std::string CEmitter::placeText(const std::vector<std::string>& p)
         }
         if (i) s += ".";
         s += p[i];
+        if (!s.empty() && s.back() == kLentObject) s.pop_back();   // a contract parameter's object, by the parameter's name
     }
     return s;
 }
@@ -49584,6 +49644,9 @@ bool CEmitter::placeCanMove(SharedExpression target, std::vector<std::vector<std
         }
         if (const std::vector<SharedExpression>* cp = contractLocalPlaces(r))
             for (auto& x : *cp) { moves = true; elemPlaces(x, in); }
+        // What the caller lent is nobody's to move here, so the variable handed over itself (`j.add(n: j.junk())`) points at
+        // it whatever is written inside it; what is reached through it (`j.slot()`) may still go.
+        if (r != target) for (auto& q : lentTo(r)) { moves = true; in.push_back(q); }
     }
     // A field reached by auto-deref lives in a box the right side may replace. When that is the one way the place can
     // move, a write inside the object the innermost box holds (`ref o` to a `ref P`, a method of that object) leaves it
@@ -73278,6 +73341,12 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
     const size_t recvOwn = recvElems.size();
     std::vector<AliasSubject> recvVia;
     holdAliasSubjects(recvElems, &recvVia);   // a payload binding is a place in its subject (KR-645)
+    // ...and a contract variable calls its object's method: through 0.10.23 `k.take(h: g)` with `Hold k = g` built, and
+    // `take` freed through `h` what it was reading of `this`.
+    for (auto& h : heldBeside(receiver, recvElems, recvOwn, false, false)) {
+        recvElems.push_back(h.first);
+        recvVia.push_back({ h.first, "", false, {}, h.second, {}, h.first });
+    }
     // The root each place was reached from: two reached from one binding relate as their own places do (refPairConflict).
     auto recvFrom = [&](size_t i) { return i < recvOwn ? recvElems[i][0] : recvVia[i - recvOwn].from; };
     // The method's `this` is the receiver's own address only for a class receiver: through a smart pointer or a
@@ -73393,6 +73462,10 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
                 // handed `eat` its receiver a second time, where `c.eat(other: ref xs[0])` was refused.
                 std::vector<AliasSubject> apVia;
                 holdAliasSubjects(aps, &apVia);
+                for (auto& h : heldBeside(b, aps, apOwn, ps->byRef, contractParam)) {
+                    aps.push_back(h.first);
+                    apVia.push_back({ h.first, "", false, {}, h.second, {}, h.first });
+                }
                 for (size_t ri = 0; ri < recvElems.size() && bp == BorrowPair::Apart; ++ri)
                     for (size_t ai = 0; ai < aps.size(); ++ai) {
                         if ((ri >= recvOwn || ai >= apOwn) && recvFrom(ri) == (ai < apOwn ? aps[ai][0] : apVia[ai - apOwn].from))
@@ -73807,6 +73880,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                     // borrows above (checkConstWrite), so it is not judged twice.
                     const bool frozen = !contractLocalPlaces(receiver) && rejectFrozenWrite(receiver, call->line);
                     noteSubjectWrite(receiver, call->line, /*method=*/true, frozen);
+                    if (!frozen) writeLent(receiver, call->line);
                     break;
                 }
         judgeReceiverArgs(call, receiver, cls, mcls, rmi, method, nullptr, recvSaid, recvMoved, &kept.views);

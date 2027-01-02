@@ -1,0 +1,84 @@
+// What stays free once a contract local bound from a contract parameter is held to the object the caller lent
+// (xfail/contract_local_of_param, xfail/contract_local_place_arg): a second parameter is another object, a name bound
+// again leaves the first, a read that ends before the write, and a write through either name with nothing held. What the
+// caller lent is not moved by a write inside it, so `j.add(n: j.junk())` builds, as `g.add(n: g.junk())` does.
+import { std::collections::DynamicArray, std::collections::View };
+
+type contract Hold for resource {
+    const fn View<const int32> see(); fn ref DynamicArray<int32> arr(); fn ref int32 slot();
+    fn ref Optional<DynamicArray<int32>> opt(); fn int32 junk(); fn int32 add(int32 n); fn int32 take(Hold h);
+}
+type resource G implements Hold {
+    DynamicArray<int32> a; Optional<DynamicArray<int32>> o;
+    public ctor make() {
+        this.a = DynamicArray.empty(); this.a.add(item: 7);
+        DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 9); this.o = Optional::Some(value: give d);
+    }
+    public const fn View<const int32> see() { return this.a.view(); }
+    public fn ref DynamicArray<int32> arr() { return this.a; }
+    public fn ref int32 slot() { return this.a[0]; }
+    public fn ref Optional<DynamicArray<int32>> opt() { return this.o; }
+    public fn int32 junk() { for (int32 i = 0; i < 100; i += 1) { this.a.add(item: i); } this.o = Optional::None; return 1; }
+    public fn int32 add(int32 n) { this.a.add(item: n); return n; }
+    public fn int32 take(Hold h) { return both(v: this.a.view(), n: h.junk()); }
+}
+fn int32 both(View<const int32> v, int32 n) { return v[0] + n; }
+fn int32 two(ref DynamicArray<int32> a, Hold h) { a.add(item: h.junk()); return a[0]; }
+fn int32 poke(Hold h) { return h.junk(); }
+fn int32 put(Hold h, int32 v) { return h.add(n: v); }
+fn void swapTo(ref Hold sh, Hold other) { sh = other; }
+
+fn int32 otherParam(Hold j, Hold q) { Hold k = j; return both(v: k.see(), n: q.junk()); }
+fn int32 paramMovedOn(Hold j, Hold q) { Hold k = j; j = q; return both(v: k.see(), n: j.junk()); }
+fn int32 localMovedOn(Hold j, Hold q) { Hold k = j; k = q; return both(v: k.see(), n: j.junk()); }
+fn int32 readFirst(Hold j) { Hold k = j; int32 a = k.see()[0]; int32 n = j.junk(); return a + n + k.see()[0] - 7; }
+fn int32 thereAndBack(ref Hold p) { Hold t = p; p = t; p.slot() += 1; return t.slot(); }
+fn int32 afterWindow(Hold j) {
+    Hold k = j; int32 r = 0;
+    borrow k.arr().view() as w { r = w[0]; }
+    r += j.junk();
+    borrow j.arr().view() as w { r += w[0]; }
+    return r - 7;
+}
+fn int32 otherInWindow(Hold j, Hold q) {
+    Hold k = j; int32 r = 0;
+    borrow k.arr().view() as w { r = q.junk() + w[0]; }
+    return r + match (k.opt()) { case Some(value: v): q.junk() + v[0]; case None: 0; };
+}
+fn int32 places(Hold j, Hold q) { Hold k = j; Hold m = q; return two(a: ref k.arr(), h: m) + two(a: ref k.arr(), h: q); }
+fn int32 reseat(Hold j, Hold q) { Hold k = j; swapTo(sh: ref k, other: q); return k.slot(); }
+fn int32 writes(Hold j) { Hold k = j; k.slot() += 2; int32 n = j.junk(); k.slot() = n; return j.slot(); }
+fn int32 writesItself(Hold j) { return j.add(n: j.junk()) + put(h: j, v: poke(h: j)); }
+fn int32 twoObjects(Hold j, Hold q) { Hold k = j; return k.take(h: q) + q.take(h: k); }
+fn int32 lentAfterRead(Hold j) {
+    Hold k = j; int32 r = 0;
+    match (k.opt()) { case Some(value: v): { r = v[0]; poke(h: j); } case None: { } };
+    return r;
+}
+fn int32 placeWindows(Hold j, Hold q) {
+    Hold k = j; int32 r = 0;
+    borrow k.slot() as c, q.slot() as d { c = d + 1; d = 3; r = c; }
+    return r + k.junk() + q.slot();
+}
+
+fn uint8 main() {
+    G g = G.make(); G h = G.make(); G x = G.make(); G y = G.make(); G z = G.make();
+    if (otherParam(j: g, q: h) != 8) { return 1; }
+    if (paramMovedOn(j: g, q: h) != 8) { return 2; }
+    if (localMovedOn(j: g, q: h) != 8) { return 3; }
+    if (readFirst(j: g) != 8) { return 4; }
+    Hold s = x;
+    if (thereAndBack(p: ref s) != 8) { return 5; }
+    if (afterWindow(j: g) != 8) { return 6; }
+    if (otherInWindow(j: y, q: h) != 18) { return 7; }
+    if (places(j: y, q: h) != 14) { return 8; }
+    if (reseat(j: x, q: y) != 7) { return 9; }
+    if (writes(j: z) != 1) { return 10; }
+    if (writesItself(j: G.make()) != 2) { return 12; }
+    if (twoObjects(j: G.make(), q: G.make()) != 16) { return 13; }
+    if (lentAfterRead(j: G.make()) != 9) { return 14; }
+    if (placeWindows(j: G.make(), q: G.make()) != 12) { return 15; }
+    Hold k = y; Hold m = z;
+    if (two(a: ref k.arr(), h: m) + two(a: ref k.arr(), h: z) != 14) { return 11; }
+    return 42;
+}

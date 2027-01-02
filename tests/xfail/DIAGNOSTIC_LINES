@@ -714,9 +714,11 @@ contract_local_moved_before_break	contract_local_moved_before_break.kama:11:11
 contract_local_nested_store_dead	contract_local_nested_store_dead.kama:16:48 contract_local_nested_store_dead.kama:21:55 contract_local_nested_store_dead.kama:26:77 contract_local_nested_store_dead.kama:31:65 contract_local_nested_store_dead.kama:36:80 contract_local_nested_store_dead.kama:41:80 contract_local_nested_store_dead.kama:46:77 contract_local_nested_store_dead.kama:51:97 contract_local_nested_store_dead.kama:56:80
 contract_local_next_pass	contract_local_next_pass.kama:18:43 contract_local_next_pass.kama:28:47 contract_local_next_pass.kama:35:11
 contract_local_nonconforming	contract_local_nonconforming.kama:13:4
+contract_local_of_param	contract_local_of_param.kama:30:46 contract_local_of_param.kama:31:46 contract_local_of_param.kama:32:48 contract_local_of_param.kama:33:56 contract_local_of_param.kama:36:11 contract_local_of_param.kama:40:11 contract_local_of_param.kama:44:44 contract_local_of_param.kama:47:62 contract_local_of_param.kama:48:79 contract_local_of_param.kama:49:94 contract_local_of_param.kama:50:39 contract_local_of_param.kama:51:45 contract_local_of_param.kama:52:46 contract_local_of_param.kama:54:47 contract_local_of_param.kama:55:47 contract_local_of_param.kama:56:64 contract_local_of_param.kama:57:86 contract_local_of_param.kama:58:87 contract_local_of_param.kama:61:61 contract_local_of_param.kama:65:75 contract_local_of_param.kama:66:92 contract_local_of_param.kama:67:90 contract_local_of_param.kama:68:54 contract_local_of_param.kama:72:58
 contract_local_over_box_deref	contract_local_over_box_deref.kama:10:4
 contract_local_over_element	contract_local_over_element.kama:11:4
 contract_local_over_handle	contract_local_over_handle.kama:14:4
+contract_local_place_arg	contract_local_place_arg.kama:16:14 contract_local_place_arg.kama:17:9
 contract_local_store_inner	contract_local_store_inner.kama:14:8
 contract_local_temporary	contract_local_temporary.kama:11:4
 contract_local_temporary_call	contract_local_temporary_call.kama:11:4

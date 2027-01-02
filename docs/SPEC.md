@@ -2662,6 +2662,14 @@ into, at any `l`. Two `const ref` elements only read, so they may name the same 
 two contract locals over one object are one place, and two elements are told apart as two `ref` elements are, when <!-- xfail: contract_borrow_two_locals -->
 the call runs if their indices are computed. Two `const` contract parameters share an object. <!-- test: contract_arg_same_element, contract_borrow_const -->
 
+**A contract parameter stands for the object the caller lent, and a contract local bound from it for the same one.** After
+`Hold k = j;` a write through either name is a write of what the other reaches: `both(v: k.see(), n: j.junk())`, <!-- xfail: contract_local_of_param -->
+`k.take(h: j)`, `j.junk()` or `poke(h: j)` in a `borrow` window over `k.arr()` or in an arm that reads a payload of `k.opt()`, and
+`k.slot() += j.junk()` are refused, as each is when written with one name. The object itself is the caller's, and no call here
+moves it, so `j.add(n: j.junk())` builds. A place reached through a contract local is in what the local borrows, so
+`two(a: ref k.arr(), h: g)` with `Hold k = g` is refused as `two(a: ref g.arr(), h: g)` is. Two parameters are two objects <!-- xfail: contract_local_place_arg -->
+here, since the caller's own call is what keeps them apart, and a name bound again stands for its new object alone. <!-- test: contract_local_of_param_ok -->
+
 "Every path" is a real flow merge, not "assigned somewhere": an `if`/`else` in which **both** arms assign
 counts, a lone `if` does not, and an arm that ends in `return`/`break`/`continue` never reaches the join
 and so owes nothing to it.

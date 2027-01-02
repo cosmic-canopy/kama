@@ -9616,23 +9616,78 @@ plain count, 5.5 ns with an atomic one, and 2.1 ns where a mark is read first an
 
 **Size:** M.
 
-<a id="s2-contract-param-alias"></a>
+<a id="s2-contract-local-lent-ref"></a>
 
-### A contract local bound from a contract parameter borrows nothing (KR-851)
+### A contract local lent `ref` beside the object it borrows is two names for one object (KR-857)
 
-`fn int32 f(Counter j) { Counter k = j; return both(v: k.see(), n: j.grow()); }` builds, and `both` reads the array `j.grow()` freed
-(ASan, `0.10.18`). So does `k = j` at the bottom of a loop, read on the next pass, and both with `ref Counter j`. Written `j.see()`,
-the call is refused as it should be: `k` is the same object under a second name, and nothing says so.
+```kama fragment
+fn int32 two(ref Hold a, Hold b) { return both(v: a.see(), n: b.junk()); }
+fn uint8 main() { H h = H.make(); Hold k = h; return cast<uint8>(two(a: ref k, b: h)); }
+```
 
-**Why.** A contract variable passed on hands over what it borrows, not its own name (`holdContractLocal`, `bindContractLocal`), which
-is right for a local, whose own name is no object. A parameter was bound by the caller, so nothing is recorded for it and nothing is
-handed over: `k` is held to no place at all.
+`both` reads the array `b.junk()` freed (ASan, `0.10.23`). Six spellings of it were run and each does: `b` a `Hold`, a `ref Hold` bound
+to the same object and a `ref H`; the call a method's; the receiver the second name (`b.go(a: ref k)`, where `k` borrows a field of
+`b`); and both names bound from one contract parameter. By value, `two(a: k, b: h)` is refused, as two borrows of one object. So does
+`ref k` handed to a call inside a window over the object, which has one argument and a view beside it:
+`borrow h.arr().view() as w { poke(z: ref k); r = w[0]; }`, where `poke(z: k)` is refused.
 
-**To build.** A contract parameter's own name is a place, and a local bound from it holds that place beside whatever the function bound
-the parameter to since. Tried on `0.10.19` and taken out: the four programs are refused, and `p = t;` after `Counter t = p;`, with `p`
-a `ref Counter` parameter, makes `p` hold `p`, so the walks that follow a held place to what it stands for (`storageOfPlace`,
-`unlentObject`) never return. Each needs to ask a name once, as `contractObjectDepth` now does. A parameter bound again on one path
-stands for both objects, so leaving its own name out when it is bound from itself is not enough.
+**Why.** `ref k` lends the variable `k`, which the callee may bind again, and the overlap check compares that variable with `h`: two
+places, so apart. The callee can also call a method through it, and then it is the object. Counting `ref k` as what `k` borrows was
+tried on `0.10.24` and refuses programs that are sound and in the corpus: `swapTo(sh: ref s, other: q)` once `s` may stand for
+`q` (`iface_ref`, `contract_ref_param_lent_ok`, `contract_local_nested_store`), and `swap(a: ref a, b: ref c)` the second time it is
+written (`contract_local_loop_bindings`). Those callees only bind the variable, which frees nothing.
+
+**To decide.** What separates `swapTo` from `two` is whether the callee reaches the object through the `ref`.
+
+1. *The callee's body says so* (recommended): a body that calls a non-`const` member through one of the two, while the other is a contract
+   or a `ref` it also reads, is recorded as needing them apart, and each call is judged against the record over the finished graph, as the
+   lending of a parameter to a fiber is now (`_argPlaces`). Sound programs keep building. The sacrifice: a call through a contract
+   member or a `fnptr` has no body to ask and takes the strict answer, and the message points into another function.
+2. *The signature says so*: `ref Hold` is strict, and a callee that only binds takes `out Hold` or returns the new one. The simplest rule
+   to state, and a source break for `swapTo` and for `swap` over contract locals, which has no `out` form.
+3. *The call compares when it runs* and traps, as two elements at computed indices do. It traps on `swapTo(sh: ref s, other: q)` with
+   `s` at `q` already, which is harmless.
+
+**Size:** M for 1, S for 2 or 3.
+
+<a id="s2-match-value-contract"></a>
+
+### A `match` value handed to a contract parameter borrows nothing (KR-858)
+
+```kama fragment
+fn int32 both2(Hold a, Hold b) { return both(v: a.see(), n: b.junk()); }
+both2(a: g, b: match (o) { case Some(value: _): q; case None: g; });                       // heap-use-after-free
+poke(z: match (o) { case Some(value: _): g; case None: { H t = H.make(); := t; } });       // stack-use-after-scope
+```
+
+Each builds (ASan, `0.10.24`). In the first, one object reaches the call twice and nothing compares the arm with the other argument; the
+same as the argument of a method called on `g`, nested in a later argument, and in a window over what the caller lent. In the second
+the arm's own local ends with the arm, and the contract value still points at it.
+
+**Why.** An arm is borrowed as a contract where it is emitted, and is judged there alone. What the argument as a whole borrows is asked
+of `contractBorrowPlaces`, which follows a hand-off and a `?:` and says nothing of a `match`. A contract local may not be bound to one at all
+("is a value, which nothing holds beyond this statement"), so the two positions disagree about what a `match` yields.
+
+**To build.** The places an argument borrows include each arm's: a payload binding as the subject, an arm's own local refused, and the rest as
+written. `contractBorrowPlaces` is also what holds a place at run time and what emission reads, where an arm's names are out of scope,
+so the checks ask a function of their own. Or refuse it as the local is refused, which takes back `finish(k: match (o) { … tx; … ty; })`.
+
+**Size:** S.
+
+<a id="s2-contract-local-self-argument"></a>
+
+### A method called on a contract local is refused when its argument calls one too (KR-859)
+
+`Hold k = g; k.add(n: k.junk())` is refused: "the argument `n` writes `g`, which `k`, the receiver of `add`, is in: … `this` would point at
+storage `n` moved or freed". It would not: `junk` frees what `g` owns and leaves `g` where it is, as `g.add(n: g.junk())`, which builds, says.
+The same with `k` the contract argument before it. On a contract parameter it builds.
+
+**Why.** What can move the place (`placeCanMove`) is asked of the object the local borrows, and any write of it counts. Leaving the object's own
+writes out was tried on `0.10.24`, and let `c + eat(c: give c0)` through with `Counter c = c0` (xfail `contract_operator_receiver_moved`):
+an operator's operand that gives the object away is refused by this rule alone, where a method's argument is refused by one of its own.
+
+**To build.** The operator's operand asks what a method's argument asks ("the receiver of `.add()` uses it after this runs"); then a write inside
+an object that cannot move is left out here.
 
 **Size:** S.
 

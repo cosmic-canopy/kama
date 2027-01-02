@@ -3747,6 +3747,11 @@ private:
                            bool mayNotRun = false);
     void noteContractMoved(const std::vector<std::string>& place, const std::string& what, int line);
     const std::vector<std::pair<std::vector<std::string>, int>>* contractHeldOf(const std::string& name) const;
+    mutable std::map<std::string, std::vector<std::pair<std::vector<std::string>, int>>> _contractLent;   // ...for a parameter, by its name
+    std::vector<std::vector<std::string>> lentTo(SharedExpression e) const;
+    std::vector<std::pair<std::vector<std::string>, std::string>> heldBeside(SharedExpression e,
+        const std::vector<std::vector<std::string>>& ps, size_t own, bool byRef, bool contractArg) const;
+    void writeLent(SharedExpression e, int line);
     void endContractsOf(const std::string& name, const std::string& what, int line);
     void bindContractsAhead(const StatementNode* loop);
     void bindContractsAgain(const std::vector<Scope::ContractRebind>& rebinds);

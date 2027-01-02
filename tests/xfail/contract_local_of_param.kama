@@ -1,0 +1,82 @@
+// A contract parameter points at the object the caller lent, and a contract local bound from it points at the same one
+// under a second name. Through 0.10.23 nothing said so: each function below built, and read, wrote or freed memory that a
+// call through the other name had freed (ASan heap-use-after-free). Written with one name, each was refused already.
+import { std::collections::DynamicArray, std::collections::View };
+
+type contract Hold for resource {
+    const fn View<const int32> see(); fn ref DynamicArray<int32> arr(); fn ref int32 slot();
+    fn ref Optional<DynamicArray<int32>> opt(); fn int32 junk(); fn int32 add(int32 n); fn int32 take(Hold h);
+}
+type resource G implements Hold {
+    DynamicArray<int32> a; Optional<DynamicArray<int32>> o;
+    public ctor make() {
+        this.a = DynamicArray.empty(); this.a.add(item: 7);
+        DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 9); this.o = Optional::Some(value: give d);
+    }
+    public const fn View<const int32> see() { return this.a.view(); }
+    public fn ref DynamicArray<int32> arr() { return this.a; }
+    public fn ref int32 slot() { return this.a[0]; }
+    public fn ref Optional<DynamicArray<int32>> opt() { return this.o; }
+    public fn int32 junk() { for (int32 i = 0; i < 100; i += 1) { this.a.add(item: i); } this.o = Optional::None; return 1; }
+    public fn int32 add(int32 n) { this.a.add(item: n); return n; }
+    public fn int32 take(Hold h) { return both(v: this.a.view(), n: h.junk()); }
+}
+fn int32 both(View<const int32> v, int32 n) { return v[0] + n; }
+fn int32 put(ref int32 a, int32 n) { a = n; return a; }
+fn int32 poke(Hold h) { return h.junk(); }
+fn void eat(G x) { }
+fn int32 two(ref DynamicArray<int32> a, Hold h) { a.add(item: h.junk()); return a[0]; }
+
+fn int32 byLocal(Hold j) { Hold k = j; return both(v: k.see(), n: j.junk()); }          // ERROR
+fn int32 byParam(Hold j) { Hold k = j; return both(v: j.see(), n: k.junk()); }          // ERROR
+fn int32 byRef(ref Hold j) { Hold k = j; return both(v: k.see(), n: j.junk()); }        // ERROR
+fn int32 twice(Hold j) { Hold k = j; Hold m = k; return both(v: m.see(), n: j.junk()); }   // ERROR
+fn int32 rebound(Hold j, Hold q) {
+    Hold k = q; k = j;
+    return both(v: k.see(), n: j.junk());   // ERROR
+}
+fn int32 onOnePath(Hold j, Hold q, bool c) {
+    Hold k = q; if (c) { k = j; }
+    return both(v: k.see(), n: j.junk());   // ERROR
+}
+fn int32 nextPass(Hold j, Hold q) {
+    int32 r = 0; Hold k = q;
+    for (int32 i = 0; i < 2; i += 1) { r += both(v: k.see(), n: j.junk()); k = j; }   // ERROR
+    return r;
+}
+fn int32 thereAndBack(ref Hold p) { Hold t = p; p = t; return both(v: t.see(), n: p.junk()); }   // ERROR
+fn int32 inWindow(Hold j) { Hold k = j; borrow k.arr().view() as w { int32 n = j.junk(); return w[0] + n; } }   // ERROR
+fn int32 inArm(Hold j) { Hold k = j; return match (k.opt()) { case Some(value: v): j.junk() + v[0]; case None: 0; }; }   // ERROR
+fn void compound(Hold j) { Hold k = j; k.slot() += j.junk(); }                          // ERROR
+fn int32 refArg(Hold j) { Hold k = j; return put(a: ref k.slot(), n: j.junk()); }       // ERROR
+fn int32 twoArgs(Hold j) { Hold k = j; return two(a: ref k.arr(), h: j); }              // ERROR
+// The receiver is one of the two names, and so is a name lent to a call inside a window or an arm.
+fn int32 receiver(Hold j) { Hold k = j; return k.take(h: j); }                          // ERROR
+fn int32 argument(Hold j) { Hold k = j; return j.take(h: k); }                          // ERROR
+fn int32 receiverOfLocal() { G g = G.make(); Hold k = g; return k.take(h: g); }         // ERROR
+fn int32 lentInWindow(Hold j) { Hold k = j; int32 r = 0; borrow j.arr().view() as w { poke(h: k); r = w[0]; } return r; }   // ERROR
+fn int32 boundInWindow(Hold j) { Hold m = j; int32 r = 0; borrow m.arr().view() as w { Hold k = j; r = w[0]; } return r; }   // ERROR
+fn int32 lentInArm(Hold j) {
+    Hold k = j; int32 r = 0;
+    match (k.opt()) { case Some(value: v): { poke(h: j); r = v[0]; } case None: { } };   // ERROR
+    return r;
+}
+// A `borrow` of a place, reached through either name; and through a local of an object of this function's, one name.
+fn int32 inPlace(Hold j) { Hold k = j; int32 r = 0; borrow j.slot() as c { k.junk(); r = c; } return r; }               // ERROR
+fn int32 inPlaceOfLocal() { G g = G.make(); Hold k = g; int32 r = 0; borrow k.slot() as c { k.junk(); r = c; } return r; }   // ERROR
+fn int32 givenInPlace() { G g = G.make(); Hold k = g; int32 r = 0; borrow k.slot() as c { eat(x: give g); r = c; } return r; }   // ERROR
+fn int32 twoPlaces(Hold j) { Hold k = j; int32 r = 0; borrow k.slot() as c, j.slot() as d { c = d + 1; r = c; } return r; }   // ERROR
+type resource T {
+    int32 z;
+    public ctor make() { this.z = 0; }
+    public fn int32 inMethod(Hold j) { Hold k = j; return both(v: k.see(), n: j.junk()); }   // ERROR
+}
+fn uint8 main() {
+    G g = G.make(); G h = G.make(); Hold s = h; T t = T.make();
+    int32 r = byLocal(j: g) + byParam(j: g) + byRef(j: ref s) + twice(j: g) + rebound(j: g, q: h) + onOnePath(j: g, q: h, c: true)
+            + nextPass(j: g, q: h) + thereAndBack(p: ref s) + inWindow(j: g) + inArm(j: g) + refArg(j: g) + twoArgs(j: g) + t.inMethod(j: g);
+    r += receiver(j: g) + argument(j: g) + receiverOfLocal() + lentInWindow(j: g) + boundInWindow(j: g) + lentInArm(j: g)
+       + inPlace(j: g) + inPlaceOfLocal() + givenInPlace() + twoPlaces(j: g);
+    compound(j: g);
+    return cast<uint8>(r);
+}

@@ -1,0 +1,1 @@
+the callee would hold two mutable borrows of the same object
