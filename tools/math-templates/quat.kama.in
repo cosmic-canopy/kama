@@ -3,6 +3,7 @@
 // A conversion is a ctor named by its source type (`{{P}}Quat.from…Quat(q:)`), converting every component as
 // `cast<{{T}}>` converts a scalar.
 import {
+    std::collections::View,
 {{#each}}
     {{OP}}Quat,
 {{/each}}
@@ -11,7 +12,7 @@ import {
 };
 export { {{P}}Quat };
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value {{P}}Quat {
     @field public {{T}} x;
     @field public {{T}} y;

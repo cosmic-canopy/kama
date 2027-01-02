@@ -11727,26 +11727,6 @@ The results go beside `docs/benchmarks/watch-windows.tsv` and `watch-linux.tsv`.
 - iOS has no FSEvents. Its watcher is kqueue's, a directory read again to name what changed in it (KR-281 decision 15, `0.9.1037`); macOS keeps FSEvents beside it.
 - FreeBSD's kqueue backend goes with KR-227's leg.
 
-<a id="s5-math-bytes"></a>
-
-### A vector or a matrix inside a record read as bytes (KR-837)
-
-Reported 2026-12-30, measured 2027-01-01 (`0.9.1523`, the Windows box). `@generate(of, BytesViewable) type value Placed { public F32Mat4
-world; public F32Vec3 at; public float32 scale; public F32Quat turn; }` is refused: "field `world` (`F32Mat4`): `std::math::F32Mat4` does not
-declare `@generate(BytesViewable)`". A field qualifies when its type "itself declares the view" (SPEC, *The bytes of a plain value*), and
-none of `std::math`'s 26 vector, quaternion and matrix types does. Each is numbers alone with no padding, which is all the proof asks. A
-renderer's record then holds `InlineArray<float32>#(16)` for a matrix and copies it both ways.
-
-**Tried on a copy of std:** `Blittable` (which gives `BytesViewable`) on all 26, in the three templates of `tools/math-templates/`. The
-96-byte record above builds and runs, and `kama check lib/kama.json` is clean.
-
-**What it costs:** the derive names `std::collections::View`, so `std::math` imports it, and a check of a small program that uses a vector goes
-from 106 ms to 167; its C grows from 373 KB to 409. `View` is most of that wherever it is imported: a program that only imports it takes 106 ms,
-one that imports nothing 52. `view.kama` imports `DynamicArray` and uses it in comments alone, which is 9 ms of the 55. The other 45 were
-not `View`'s but the parse of every file beside it, most of which `0.10.41` no longer parses: there, importing `View` costs 21 ms (62 against 40).
-
-**Recommended:** the needless import out of `view.kama`, then `Blittable` on all 26 in the templates, and the two checks measured again. **Size:** S.
-
 <a id="s5-repro-math-cr"></a>
 
 ### `reproducible-float`'s math, correctly rounded (KR-335)

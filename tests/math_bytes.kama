@@ -1,0 +1,38 @@
+// Every vector, quaternion and matrix of `std::math` is its bytes (`@generate(Blittable)`): each is its numbers and nothing
+// between them, so a record of them goes to a GPU, a file or a hash as it lies, and is received in place. Through 0.10.43 none
+// declared it, and a record held an `InlineArray<float32>#(16)` for a matrix and copied it both ways.
+import { std::collections::View, std::math::F32Vec2, std::math::F32Vec3, std::math::F32Vec4, std::math::F32Quat,
+         std::math::F32Mat2, std::math::F32Mat3, std::math::F32Mat4, std::math::F64Vec2, std::math::F64Vec3, std::math::F64Vec4,
+         std::math::F64Quat, std::math::F64Mat2, std::math::F64Mat3, std::math::F64Mat4, std::math::I32Vec2, std::math::I32Vec3,
+         std::math::I32Vec4, std::math::U32Vec2, std::math::U32Vec3, std::math::U32Vec4, std::math::I64Vec2, std::math::I64Vec3,
+         std::math::I64Vec4, std::math::U64Vec2, std::math::U64Vec3, std::math::U64Vec4 };
+
+// What a renderer hands a GPU for one object: 64 + 12 + 4 + 16 bytes.
+@generate(of, Blittable)
+type value Placed { public F32Mat4 world; public F32Vec3 at; public float32 scale; public F32Quat turn; }
+
+fn isize size<T: Blittable<View<const uint8>, View<uint8>>>(T v) { return v.bytes().length(); }
+
+fn uint8 main() {
+    const isize f32s = size(v: F32Vec2.zero()) + size(v: F32Vec3.zero()) + size(v: F32Vec4.zero()) + size(v: F32Quat.identity())
+                       + size(v: F32Mat2.identity()) + size(v: F32Mat3.identity()) + size(v: F32Mat4.identity());
+    const isize f64s = size(v: F64Vec2.zero()) + size(v: F64Vec3.zero()) + size(v: F64Vec4.zero()) + size(v: F64Quat.identity())
+                       + size(v: F64Mat2.identity()) + size(v: F64Mat3.identity()) + size(v: F64Mat4.identity());
+    const isize i32s = size(v: I32Vec2.zero()) + size(v: I32Vec3.zero()) + size(v: I32Vec4.zero());
+    const isize u32s = size(v: U32Vec2.zero()) + size(v: U32Vec3.zero()) + size(v: U32Vec4.zero());
+    const isize i64s = size(v: I64Vec2.zero()) + size(v: I64Vec3.zero()) + size(v: I64Vec4.zero());
+    const isize u64s = size(v: U64Vec2.zero()) + size(v: U64Vec3.zero()) + size(v: U64Vec4.zero());
+    if (f32s != 168 || f64s != 336 || i32s != 36 || u32s != 36 || i64s != 72 || u64s != 72) { return 1; }
+
+    F32Mat4 world = F32Mat4.identity();
+    world.cols[3] = F32Vec4.of(x: 5.0, y: 6.0, z: 7.0, w: 1.0);   // the last column is the translation
+    Placed from = Placed.of(world: world, at: F32Vec3.of(x: 1.0, y: 2.0, z: 3.0), scale: 2.0, turn: F32Quat.identity());
+    Placed to = Placed.of(world: F32Mat4.identity(), at: F32Vec3.zero(), scale: 0.0, turn: F32Quat.of(x: 1.0, y: 0.0, z: 0.0, w: 0.0));
+    borrow from.bytes() as b, to.bytesMut() as m { if (b.length() != 96) { return 2; } m.copyFrom(source: b); };   // as it lies
+    if (to.world.cols[3].y != 6.0 || to.world.cols[0].x != 1.0 || to.at.z != 3.0 || to.scale != 2.0 || to.turn.w != 1.0) { return 3; }
+
+    // One component is written where a shader would find it: column 1's `y` is at 4 * (4 + 1), and 2.0 is 0x40000000.
+    borrow to.bytesMut() as m { m[22] = 0; m[23] = 64; };
+    if (to.world.cols[1].y != 2.0) { return 4; }
+    return 42;
+}

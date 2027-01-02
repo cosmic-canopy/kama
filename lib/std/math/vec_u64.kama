@@ -13,6 +13,7 @@
 // and overflow wraps, as unsigned arithmetic does; division by zero traps. A difference that wraps still squares to
 // the exact square, so `distanceSq` is exact either way round.
 import {
+    std::collections::View,
     F32Vec2, F32Vec3, F32Vec4,
     F64Vec2, F64Vec3, F64Vec4,
     I32Vec2, I32Vec3, I32Vec4,
@@ -21,7 +22,7 @@ import {
 };
 export { U64Vec2, U64Vec3, U64Vec4 };
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value U64Vec2 implements Equatable<This>, Additive<This> {
     @field public uint64 x;
     @field public uint64 y;
@@ -49,7 +50,7 @@ type value U64Vec2 implements Equatable<This>, Additive<This> {
     public const fn U64Vec2 hadamard(U64Vec2 r) { return U64Vec2.of(x: this.x * r.x, y: this.y * r.y); }
 }
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value U64Vec3 implements Equatable<This>, Additive<This> {
     @field public uint64 x;
     @field public uint64 y;
@@ -94,7 +95,7 @@ type value U64Vec3 implements Equatable<This>, Additive<This> {
     }
 }
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value U64Vec4 implements Equatable<This>, Additive<This> {
     @field public uint64 x;
     @field public uint64 y;

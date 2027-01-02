@@ -6,13 +6,14 @@
 // A conversion is a ctor named by its source type (`F64Quat.from…Quat(q:)`), converting every component as
 // `cast<float64>` converts a scalar.
 import {
+    std::collections::View,
     F32Quat,
     F64Mat3, F64Mat4, F64Vec3, F64Vec4,
     acos, cos, sin, sqrt,
 };
 export { F64Quat };
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value F64Quat {
     @field public float64 x;
     @field public float64 y;

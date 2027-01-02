@@ -23,6 +23,7 @@
 {{/signed}}
 {{/float}}
 import {
+    std::collections::View,
 {{#each}}
     {{OP}}Vec2, {{OP}}Vec3, {{OP}}Vec4,
 {{/each}}
@@ -32,7 +33,7 @@ import {
 };
 export { {{P}}Vec2, {{P}}Vec3, {{P}}Vec4 };
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value {{P}}Vec2 implements Equatable<This>, Additive<This> {
     @field public {{T}} x;
     @field public {{T}} y;
@@ -75,7 +76,7 @@ type value {{P}}Vec2 implements Equatable<This>, Additive<This> {
 {{/float}}
 }
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value {{P}}Vec3 implements Equatable<This>, Additive<This> {
     @field public {{T}} x;
     @field public {{T}} y;
@@ -125,7 +126,7 @@ type value {{P}}Vec3 implements Equatable<This>, Additive<This> {
 {{/float}}
 }
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value {{P}}Vec4 implements Equatable<This>, Additive<This> {
     @field public {{T}} x;
     @field public {{T}} y;

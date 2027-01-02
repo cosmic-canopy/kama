@@ -6,13 +6,14 @@
 // A conversion is a ctor named by its source type (`F32Quat.from…Quat(q:)`), converting every component as
 // `cast<float32>` converts a scalar.
 import {
+    std::collections::View,
     F64Quat,
     F32Mat3, F32Mat4, F32Vec3, F32Vec4,
     acos, cos, sin, sqrt,
 };
 export { F32Quat };
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value F32Quat {
     @field public float32 x;
     @field public float32 y;

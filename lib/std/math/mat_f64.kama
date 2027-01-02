@@ -6,13 +6,14 @@
 // rows. One `operator*` (matrix compose); vector transform is a named method. A conversion is a ctor named by its
 // source type (`F64Mat4.from…Mat4(m:)`), converting every element as `cast<float64>` converts a scalar.
 import {
+    std::collections::View,
     F32Mat2, F32Mat3, F32Mat4,
     F64Vec2, F64Vec3, F64Vec4,
     sin, cos, tan,
 };
 export { F64Mat2, F64Mat3, F64Mat4 };
 
-@generate(of)
+@generate(of, Blittable)
 type value F64Mat2 {
     public InlineArray<F64Vec2>#(2) cols;
     public ctor fromCols(F64Vec2 c0, F64Vec2 c1) { InlineArray<F64Vec2>#(2) cs = [c0, c1]; return F64Mat2.of(cols: cs); }
@@ -44,7 +45,7 @@ type value F64Mat2 {
     }
 }
 
-@generate(of)
+@generate(of, Blittable)
 type value F64Mat3 {
     public InlineArray<F64Vec3>#(3) cols;
     public ctor fromCols(F64Vec3 c0, F64Vec3 c1, F64Vec3 c2) {
@@ -97,7 +98,7 @@ type value F64Mat3 {
     }
 }
 
-@generate(of)
+@generate(of, Blittable)
 type value F64Mat4 {
     public InlineArray<F64Vec4>#(4) cols;
 

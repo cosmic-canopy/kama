@@ -2843,6 +2843,10 @@ one is read from data: `{"x": 1, "y": 2, "z": 3}` for an `F32Vec3`, `{"x": 0, "y
 `F32Quat`; a merge (`mergeJsonBuffer`) sets only the components the data names. The matrices are not yet: each holds
 an `InlineArray` of columns, which serde does not read or write (KR-342).
 
+**Each of them is its bytes** (`@generate(Blittable)`, *The bytes of a plain value*): its numbers in order with nothing <!-- test: math_bytes -->
+between them, a matrix column by column. So a record of them goes to a GPU, a file or a hash as it lies,
+`borrow placed.bytes() as b { send(bytes: b); }`, and is received in place through `bytesMut()`.
+
 **One name per scalar operation, at BOTH float widths** — the width is inferred from the argument, so
 `sqrt(x: 1.0)` is a float64 call and `sqrt(x: 1.0f32)` a float32 one. That matters because a bare `1.0`
 literal in kama is a **float64**, so a float32-only module made `sin(x: 1.0)` a type error for the most

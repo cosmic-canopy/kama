@@ -13,6 +13,7 @@
 // is the scalar's, component by component: `lengthSq`, `distanceSq` and `cross` are exact while they fit in int32,
 // and overflow is the scalar's: it traps in a debug build and wraps in a release one. Division by zero traps.
 import {
+    std::collections::View,
     F32Vec2, F32Vec3, F32Vec4,
     F64Vec2, F64Vec3, F64Vec4,
     U32Vec2, U32Vec3, U32Vec4,
@@ -21,7 +22,7 @@ import {
 };
 export { I32Vec2, I32Vec3, I32Vec4 };
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value I32Vec2 implements Equatable<This>, Additive<This> {
     @field public int32 x;
     @field public int32 y;
@@ -50,7 +51,7 @@ type value I32Vec2 implements Equatable<This>, Additive<This> {
     public const fn I32Vec2 hadamard(I32Vec2 r) { return I32Vec2.of(x: this.x * r.x, y: this.y * r.y); }
 }
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value I32Vec3 implements Equatable<This>, Additive<This> {
     @field public int32 x;
     @field public int32 y;
@@ -96,7 +97,7 @@ type value I32Vec3 implements Equatable<This>, Additive<This> {
     }
 }
 
-@generate(of, Serializable, Deserializable)
+@generate(of, Blittable, Serializable, Deserializable)
 type value I32Vec4 implements Equatable<This>, Additive<This> {
     @field public int32 x;
     @field public int32 y;
